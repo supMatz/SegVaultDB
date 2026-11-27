@@ -2897,8 +2897,9 @@ Come è stata fatta: warning estesi di GCC 16 (`-Wnull-dereference -Wduplicated-
   - **Corretto (dopo la 1.5.2):** `ALTER TABLE … MODIFY` / `CHANGE` saltavano tutti gli attributi dopo il tipo:
     `MODIFY a INT NOT NULL` lasciava la colonna senza `NOT NULL` (e `DEFAULT` era perso). Ora `NOT NULL`, `NULL` e
     `DEFAULT` scritti vengono applicati (un attributo omesso resta com'era, mentre MySQL lo toglierebbe: scelta
-    prudente). `ADD COLUMN c INT NOT NULL` su una tabella con righe usa il default implicito del tipo (0, '') e
-    `DEFAULT CURRENT_TIMESTAMP` l'ora attuale, come MySQL (prima entrambi erano un errore). `DROP CHECK nome`
+    prudente). `ADD COLUMN … NOT NULL DEFAULT CURRENT_TIMESTAMP` su una tabella con righe usa l'ora attuale (prima
+    un errore); senza alcun default resta un errore come nello standard (MySQL userebbe 0 o '': scelta lasciata
+    perché `examples/03_vincoli.sql` insegna questa regola). `DROP CHECK nome`
     (MySQL 8) è accettato. **Resta:** un `MODIFY` con più passi non è atomico (il cambio di tipo resta se il
     `NOT NULL` successivo fallisce).
   - **Corretto (dopo la 1.5.1):** `SHOW CREATE TABLE` (usato dal dump della GUI e da `CREATE TABLE … LIKE`) scriveva i

@@ -360,8 +360,8 @@ int main(void) {
     t("SELECT id FROM tdt WHERE t BETWEEN '2024-01-15' AND '2024-02-01' ORDER BY id", "1;2");
     t("SELECT id FROM tdt WHERE s = '2024-02-01 00:00:00'", "");            // VARCHAR: confronto fra testi
     t("DROP TABLE tdt", "OK:0");
-    // ALTER TABLE: MODIFY / CHANGE applicano NOT NULL, NULL e DEFAULT (prima saltati), ADD COLUMN NOT NULL con il default
-    // implicito del tipo o CURRENT_TIMESTAMP per le righe esistenti, DROP CHECK
+    // ALTER TABLE: MODIFY / CHANGE applicano NOT NULL, NULL e DEFAULT (prima saltati), ADD COLUMN NOT NULL DEFAULT
+    // CURRENT_TIMESTAMP riempie le righe esistenti, DROP CHECK
     t("CREATE TABLE alm (id INT PRIMARY KEY, a INT, b VARCHAR(5) NOT NULL, CONSTRAINT ck CHECK (id > 0))", "OK:0");
     t("INSERT INTO alm VALUES (1, NULL, 'x')", "OK:1");
     t("ALTER TABLE alm MODIFY a BIGINT NOT NULL", "ERR:contains NULL");
@@ -370,12 +370,11 @@ int main(void) {
     t("ALTER TABLE alm CHANGE b bb VARCHAR(10) NULL DEFAULT 'q'", "OK:0");
     t("SELECT is_nullable, column_default FROM information_schema.columns WHERE table_name = 'alm' AND column_name IN ('a', 'bb') ORDER BY ordinal_position",
       "NO|5;YES|q");
-    t("ALTER TABLE alm ADD COLUMN z INT NOT NULL", "OK:0");
-    t("ALTER TABLE alm ADD COLUMN s VARCHAR(3) NOT NULL", "OK:0");
+    t("ALTER TABLE alm ADD COLUMN z INT NOT NULL", "ERR:give it a DEFAULT");   // come lo standard (examples/03)
     t("ALTER TABLE alm ADD COLUMN ts DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP", "OK:0");
-    t("SELECT z, CONCAT('[', s, ']'), ts IS NOT NULL FROM alm", "0|[]|1");
+    t("SELECT ts IS NOT NULL FROM alm", "1");
     t("ALTER TABLE alm DROP CHECK ck", "OK:0");
-    t("INSERT INTO alm (id, z, s) VALUES (-1, 1, 'a')", "OK:1");
+    t("INSERT INTO alm (id) VALUES (-1)", "OK:1");
     t("DROP TABLE alm", "OK:0");
     // DEFAULT in VALUES e in SET (prima "Unknown column 'DEFAULT'"); una colonna chiamata `default` resta una colonna
     t("CREATE TABLE dfk (id INT PRIMARY KEY AUTO_INCREMENT, y VARCHAR(5) DEFAULT 'd', z INT NOT NULL DEFAULT 7, g INT GENERATED ALWAYS AS (z * 2) STORED)", "OK:0");
@@ -1023,9 +1022,7 @@ int main(void) {
     // ALTER TABLE ... ADD / DROP / RENAME COLUMN
     t("ALTER TABLE studente ADD COLUMN email VARCHAR(40)", "OK:0");
     t("SELECT matricola, email FROM studente WHERE matricola = 1", "1|NULL");
-    t("ALTER TABLE studente ADD anno0 INT NOT NULL", "OK:0");      // righe esistenti: 0, come MySQL
-    t("SELECT COUNT(*) FROM studente WHERE anno0 = 0", "5");
-    t("ALTER TABLE studente DROP COLUMN anno0", "OK:0");
+    t("ALTER TABLE studente ADD anno INT NOT NULL", "ERR:give it a DEFAULT");
     t("ALTER TABLE studente ADD anno INT NOT NULL DEFAULT 2024 CHECK (anno >= 2000)", "OK:0");
     t("SELECT COUNT(*) FROM studente WHERE anno = 2024", "5");
     t("INSERT INTO studente VALUES (9, 'Zeno', 'Pisa', 'z@x.it', 1990)", "ERR:CHECK constraint");
