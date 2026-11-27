@@ -4587,6 +4587,39 @@ static ASTNode* parse_show_mysql(ParserState* ps) {
     return parse_generated(ps, sql);
 }
 
+// attributi dopo il tipo in MODIFY / CHANGE: NOT NULL, NULL e DEFAULT diventano operazioni ALTER concatenate dopo
+// `after` sulla colonna col (prima erano saltati: MODIFY a INT NOT NULL lasciava la colonna senza NOT NULL). Gli
+// altri attributi (COMMENT, AFTER, CHARACTER SET, ...) restano accettati senza effetto
+static void parse_modify_attrs(ParserState* ps, ASTNode* n, ASTNode* after, const char* col) {
+    int nn = -1;                                  // 1 NOT NULL, 0 NULL, -1 non detto
+    bool has_def = false;
+    char def[sizeof(n->alter_table.alter_def.default_val)] = "";
+    while (ps->result->success && peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
+        if (peek(ps).type == TOK_NOT && next_is(ps, 1, TOK_NULL)) { consume(ps); consume(ps); nn = 1; continue; }
+        if (peek(ps).type == TOK_NULL) { consume(ps); nn = 0; continue; }
+        if (ident_is(ps, "DEFAULT")) { consume(ps); has_def = parse_default_value(ps, def, sizeof(def)); continue; }
+        consume(ps);
+    }
+    if (!ps->result->success) return;
+    int kinds[2] = { nn == 1 ? ALT_SET_NOT_NULL : nn == 0 ? ALT_DROP_NOT_NULL : ALT_NONE, has_def ? ALT_SET_DEFAULT : ALT_NONE };
+    for (int i = 0; i < 2; i++) {
+        if (kinds[i] == ALT_NONE) continue;
+        ASTNode* op = sv_calloc(1, sizeof(ASTNode));
+        if (!op) { parse_fail(ps, "Out of memory", peek(ps)); return; }
+        op->type = NODE_ALTER_TABLE;
+        snprintf(op->alter_table.table_name, sizeof(op->alter_table.table_name), "%s", n->alter_table.table_name);
+        snprintf(op->alter_table.alter_col, sizeof(op->alter_table.alter_col), "%s", col);
+        op->alter_table.alter_kind = kinds[i];
+        if (kinds[i] == ALT_SET_DEFAULT) {
+            snprintf(op->alter_table.alter_def.default_val, sizeof(op->alter_table.alter_def.default_val), "%s", def);
+            op->alter_table.alter_def.has_default = true;
+        }
+        op->chain = after->chain;
+        after->chain = op;
+        after = op;
+    }
+}
+
 // un'operazione di ALTER TABLE (dopo il nome della tabella)
 static void parse_alter_op(ParserState* ps, ASTNode* n) {
             // MySQL: CHANGE [COLUMN] vecchio nuovo tipo [attributi]: RENAME COLUMN (se il nome cambia) + tipo
@@ -4602,10 +4635,9 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                 ColumnDef* d = &n->alter_table.alter_def;
                 memset(d, 0, sizeof(*d));
                 if (!parse_type_spec(ps, d)) { if (ps->result->success) parse_fail(ps, "Expected the column type", peek(ps)); return; }
-                // attributi di MySQL dopo il tipo (NULL / NOT NULL / DEFAULT / COMMENT / AFTER ...): accettati
-                while (peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
                 copy_text(ps, n->alter_table.alter_col, sizeof(n->alter_table.alter_col), a.text);
                 n->alter_table.alter_kind = ALT_TYPE;
+                ASTNode* last = n;
                 if (strcasecmp(a.text, b.text)) {                 // nome nuovo: prima il tipo, poi RENAME COLUMN
                     ASTNode* rn = sv_calloc(1, sizeof(ASTNode));
                     if (!rn) { parse_fail(ps, "Out of memory", peek(ps)); return; }
@@ -4615,7 +4647,9 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     copy_text(ps, rn->alter_table.rename_to, sizeof(rn->alter_table.rename_to), b.text);
                     rn->chain = n->chain;
                     n->chain = rn;
+                    last = rn;
                 }
+                parse_modify_attrs(ps, n, last, b.text);         // NOT NULL / NULL / DEFAULT, sul nome nuovo
                 return;
             }
             if (match(ps, TOK_RENAME) && ident_is(ps, "COLUMN")) {         // RENAME COLUMN a TO b
@@ -4701,6 +4735,12 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     snprintf(n->alter_table.drop_constraint, sizeof(n->alter_table.drop_constraint), "PRIMARY");
                     return;
                 }
+                if (ident_is(ps, "CHECK") && next_is(ps, 1, TOK_IDENTIFIER)) {   // DROP CHECK nome (MySQL 8)
+                    consume(ps);
+                    Token ck = consume(ps);
+                    copy_text(ps, n->alter_table.drop_constraint, sizeof(n->alter_table.drop_constraint), ck.text);
+                    return;
+                }
                 if (ident_is(ps, "FOREIGN") && next_is(ps, 1, TOK_KEY)) {       // DROP FOREIGN KEY nome (MySQL)
                     consume(ps); consume(ps);
                     Token fk = consume(ps);
@@ -4732,7 +4772,7 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                 if (modify) {                                     // MODIFY c tipo [attributi di MySQL: accettati]
                     n->alter_table.alter_kind = ALT_TYPE;
                     parse_type_spec(ps, d);
-                    while (ps->result->success && peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+                    parse_modify_attrs(ps, n, n, n->alter_table.alter_col);
                     return;
                 }
                 if (ident_is(ps, "TYPE")) { consume(ps); n->alter_table.alter_kind = ALT_TYPE; parse_type_spec(ps, d); return; }

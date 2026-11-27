@@ -821,6 +821,18 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
                 if (gf && strstr(gf, "cannot be NULL")) gf = NULL;   // su una riga vuota il valore può mancare
                 if (gf) fail = gf;
             }
+            // righe esistenti di una colonna NOT NULL senza default: il default implicito del tipo, come MySQL (0, '');
+            // DEFAULT CURRENT_TIMESTAMP: l'ora attuale (prima entrambi i casi erano un errore)
+            static _Thread_local char implicit_def[40];
+            if (!fail && !def && col->has_default && default_is_now(cd->default_val)) {
+                col_now_text(cd->default_val, col->type, implicit_def, sizeof(implicit_def));
+                def = implicit_def;
+            }
+            if (!fail && !col->nullable && !def && !(col->flags & COLF_GENERATED)) {
+                DataType ty = col->type;
+                if (ty == SV_TYPE_INT || ty == SV_TYPE_BIGINT || ty == SV_TYPE_FLOAT || ty == SV_TYPE_DECIMAL || ty == SV_TYPE_BOOL) def = "0";
+                else if (ty == SV_TYPE_VARCHAR || ty == SV_TYPE_CHAR || ty == SV_TYPE_TEXT) def = "";
+            }
             if (!fail && !col->nullable && !def && ts->num_rows > 0 && !(col->flags & COLF_GENERATED)) {
                 snprintf(msg, sizeof(msg), "Column '%.64s' is NOT NULL: give it a DEFAULT for the existing rows", cd->name);
                 fail = msg;

@@ -2894,6 +2894,13 @@ Come è stata fatta: warning estesi di GCC 16 (`-Wnull-dereference -Wduplicated-
     mezzanotte. Ora il binder porta la costante alla forma della colonna (`temporal_literal`), quindi vale anche per
     le ricerche con gli indici, per `IN` e `BETWEEN`; i `VARCHAR` restano confronti fra testi, come in MySQL.
     **Resta:** contro un'espressione calcolata a ogni riga (`t = CURDATE()`) il confronto è ancora fra testi.
+  - **Corretto (dopo la 1.5.2):** `ALTER TABLE … MODIFY` / `CHANGE` saltavano tutti gli attributi dopo il tipo:
+    `MODIFY a INT NOT NULL` lasciava la colonna senza `NOT NULL` (e `DEFAULT` era perso). Ora `NOT NULL`, `NULL` e
+    `DEFAULT` scritti vengono applicati (un attributo omesso resta com'era, mentre MySQL lo toglierebbe: scelta
+    prudente). `ADD COLUMN c INT NOT NULL` su una tabella con righe usa il default implicito del tipo (0, '') e
+    `DEFAULT CURRENT_TIMESTAMP` l'ora attuale, come MySQL (prima entrambi erano un errore). `DROP CHECK nome`
+    (MySQL 8) è accettato. **Resta:** un `MODIFY` con più passi non è atomico (il cambio di tipo resta se il
+    `NOT NULL` successivo fallisce).
   - **Corretto (dopo la 1.5.1):** `SHOW CREATE TABLE` (usato dal dump della GUI e da `CREATE TABLE … LIKE`) scriveva i
     nomi senza backtick: una colonna `order`, `key` o `my col` rendeva il testo non rieseguibile (dump che non si
     ripristinava, `LIKE` che falliva). Perdeva anche gli indici secondari (`KEY`, `FULLTEXT KEY`), i `COMMENT` di
