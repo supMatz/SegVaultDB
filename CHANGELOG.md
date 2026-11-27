@@ -4,8 +4,8 @@
 
 - `ALTER TABLE … MODIFY` / `CHANGE` ignored everything after the type: `MODIFY a INT NOT NULL` left the column
   nullable and `DEFAULT` was lost. `NOT NULL`, `NULL` and `DEFAULT` are now applied.
-- `ADD COLUMN c INT NOT NULL` on a table with rows fills them with the type's implicit default (0, ''), and
-  `DEFAULT CURRENT_TIMESTAMP` with the current time, as MySQL does (both were errors). `DROP CHECK name` works.
+- `ADD COLUMN … NOT NULL DEFAULT CURRENT_TIMESTAMP` on a table with rows fills them with the current time (it was
+  an error). `DROP CHECK name` works.
 
 ## 1.5.2 — 2026-11-27
 
