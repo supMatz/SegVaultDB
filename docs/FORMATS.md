@@ -84,8 +84,14 @@ until it is restarted.
 ## Isolation
 
 Writes take table locks held until `COMMIT` (deadlocks: error 1213, waits over 30 s: error 1205). Reads of a
-table being written by another open transaction see its last committed version. `transaction_isolation`
-reports `SERIALIZABLE` for table-level writes; plain reads are committed-version reads, not repeatable reads.
+table being written by another open transaction see its last committed version. The default level is
+`READ COMMITTED` (`@@transaction_isolation` = `READ-COMMITTED`): a plain `SELECT` in a transaction releases its
+read locks at the end of the statement. `SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL …` and
+`transaction_isolation = '…'` take effect: under `REPEATABLE READ` and `SERIALIZABLE` the read locks of a
+transaction are kept until `COMMIT` and committed-version reads are not used (a writer waits for the reader), so a
+second read returns the same data. This is table-level serializable isolation, stronger than InnoDB's REPEATABLE
+READ snapshot (less concurrency; two transactions that read and then write the same table can deadlock).
+`READ UNCOMMITTED` runs as `READ COMMITTED`.
 
 ## Limits
 
@@ -95,6 +101,9 @@ reports `SERIALIZABLE` for table-level writes; plain reads are committed-version
 | columns per table | 1024 |
 | indexes and constraints per table | 64 |
 | columns of a key | 16 |
+| tables in one `SELECT` / arguments of a function call | 61 / 65 535 |
+| values per row of `INSERT … VALUES` / tables in `DROP TABLE`, `CHECK TABLE` | 1024 / 65 535 |
+| connections at once | HTTP 64 (256 with HTTPS), MySQL 151, SMTP 16 (`--max-http-connections`, `--max-connections`) |
 | views, routines, triggers per database | no fixed limit |
 | name length | 63 bytes (no backtick or control characters in new names) |
 | SQL statement text kept in the catalog (view / routine / trigger body) | 64 KB |

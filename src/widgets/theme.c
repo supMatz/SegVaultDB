@@ -5,6 +5,7 @@ SCOPO: primitive grafiche condivise: testo troncato, box arrotondati,
 
 #include "theme.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -71,21 +72,27 @@ void ui_round_box(PlatformWindow* win, Rect r, Color fill, Color border, int rad
 }
 
 // -- poligoni antialiasing (4x4 sotto-campioni per pixel) --
+// Scanline: per ogni sotto-riga si calcolano le intersezioni con i lati (regola pari/dispari, stessi
+// punti di campionamento di un test punto-nel-poligono su ogni sotto-campione) e la copertura dei
+// pixel si accumula come eventi (colonna, delta). Il costo dipende dal numero di lati e di righe,
+// non dall'area del rettangolo che contiene il poligono: una linea diagonale lunga 1000 px costava
+// ~13M test punto-nel-poligono, ora poche migliaia di operazioni.
 
-static bool point_in_poly(const float* xy, int n, float px, float py) {
-    bool in = false;
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        float xi = xy[i * 2], yi = xy[i * 2 + 1];
-        float xj = xy[j * 2], yj = xy[j * 2 + 1];
-        if (((yi > py) != (yj > py)) &&
-            (px < (xj - xi) * (py - yi) / (yj - yi) + xi))
-            in = !in;
-    }
-    return in;
+typedef struct { int x, d; } PolyEv;
+
+static int poly_ev_cmp(const void* a, const void* b) {
+    const PolyEv *p = a, *q = b;
+    return (p->x > q->x) - (p->x < q->x);
+}
+
+static int float_cmp(const void* a, const void* b) {
+    float p = *(const float*)a, q = *(const float*)b;
+    return (p > q) - (p < q);
 }
 
 void ui_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c) {
-    if (n < 3) return;
+    enum { MAXN = 64 };
+    if (n < 3 || n > MAXN) return;
     float minx = xy[0], maxx = xy[0], miny = xy[1], maxy = xy[1];
     for (int i = 1; i < n; i++) {
         if (xy[i * 2]     < minx) minx = xy[i * 2];
@@ -93,31 +100,61 @@ void ui_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c) {
         if (xy[i * 2 + 1] < miny) miny = xy[i * 2 + 1];
         if (xy[i * 2 + 1] > maxy) maxy = xy[i * 2 + 1];
     }
+    if (!(minx == minx) || !(maxx == maxx) || !(miny == miny) || !(maxy == maxy)) return;   // NaN
+    // coordinate assurde (zoom estremo): niente da disegnare in modo sensato
+    if (minx < -1e6f || maxx > 1e6f || miny < -1e6f || maxy > 1e6f) return;
     int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx);
     int y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
 
+    float xs[MAXN];
+    PolyEv ev[4 * MAXN * 2];
     for (int py = y0; py < y1; py++) {
-        int run_start = -1;
-        for (int px = x0; px <= x1; px++) {
-            int inside = 0;
-            if (px < x1) {
-                for (int sy = 0; sy < 4; sy++)
-                    for (int sx = 0; sx < 4; sx++)
-                        if (point_in_poly(xy, n, px + (sx + 0.5f) / 4.0f, py + (sy + 0.5f) / 4.0f))
-                            inside++;
+        int ne = 0;
+        for (int sy = 0; sy < 4; sy++) {
+            float y = py + (sy + 0.5f) / 4.0f;
+            int m = 0;
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                float xi = xy[i * 2], yi = xy[i * 2 + 1];
+                float xj = xy[j * 2], yj = xy[j * 2 + 1];
+                if ((yi > y) != (yj > y)) xs[m++] = (xj - xi) * (y - yi) / (yj - yi) + xi;
             }
-            if (inside == 16) {
-                if (run_start < 0) run_start = px;
-                continue;
+            if (m < 2) continue;
+            qsort(xs, (size_t)m, sizeof(float), float_cmp);
+            // sotto-campione g (centro in (g + 0.5) / 4) dentro se xs[k] <= centro < xs[k+1], k pari
+            for (int k = 0; k + 1 < m; k += 2) {
+                int glo = (int)ceilf(xs[k] * 4.0f - 0.5f);
+                int ghi = (int)ceilf(xs[k + 1] * 4.0f - 0.5f) - 1;
+                if (glo < x0 * 4) glo = x0 * 4;
+                if (ghi > x1 * 4 - 1) ghi = x1 * 4 - 1;
+                if (ghi < glo) continue;
+                int plo = glo >> 2, phi = ghi >> 2;    // >> su negativi: floor (complemento a due)
+                if (plo == phi) {
+                    ev[ne++] = (PolyEv){plo, ghi - glo + 1};
+                    ev[ne++] = (PolyEv){plo + 1, -(ghi - glo + 1)};
+                } else {
+                    int a = 4 - (glo & 3), b = (ghi & 3) + 1;
+                    ev[ne++] = (PolyEv){plo, a};
+                    ev[ne++] = (PolyEv){plo + 1, 4 - a};   // da plo+1 a phi-1 pieni (4)
+                    ev[ne++] = (PolyEv){phi, b - 4};
+                    ev[ne++] = (PolyEv){phi + 1, -b};
+                }
             }
-            if (run_start >= 0) {
-                platform_fill_rect(win, (Rect){run_start, py, px - run_start, 1}, c);
-                run_start = -1;
-            }
-            if (inside > 0) {
-                Color pc = c;
-                pc.a = (uint8_t)(c.a * inside / 16);
-                platform_fill_rect(win, (Rect){px, py, 1, 1}, pc);
+        }
+        if (!ne) continue;
+        qsort(ev, (size_t)ne, sizeof(PolyEv), poly_ev_cmp);
+        int cov = 0, run_x = 0, run_cov = 0;
+        for (int e = 0; e < ne;) {
+            int x = ev[e].x;
+            while (e < ne && ev[e].x == x) cov += ev[e++].d;
+            // da x in poi copertura cov; i tratti pieni consecutivi diventano un solo rettangolo
+            if (cov != run_cov) {
+                if (run_cov > 0 && x > run_x) {
+                    Color pc = c;
+                    if (run_cov < 16) pc.a = (uint8_t)(c.a * run_cov / 16);
+                    if (run_cov >= 16 || pc.a) platform_fill_rect(win, (Rect){run_x, py, x - run_x, 1}, pc);
+                }
+                run_x = x;
+                run_cov = cov;
             }
         }
     }

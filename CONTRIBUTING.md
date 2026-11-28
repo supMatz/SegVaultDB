@@ -43,6 +43,12 @@ make bench                 # bench/bench.c: inserts, scans, joins, rollback cost
 * `TODO.md` is the engineering roadmap: when you fix an item, mark it and add a short **Fixed** note
   saying what changed and which test covers it.
 
+## Licence of contributions
+
+SegVaultDB is MIT-licensed ([LICENSE](LICENSE)). By sending a pull request you agree that your contribution is
+released under the same licence (inbound = outbound); no separate CLA is needed. New third-party code or assets go
+into [NOTICE](NOTICE) with their licence.
+
 ## Commits
 
 Short English summary line (`WAL: compensation records for ROLLBACK`), details in the body if needed.

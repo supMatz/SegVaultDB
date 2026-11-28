@@ -4248,6 +4248,9 @@ static const char* const ABOUT_LINES[] = {
     "settings.ini                 all preferences (Settings, Ctrl+,)",
     "history.sql                  executed queries (Query history)",
     "",
+    "#Licence",
+    "SegVaultDB is free software under the MIT License (LICENSE); third-party notices in NOTICE.",
+    "",
     "#Fonts",
     "Fira Sans and JetBrains Mono, SIL Open Font License (assets/fonts).",
 };

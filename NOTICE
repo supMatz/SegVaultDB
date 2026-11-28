@@ -1,0 +1,23 @@
+SegVaultDB
+Copyright (c) 2026 Mattia (supMatz) and the SegVaultDB contributors
+Licensed under the MIT License (see LICENSE).
+
+This product contains or uses the following third-party components, each under
+its own licence:
+
+* Fira Sans (Regular, SemiBold) and JetBrains Mono (Regular, Bold) fonts, in
+  assets/fonts/ and embedded in the executables (src/platform/fonts_embed.c).
+  SIL Open Font License 1.1: assets/fonts/OFL-FiraSans.txt and
+  assets/fonts/OFL-JetBrainsMono.txt.
+
+* OpenSSL (libssl / libcrypto), NOT bundled: when present on the system it is
+  loaded at run time for HTTPS (src/server/tls.c). Apache License 2.0,
+  https://www.openssl.org/source/license.html
+
+* PHP, NOT bundled: packaging/windows/get-php.cmd downloads it from
+  windows.php.net when the user runs it; on Linux the system php-cgi is used.
+  PHP License 3.01, https://www.php.net/license/
+
+No other third-party code is included: the engine, parser, HTTP / HTTP/2 /
+MySQL-protocol / SMTP servers, GUI toolkit, PNG / XLSX / PDF writers and
+SHA / PBKDF2 / CRC implementations are original to this project.

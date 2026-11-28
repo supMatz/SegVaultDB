@@ -371,13 +371,13 @@ void mw_set_config(bool ssl, int max_connections) {
 }
 static const Var VARS[] = {
     { "version", "8.0.35-SegVault" }, { "version_comment", "SegVault" }, { "version_compile_os", "SegVault" },
-    { "max_allowed_packet", "67108864" }, { "sql_mode", "" }, { "autocommit", "1" },
+    { "max_allowed_packet", "67108864" }, { "sql_mode", "STRICT_TRANS_TABLES,NO_ZERO_IN_DATE" }, { "autocommit", "1" },
     { "character_set_client", "utf8mb4" }, { "character_set_connection", "utf8mb4" }, { "character_set_results", "utf8mb4" },
     { "character_set_server", "utf8mb4" }, { "character_set_database", "utf8mb4" }, { "character_set_system", "utf8mb3" },
     { "collation_connection", "utf8mb4_general_ci" }, { "collation_server", "utf8mb4_general_ci" },
     { "collation_database", "utf8mb4_general_ci" }, { "init_connect", "" }, { "interactive_timeout", "28800" },
     { "wait_timeout", "28800" }, { "net_write_timeout", "60" }, { "lower_case_table_names", "1" },
-    { "transaction_isolation", "SERIALIZABLE" }, { "tx_isolation", "SERIALIZABLE" }, { "transaction_read_only", "0" },
+    { "transaction_isolation", "READ-COMMITTED" }, { "tx_isolation", "READ-COMMITTED" }, { "transaction_read_only", "0" },
     { "tx_read_only", "0" }, { "time_zone", "SYSTEM" }, { "system_time_zone", "UTC" }, { "license", "MIT" },
     { "auto_increment_increment", "1" }, { "auto_increment_offset", "1" }, { "net_buffer_length", "16384" },
     { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" }, { "have_ssl", g_have_ssl }, { "have_openssl", g_have_ssl },
@@ -541,6 +541,7 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             if ((*c == 'f' || *c == 'F') && !strncasecmp(c, "foreign_key_checks", 18)) return false;
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "synchronous", 11)) return false;   // applicate dal motore
             if ((*c == 'c' || *c == 'C') && !strncasecmp(c, "cache_size", 10)) return false;
+            if ((*c == 'i' || *c == 'I') && !strncasecmp(c, "isolation", 9)) return false;   // SET TRANSACTION ISOLATION LEVEL, transaction_isolation (P1.19)
         }
         char unk[80];
         if (set_unknown_var(p, unk, sizeof(unk))) {
@@ -570,7 +571,11 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             text_header(o, 2, N);
             mw_eof(o, status);
             for (int i = 0; i < NVARS; i++)
-                if (like(VARS[i].name, pat)) { const char* v[2] = { VARS[i].name, VARS[i].value }; text_row(o, 2, v); }
+                if (like(VARS[i].name, pat)) {
+                    const char* v[2] = { VARS[i].name, VARS[i].value };
+                    if (strstr(VARS[i].name, "_isolation")) v[1] = db_isolation(false);   // quello della sessione (P1.19)
+                    text_row(o, 2, v);
+                }
             mw_eof(o, status);
             return true;
         }
@@ -612,7 +617,8 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
         while ((isalnum((unsigned char)*q) || *q == '_') && l < sizeof(var) - 1) var[l++] = *q++;
         var[l] = '\0';
         if (!strcasecmp(var, "synchronous") || !strcasecmp(var, "cache_size") || !strcasecmp(var, "foreign_key_checks") ||
-            !strcasecmp(var, "identity") || !strcasecmp(var, "last_insert_id"))
+            !strcasecmp(var, "identity") || !strcasecmp(var, "last_insert_id") ||
+            !strcasecmp(var, "transaction_isolation") || !strcasecmp(var, "tx_isolation"))
             return false;                                    // valori reali: li conosce il motore
         const char* v = var_value(var);
         snprintf(names[n], sizeof(names[n]), "@@%.*s", (int)(q - p), p);

@@ -245,6 +245,12 @@ typedef struct ASTNode {
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
     int      set_sync;         // NODE_SET: synchronous = OFF 0 / NORMAL 1 / FULL 2 (-1 = non nominato, -2 = valore sbagliato)
     long     set_cache_mb;     // NODE_SET: cache_size = MB (-1 = non nominato, -2 = valore sbagliato)
+    // NODE_SET: livello di isolamento (SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x, transaction_isolation = 'x'):
+    // 0 READ UNCOMMITTED, 1 READ COMMITTED, 2 REPEATABLE READ, 3 SERIALIZABLE (-1 = non nominato, -2 = valore sbagliato);
+    // set_iso_scope: 0 = solo la prossima transazione, 1 = sessione, 2 = globale (le sessioni nuove)
+    int      set_iso;
+    int      set_iso_scope;
+    char     set_iso_bad[64];  // il valore sbagliato, per il messaggio
     // ALTER TABLE t op1, op2, ...: le operazioni dopo la prima (ALTER, CREATE / DROP INDEX), eseguite in ordine
     struct ASTNode* chain;
     // INSERT / UPDATE / DELETE ... RETURNING espr [AS nome], ... | * (PostgreSQL)
@@ -355,6 +361,8 @@ typedef struct ASTNode {
             ConstraintDef add;                // ADD [CONSTRAINT nome] vincolo
             bool       has_add;
             char       drop_constraint[64];   // DROP CONSTRAINT nome
+            int        drop_kind;             // 0 = qualunque vincolo (DROP CONSTRAINT); CONS_CHECK / CONS_FOREIGN per
+                                              // DROP CHECK / DROP FOREIGN KEY (AUD-7: prima toglievano qualunque vincolo)
             struct ASTNode* add_column;       // ADD [COLUMN] definizione (nodo CREATE TABLE con una colonna)
             char       drop_column[64];       // DROP [COLUMN] nome
             char       rename_from[64];       // RENAME COLUMN vecchio TO nuovo
@@ -364,18 +372,22 @@ typedef struct ASTNode {
             char       alter_col[64];
             int        alter_kind;            // ALT_*
             ColumnDef  alter_def;             // tipo e dimensione (TYPE) o valore (SET DEFAULT)
+            int8_t     modify_nn;             // MODIFY / CHANGE: 1 NOT NULL, -1 NULL, 0 non detto (applicati con il tipo,
+            bool       modify_def;            // nella stessa riscrittura: AUD-9) e DEFAULT in alter_def.default_val
             bool       noop;                  // l'operazione è nel nodo next (ADD INDEX / DROP INDEX)
         } alter_table;
         struct {
             char       table_name[64];
             bool       temporary;             // DROP TEMPORARY TABLE
-            char       more[15][64];          // DROP TABLE a, b, c: le tabelle dopo la prima
-            int        nmore;
+            char     (*more)[64];             // DROP TABLE a, b, c: le tabelle dopo la prima (heap)
+            int        nmore, cap_more;
         } drop_table;
         struct {
             char       index_name[64];
             char       table_name[64];
-            char       col_name[64];
+            char       col_name[64];              // la prima colonna (quella con cui si cerca)
+            char       cols[SV_MAX_KEY_COLS][64]; // tutte le colonne (AUD-5: prima al più 8, le altre perse)
+            int        ncols;
         } create_index;
         struct {
             char       index_name[64];
@@ -435,8 +447,8 @@ typedef struct ASTNode {
         } backup;
         struct {
             char       op[12];         // CHECK, ANALYZE, OPTIMIZE, REPAIR
-            char       tables[16][64];
-            int        ntables;
+            char     (*tables)[64];   // heap
+            int        ntables, cap_tables;
         } maint;
         struct {
             void*      stmt;           // ASTNode* della SELECT da spiegare

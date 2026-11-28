@@ -70,7 +70,7 @@ Tutti sotto `/api/v1`. Le risposte sono JSON con `"ok": true|false`.
 
 | Metodo | Percorso | Risposta |
 |---|---|---|
-| `GET` | `/health` | `{"ok":true,"server":"SegVault","version":"1.5.2"}` (senza token) |
+| `GET` | `/health` | `{"ok":true,"server":"SegVault","version":"1.6.0"}` (senza token) |
 | `GET` | `/status` | uptime, richieste, errori, righe inviate, connessioni aperte, `busy`, `timeout_ms` |
 | `GET` | `/metrics` | contatori in formato di testo di Prometheus (sotto) |
 | `POST` | `/query` | esegue SQL (sotto) |
@@ -151,7 +151,14 @@ tutto il resto (`VARCHAR`, `TEXT`, `DATE`, ...) → stringa. Le date sono string
 | 501 | `Transfer-Encoding` diverso da `chunked` (es. `gzip`) |
 | 413 | corpo oltre `--max-body` |
 | 415 | `Content-Type` diverso da `application/json` / `text/plain` |
-| 503 | troppe connessioni contemporanee (64) |
+| 503 | troppe connessioni contemporanee HTTP (vedi sotto) |
+
+**Limiti di connessione.** HTTP/HTTPS, MySQL e SMTP hanno budget separati: 64 connessioni HTTP (256 con HTTPS,
+`--max-http-connections N`), 151 MySQL come MariaDB (`--max-connections N`, è anche `@@max_connections`; oltre:
+errore 1040 *Too many connections*), 16 SMTP; un indirizzo non locale al massimo 32 (`--max-per-address`). I
+client MySQL inattivi non tolgono quindi il posto ai siti. Con il budget HTTP pieno il server chiude la connessione
+keep-alive inattiva da più tempo (il browser la riapre da solo) invece di rispondere 503; il 503 resta solo quando
+tutte le connessioni HTTP stanno lavorando.
 
 ### `GET /api/v1/metrics`
 
@@ -261,8 +268,11 @@ curl -X DELETE http://127.0.0.1:8484/api/v1/sessions/3f9a...   # chiusa: una tra
 - **Transazioni concorrenti.** Più sessioni (e connessioni MySQL) tengono aperte transazioni nello
   stesso momento. Ogni statement prende un lock sulle tabelle che usa (condiviso per leggere, esclusivo
   per scrivere: anche le tabelle toccate da trigger, chiavi esterne con `CASCADE`, viste e procedure)
-  e lo tiene fino a `COMMIT` / `ROLLBACK` (locking a due fasi stretto: isolamento serializzabile,
-  nessuna lettura di dati non confermati). Transazioni su tabelle diverse, o che leggono soltanto,
+  e tiene quelli di scrittura fino a `COMMIT` / `ROLLBACK` (nessuna lettura di dati non confermati).
+  Il livello predefinito è `READ COMMITTED`: una `SELECT` semplice lascia i suoi lock a fine statement.
+  Con `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ` (o `SERIALIZABLE`) anche i lock di
+  lettura restano fino a `COMMIT`: una seconda lettura nella transazione vede gli stessi dati (chi vuole
+  scrivere quelle tabelle aspetta). Transazioni su tabelle diverse, o che leggono soltanto,
   vanno avanti insieme. **Le letture non aspettano mai le scritture (MVCC):** una `SELECT` su una
   tabella che un'altra transazione sta modificando vede subito la versione confermata (le righe nuove
   non ci sono, quelle modificate o cancellate sono come prima), come il *read committed* di MySQL e

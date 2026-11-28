@@ -34,6 +34,12 @@ bool lk_try(const void* owner, const LkReq* req, int n);
 void lk_cancel_wait(const void* owner);   // non aspetta più
 void lk_release_all(const void* owner);
 void lk_reset(void);                       // arresto del motore: nessun lock resta (di nessuna sessione)
+// lock con nome (GET_LOCK / RELEASE_LOCK di MySQL, AUD-8): per sessione, rientranti, indipendenti dalle transazioni;
+// restano fino a RELEASE_LOCK o alla fine della sessione. Un rilascio cambia lk_seq (sveglia chi aspetta)
+int  lk_named_get(const void* owner, const char* name);       // 1 preso, 0 di un'altra sessione, -1 nome non valido
+int  lk_named_release(const void* owner, const char* name);   // 1 rilasciato, 0 di un'altra sessione, -1 non esiste
+const void* lk_named_holder(const char* name);                // NULL = libero
+int  lk_named_release_all(const void* owner);                 // quanti ne ha rilasciati (con le ripetizioni)
 void lk_stats(unsigned long long* waits, unsigned long long* deadlocks);   // attese iniziate, deadlock trovati
 int  lk_count(const void* owner);         // lock tenuti (diagnostica, test)
 // proprietario che tiene un lock in conflitto con req (per i messaggi), NULL se nessuno

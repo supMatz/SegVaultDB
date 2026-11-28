@@ -360,6 +360,112 @@ int main(void) {
     t("SELECT id FROM tdt WHERE t BETWEEN '2024-01-15' AND '2024-02-01' ORDER BY id", "1;2");
     t("SELECT id FROM tdt WHERE s = '2024-02-01 00:00:00'", "");            // VARCHAR: confronto fra testi
     t("DROP TABLE tdt", "OK:0");
+    // AUD-9: MODIFY con NOT NULL / DEFAULT è un passo solo: se fallisce, nemmeno il tipo cambia
+    t("CREATE TABLE am9 (id INT PRIMARY KEY, a INT, ts DATETIME)", "OK:0");
+    t("INSERT INTO am9 VALUES (1, 10, NULL), (2, NULL, NULL)", "OK:2");
+    t("ALTER TABLE am9 MODIFY a BIGINT NOT NULL", "ERR:contains NULL");
+    t("SELECT column_type, is_nullable FROM information_schema.columns WHERE table_name = 'am9' AND column_name = 'a'", "int|YES");
+    t("ALTER TABLE am9 MODIFY a BIGINT DEFAULT 'abc'", "ERR:DEFAULT does not fit");
+    t("ALTER TABLE am9 MODIFY ts DATETIME DEFAULT CURRENT_TIMESTAMP", "OK:0");
+    t("INSERT INTO am9 (id, a) VALUES (3, 1)", "OK:1");
+    t("SELECT COUNT(*) FROM am9 WHERE ts IS NOT NULL", "1");
+    t("DROP TABLE am9", "OK:0");
+    // AUD-7: DROP CHECK / DROP FOREIGN KEY tolgono solo un vincolo di quel tipo (prima qualunque vincolo con quel nome)
+    t("CREATE TABLE dkp (id INT PRIMARY KEY)", "OK:0");
+    t("CREATE TABLE dkc (id INT PRIMARY KEY, pid INT, code INT, CONSTRAINT fk1 FOREIGN KEY (pid) REFERENCES dkp(id), "
+      "CONSTRAINT uq1 UNIQUE (code), CONSTRAINT ck1 CHECK (code > 0))", "OK:0");
+    t("ALTER TABLE dkc DROP CHECK fk1", "ERR:is a FOREIGN KEY, not a CHECK");
+    t("ALTER TABLE dkc DROP CHECK uq1", "ERR:is a UNIQUE, not a CHECK");
+    t("ALTER TABLE dkc DROP FOREIGN KEY ck1", "ERR:is a CHECK, not a FOREIGN KEY");
+    t("INSERT INTO dkc VALUES (1, 99, 1)", "ERR:Foreign key 'fk1' is violated");
+    t("ALTER TABLE dkc DROP CHECK ck1", "OK:0");
+    t("ALTER TABLE dkc DROP FOREIGN KEY fk1", "OK:0");
+    t("ALTER TABLE dkc DROP CONSTRAINT uq1", "OK:0");
+    t("SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_name = 'dkc'", "1");
+    t("DROP TABLE dkc", "OK:0");
+    t("DROP TABLE dkp", "OK:0");
+    // AUD-5: CREATE [UNIQUE] INDEX con più di 8 colonne (prima le colonne oltre l'ottava sparivano in silenzio)
+    t("CREATE TABLE wi (c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT, c10 INT)", "OK:0");
+    t("CREATE UNIQUE INDEX u10 ON wi (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10)", "OK:0");
+    t("INSERT INTO wi VALUES (1, 1, 1, 1, 1, 1, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1, 1, 1, 2, 2)", "OK:2");
+    t("INSERT INTO wi VALUES (1, 1, 1, 1, 1, 1, 1, 1, 2, 2)", "ERR:Duplicate entry");
+    t("CREATE INDEX ix2 ON wi (c3, c9)", "OK:0");
+    t("SELECT index_name, COUNT(*) FROM information_schema.statistics WHERE table_name = 'wi' GROUP BY index_name ORDER BY index_name",
+      "ix2|2;u10|10");
+    t("CREATE INDEX ix17 ON wi (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c1, c2, c3, c4, c5, c6, c7)", "ERR:Too many columns in the index");
+    t("CREATE INDEX ixbad ON wi (c1, nope)", "ERR:Unknown column 'nope'");
+    t("DROP TABLE wi", "OK:0");
+    // AUD-3: FLOOR / CEIL / DIV / MOD / ABS / CAST esatti per interi oltre 2^53 e decimali lunghi (prima un double)
+    t("SELECT FLOOR(9007199254740993), CEIL(-9007199254740993), 9007199254740993 DIV 1, 9007199254740993 DIV 2, "
+      "CAST(9007199254740993 AS DECIMAL(30,0))", "9007199254740993|-9007199254740993|9007199254740993|4503599627370496|9007199254740993");
+    t("SELECT FLOOR(12345678901234567.8913), CEIL(12345678901234567.8913), FLOOR(-2.5), CEIL(-0.5), "
+      "12345678901234567.8913 DIV 3, MOD(12345678901234567.8913, 10), ABS(-12345678901234567.8913)",
+      "12345678901234567|12345678901234568|-3|0|4115226300411522|7.8913|12345678901234567.8913");
+    t("SELECT CAST(99999999999999999999999999999999999.99 AS DECIMAL(65,2)), CAST('12345678901234567.8913' AS DECIMAL(30,4))",
+      "99999999999999999999999999999999999.99|12345678901234567.8913");
+    t("SELECT 99.99 % 100, 999999.0 % 1000000.0, -999999.0 % 1000000.0, MOD(99.99, 100)", "99.99|999999.0|-999999.0|99.99");
+    t("SELECT (-9223372036854775807 - 1) DIV -1", "ERR:BIGINT value is out of range");
+    t("SELECT ABS(-9223372036854775807 - 1)", "ERR:BIGINT value is out of range");
+    // CR-B10: un DOUBLE che trabocca è un errore come in MySQL (era NULL), anche -(-2^63)
+    t("SELECT -(-9223372036854775807 - 1)", "ERR:BIGINT value is out of range");
+    t("SELECT 1e308 * 10", "ERR:DOUBLE value is out of range in '*'");
+    t("SELECT 1e308 + 1e308", "ERR:DOUBLE value is out of range");
+    t("SELECT 1e308 / 1e-10", "ERR:DOUBLE value is out of range");
+    t("SELECT EXP(1000)", "ERR:DOUBLE value is out of range in 'exp'");
+    t("SELECT POW(10, 400)", "ERR:DOUBLE value is out of range in 'pow'");
+    t("SELECT EXP(0), POW(2, 10), SQRT(-1), 1e308 * 0.5", "1|1024|NULL|5e+307");
+    // CR-B10: DATE / DATETIME contro un'espressione calcolata o una colonna dell'altro tipo, come MySQL (era fra testi)
+    t("CREATE TABLE tcmp (id INT, t DATETIME, d DATE, KEY (t))", "OK:0");
+    t("INSERT INTO tcmp VALUES (1, CONCAT(CURDATE(), ' 00:00:00'), CURDATE()), (2, CONCAT(CURDATE(), ' 10:30:00'), CURDATE() - INTERVAL 1 DAY)", "OK:2");
+    t("SELECT id FROM tcmp WHERE t = CURDATE()", "1");
+    t("SELECT id FROM tcmp WHERE CURDATE() = t", "1");
+    t("SELECT id FROM tcmp WHERE t = CONCAT(CURDATE(), '')", "1");
+    t("SELECT id FROM tcmp WHERE t > CURDATE() ORDER BY id", "2");
+    t("SELECT id FROM tcmp WHERE d = t", "1");
+    t("SELECT id FROM tcmp WHERE t = d", "1");
+    t("SELECT id FROM tcmp WHERE d < NOW() ORDER BY id", "1;2");
+    t("SELECT id FROM tcmp WHERE d = DATE_SUB(CURDATE(), INTERVAL 1 DAY)", "2");
+    t("UPDATE tcmp SET id = id + 10 WHERE t = CURDATE()", "OK:1");
+    t("SELECT id FROM tcmp ORDER BY id", "2;11");
+    t("DROP TABLE tcmp", "OK:0");
+    // AUD-1: un cambio di tipo che fonde valori diversi non crea doppioni nelle chiavi (prima: due righe con PK 7)
+    t("CREATE TABLE ak (id VARCHAR(5) PRIMARY KEY, v INT)", "OK:0");
+    t("INSERT INTO ak VALUES ('007', 1), ('7', 2)", "OK:2");
+    t("ALTER TABLE ak MODIFY id INT", "ERR:Duplicate entry '7' for primary key");
+    t("SELECT id FROM ak ORDER BY v", "007;7");
+    t("CREATE TABLE au (id INT PRIMARY KEY, code VARCHAR(5) UNIQUE, g INT, h VARCHAR(5), UNIQUE (g, h))", "OK:0");
+    t("INSERT INTO au VALUES (1, '01', 1, '1'), (2, '1', 1, '01'), (3, NULL, NULL, NULL), (4, NULL, 2, NULL)", "OK:4");
+    t("ALTER TABLE au MODIFY code INT", "ERR:Duplicate entry '1' for unique key");
+    t("ALTER TABLE au MODIFY h INT", "ERR:Duplicate entry '1-1' for unique key");
+    t("DELETE FROM au WHERE id = 2", "OK:1");
+    t("ALTER TABLE au MODIFY code INT", "OK:0");                 // i NULL non sono doppioni
+    t("CREATE TABLE ac (id INT PRIMARY KEY, s VARCHAR(5) UNIQUE)", "OK:0");
+    t("INSERT INTO ac VALUES (1, 'a'), (2, 'a  ')", "OK:2");
+    t("ALTER TABLE ac MODIFY s CHAR(5)", "ERR:Duplicate entry 'a'");
+    t("DROP TABLE ak", "OK:0");
+    t("DROP TABLE au", "OK:0");
+    t("DROP TABLE ac", "OK:0");
+    // AUD-2: MODIFY prende tutto il tipo nuovo (tipo dichiarato, UNSIGNED, scala) e controlla le righe
+    t("CREATE TABLE an (id INT PRIMARY KEY, a INT(11), p DECIMAL(10,2), u INT, x INT)", "OK:0");
+    t("INSERT INTO an VALUES (1, 5, 12.34, -5, 300)", "OK:1");
+    t("ALTER TABLE an MODIFY a BIGINT", "OK:0");
+    t("INSERT INTO an VALUES (2, 5000000000, 1, 1, 1)", "OK:1");
+    t("ALTER TABLE an MODIFY p DECIMAL(10,4)", "OK:0");
+    t("INSERT INTO an VALUES (3, 1, 1.2345, 1, 1)", "OK:1");
+    t("SELECT p FROM an ORDER BY id", "12.3400;1.0000;1.2345");
+    t("ALTER TABLE an MODIFY u INT UNSIGNED", "ERR:out of range");
+    t("ALTER TABLE an MODIFY x TINYINT", "ERR:Value 300 is out of range");
+    t("UPDATE an SET u = 0, x = 0 WHERE id = 1", "OK:1");
+    t("ALTER TABLE an MODIFY u INT UNSIGNED", "OK:0");
+    t("ALTER TABLE an MODIFY x TINYINT UNSIGNED", "OK:0");
+    t("INSERT INTO an VALUES (4, 1, 1, -1, 1)", "ERR:out of range");
+    t("INSERT INTO an VALUES (5, 1, 1, 1, 256)", "ERR:out of range");
+    t("SELECT column_type FROM information_schema.columns WHERE table_name = 'an' ORDER BY ordinal_position",
+      "int;bigint;decimal(10,4);int unsigned;tinyint unsigned");
+    t("CREATE TABLE an2 LIKE an", "OK:0");
+    t("INSERT INTO an2 SELECT * FROM an", "OK:3");              // prima: INT(11) dal dump, 5000000000 fuori intervallo
+    t("DROP TABLE an2", "OK:0");
+    t("DROP TABLE an", "OK:0");
     // ALTER TABLE: MODIFY / CHANGE applicano NOT NULL, NULL e DEFAULT (prima saltati), ADD COLUMN NOT NULL DEFAULT
     // CURRENT_TIMESTAMP riempie le righe esistenti, DROP CHECK
     t("CREATE TABLE alm (id INT PRIMARY KEY, a INT, b VARCHAR(5) NOT NULL, CONSTRAINT ck CHECK (id > 0))", "OK:0");
@@ -2043,6 +2149,40 @@ int main(void) {
     t("CREATE TABLE fzd (x DECIMAL(12,4))", "OK:0");
     t("INSERT INTO fzd VALUES (1.23456)", "OK:1");
     t("SELECT x FROM fzd", "1.2346");
+
+    // P3.12: INSERT con più di 64 valori per riga (dump di tabelle larghe), DROP / CHECK TABLE con più di 16 tabelle
+    {
+        static char q[16384];
+        size_t o = (size_t)snprintf(q, sizeof(q), "CREATE TABLE larga (c0 INT PRIMARY KEY");
+        for (int i = 1; i < 70; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", c%d INT", i);
+        snprintf(q + o, sizeof(q) - o, ")");
+        t(q, "OK:0");
+        o = (size_t)snprintf(q, sizeof(q), "INSERT INTO larga VALUES (0");
+        for (int i = 1; i < 70; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", %d", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, "), (100");
+        for (int i = 1; i < 70; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", %d", 100 + i);
+        snprintf(q + o, sizeof(q) - o, ")");
+        t(q, "OK:2");
+        t("SELECT c1, c69 FROM larga WHERE c0 = 100", "101|169");
+        char drop[2048] = "DROP TABLE", chk[2048] = "CHECK TABLE";
+        for (int i = 0; i < 20; i++) {
+            snprintf(q, sizeof(q), "CREATE TABLE molte%d (id INT)", i);
+            t(q, "OK:0");
+            size_t dl = strlen(drop), cl = strlen(chk);
+            snprintf(drop + dl, sizeof(drop) - dl, "%s molte%d", i ? "," : "", i);
+            snprintf(chk + cl, sizeof(chk) - cl, "%s molte%d", i ? "," : "", i);
+        }
+        QueryResult* r = db_execute(chk);
+        if (!r || !r->success || r->num_rows != 20) { printf("FAIL: CHECK TABLE 20 tables: %s\n", r ? r->error : "null"); failed++; }
+        tests++;
+        db_result_free(r);
+        t(drop, "OK:0");
+        t("SELECT COUNT(*) FROM information_schema.tables WHERE table_name LIKE 'molte%'", "0");
+        // in una routine ogni tabella della lista deve essere TEMPORARY della routine (prima solo la prima)
+        t("CREATE PROCEDURE pdrop() BEGIN CREATE TEMPORARY TABLE tdr (id INT); DROP TABLE tdr, larga; END", "OK:0");
+        t("CALL pdrop()", "ERR:Only TEMPORARY tables");
+        t("SELECT COUNT(*) FROM larga", "2");
+    }
 
     db_shutdown();
     crash_recovery_test();

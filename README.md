@@ -52,7 +52,7 @@ transazioni, trigger).
 | Caratteristica | Dettagli |
 |---|---|
 | **Linguaggio** | C11, zero dipendenze per il motore e per il server |
-| **Versione** | 1.5.2 |
+| **Versione** | 1.6.0 |
 | **Server di sviluppo** | Web + **PHP** (FastCGI, senza configurazione), un sito per cartella su `NOME.localhost`, **HTTPS + HTTP/2** con una CA locale, **reverse proxy** con WebSocket (Vite, Next.js, Django, Rails), `.htaccess` (`mod_rewrite`), **CGI** (Perl, Python, Ruby), **cattura delle email** (SMTP + pagina web + API), cruscotto, servizi accesi e spenti uno per uno, icona nell'area di notifica, servizio all'avvio |
 | **App desktop** | Win32 / GDI (Windows) · Xlib/X11 + Xft (Linux); all'avvio si sceglie **editor SQL** o **server API** |
 | **Server API** | `segvault-server` (o il pannello dell'app): HTTP/JSON, parametri `?` contro la SQL injection, sessioni con transazioni su più richieste, utenti e permessi (`GRANT`), token, CORS, limite di tempo, registro e monitor delle richieste, audit, backup pianificati; anche il **protocollo di rete MySQL** (PHP, Python, Java senza modifiche) |
@@ -74,7 +74,7 @@ transazioni, trigger).
 ## Download
 
 **Pacchetto completo** (eseguibili, script di avvio, sito d'esempio, README; su Windows `get-php.cmd`
-scarica PHP): `SegVault-1.5.2-windows-x86_64.zip` e `SegVault-1.5.2-linux-x86_64.tar.gz` nelle
+scarica PHP): `SegVault-1.6.0-windows-x86_64.zip` e `SegVault-1.6.0-linux-x86_64.tar.gz` nelle
 [release](https://github.com/supMatz/SegVaultDB/releases). Oppure **un solo file**, senza
 installazione (i font sono dentro l'eseguibile):
 
@@ -285,7 +285,7 @@ lo ferma e torna all'editor.
 ┌──────────────────────────────────────────────────────────────────────┐
 │ File  Edit  View  Query  Import  Export  Settings  Help   untitled.sql│
 ├──────────────────────────────────────────────────────────────────────┤
-│ ◆ SegVault v1.5.2 [▶ Run F5] [Run statement] │ [Commit] [Rollback] │ [Format]   ● Sky  ▤ db │
+│ ◆ SegVault v1.6.0 [▶ Run F5] [Run statement] │ [Commit] [Rollback] │ [Format]   ● Sky  ▤ db │
 ├────────────┬─────────────────────────────────────────────────────────┤
 │ EXPLORER ⟳ │  editor SQL (numeri di riga, highlighting, completamento)│
 │  ▸ uni     │                                                         │
@@ -293,7 +293,7 @@ lo ferma e torna all'editor.
 │            │  RESULTS ● Query OK            filtro    12 rows  History│
 │            │  griglia dei risultati (schede se più SELECT)           │
 ├────────────┴─────────────────────────────────────────────────────────┤
-│ ● SegVault engine 1.5.2  ▤ uni  script.sql         Ln 3, Col 7  F1 Shortcuts│
+│ ● SegVault engine 1.6.0  ▤ uni  script.sql         Ln 3, Col 7  F1 Shortcuts│
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -478,7 +478,7 @@ delle richieste al posto dei risultati.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ ◆ SegVault v1.5.2 [■ Stop server F5] [Copy address]  ● Running · port 8484 [Open SQL editor]│
+│ ◆ SegVault v1.6.0 [■ Stop server F5] [Copy address]  ● Running · port 8484 [Open SQL editor]│
 ├────────────────┬─────────────────────────────────────────────────────┤
 │ SERVER         │ REQUESTS ● 4 requests · up 1m   All Web PHP API MySQL Mail │
 │ ADDRESS        │ time     service client    method path / query     status ms │
@@ -497,7 +497,7 @@ delle richieste al posto dei risultati.
 │ START WITH THE COMPUTER                                              │
 │ TRY IT  curl … │                                                     │
 ├────────────────┴─────────────────────────────────────────────────────┤
-│ ● SegVault engine 1.5.2  API server running  this computer only    F5 Start / Stop│
+│ ● SegVault engine 1.6.0  API server running  this computer only    F5 Start / Stop│
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -602,14 +602,15 @@ ALTER TABLE studente ADD [COLUMN] email VARCHAR(60) DEFAULT 'n/d';      -- le ri
 ALTER TABLE studente RENAME COLUMN email TO posta;                       -- aggiorna anche CHECK, FK e trigger
 ALTER TABLE studente DROP [COLUMN] posta;
 ALTER TABLE studente ALTER [COLUMN] citta TYPE VARCHAR(40);              -- ogni valore viene convertito e controllato
-ALTER TABLE studente MODIFY citta VARCHAR(40);                           -- la stessa cosa, sintassi MySQL
+ALTER TABLE studente MODIFY citta VARCHAR(40) NOT NULL DEFAULT 'Roma'; -- sintassi MySQL: tipo, NOT NULL e DEFAULT in un passo
+                                                                        -- (tutto o niente; PK e UNIQUE ricontrollate)
 ALTER TABLE studente ALTER COLUMN citta SET DEFAULT 'Milano';            -- DROP DEFAULT
 ALTER TABLE studente ALTER COLUMN cognome SET NOT NULL;                  -- rifiutato se ci sono già dei NULL; DROP NOT NULL
 ALTER TABLE studente ADD CONSTRAINT nome_unico UNIQUE (nome, cognome);   -- i dati esistenti vengono controllati
-ALTER TABLE studente DROP CONSTRAINT nome_unico;
+ALTER TABLE studente DROP CONSTRAINT nome_unico;                        -- DROP CHECK / DROP FOREIGN KEY: solo di quel tipo
 SHOW CONSTRAINTS FROM esame;
 
-CREATE INDEX idx_esame_corso ON esame (corso);   DROP INDEX idx_esame_corso ON esame;
+CREATE INDEX idx_esame_corso ON esame (corso);   DROP INDEX idx_esame_corso ON esame;   -- fino a 16 colonne
 SHOW INDEXES FROM esame;
 
 CREATE VIEW carriera AS SELECT studente, AVG(voto) AS media FROM esame GROUP BY studente;
@@ -681,7 +682,7 @@ LIMIT n [OFFSET m]   |   OFFSET m ROWS FETCH FIRST n ROWS ONLY;
 | `WITH RECURSIVE` | `WITH RECURSIVE sotto AS (SELECT id FROM persona WHERE id = 1 UNION SELECT p.id FROM persona p JOIN sotto s ON p.capo = s.id) SELECT ...` — con `UNION` i cicli terminano; una ricorsione senza fine viene fermata dopo 1000 passi |
 | Funzioni finestra | `ROW_NUMBER()`, `RANK()`, `DENSE_RANK()`, `PERCENT_RANK()`, `CUME_DIST()`, `NTILE(n)`, `LAG(x [, k [, def]])`, `LEAD`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE(x, n)`, finestre con nome (`OVER w` ... `WINDOW w AS (...)`), `COUNT/SUM/AVG/MIN/MAX(...)` con `OVER ([PARTITION BY ...] [ORDER BY ...] [ROWS \| RANGE BETWEEN ... AND ...])`: frame con `UNBOUNDED PRECEDING`, `n PRECEDING`, `CURRENT ROW`, `n FOLLOWING`, `UNBOUNDED FOLLOWING`; con `RANGE` la distanza è sul valore (`RANGE BETWEEN 10 PRECEDING AND 10 FOLLOWING`, sulle date `RANGE INTERVAL 7 DAY PRECEDING`: medie mobili) |
 | `CASE` | `CASE WHEN voto >= 28 THEN 'alto' ELSE 'basso' END`, `CASE cfu WHEN 6 THEN ... END` |
-| Funzioni | Testo: `UPPER`, `LOWER`, `INITCAP`, `LENGTH`, `CHAR_LENGTH`, `TRIM`, `CONCAT`, `CONCAT_WS`, `SUBSTRING`, `LEFT`, `RIGHT`, `REPLACE`, `INSERT(s, pos, n, nuovo)`, `REVERSE`, `LPAD`, `RPAD`, `LOCATE`, `INSTR`, `SPLIT_PART`, `SUBSTRING_INDEX`, `TRANSLATE`, `OVERLAY(s PLACING r FROM n FOR m)`, `STARTS_WITH`, `SOUNDEX`, `REGEXP_LIKE` / `REPLACE` / `SUBSTR` / `INSTR` / `COUNT`, `CHR`, `ASCII`, `HEX`, `MD5`, `SHA2`, `TO_BASE64`, ...; numeri: `ABS`, `ROUND`, `TRUNCATE`, `FLOOR`, `CEIL`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG`, `SIN` ... `ATAN2`, `CONV`, `BIN`, `RAND`, `GREATEST`, `LEAST`; date: `NOW`, `CURDATE`, `DATE_FORMAT`, `STR_TO_DATE`, `DATE_ADD` / `DATE_SUB` / `+ INTERVAL n DAY`, `DATEDIFF`, `TIMESTAMPDIFF`, `EXTRACT`, `DATE_PART`, `DATE_TRUNC`, `LAST_DAY`, `DAYNAME`, `WEEK`, ...; altro: `COALESCE`, `IFNULL`, `NULLIF`, `IF`, `CAST`, `UUID`, `MAKE_SET`, `EXPORT_SET` |
+| Funzioni | Testo: `UPPER`, `LOWER`, `INITCAP`, `LENGTH`, `CHAR_LENGTH`, `TRIM`, `CONCAT`, `CONCAT_WS`, `SUBSTRING`, `LEFT`, `RIGHT`, `REPLACE`, `INSERT(s, pos, n, nuovo)`, `REVERSE`, `LPAD`, `RPAD`, `LOCATE`, `INSTR`, `SPLIT_PART`, `SUBSTRING_INDEX`, `TRANSLATE`, `OVERLAY(s PLACING r FROM n FOR m)`, `STARTS_WITH`, `SOUNDEX`, `REGEXP_LIKE` / `REPLACE` / `SUBSTR` / `INSTR` / `COUNT`, `CHR`, `ASCII`, `HEX`, `MD5`, `SHA2`, `TO_BASE64`, ...; numeri: `ABS`, `ROUND`, `TRUNCATE`, `FLOOR`, `CEIL`, `MOD`, `POWER`, `SQRT`, `EXP`, `LN`, `LOG`, `SIN` ... `ATAN2`, `CONV`, `BIN`, `RAND`, `GREATEST`, `LEAST`; date: `NOW`, `CURDATE`, `DATE_FORMAT`, `STR_TO_DATE`, `DATE_ADD` / `DATE_SUB` / `+ INTERVAL n DAY`, `DATEDIFF`, `TIMESTAMPDIFF`, `EXTRACT`, `DATE_PART`, `DATE_TRUNC`, `LAST_DAY`, `DAYNAME`, `WEEK`, ...; altro: `COALESCE`, `IFNULL`, `NULLIF`, `IF`, `CAST`, `UUID`, `MAKE_SET`, `EXPORT_SET`; lock con nome per sessione `GET_LOCK(nome, secondi)` / `RELEASE_LOCK` / `IS_FREE_LOCK` / `IS_USED_LOCK` / `RELEASE_ALL_LOCKS` (attesa fuori dal motore, rilasciati a fine sessione) |
 | Full-text | `WHERE MATCH(titolo, testo) AGAINST('basi dati')` con punteggio di pertinenza (`ORDER BY MATCH(...) AGAINST(...) DESC`); `IN BOOLEAN MODE`: `+obbligatoria -esclusa prefis* "frase esatta"`. Senza distinzione maiuscole/minuscole, anche con lettere accentate; senza indice (legge ogni riga) |
 | Nomi qualificati | `SELECT * FROM shop.prodotto`, `INSERT INTO shop.prodotto ...`, `DROP TABLE shop.vecchia`, `shop.prodotto.nome`, senza cambiare il database corrente (`USE`); anche più database nella stessa istruzione, come MySQL: `SELECT ... FROM shop.prodotto p JOIN uni.ordine o ON ...`, `INSERT INTO copia SELECT * FROM archivio.vecchi` (le tabelle senza database sono quelle del corrente; con gli utenti i permessi servono su ogni database nominato) |
 | JSON | Su colonne di testo, come MySQL: `JSON_VALID(doc)`, `JSON_EXTRACT(doc, '$.cliente.nome')` (percorsi `$`, `.chiave`, `."con spazi"`, `[n]`; `NULL` se il percorso manca), `doc->'$.tag[0]'` (= `JSON_EXTRACT`), `doc->>'$.nome'` (senza virgolette, = `JSON_UNQUOTE(JSON_EXTRACT(...))`), `JSON_UNQUOTE`, `JSON_TYPE`, `JSON_LENGTH(doc [, percorso])`, `JSON_OBJECT('a', 1, 'b', x)`, `JSON_ARRAY(1, 'z', NULL)`, modifiche `JSON_SET` / `JSON_INSERT` / `JSON_REPLACE` / `JSON_REMOVE` / `JSON_ARRAY_APPEND` / `JSON_ARRAY_INSERT` / `JSON_MERGE_PATCH` / `JSON_MERGE_PRESERVE` (= `JSON_MERGE`), risultati nella forma normalizzata di MySQL (`{"a": 1, "b": [1, 2]}`, anche per `CAST(... AS JSON)`), ricerche `JSON_CONTAINS` / `JSON_CONTAINS_PATH` / `JSON_SEARCH` / `JSON_KEYS`, `JSON_DEPTH`, `JSON_PRETTY`, `JSON_QUOTE`. Esempio: `SELECT id FROM ordine WHERE dati->>'$.stato' = 'pagato'` |
@@ -728,6 +729,12 @@ COMMIT;                 -- oppure ROLLBACK
 ```
 
 Un `SAVEPOINT` con un nome già usato sostituisce il precedente (come in MySQL); in una transazione ce ne possono essere fino a 64.
+
+Il livello di isolamento predefinito è `READ COMMITTED` (`SELECT @@transaction_isolation`): una lettura vede
+l'ultima versione confermata e non blocca chi scrive. `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ`
+(o `SERIALIZABLE`) tiene i lock di lettura fino al `COMMIT`, così una seconda lettura nella stessa transazione
+vede gli stessi dati (chi vuole scrivere quelle tabelle aspetta); senza `SESSION` vale solo per la prossima
+transazione.
 
 ### Trigger
 
@@ -807,13 +814,19 @@ funzioni (Sakila) si importano per intero.
 
 | Cosa | Limite |
 |---|---|
-| Database / tabelle per database | 64 / 256 |
-| Colonne / indici / vincoli per tabella | 64 / 16 / 16 |
-| Viste / trigger per database | 64 / 64 |
+| Database / tabelle per database | nessun limite fisso (liste che crescono; provato con 2 000 tabelle) |
+| Colonne / indici / vincoli per tabella | 1024 / 64 / 64 |
+| Colonne di una chiave (PRIMARY KEY, UNIQUE, indice) | 16 |
+| Viste / procedure / trigger per database | nessun limite fisso |
+| Tabelle in una `SELECT` (JOIN) | 61, come MySQL |
+| Argomenti di una funzione / valori di una riga `(a, b, …)` | 65 535 |
+| Valori per riga di `INSERT … VALUES` / tabelle in `DROP TABLE` e `CHECK TABLE` | 1024 / 65 535 |
+| Lunghezza di un nome | 63 byte |
 | Dimensione di una riga salvata | 64 MB: le righe oltre 2 KB vanno in una catena di pagine di overflow; oltre il limite l'`INSERT` / `UPDATE` è rifiutato senza scrivere nulla |
 | Un testo | 16 MB (anche i letterali e i risultati di `CONCAT`, `REPLACE`, ...) |
 | Savepoint per transazione / livelli di trigger | 64 / 16 |
-| Passi di `WITH RECURSIVE` | 1000 |
+| Passi di `WITH RECURSIVE` | 1000 (al massimo 1 000 000 di righe) |
+| Connessioni contemporanee | HTTP 64 (256 con HTTPS), MySQL 151, SMTP 16 (`--max-http-connections`, `--max-connections`) |
 | Testo nell'editor | 64 KB per script (i file più grandi si eseguono con *Run SQL file*) |
 
 ### Non supportato
@@ -1366,18 +1379,19 @@ Ogni widget estende `Widget` mettendolo come **primo campo** della propria struc
 ```bash
 make test          # tutti i test
 make test-asan     # gli stessi con AddressSanitizer + UndefinedBehaviorSanitizer (anche i memory leak)
+make test-offline  # le suite del server con la guardia di rete: nessuna connessione fuori dal loopback
 ```
 
 | Suite | Controlli | Cosa verifica |
 |---|---:|---|
 | `test_btree` | 40 011 | B+Tree sotto stress contro un modello di riferimento: inserimenti, aggiornamenti, cancellazioni e scansioni ordinate, con un buffer pool piccolo che costringe a riscrivere e rileggere le pagine |
 | `test_engine` | 131 | Motore: pagine, heap, catalogo, WAL e recovery, import CSV |
-| `test_sql` | 2 211 | SQL dall'inizio alla fine: risultati attesi, errori, vincoli, trigger, procedure, viste, transazioni, crash e recovery, testi lunghi, JSON, full-text, 100 transazioni di fila |
-| `test_mysql` | 152 | Compatibilità con MySQL: il dialetto delle applicazioni PHP (WordPress, Laravel, ...), funzioni di testo, date, JSON e `REGEXP` |
+| `test_sql` | 2 315 | SQL dall'inizio alla fine: risultati attesi, errori, vincoli, trigger, procedure, viste, transazioni, crash e recovery, testi lunghi, JSON, full-text, 100 transazioni di fila |
+| `test_mysql` | 177 | Compatibilità con MySQL: il dialetto delle applicazioni PHP (WordPress, Laravel, ...), funzioni di testo, date, JSON e `REGEXP`, `information_schema` per gli strumenti di amministrazione, funzioni con molti argomenti |
 | `test_examples` | 166 | Ogni istruzione di `examples/` si comporta come scritto nei commenti (anche gli errori attesi) |
-| `test_server` | 258 | Il server su socket reali, endpoint salvati compresi: JSON, parametri, transazioni, token, CORS, origini non ammesse, keep-alive e pipelining, timeout, concorrenza, file statici, utenti e permessi, audit, protocollo MySQL (login, permessi, errori, più istruzioni, transazioni) |
+| `test_server` | 270 | Il server su socket reali, endpoint salvati compresi: JSON, parametri, transazioni, token, CORS, origini non ammesse, keep-alive e pipelining, timeout, concorrenza, file statici, utenti e permessi, audit, protocollo MySQL (login, permessi, errori, più istruzioni, transazioni, livello di isolamento), budget di connessioni separati |
 | `test_web` | 66 | Server web come ambiente di sviluppo: siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
-| `test_mail` | 53 | Cattura delle email: SMTP, archivio, MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato) |
+| `test_mail` | 56 | Cattura delle email: SMTP, archivio, MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
 | `test_tls` | 37 | HTTPS e HTTP/2 con curl e la CA locale (saltato senza curl o OpenSSL) |
 | `test_php` | 132 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
 | `test_grid_edit` | 27 | Modifica dei dati nella griglia: analisi dei risultati, `UPDATE` / `INSERT` / `DELETE` generati ed eseguiti, chiavi composte, join, apici e backslash, letterali di export e dump |
@@ -1386,7 +1400,7 @@ make test-asan     # gli stessi con AddressSanitizer + UndefinedBehaviorSanitize
 | `test_db_tools` | 19 | Ricerca in tutto il database e panoramica delle tabelle |
 | `test_png` | 12 | Encoder PNG: il flusso deflate si decomprime e ridà i dati, chunk e CRC corretti |
 | `test_auth` | 119 | Utenti e permessi: istruzioni di gestione, controllo degli statement, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |
-| `test_sessions` | 73 | Sessioni: stato separato (database, utente, transazione, savepoint), un solo proprietario delle transazioni, recupero dopo un crash |
+| `test_sessions` | 117 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, livelli di isolamento, recupero dopo un crash |
 | `test_parallel` | 31 | Letture parallele: correttezza, scalabilità, lettori a freddo dopo un riavvio, sottoquery annidate con 512 KB di stack |
 | `test_mysql_import` | 29 | Import di un dump di MySQL: traduzione nel dialetto di SegVault ed esecuzione sul motore |
 | `test_overflow` | 58 | Righe grandi: pagine di overflow (fino a 64 MB per riga, 16 MB per testo), transazioni, riavvio, crash |
@@ -1394,7 +1408,7 @@ make test-asan     # gli stessi con AddressSanitizer + UndefinedBehaviorSanitize
 | `test_export` | 9 | Export XLSX (zip con CRC giusti, parti XML complete, numeri, testo con caratteri speciali, NULL) e PDF (xref, pagine, testo WinAnsi) |
 | `test_durability` | 557 | Guasti iniettati (`write`, `pwrite`, `fsync`, `pread` che falliscono o fermano il processo): `COMMIT` con fsync fallito, log pieno, arresto a ogni scrittura di un `ROLLBACK` e del recupero, recupero di un log grande con poca memoria, pagine danneggiate, catalogo e utenti troncati, `synchronous` |
 | `test_h2` | 9 | HTTP/2 a livello di frame: intestazioni malformate, *rapid reset*, PING a raffica |
-| `test_decimal` | 10 000 | 10 000 espressioni DECIMAL confrontate con il `decimal` di Python (regole di scala di MySQL) |
+| `test_decimal` | 10 000 | 10 000 espressioni DECIMAL confrontate con il `decimal` di Python (regole di scala di MySQL): `+ - * /`, `%`, `MOD`, `DIV`, `ROUND`, `FLOOR`, `CEIL`, `ABS`, `CAST`, `SUM` |
 | `test_platform` | 20 | Livello X11: metodo di input (XIM) e scala dell'interfaccia (si salta senza display) |
 | `test_strbuf` | 13 | Buffer di testo comune: crescita, limite, errore "appiccicoso", overflow di `size_t` |
 
@@ -1413,7 +1427,18 @@ guardarci dentro). L'infrastruttura comune è in `tests/harness.h`.
 Un errore di disco (disco pieno, `fsync` fallito) non viene mai confermato: lo statement riceve l'errore e il motore
 smette di accettare modifiche fino al riavvio, quando il recupero riporta l'ultimo stato confermato.
 
-La CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) compila su Ubuntu con `-D_FORTIFY_SOURCE=2` e fallisce a qualunque warning, esegue `make test` e `make test-asan`, e compila per Windows con MinGW-w64. Durante lo sviluppo il motore è stato anche verificato con un fuzzer di SQL mutato e uno di richieste HTTP malformate (sotto ASan), con un confronto dei risultati contro SQLite su centinaia di migliaia di query e modifiche casuali, e con arresti forzati (`kill -9`) durante scritture concorrenti senza perdere nessuna scrittura confermata.
+### Nessuna telemetria
+
+SegVault non manda niente fuori dal computer: nessuna statistica d'uso, nessun controllo degli aggiornamenti, nessun
+servizio esterno. Le uniche connessioni in uscita sono quelle che configuri tu (il reverse proxy di `--site
+app=5173` verso il tuo dev server, un backend `--php-fcgi`) e, su Windows, `get-php.cmd` quando lo lanci per
+scaricare PHP. È verificato, non solo dichiarato: `make test-offline` esegue le suite del server (HTTP, HTTPS e
+HTTP/2, MySQL, SMTP, PHP, sessioni) con una guardia di rete ([`tests/netguard.c`](tests/netguard.c), in
+`LD_PRELOAD`) che rifiuta e registra ogni `connect` / `sendto` / `sendmsg` verso un indirizzo che non sia loopback
+o un socket Unix, anche dei processi figli (php-cgi), e fallisce se il registro non è vuoto. La CI lo esegue a ogni
+modifica.
+
+La CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) compila su Ubuntu con `-D_FORTIFY_SOURCE=2` e fallisce a qualunque warning, esegue `make test`, `make test-asan` e `make test-offline`, e compila per Windows con MinGW-w64. Durante lo sviluppo il motore è stato anche verificato con un fuzzer di SQL mutato e uno di richieste HTTP malformate (sotto ASan), con un confronto dei risultati contro SQLite su centinaia di migliaia di query e modifiche casuali, e con arresti forzati (`kill -9`) durante scritture concorrenti senza perdere nessuna scrittura confermata.
 
 ---
 
@@ -1538,7 +1563,7 @@ SegVaultDB/
 
 | Costante | Valore | Significato |
 |---|---|---|
-| `SV_VERSION_STR` | `"1.5.2"` | Versione |
+| `SV_VERSION_STR` | `"1.6.0"` | Versione |
 | `SV_PAGE_SIZE` | `4096` | Dimensione di una pagina su disco |
 | `SV_BUFFER_POOL_CAP` | `1024` | Pagine nel buffer pool se la RAM non si legge (di norma 1/8 della RAM, `--cache-size`) |
 | `SV_MAX_DATABASES` | `100000` | Database (liste dinamiche dalla 1.4) |
@@ -1704,8 +1729,11 @@ Prossimi passi:
 
 ## Licenza
 
-Progetto a scopo didattico: puoi studiarlo, farne un fork ed estenderlo.
-I font in `assets/fonts/` sono distribuiti con la licenza SIL Open Font License (file `OFL-*.txt`).
+SegVaultDB è software libero con licenza **MIT** ([`LICENSE`](LICENSE)): puoi usarlo, studiarlo, modificarlo e
+ridistribuirlo, anche in progetti commerciali, mantenendo l'avviso di copyright. `SELECT @@license` risponde `MIT`.
+I componenti di terzi sono elencati in [`NOTICE`](NOTICE): i font in `assets/fonts/` (SIL Open Font License, file
+`OFL-*.txt`), OpenSSL caricato a runtime se presente (Apache 2.0) e PHP scaricato da `get-php.cmd` (PHP License),
+entrambi non inclusi nei pacchetti. I pacchetti di release contengono `LICENSE`, `NOTICE` e le licenze dei font.
 
 ---
 

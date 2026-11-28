@@ -149,6 +149,9 @@ static void usage(const char* argv0) {
            "      --max-body MB     largest request body, also PHP's post_max_size / upload_max_filesize (default 128)\n"
            "      --max-header-size KB  largest request header block (default 64; larger: 431)\n"
            "      --max-per-address N   connections at once from one non-local address (default 32)\n"
+           "      --max-connections N   MySQL connections at once, @@max_connections (default 151)\n"
+           "      --max-http-connections N  HTTP/HTTPS connections at once (default 64, 256 with HTTPS);\n"
+           "                            when full, the oldest idle keep-alive connection is closed\n"
            "      --timeout S       stop a request that runs longer than S seconds (default 30, 0 = never)\n"
            "      --no-auth         allow listening on a non-local address without a token\n"
            "      --mysql-socket P  MySQL also on the Unix socket P (default: DATA_DIR/mysql.sock; PHP's\n"
@@ -236,6 +239,8 @@ int main(int argc, char** argv) {
         else if (ARG("--max-body", "--max-body")) cfg.max_body = (size_t)atoi(argv[++i]) << 20;
         else if (ARG("--max-header-size", "--max-header-size")) cfg.max_header = (size_t)atoi(argv[++i]) << 10;
         else if (ARG("--max-per-address", "--max-per-address")) cfg.max_per_addr = atoi(argv[++i]);
+        else if (ARG("--max-connections", "--max-connections")) cfg.max_mysql = atoi(argv[++i]);
+        else if (ARG("--max-http-connections", "--max-http-connections")) cfg.max_clients = atoi(argv[++i]);
         else if (ARG("--timeout", "--timeout")) cfg.timeout_ms = atoi(argv[++i]) * 1000;
         else if (!strcmp(a, "--no-auth")) no_auth = true;
         else if (!strcmp(a, "--users")) cfg.require_login = true;

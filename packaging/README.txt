@@ -29,3 +29,5 @@ Data
   it while SegVault is stopped, or with BACKUP TO 'folder' from SQL.
 
 Documentation: docs/API.md in the source repository.
+
+Licence: MIT (LICENSE). Third-party notices (fonts, OpenSSL, PHP): NOTICE.

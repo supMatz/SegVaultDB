@@ -58,5 +58,6 @@ typedef struct {
 
 TokenList* lexer_tokenize(const char* sql);
 void       lexer_free(TokenList* list);
+const char* lexer_keyword_at(int i);   // parole chiave riservate (NULL oltre l'ultima)
 
 #endif

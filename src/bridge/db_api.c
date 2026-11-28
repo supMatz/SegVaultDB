@@ -67,6 +67,9 @@ static void pf_stmt_end(void);
 static void pf_process(void);
 static void pf_ddl_saved(int how);
 static void on_trees_dropped(void);
+static long long named_lock_hook(int op, const char* name);
+static const void* lock_owner(void);
+static void wait_outside_engine(unsigned long long seq, double deadline);
 static uint64_t chg_seq_now(void);
 static uint64_t tx_now(void);
 static int cat_save(void);
@@ -78,6 +81,7 @@ static void db_mutex_init(void) {
     heap_set_abandon_hook(on_chain_abandoned);     // spazio liberato subito (P1.5)
     executor_set_drop_hook(on_table_dropped);
     executor_set_tree_hook(on_trees_dropped);
+    executor_set_named_lock_hook(named_lock_hook);
     executor_set_tx_source(chg_seq_now, tx_now);
 }
 static void db_lock(void)       { if (g_lock_depth++ == 0) sv_rw_wr(&g_db_rw); }
@@ -961,7 +965,51 @@ static bool implicit_commit_stmt(const ASTNode* s) {
     }
 }
 
+// SELECT GET_LOCK('nome', secondi) da sola: nome e attesa (secondi < 0 = senza limite, come MySQL)
+static bool get_lock_stmt(const ASTNode* st, char* name, size_t nn, double* secs) {
+    if (st->type != NODE_SELECT || st->select_stmt.num_cols != 1 || st->select_stmt.table_name[0] || st->select_stmt.num_joins) return false;
+    const ASTExpr* e = st->select_stmt.columns[0];
+    if (!e || e->type != EXPR_FUNC || strcmp(e->func, "GET_LOCK") || e->nargs != 2) return false;
+    const ASTExpr *a = e->args[0], *b = e->args[1];
+    if (!a || !b || a->type != EXPR_STRING || !a->str_val) return false;
+    if (b->type == EXPR_INT) *secs = (double)b->int_val;
+    else if (b->type == EXPR_FLOAT) *secs = b->float_val;
+    else if (b->type == EXPR_UNARY && b->op == OP_NEG && b->left && b->left->type == EXPR_INT) *secs = -(double)b->left->int_val;
+    else return false;
+    snprintf(name, nn, "%s", a->str_val);
+    return true;
+}
+
+// lock con nome della sessione per l'executor (AUD-8); i valori come quelli di MySQL, -1 = NULL
+static long long named_lock_hook(int op, const char* name) {
+    const void* owner = lock_owner();
+    switch (op) {
+        case 0: return lk_named_get(owner, name);
+        case 1: return lk_named_release(owner, name);
+        case 2: return lk_named_holder(name) ? 0 : 1;
+        case 3: { const void* h = lk_named_holder(name); return h ? (long long)(((uintptr_t)h >> 4) & 0x7fffffff) : -1; }
+        case 4: return lk_named_release_all(owner);
+        default: return -1;
+    }
+}
+
 // esegue uno statement già analizzato (transazioni e CHECKPOINT gestiti qui)
+// ── livello di isolamento (P1.19) ───────────────────────────────
+// 0 READ UNCOMMITTED e 1 READ COMMITTED: una SELECT semplice in una transazione lascia i lock S a fine statement
+// e, davanti a una tabella in scrittura altrui, legge la versione confermata (READ UNCOMMITTED ha quindi le
+// garanzie di READ COMMITTED). 2 REPEATABLE READ e 3 SERIALIZABLE: in una transazione i lock S restano fino a
+// COMMIT e non si legge la versione confermata (si aspetta chi scrive), così una seconda lettura vede gli stessi
+// dati: è isolamento serializzabile a livello di tabella, più forte di REPEATABLE READ di InnoDB (meno concorrenza:
+// due transazioni che leggono e poi scrivono la stessa tabella possono finire in un deadlock).
+static const char* const ISO_NAMES[] = { "READ-UNCOMMITTED", "READ-COMMITTED", "REPEATABLE-READ", "SERIALIZABLE" };
+static int  g_iso = 1;                  // della sessione attiva
+static int  g_iso_next = -1;            // solo la prossima transazione (-1 = nessuno)
+static bool g_iso_next_fresh;           // appena impostato: lo statement SET stesso non lo consuma
+static int  g_iso_global = 1;           // delle sessioni nuove (SET GLOBAL)
+static int  cur_iso(void) { return g_iso_next >= 0 ? g_iso_next : g_iso; }
+// in una transazione con REPEATABLE READ / SERIALIZABLE le letture tengono i lock fino a COMMIT
+static bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 2; }
+
 static QueryResult* exec_one_in(ASTNode* stmt) {
     QueryResult* result = NULL;
     // dopo un errore di I/O: nessuno statement (nemmeno le letture, che vedrebbero pagine non salvate);
@@ -981,6 +1029,24 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
         // shop.prodotto JOIN uni.esame: gli stessi permessi su ogni database nominato
         for (int i = 0; i < stmt->nqual_dbs; i++)
             if (!auth_check(g_session_user, stmt, stmt->qual_dbs[i], err, sizeof(err))) return result_error(err);
+    }
+    // SELECT GET_LOCK('nome', secondi): l'attesa qui, fuori dal motore come per i lock delle tabelle (AUD-8); la SELECT
+    // restituisce poi il risultato deciso (1 preso, 0 scaduto). Dentro una query più grande GET_LOCK non aspetta
+    {
+        char lname[80];
+        double secs;
+        if (g_lock_depth == 1 && get_lock_stmt(stmt, lname, sizeof(lname), &secs) && secs != 0) {
+            double deadline = get_time_ms() + (secs < 0 ? 365.0 * 86400e3 : secs * 1000.0);
+            int r;
+            for (;;) {
+                unsigned long long seq = lk_seq();      // prima del tentativo: un rilascio dopo non si perde
+                r = lk_named_get(lock_owner(), lname);
+                if (r != 0 || get_time_ms() >= deadline) break;
+                if (sv_thread_cancelled()) return result_error("Query execution was interrupted");
+                wait_outside_engine(seq, deadline);
+            }
+            executor_named_lock_preset(r);
+        }
     }
     // DDL o BEGIN dentro una transazione: prima il commit implicito, come MySQL. Prima il DDL restava ma il ROLLBACK
     // successivo annullava le righe scritte prima di esso (e BEGIN dava errore)
@@ -1009,6 +1075,19 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
             } else g_sync_mode = stmt->set_sync;
         }
         if (stmt->set_fk_checks >= 0 && result && result->success) executor_set_fk_checks(stmt->set_fk_checks != 0);
+        if (stmt->set_iso != -1 && result && result->success) {                // livello di isolamento (P1.19)
+            char why[160] = "";
+            if (stmt->set_iso == -2)
+                snprintf(why, sizeof(why), "Variable 'transaction_isolation' can't be set to the value of '%s'", stmt->set_iso_bad);
+            else if (stmt->set_iso_scope == 0 && g_db.exec_ctx.tx_id)
+                snprintf(why, sizeof(why), "Transaction characteristics can't be changed while a transaction is in progress");
+            else if (stmt->set_iso_scope == 2 && g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change the global transaction isolation level");
+            else if (stmt->set_iso_scope == 0) { g_iso_next = stmt->set_iso; g_iso_next_fresh = true; }
+            else if (stmt->set_iso_scope == 1) g_iso = stmt->set_iso;
+            else g_iso_global = stmt->set_iso;               // come MySQL: non cambia la sessione corrente
+            if (why[0]) { db_result_free(result); result = result_error(why); }
+        }
     } else if (stmt->type == NODE_BEGIN) {
         result = db_begin() ? result_ok(0) : result_error("Failed to begin transaction");
     } else if (stmt->type == NODE_COMMIT) {
@@ -1118,7 +1197,11 @@ struct DbSession {
     int64_t      tx_start;          // posizione del BEGIN nel log (l'annullamento parte da lì)
     uint64_t     tx_begin_seq;      // sequenza delle modifiche al BEGIN (diario degli indici)
     bool         tx_ddl;            // la transazione ha cambiato lo schema: ROLLBACK invalida tutto
+    ExecSessionState ex;            // LAST_INSERT_ID(), FOUND_ROWS(), ROW_COUNT() della sessione (AUD-6)
+    int          iso_p1;            // livello di isolamento della sessione + 1 (0 = READ COMMITTED, P1.19)
+    int          iso_next_p1;       // SET TRANSACTION ISOLATION LEVEL senza SESSION: la prossima transazione + 1 (0 = nessuno)
 };
+
 
 
 
@@ -1550,6 +1633,35 @@ static bool try_snapshot(const LockSet* ls) {
     return true;
 }
 
+// fuori dal motore e dalla sessione finché un lock cambia (o arriva deadline), poi di nuovo dentro con la sessione.
+// Solo al primo livello (g_lock_depth == 1): chi aspetta non tiene il motore, così chi deve rilasciare può entrare.
+// Usata dall'attesa dei lock delle tabelle e da SELECT GET_LOCK(nome, secondi) (AUD-8)
+static void wait_outside_engine(unsigned long long seq, double deadline) {
+    DbSession* s = g_active;
+    if (s) { session_save(s); session_load(&g_default_session); g_active = NULL; }
+    g_lock_depth = 0;
+    if (s) lk_notify();                             // la sessione è uscita: chi aspettava di entrare entra
+    sv_rw_wrunlock(&g_db_rw);
+    wait_lock_change(seq, deadline);
+    sv_rw_wr(&g_db_rw);
+    g_lock_depth = 1;
+    if (s) {
+        while (g_active) {                          // un'altra sessione è dentro: si aspetta che esca
+            unsigned long long seq2 = lk_sess_seq();
+            g_lock_depth = 0;
+            sv_rw_wrunlock(&g_db_rw);
+            if (g_wait_leave) g_wait_leave(g_wait_ud);
+            lk_wait_sess(seq2, 200);
+            if (g_wait_enter) g_wait_enter(g_wait_ud);
+            sv_rw_wr(&g_db_rw);
+            g_lock_depth = 1;
+        }
+        session_save(&g_default_session);
+        session_load(s);
+        g_active = s;
+    }
+}
+
 static int acquire_locks(const LockSet* ls, bool allow_snapshot) {
     if (!ls->n) return 0;
     double t0 = get_time_ms();
@@ -1562,29 +1674,7 @@ static int acquire_locks(const LockSet* ls, bool allow_snapshot) {
         if (allow_snapshot && try_snapshot(ls)) return 3;     // SELECT: la versione confermata, subito
         if (sv_thread_cancelled()) { lk_cancel_wait(owner); return 4; }   // KILL QUERY / Annulla della GUI
         if (get_time_ms() - t0 > g_lock_wait_ms || g_lock_depth != 1) { lk_cancel_wait(owner); return 2; }
-        DbSession* s = g_active;
-        if (s) { session_save(s); session_load(&g_default_session); g_active = NULL; }
-        g_lock_depth = 0;
-        if (s) lk_notify();                         // la sessione è uscita: chi aspettava di entrare entra
-        sv_rw_wrunlock(&g_db_rw);
-        wait_lock_change(seq, t0 + g_lock_wait_ms);
-        sv_rw_wr(&g_db_rw);
-        g_lock_depth = 1;
-        if (s) {
-            while (g_active) {                      // un'altra sessione è dentro: si aspetta che esca
-                unsigned long long seq2 = lk_sess_seq();
-                g_lock_depth = 0;
-                sv_rw_wrunlock(&g_db_rw);
-                if (g_wait_leave) g_wait_leave(g_wait_ud);
-                lk_wait_sess(seq2, 200);
-                if (g_wait_enter) g_wait_enter(g_wait_ud);
-                sv_rw_wr(&g_db_rw);
-                g_lock_depth = 1;
-            }
-            session_save(&g_default_session);
-            session_load(s);
-            g_active = s;
-        }
+        wait_outside_engine(seq, t0 + g_lock_wait_ms);
     }
 }
 
@@ -1603,6 +1693,9 @@ static QueryResult* lock_error(int why) {
 // a fine statement, senza transazione aperta, i lock si liberano subito
 static void release_if_autocommit(void) {
     if (!g_db.exec_ctx.tx_id) lk_release_all(lock_owner());
+    // SET TRANSACTION ISOLATION LEVEL x vale per una transazione: finita quella (o uno statement in autocommit), basta
+    if (g_iso_next_fresh) g_iso_next_fresh = false;
+    else if (!g_db.exec_ctx.tx_id) g_iso_next = -1;
 }
 
 // SELECT semplice (non FOR UPDATE / FOR SHARE) in una transazione: i lock S che ha preso non restano
@@ -1748,7 +1841,7 @@ static QueryResult* db_execute_impl(const char* sql) {
         if (!ls) result = result_error("Out of memory");
         else {
             stmt_locks(parsed->statements[0], tokens, ls, g_db.catalog->current_db);
-            bool snap = stmt_lock_kind(parsed->statements[0]) == 1 && !locking_read(tokens);
+            bool snap = stmt_lock_kind(parsed->statements[0]) == 1 && !locking_read(tokens) && !reads_hold_locks();
             uint8_t prior[MAX_STMT_LOCKS];
             if (snap) lk_modes(lock_owner(), ls->r, ls->n, prior);
             int why = acquire_locks(ls, snap);
@@ -1804,7 +1897,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
         uint8_t prior[MAX_STMT_LOCKS];
         if (ls) {
             stmt_locks(parsed->statements[i], tokens, ls, g_db.catalog->current_db);
-            plain = stmt_lock_kind(parsed->statements[i]) == 1 && !locking_read(tokens);
+            plain = stmt_lock_kind(parsed->statements[i]) == 1 && !locking_read(tokens) && !reads_hold_locks();
             if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
             why = acquire_locks(ls, plain);
         }
@@ -2494,6 +2587,7 @@ static bool prep_bind(ASTExpr* e, const char* lit) {
     if (e->type == EXPR_STRING) free(e->str_val);
     e->str_val = NULL;
     e->type = EXPR_NULL;
+    e->col_name[0] = '\0';                               // (testo esatto di un decimale: solo se serve, qui sotto)
     if (!lit || !strcmp(lit, "NULL")) return true;
     const char* q = lit;
     bool neg = *q == '-';
@@ -2504,7 +2598,14 @@ static bool prep_bind(ASTExpr* e, const char* lit) {
         long long v = strtoll(q, &end, 10);
         if (*end == '\0' && errno != ERANGE) { e->type = EXPR_INT; e->int_val = neg ? -v : v; return true; }
         double d = strtod(q, &end);
-        if (*end == '\0') { e->type = EXPR_FLOAT; e->float_val = neg ? -d : d; return true; }
+        if (*end == '\0') {
+            e->type = EXPR_FLOAT;
+            e->float_val = neg ? -d : d;
+            // senza esponente è un DECIMAL esatto, come lo stesso numero scritto nel testo (AUD-4: prima un double,
+            // 12345678901234567.8912 diventava 1.23456789012346e+16 in una colonna DECIMAL)
+            if (!strpbrk(q, "eE") && strlen(lit) < sizeof(e->col_name)) snprintf(e->col_name, sizeof(e->col_name), "%s", lit);
+            return true;
+        }
         return false;
     }
     if (*lit != '\'') return false;
@@ -2535,7 +2636,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
     if (!ls) result = result_error("Out of memory");
     else {
         stmt_locks(st, p->tokens, ls, g_db.catalog->current_db);
-        bool plain = stmt_lock_kind(st) == 1 && !locking_read(p->tokens);
+        bool plain = stmt_lock_kind(st) == 1 && !locking_read(p->tokens) && !reads_hold_locks();
         uint8_t prior[MAX_STMT_LOCKS];
         if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
         int why = acquire_locks(ls, plain);
@@ -2721,6 +2822,9 @@ static void session_save(DbSession* s) {
     s->tx_ddl = g_tx_ddl;
     s->fk_off = !executor_fk_checks();
     s->uvars = executor_uservars();
+    executor_session_state(&s->ex);
+    s->iso_p1 = g_iso + 1;
+    s->iso_next_p1 = g_iso_next + 1;
     s->nsp = g_num_savepoints;
     memcpy(s->sp, g_savepoints, sizeof(s->sp));
     snprintf(s->user, sizeof(s->user), "%s", g_session_user);
@@ -2735,6 +2839,10 @@ static void session_load(const DbSession* s) {
     g_tx_ddl = same && s->tx_ddl;
     executor_set_fk_checks(!s->fk_off);
     executor_set_uservars(s->uvars);
+    executor_set_session_state(&s->ex);
+    g_iso = s->iso_p1 ? s->iso_p1 - 1 : 1;
+    g_iso_next = s->iso_next_p1 - 1;
+    g_iso_next_fresh = false;
     g_num_savepoints = same ? s->nsp : 0;
     memcpy(g_savepoints, s->sp, sizeof(g_savepoints));
     snprintf(g_session_user, sizeof(g_session_user), "%s", s->user);
@@ -2742,13 +2850,15 @@ static void session_load(const DbSession* s) {
 
 DbSession* db_session_new(void) {
     DbSession* s = sv_calloc(1, sizeof(DbSession));
-    if (s) s->cur_db = -1;
+    if (s) { s->cur_db = -1; s->ex.row_count = -1; s->iso_p1 = g_iso_global + 1; }    // ROW_COUNT() come all'avvio: nessuno statement ancora
     return s;
 }
 
 DbSession* db_session_new_temp(void) {
     DbSession* s = sv_calloc(1, sizeof(DbSession));
     if (!s) return NULL;
+    s->ex.row_count = -1;                        // come all'avvio: nessuno statement ancora
+    s->iso_p1 = g_iso_global + 1;
     db_lock();
     s->cur_db = g_active ? g_default_session.cur_db : (g_db.catalog ? g_db.catalog->current_db : -1);
     db_unlock();
@@ -2792,6 +2902,7 @@ void db_session_end(DbSession* s) {
         db_session_leave(s);
     }
     lk_release_all(s);                          // anche i lock di letture senza transazione
+    lk_named_release_all(s);                    // e i lock con nome (GET_LOCK), come alla chiusura di una connessione
     db_lock();
     if (g_active != s) executor_uservars_free(s->uvars);   // (se attiva, le libera session_save al prossimo cambio)
     else { executor_set_uservars(NULL); executor_uservars_free(s->uvars); }
@@ -2866,6 +2977,7 @@ bool db_statement_is_read(const char* sql) {
         if (t->type != TOK_IDENTIFIER || !t->text) continue;
         if (t->text[0] == '@') { ok = false; break; }
         if (!strcasecmp(t->text, "NEXTVAL") || !strcasecmp(t->text, "SETVAL") || !strcasecmp(t->text, "NEXT")) { ok = false; break; }
+        if (!strcasecmp(t->text, "GET_LOCK") || !strcasecmp(t->text, "RELEASE_LOCK") || !strcasecmp(t->text, "RELEASE_ALL_LOCKS")) { ok = false; break; }   // lock con nome: della sessione
         if (i + 1 < tokens->count && tokens->tokens[i + 1].type == TOK_LPAREN)
             for (int di = 0; ok && di < g_db.catalog->num_databases; di++) {
                 const Database* d = &g_db.catalog->databases[di];
@@ -2906,6 +3018,7 @@ QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char
         if (t->type != TOK_IDENTIFIER || !t->text) continue;
         if (t->text[0] == '@') { ok = false; break; }
         if (!strcasecmp(t->text, "NEXTVAL") || !strcasecmp(t->text, "SETVAL") || !strcasecmp(t->text, "NEXT")) { ok = false; break; }   // sequenze
+        if (!strcasecmp(t->text, "GET_LOCK") || !strcasecmp(t->text, "RELEASE_LOCK") || !strcasecmp(t->text, "RELEASE_ALL_LOCKS")) { ok = false; break; }   // lock con nome: della sessione
         if (idx >= 0 && i + 1 < tokens->count && tokens->tokens[i + 1].type == TOK_LPAREN) {
             const Database* d = &g_db.catalog->databases[idx];
             for (int ri = 0; ri < d->num_routines && ok; ri++)
@@ -3110,6 +3223,7 @@ bool db_set_synchronous(const char* mode) {
 }
 
 const char* db_synchronous(void) { return SYNC_NAMES[g_sync_mode]; }
+const char* db_isolation(bool global) { return ISO_NAMES[global ? g_iso_global : g_iso]; }
 
 void db_set_thread_cancel(atomic_int* flag) { sv_scan_set_cancel(flag); }
 

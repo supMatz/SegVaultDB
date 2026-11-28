@@ -184,7 +184,13 @@ int main(void) {
     test_fail("Unterminated string", "INSERT INTO s VALUES (3, 'abc)", "Unterminated string");
     test_fail("Readable syntax error", "INSERT INTO s VALUES (3, 'x'", "Expected ')'");
     test_sql("DROP TABLE s", "DROP TABLE s", -1);
-    test_fail("INSERT > 64 values", "INSERT INTO s VALUES (1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1)", "Too many values");
+    {   // P3.12: fino a 1024 valori per riga (erano 64); oltre, un errore leggibile
+        static char big[8192];
+        size_t o = (size_t)snprintf(big, sizeof(big), "INSERT INTO s VALUES (1");
+        for (int i = 1; i < 1025; i++) o += (size_t)snprintf(big + o, sizeof(big) - o, ", 1");
+        snprintf(big + o, sizeof(big) - o, ")");
+        test_fail("INSERT > 1024 values", big, "Too many values");
+    }
 
     // Import CSV: virgolette, a capo nei campi, separatore ';', tipi dedotti, zeri iniziali, NULL
     test_csv("CSV import", "id;Nome Cliente;Citt\xc3\xa0;amount;cap\r\n1;\"Rossi; Mario\";Roma;12.5;00184\r\n"

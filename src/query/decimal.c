@@ -362,13 +362,45 @@ bool dec_div(const Dec* x, const Dec* y, int scale, Dec* out) {
     return dec_round(&q, scale, out);
 }
 
+// trunc(a / b) esatto. Il quoziente calcolato con sc + 1 cifre può arrotondarsi all'intero successivo
+// (999999.0 / 1000000.0 = 0.999999 -> 1.0): se |b · q| supera |a| si toglie 1 in valore assoluto. Prima dec_mod
+// non lo correggeva: 99.99 % 100 dava -0.01 e 999999.0 % 1000000.0 dava -1.0
+static bool dec_trunc_quot(const Dec* a, const Dec* b, Dec* q, Dec* p) {
+    int sc = a->scale > b->scale ? a->scale : b->scale;
+    if (!dec_div(a, b, sc + 1, q) || !dec_trunc(q, 0, q) || !dec_mul(q, b, p)) return false;
+    Dec ap = *p, aa = *a;
+    ap.neg = false;
+    aa.neg = false;
+    if (dec_cmp(&ap, &aa) > 0) {
+        Dec one;
+        dec_from_i64(1, &one);
+        if (!(q->neg ? dec_add(q, &one, q) : dec_sub(q, &one, q)) || !dec_mul(q, b, p)) return false;
+    }
+    return true;
+}
+
 bool dec_mod(const Dec* a, const Dec* b, Dec* out) {
     if (b->n == 0) return false;
-    // a - b · trunc(a / b), con la scala maggiore
+    // a - b · trunc(a / b), con la scala maggiore (il resto ha il segno di a, come MySQL)
     Dec q, p;
     int sc = a->scale > b->scale ? a->scale : b->scale;
-    if (!dec_div(a, b, sc + 1, &q) || !dec_trunc(&q, 0, &q) || !dec_mul(&q, b, &p) || !dec_sub(a, &p, out)) return false;
+    if (!dec_trunc_quot(a, b, &q, &p) || !dec_sub(a, &p, out)) return false;
     return dec_round(out, sc, out);
+}
+
+bool dec_intdiv(const Dec* a, const Dec* b, Dec* out) {
+    if (b->n == 0) return false;
+    Dec p;
+    return dec_trunc_quot(a, b, out, &p) && dec_round(out, 0, out);
+}
+
+bool dec_floor_ceil(const Dec* a, bool up, Dec* out) {
+    Dec t, diff;
+    if (!dec_trunc(a, 0, &t) || !dec_sub(a, &t, &diff)) return false;
+    if (dec_is_zero(&diff) || a->neg == up) { *out = t; return dec_round(out, 0, out); }   // intero, o troncare basta (FLOOR di un positivo, CEIL di un negativo)
+    Dec one;
+    dec_from_i64(1, &one);
+    return (up ? dec_add(&t, &one, out) : dec_sub(&t, &one, out)) && dec_round(out, 0, out);
 }
 
 bool dec_to_i64(const Dec* a, int64_t* v) {
