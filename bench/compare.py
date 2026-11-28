@@ -4,6 +4,9 @@
     compare.py RUN.json [RUN.json ...]            table (best value of each scenario over the runs)
         --baseline bench/baseline.json           fail (exit 1) on a regression of more than --tolerance
         --tolerance 0.15
+        --gate a,b,c                             only these scenarios can fail the check; the others are
+                                                 printed as information (shared CI runners: see Makefile bench-ci)
+        --summary FILE                           append the table and the check as Markdown (GITHUB_STEP_SUMMARY)
         --save-baseline bench/baseline.json      store these results as the new baseline
         --readme README.md                       rewrite the section between the bench markers
 
@@ -56,7 +59,7 @@ def table(meta, rows):
     return "\n".join(out)
 
 
-def check(rows, base_rows, tol):
+def check(rows, base_rows, tol, gate=None):
     base = {r["name"]: r for r in base_rows}
     bad, notes = [], []
     for r in rows:
@@ -67,7 +70,10 @@ def check(rows, base_rows, tol):
             now, then = r["segvault"] / r["sqlite"], b["segvault"] / b["sqlite"]
             change = now / then - 1
             line = f"{r['name']}: SegVault/SQLite {then:.3f} -> {now:.3f} ({change:+.0%})"
-            (bad if change < -tol else notes).append(line)
+            if gate is not None and r["name"] not in gate:
+                notes.append(line + " (not gated)")
+            else:
+                (bad if change < -tol else notes).append(line)
         else:
             change = r["segvault"] / b["segvault"] - 1
             notes.append(f"{r['name']}: {fmt(b['segvault'])} -> {fmt(r['segvault'])} {r['unit']} ({change:+.0%}, absolute: not gated)")
@@ -78,7 +84,7 @@ def main(argv):
     runs, opts, i = [], {}, 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--baseline", "--tolerance", "--save-baseline", "--readme"):
+        if a in ("--baseline", "--tolerance", "--save-baseline", "--readme", "--gate", "--summary"):
             opts[a] = argv[i + 1]
             i += 2
         else:
@@ -95,17 +101,27 @@ def main(argv):
         with open(opts["--baseline"]) as f:
             base = json.load(f)
         tol = float(opts.get("--tolerance", 0.15))
-        bad, notes = check(rows, base["scenarios"], tol)
+        gate = set(opts["--gate"].split(",")) if "--gate" in opts else None
+        bad, notes = check(rows, base["scenarios"], tol, gate)
         print()
         for n in notes:
             print("  ok  ", n)
         for b in bad:
             print("  SLOW", b)
         if bad:
-            print(f"\n{len(bad)} scenario(s) slower than the baseline by more than {tol:.0%} (relative to SQLite)")
+            verdict = f"{len(bad)} scenario(s) slower than the baseline by more than {tol:.0%} (relative to SQLite)"
             rc = 1
         else:
-            print(f"\nno regression beyond {tol:.0%} against the baseline")
+            verdict = f"no regression beyond {tol:.0%} against the baseline"
+        print("\n" + verdict)
+        if "--summary" in opts:
+            with open(opts["--summary"], "a") as f:
+                f.write("## Benchmark\n\n" + text + "\n\n")
+                for b in bad:
+                    f.write(f"- **SLOW** {b}\n")
+                for n in notes:
+                    f.write(f"- {n}\n")
+                f.write(f"\n**{verdict}**\n")
     if "--save-baseline" in opts:
         out = dict(meta)
         out["scenarios"] = rows

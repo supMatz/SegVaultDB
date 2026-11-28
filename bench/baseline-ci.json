@@ -1,0 +1,135 @@
+{
+  "segvault": "1.5.2",
+  "sqlite": "3.46.1",
+  "scale": 0.25,
+  "cpus": 4,
+  "note": "GitHub ubuntu-latest runners, median of the CI runs of 1.5.1, d228391 and 1.5.2 (make bench-ci)",
+  "scenarios": [
+    {
+      "name": "bulk_load",
+      "unit": "rows/s",
+      "what": "INSERT in blocks of 500 rows, one transaction",
+      "segvault": 534345.4,
+      "sqlite": 1608967.3
+    },
+    {
+      "name": "point_lookup",
+      "unit": "queries/s",
+      "what": "SELECT by primary key, SQL text each time",
+      "segvault": 182743.1,
+      "sqlite": 158858.2
+    },
+    {
+      "name": "point_lookup_prepared",
+      "unit": "queries/s",
+      "what": "the same, prepared once (bound integer)",
+      "segvault": 292117.3,
+      "sqlite": 316919.9
+    },
+    {
+      "name": "range_scan",
+      "unit": "rows/s",
+      "what": "1000-row ranges on the primary key",
+      "segvault": 2563101.9,
+      "sqlite": 7477448.4
+    },
+    {
+      "name": "join_group",
+      "unit": "queries/s",
+      "what": "JOIN of both tables + filter + GROUP BY",
+      "segvault": 88.8,
+      "sqlite": 58.1
+    },
+    {
+      "name": "scan_aggregate",
+      "unit": "queries/s",
+      "what": "full scan + GROUP BY",
+      "segvault": 111.5,
+      "sqlite": 91.1
+    },
+    {
+      "name": "update_heavy",
+      "unit": "updates/s",
+      "what": "UPDATE by primary key, 100 per transaction",
+      "segvault": 74211.8,
+      "sqlite": 58097.4
+    },
+    {
+      "name": "commit_full",
+      "unit": "commits/s",
+      "what": "single-row INSERT in autocommit, synchronous = FULL",
+      "segvault": 4703.4,
+      "sqlite": 11614.9
+    },
+    {
+      "name": "commit_normal",
+      "unit": "commits/s",
+      "what": "single-row INSERT in autocommit, synchronous = NORMAL",
+      "segvault": 260616.9,
+      "sqlite": 40483.8
+    },
+    {
+      "name": "commit_off",
+      "unit": "commits/s",
+      "what": "single-row INSERT in autocommit, synchronous = OFF",
+      "segvault": 191555.1,
+      "sqlite": 65622.1
+    },
+    {
+      "name": "rollback",
+      "unit": "rollbacks/s",
+      "what": "BEGIN; INSERT 10 rows; ROLLBACK on the loaded database",
+      "segvault": 32494.3,
+      "sqlite": 73897.1
+    },
+    {
+      "name": "readers_1",
+      "unit": "ops/s",
+      "what": "1 concurrent readers (point SELECT), own connection each",
+      "segvault": 232096.0,
+      "sqlite": 171828.0
+    },
+    {
+      "name": "readers_4",
+      "unit": "ops/s",
+      "what": "4 concurrent readers (point SELECT), own connection each",
+      "segvault": 439186.0,
+      "sqlite": 340596.0
+    },
+    {
+      "name": "readers_16",
+      "unit": "ops/s",
+      "what": "16 concurrent readers (point SELECT), own connection each",
+      "segvault": 661632.0,
+      "sqlite": 831040.0
+    },
+    {
+      "name": "writers_1",
+      "unit": "ops/s",
+      "what": "1 concurrent writers (point UPDATE, autocommit), own connection each",
+      "segvault": 115068.0,
+      "sqlite": 49710.0
+    },
+    {
+      "name": "writers_4",
+      "unit": "ops/s",
+      "what": "4 concurrent writers (point UPDATE, autocommit), own connection each",
+      "segvault": 59686.0,
+      "sqlite": 58550.0
+    },
+    {
+      "name": "cold_start",
+      "unit": "starts/s",
+      "what": "close and reopen the loaded database, first query",
+      "segvault": 371.7,
+      "sqlite": 3035.7
+    },
+    {
+      "name": "cold_lookup",
+      "unit": "lookups/s",
+      "what": "first primary-key lookup after reopening the database",
+      "segvault": 60857.6,
+      "sqlite": 79807.2
+    }
+  ]
+}

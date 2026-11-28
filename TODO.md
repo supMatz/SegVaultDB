@@ -14,6 +14,12 @@ Nella 1.6.0: i 9 difetti dell'**audit del motore** (AUD-1 … AUD-9), **P1.19** 
 `DROP` / `CHECK TABLE` senza limite e la falla di permessi di `DROP TABLE a, b`), **CR-B10** (overflow dei DOUBLE,
 date contro espressioni calcolate) e il Designer fluido sui database grandi (rasterizzazione delle linee).
 
+CI (2026-11-28): `bench` blocca solo sugli scenari CPU-bound stabili (`make bench-ci`, `bench/baseline-ci.json`);
+il job macOS ha un limite di 45 minuti e stampa gli stack se una suite si blocca. **Da verificare:** la causa del
+blocco di `test_durability` su macOS (corretto il diario della caduta di corrente, che usava `/proc`; se resta,
+lo stack è nel log del job) e `point_lookup` −36 % rispetto a SQLite fra `d228391` e la 1.5.2 sui runner (forse
+rumore: rifare `make bench` in locale contro `bench/baseline.json`).
+
 Aperte, in ordine di gravità: P1.14, P1.15, P1.17, P1.18, P1.20 (motore), P2.16 (ciclo di eventi), P3.9 / P3.11 /
 P3.12 (audit e limiti rimasti), P3.13–P3.14, P4.1–P4.23 tranne P4.20 (parità di prodotto), CR-M2 / M5 / M6 / M11
 (refactoring) e CR-B10 (differenze minori da MySQL).
