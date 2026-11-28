@@ -93,7 +93,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean test test-asan test-tsan test-offline test-win fuzz windows bench bench-readme bench-baseline bench-check server lib dist
+.PHONY: all full clean test test-asan test-tsan test-offline test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
 
 all: full server
 
@@ -476,6 +476,16 @@ bench-baseline: bench_suite segvault-server
 bench-check: bench_suite segvault-server
 	$(call bench_runs,--quick)
 	python3 bench/compare.py $(BENCH_DIR)/run1.json $(BENCH_DIR)/run2.json $(BENCH_DIR)/run3.json --baseline bench/baseline-quick.json
+
+# CI (runner GitHub condivisi): fra un'esecuzione e l'altra gli scenari con fsync, più thread o avvio a freddo
+# variano fino a 4 volte (misurato su 3 esecuzioni della 1.5.x), quindi bloccano solo gli scenari CPU-bound
+# stabili (scarto ≤ 12 %), con tolleranza 25 % contro un baseline registrato su quei runner (bench/baseline-ci.json);
+# gli altri si stampano come informazione. Il controllo stretto resta `make bench` sul PC di sviluppo.
+BENCH_GATE ?= bulk_load,range_scan,join_group,scan_aggregate,rollback
+bench-ci: bench_suite segvault-server
+	$(call bench_runs,--quick)
+	python3 bench/compare.py $(BENCH_DIR)/run1.json $(BENCH_DIR)/run2.json $(BENCH_DIR)/run3.json --baseline bench/baseline-ci.json \
+		--tolerance 0.25 --gate $(BENCH_GATE) $(if $(GITHUB_STEP_SUMMARY),--summary $(GITHUB_STEP_SUMMARY))
 
 # i font sono dentro l'eseguibile (.incbin): si ricompila se cambiano
 src/platform/fonts_embed.o build-win/src/platform/fonts_embed.o: $(wildcard assets/fonts/*.ttf)

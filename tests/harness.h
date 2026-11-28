@@ -39,6 +39,7 @@ static void test_tmpdir_cleanup(void) {
 // entra in una cartella temporanea privata (0700), cancellata all'uscita; SV_TEST_KEEP=1 la conserva
 static inline const char* test_enter_tmpdir(void) {
     if (g_test_tmp[0]) return g_test_tmp;
+    setvbuf(stdout, NULL, _IOLBF, 0);    // riga per riga anche in una pipe (CI): un test bloccato mostra dove
     if (!getcwd(g_test_src, sizeof(g_test_src))) g_test_src[0] = '\0';
     const char* base = getenv("TMPDIR");
     if (!base || !base[0] || strchr(base, '\'')) base = "/tmp";

@@ -54,11 +54,19 @@ static void power_note(int fd, off_t off, size_t n) {
 static void power_cut(void) {                           // il diario su file, poi giù la corrente
     FILE* f = fopen(POWER_JOURNAL, "wb");
     for (int i = 0; f && i < g_npw; i++) {
-        char link[64], path[512];
+        char path[1024];
+#ifdef __APPLE__
+        // niente /proc su macOS: il diario restava vuoto e il "ripristino" non annullava nulla
+        if (fcntl(g_pw[i].fd, F_GETPATH, path) == -1) continue;
+        ssize_t l = (ssize_t)strlen(path);
+        if (l <= 0 || l >= 512) continue;
+#else
+        char link[64];
         snprintf(link, sizeof(link), "/proc/self/fd/%d", g_pw[i].fd);
-        ssize_t l = readlink(link, path, sizeof(path) - 1);
+        ssize_t l = readlink(link, path, 511);
         if (l <= 0) continue;
         path[l] = 0;
+#endif
         uint32_t pl = (uint32_t)l;
         int64_t off = g_pw[i].off, os = g_pw[i].oldsize;
         uint64_t n = g_pw[i].n;
