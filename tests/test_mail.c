@@ -185,6 +185,42 @@ int main(int argc, char** argv) {
     close(fd);
     CHECK(sv_server_mail_count(s) == 2, "count: %d", sv_server_mail_count(s));
 
+    // P4.14: flusso di eventi della pagina della posta: un evento entro 100 ms dalla fine di DATA
+    {
+        int ev = connect_to(port);
+        wr(ev, "GET /.segvault/mail/api/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n");
+        char hb[1024] = "";
+        size_t hl = 0;
+        while (hl < sizeof(hb) - 1 && !strstr(hb, "retry: 2000\n\n")) {
+            ssize_t g = recv(ev, hb + hl, sizeof(hb) - 1 - hl, 0);
+            if (g <= 0) break;
+            hl += (size_t)g; hb[hl] = 0;
+        }
+        CHECK(strstr(hb, "200 OK") && strstr(hb, "text/event-stream"), "event stream opens: %.120s", hb);
+        int sf = connect_to(mport);
+        smtp_reply(sf, last, sizeof(last));
+        cmd(sf, "HELO x\r\n", last, sizeof(last));
+        cmd(sf, "MAIL FROM:<a@x>\r\n", last, sizeof(last));
+        cmd(sf, "RCPT TO:<b@x>\r\n", last, sizeof(last));
+        cmd(sf, "DATA\r\n", last, sizeof(last));
+        wr(sf, "Subject: live\r\n\r\nhi\r\n.\r\n");
+        struct timeval t0, t1;
+        gettimeofday(&t0, NULL);
+        smtp_reply(sf, last, sizeof(last));
+        char eb[256] = "";
+        ssize_t g = recv(ev, eb, sizeof(eb) - 1, 0);
+        gettimeofday(&t1, NULL);
+        if (g > 0) eb[g] = 0;
+        double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_usec - t0.tv_usec) / 1e3;
+        CHECK(g > 0 && strstr(eb, "data: {\"total\":3") && ms < 100, "event within 100 ms of DATA: %.0f ms %s", ms, eb);
+        cmd(sf, "QUIT\r\n", last, sizeof(last));
+        close(sf);
+        close(ev);
+        Resp d = http(port, "DELETE", "/.segvault/mail/api/messages/3", NULL);   // torna a 2 messaggi per i controlli sotto
+        CHECK(d.status == 200, "delete the live message: %d %s", d.status, d.body);
+        free(d.body);
+    }
+
     // ── API ──
     Resp r = http(port, "GET", "/.segvault/mail/api/messages", NULL);
     CHECK(r.status == 200 && has(&r, "\"total\":2") && strstr(r.body, "Reset password") < strstr(r.body, "Conferma"),

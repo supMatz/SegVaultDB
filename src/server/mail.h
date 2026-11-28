@@ -27,6 +27,7 @@ typedef struct MailStore MailStore;
 MailStore* mail_store_open(const char* dir, char* err, size_t errsz);
 void       mail_store_free(MailStore* m);
 int        mail_count(MailStore* m);
+long       mail_seq(MailStore* m);    // cambia a ogni messaggio salvato o cancellato (GET /.segvault/mail/api/events)
 // chiamata a ogni messaggio salvato (per il registro del server), fuori dai lock dell'archivio
 typedef void (*MailNotify)(void* ud, const char* client, const char* from, const char* to, const char* subject, long id);
 void       mail_set_notify(MailStore* m, MailNotify fn, void* ud);

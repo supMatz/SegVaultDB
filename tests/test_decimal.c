@@ -28,7 +28,10 @@ int main(int argc, char** argv) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_dec_test && mkdir -p sv_dec_test") != 0 || !db_init("sv_dec_test")) { printf("init failed\n"); if (f) fclose(f); return 1; }
     if (!f) return 1;
-    static const char* const OPS[] = { "+", "-", "*", "/", "ROUND", "<", "SUM" };
+    // % / MOD / DIV / FLOOR / CEIL / ABS / CAST: AUD-3 (prima passavano per un double; il % sbagliava con un quoziente
+    // vicino a 1, 99.99 % 100 = -0.01: nessuna espressione qui li provava)
+    static const char* const OPS[] = { "+", "-", "*", "/", "ROUND", "<", "SUM", "%", "MOD", "DIV", "FLOOR", "CEIL", "ABS", "CAST" };
+    const int NOPS = (int)(sizeof(OPS) / sizeof(OPS[0]));
     int bad = 0;
     // colonna DECIMAL(30,8): SUM esatta su righe casuali
     db_result_free(db_execute("CREATE DATABASE d"));
@@ -36,12 +39,30 @@ int main(int argc, char** argv) {
     db_result_free(db_execute("CREATE TABLE s (k INT, v DECIMAL(30,8))"));
     for (int i = 0; i < n; i++) {
         char a[64], b[160], sql[400], res[200];
-        int op = (int)(rnd() % 7);
+        int op = (int)(rnd() % (uint64_t)NOPS);
         num(a, 15, 8);
         num(b, op == 3 ? 6 : 15, op == 3 ? 4 : 8);
         if (op == 3 && !strpbrk(b, "123456789")) snprintf(b, sizeof(b), "7.5");
+        if ((op == 7 || op == 8 || op == 9) && rnd() % 3 == 0) {   // quoziente appena sotto 1: 999...9.99 e 10^k
+            int nd = 1 + (int)(rnd() % 14), nf = (int)(rnd() % 4);
+            size_t k = 0;
+            if (rnd() % 2) a[k++] = '-';
+            for (int q = 0; q < nd; q++) a[k++] = '9';
+            if (nf) { a[k++] = '.'; for (int q = 0; q < nf; q++) a[k++] = '9'; }
+            a[k] = '\0';
+            k = 0;
+            b[k++] = '1';
+            for (int q = 0; q < nd; q++) b[k++] = '0';
+            if (rnd() % 2) { b[k++] = '.'; b[k++] = '0'; }
+            b[k] = '\0';
+        }
+        if ((op == 7 || op == 8 || op == 9) && !strpbrk(b, "123456789")) snprintf(b, sizeof(b), "3");
         int k = (int)(rnd() % 6);
         if (op == 4) snprintf(sql, sizeof(sql), "SELECT ROUND(%s, %d)", a, k);
+        else if (op == 8) snprintf(sql, sizeof(sql), "SELECT MOD(%s, %s)", a, b);
+        else if (op == 9) snprintf(sql, sizeof(sql), "SELECT (%s) DIV (%s)", a, b);
+        else if (op >= 10 && op <= 12) snprintf(sql, sizeof(sql), "SELECT %s(%s)", OPS[op], a);
+        else if (op == 13) snprintf(sql, sizeof(sql), "SELECT CAST(%s AS DECIMAL(40, %d))", a, k);
         else if (op == 5) snprintf(sql, sizeof(sql), "SELECT %s < %s", a, b);
         else if (op == 6) {                              // tre righe nel gruppo i, poi la loro somma
             char c[64];
@@ -54,7 +75,7 @@ int main(int argc, char** argv) {
         QueryResult* r = db_execute(sql);
         if (!r || !r->success || r->num_rows != 1) {
             snprintf(res, sizeof(res), "ERR %.180s", r ? r->error : "null");
-            if (!r || !strstr(r->error, "out of range (64 bit)")) bad++;   // due interi oltre 64 bit: errore atteso
+            if (!r || (!strstr(r->error, "out of range (64 bit)") && !strstr(r->error, "BIGINT value is out of range"))) bad++;   // oltre 64 bit: errore atteso
         }
         else snprintf(res, sizeof(res), "%s", r->rows[0].cells[0].is_null ? "NULL" : r->rows[0].cells[0].value);
         db_result_free(r);

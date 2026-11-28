@@ -34,6 +34,8 @@ bool   dec_sub(const Dec* a, const Dec* b, Dec* out);
 bool   dec_mul(const Dec* a, const Dec* b, Dec* out);
 bool   dec_div(const Dec* a, const Dec* b, int scale, Dec* out);   // false anche per b = 0
 bool   dec_mod(const Dec* a, const Dec* b, Dec* out);
+bool   dec_intdiv(const Dec* a, const Dec* b, Dec* out);            // trunc(a / b) esatto (a DIV b); false per b = 0
+bool   dec_floor_ceil(const Dec* a, bool up, Dec* out);             // FLOOR (up = false) / CEIL esatti, scala 0
 bool   dec_round(const Dec* a, int scale, Dec* out);   // a metà lontano dallo zero; scala negativa: decine, ...
 bool   dec_trunc(const Dec* a, int scale, Dec* out);
 bool   dec_is_zero(const Dec* a);

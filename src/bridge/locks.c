@@ -300,8 +300,79 @@ void lk_cancel_wait(const void* owner) {
     mx_unlock();
 }
 
+// ── lock con nome (AUD-8: prima GET_LOCK rispondeva sempre 1, nessuna mutua esclusione) ──
+typedef struct { char name[65]; const void* owner; int count; } LkNamed;
+static LkNamed* g_nl;
+static int g_nnl, g_capnl;
+
+static int nl_find(const char* name) {                // (con g_mx) i nomi non distinguono maiuscole, come MySQL
+    for (int i = 0; i < g_nnl; i++) if (!strcasecmp(g_nl[i].name, name)) return i;
+    return -1;
+}
+
+int lk_named_get(const void* owner, const char* name) {
+    if (!name || !name[0] || strlen(name) > 64) return -1;
+    mx_lock();
+    int r, i = nl_find(name);
+    if (i >= 0) {
+        if (g_nl[i].owner == owner) { g_nl[i].count++; r = 1; }   // la stessa sessione: rientrante
+        else r = 0;
+    } else {
+        if (g_nnl == g_capnl) {
+            int nc = g_capnl ? g_capnl * 2 : 8;
+            LkNamed* nv = realloc(g_nl, sizeof(LkNamed) * (size_t)nc);
+            if (!nv) { mx_unlock(); return -1; }
+            g_nl = nv;
+            g_capnl = nc;
+        }
+        snprintf(g_nl[g_nnl].name, sizeof(g_nl[g_nnl].name), "%s", name);
+        g_nl[g_nnl].owner = owner;
+        g_nl[g_nnl].count = 1;
+        g_nnl++;
+        r = 1;
+    }
+    mx_unlock();
+    return r;
+}
+
+int lk_named_release(const void* owner, const char* name) {
+    if (!name) return -1;
+    mx_lock();
+    int r, i = nl_find(name);
+    if (i < 0) r = -1;
+    else if (g_nl[i].owner != owner) r = 0;
+    else {
+        if (--g_nl[i].count == 0) { g_nl[i] = g_nl[--g_nnl]; g_seq++; cv_broadcast(); }
+        r = 1;
+    }
+    mx_unlock();
+    return r;
+}
+
+const void* lk_named_holder(const char* name) {
+    if (!name) return NULL;
+    mx_lock();
+    int i = nl_find(name);
+    const void* o = i >= 0 ? g_nl[i].owner : NULL;
+    mx_unlock();
+    return o;
+}
+
+int lk_named_release_all(const void* owner) {
+    mx_lock();
+    int n = 0;
+    for (int i = 0; i < g_nnl; ) {
+        if (g_nl[i].owner == owner) { n += g_nl[i].count; g_nl[i] = g_nl[--g_nnl]; }
+        else i++;
+    }
+    if (n) { g_seq++; cv_broadcast(); }
+    mx_unlock();
+    return n;
+}
+
 void lk_reset(void) {
     mx_lock();
+    g_nnl = 0;
     for (int i = 0; i < g_ne; i++) free(g_e[i].h);
     g_ne = 0;
     for (int i = 0; i < g_nw; i++) free(g_w[i].req);

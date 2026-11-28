@@ -1102,6 +1102,8 @@ int main(void) {
     {
         SvLogEntry log[3];
         int n = sv_server_recent(s, log, 3);
+        // la voce si scrive dopo l'invio della risposta: può arrivare un attimo dopo
+        for (int w = 0; w < 100 && !(n == 3 && !strcmp(log[0].path, "/api/v1/status")); w++) { usleep(10000); n = sv_server_recent(s, log, 3); }
         CHECK(n == 3 && !strcmp(log[0].path, "/api/v1/status") && strstr(log[1].detail, "SELECT COUNT(*) FROM p")
               && !strcmp(log[0].client, "127.0.0.1") && log[0].seq == log[1].seq + 1, "recent log: %d %s %s", n, log[0].path, log[1].detail);
         SvStats svst;
@@ -1613,6 +1615,17 @@ int main(void) {
             const char* kv[] = { "it's \\ -- x ? 'y'", NULL, "#-42", "#9223372036854775807" };
             my_execute(&rt, q2, 4, kv, out, sizeof(out));
             CHECK(!strcmp(out, "it's \\ -- x ? 'y'|NULL|-42|9223372036854775807"), "typed values bound into the tree: %s", out);
+            {   // AUD-4: un decimale (parametro NEWDECIMAL) resta esatto come nel testo (prima un double: 1.23456789012346e+16)
+                DbPrepared* dp = db_prepared_new("SELECT ? + 0, ? * 1");
+                const char* dl[] = { "12345678901234567.8912", "18446744073709551615" };
+                QueryResult* dr = dp ? db_prepared_exec(dp, dl, 2) : NULL;
+                CHECK(dr && dr->success && dr->num_rows == 1 && !strcmp(dr->rows[0].cells[0].value, "12345678901234567.8912") &&
+                      !strcmp(dr->rows[0].cells[1].value, "18446744073709551615"),
+                      "prepared decimals stay exact: %s | %s", dr && dr->num_rows ? dr->rows[0].cells[0].value : "?",
+                      dr && dr->num_rows ? dr->rows[0].cells[1].value : "?");
+                db_result_free(dr);
+                db_prepared_free(dp);
+            }
             // lo schema cambia fra due EXECUTE: l'albero si rifà
             my_query(&rt, "DROP TABLE pp", out, sizeof(out));
             my_query(&rt, "CREATE TABLE pp (x INT, id INT PRIMARY KEY, a VARCHAR(40))", out, sizeof(out));
@@ -1728,6 +1741,17 @@ int main(void) {
         my_query(&m, "SELECT 1", out, sizeof(out));
         my_query(&m, "SHOW WARNINGS", out, sizeof(out));
         CHECK(!strstr(out, "no_such_variable_x"), "the warning is cleared by the next statement: %s", out);
+        // P1.19: il livello di isolamento si legge e si imposta anche via protocollo MySQL (prima SERIALIZABLE fisso)
+        my_query(&m, "SELECT @@transaction_isolation", out, sizeof(out));
+        CHECK(!strcmp(out, "READ-COMMITTED"), "default isolation over the wire: %s", out);
+        my_query(&m, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ", out, sizeof(out));
+        my_query(&m, "SELECT @@transaction_isolation, @@tx_isolation", out, sizeof(out));
+        CHECK(!strcmp(out, "REPEATABLE-READ|REPEATABLE-READ"), "SET SESSION TRANSACTION over the wire: %s", out);
+        my_query(&m, "SHOW VARIABLES LIKE 'transaction_isolation'", out, sizeof(out));
+        CHECK(strstr(out, "REPEATABLE-READ"), "SHOW VARIABLES follows the session: %s", out);
+        my_query(&m, "SET transaction_isolation = 'READ-COMMITTED'", out, sizeof(out));
+        my_query(&m, "SELECT @@session.transaction_isolation", out, sizeof(out));
+        CHECK(!strcmp(out, "READ-COMMITTED"), "SET transaction_isolation over the wire: %s", out);
 
         // P0.8: i 256 valori di byte, anche 0x00 e 0xC0, interi attraverso il protocollo MySQL
         {
@@ -1860,6 +1884,64 @@ int main(void) {
         close(m2.fd);
         close(m.fd);
         if (s4) { sv_server_stop(s4); pthread_join(th4, NULL); sv_server_free(s4); }
+
+        // P2.16: budget separati per HTTP e MySQL. Prima 64 posti in tutto: con 64 client MySQL inattivi anche
+        // GET /api/v1/health rispondeva "too many connections". Con il budget HTTP pieno si chiude la keep-alive
+        // inattiva più vecchia invece di rifiutare la richiesta nuova
+        {
+            SvServerConfig cfg6 = { .port = 0, .token = "tok6", .quiet = true, .mysql = true, .mysql_port = 0, .max_clients = 3, .max_mysql = 4 };
+            SvServer* s6 = sv_server_start(&cfg6, err, sizeof(err));
+            CHECK(s6 != NULL, "server with small budgets: %s", err);
+            pthread_t th6;
+            if (s6) pthread_create(&th6, NULL, run_server, s6);
+            int hp6 = s6 ? sv_server_port(s6) : 0, mp6 = s6 ? sv_server_mysql_port(s6) : 0;
+            My mm[5];
+            int nmy = 0;
+            for (int i = 0; i < 4; i++) if (my_connect(&mm[i], mp6, "root", "tok6", NULL, e, sizeof(e))) nmy++;
+            CHECK(nmy == 4, "4 MySQL connections within the budget: %d", nmy);
+            {   // la quinta riceve subito il pacchetto d'errore 1040 al posto del saluto
+                mm[4].fd = connect_to(mp6);
+                mm[4].seq = 0;
+                uint8_t* p5 = NULL; size_t n5 = 0;
+                bool got = mm[4].fd >= 0 && my_rd(&mm[4], &p5, &n5);
+                CHECK(got && n5 > 3 && p5[0] == 0xFF && p5[1] == (1040 & 0xFF) && p5[2] == (1040 >> 8),
+                      "the 5th MySQL connection: error 1040 (%.40s)", got && n5 > 9 ? (const char*)p5 + 9 : "");
+                free(p5);
+                if (mm[4].fd >= 0) close(mm[4].fd);
+            }
+            my_query(&mm[0], "SELECT @@max_connections", out, sizeof(out));
+            CHECK(!strcmp(out, "4"), "@@max_connections is the MySQL budget: %s", out);
+            // tre keep-alive HTTP aperte e inattive (il budget HTTP), poi una quarta richiesta
+            int kf[4];
+            char* kb[4] = {0};
+            size_t kl[4] = {0}, kc[4] = {0};
+            const char* req = "GET /api/v1/health HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer tok6\r\n\r\n";
+            int ok_h = 0;
+            for (int i = 0; i < 4; i++) {
+                kf[i] = connect_to(hp6);
+                if (kf[i] < 0) continue;
+                send_str(kf[i], req, strlen(req));
+                Resp rr = read_resp(kf[i], &kb[i], &kl[i], &kc[i]);
+                if (rr.status == 200) ok_h++;
+                resp_free(&rr);
+                usleep(20000);                           // ordine di inattività: la prima è la più vecchia
+            }
+            CHECK(ok_h == 4, "HTTP answers with all MySQL slots taken and the HTTP budget full: %d of 4 OK", ok_h);
+            if (kf[0] >= 0) {
+                char b1[16];
+                ssize_t g = recv(kf[0], b1, sizeof(b1), 0);
+                CHECK(g == 0, "the oldest idle keep-alive was closed to make room (%ld)", (long)g);
+            }
+            if (kf[3] >= 0) {
+                send_str(kf[3], req, strlen(req));
+                Resp rr = read_resp(kf[3], &kb[3], &kl[3], &kc[3]);
+                CHECK(rr.status == 200, "the newest connection keeps working: %d", rr.status);
+                resp_free(&rr);
+            }
+            for (int i = 0; i < 4; i++) { if (kf[i] >= 0) close(kf[i]); free(kb[i]); }
+            for (int i = 0; i < 4 && i < nmy; i++) close(mm[i].fd);
+            if (s6) { sv_server_stop(s6); pthread_join(th6, NULL); sv_server_free(s6); }
+        }
 
         // servizi accesi e spenti con il server in funzione; le query MySQL e le email nel registro
         SvServerConfig cfg5 = { .port = 0, .token = "tok5", .quiet = true, .mysql_port = 0, .mail_port = 0, .mail_dir = "sv_svc_mail" };

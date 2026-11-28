@@ -80,8 +80,8 @@ static void skip_whitespace(Lexer* lx) {
     }
 }
 
-static TokenType keyword_or_id(const char* word, int len) {
-    static const struct { const char* kw; TokenType type; } kws[] = {
+// parole chiave del lexer (riservate: un nome con quel testo va tra backtick)
+static const struct { const char* kw; TokenType type; } kws[] = {
         {"SELECT",TOK_SELECT},{"FROM",TOK_FROM},{"WHERE",TOK_WHERE},
         {"INSERT",TOK_INSERT},{"INTO",TOK_INTO},{"VALUES",TOK_VALUES},
         {"UPDATE",TOK_UPDATE},{"SET",TOK_SET},{"DELETE",TOK_DELETE},
@@ -103,7 +103,12 @@ static TokenType keyword_or_id(const char* word, int len) {
         {"EACH",TOK_EACH},{"ROW",TOK_ROW},{"RENAME",TOK_RENAME},
         {"BOOLEAN",TOK_BOOLEAN},{"CASE",TOK_CASE},{"WHEN",TOK_WHEN},{"THEN",TOK_THEN},
         {"ELSE",TOK_ELSE},{"END",TOK_END},
-    };
+};
+
+// la parola chiave numero i (NULL oltre l'ultima): information_schema.KEYWORDS
+const char* lexer_keyword_at(int i) { return i >= 0 && i < (int)(sizeof(kws) / sizeof(kws[0])) ? kws[i].kw : NULL; }
+
+static TokenType keyword_or_id(const char* word, int len) {
     // tabella hash delle parole chiave (costruita al primo uso; il motore è usato sotto un mutex)
     enum { KW_SLOTS = 256 };
     static short slot[KW_SLOTS];
@@ -351,15 +356,15 @@ TokenList* lexer_tokenize(const char* sql) {
                 while (*p && *p != q && nl < sizeof(name) - 1) name[nl++] = *p++;
                 if (*p == q) p++;
             } else {
-                if (sys) {
+                if (sys) {                         // global. resta nel nome: @@global.x è il valore globale (P1.19)
                     if (!strncasecmp(p, "session.", 8)) p += 8;
-                    else if (!strncasecmp(p, "global.", 7)) p += 7;
+                    else if (!strncasecmp(p, "global.", 7)) { memcpy(name, "global.", 7); nl = 7; p += 7; }
                     else if (!strncasecmp(p, "local.", 6)) p += 6;
                 }
                 while ((isalnum((unsigned char)*p) || *p == '_' || *p == '$' || (!sys && *p == '.')) && nl < sizeof(name) - 1) name[nl++] = *p++;
             }
             name[nl] = '\0';
-            if (nl) {
+            if (nl && !(sys && nl == 7 && !strncasecmp(name, "global.", 7))) {
                 lx.pos = p;
                 tok.type = TOK_IDENTIFIER; tok.line = lx.line; tok.col = lx.col; tok.ext = NULL;
                 snprintf(tok.text, sizeof(tok.text), "%s%s", sys ? "@@" : "@", name);

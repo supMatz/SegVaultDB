@@ -923,7 +923,10 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
         }
         case NODE_CREATE_TABLE: need(&k, AUTH_CREATE, stmt->create_table.table_name); break;
         case NODE_CREATE_VIEW:  need(&k, AUTH_CREATE, stmt->create_view.view_name); break;
-        case NODE_DROP_TABLE:   need(&k, AUTH_DROP, stmt->drop_table.table_name); break;
+        case NODE_DROP_TABLE:   // DROP TABLE a, b, c: il permesso serve su ognuna (prima solo sulla prima)
+            need(&k, AUTH_DROP, stmt->drop_table.table_name);
+            for (int i = 0; i < stmt->drop_table.nmore; i++) need(&k, AUTH_DROP, stmt->drop_table.more[i]);
+            break;
         case NODE_DROP_VIEW:    need(&k, AUTH_DROP, stmt->drop_view.view_name); break;
         case NODE_TRUNCATE:     need(&k, AUTH_DROP, stmt->delete_stmt.table_name); break;
         case NODE_ALTER_TABLE:  need(&k, AUTH_ALTER, stmt->alter_table.table_name); break;

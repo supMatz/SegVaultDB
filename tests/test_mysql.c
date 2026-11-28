@@ -106,6 +106,34 @@ int main(void) {
     t("SELECT CONSTRAINT_TYPE FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_NAME = 'wp_posts' ORDER BY CONSTRAINT_TYPE", "CHECK;PRIMARY KEY;UNIQUE");
     t("DELETE FROM information_schema.TABLES", "ERR:read-only");
     t("SELECT * FROM information_schema.NOPE", "ERR:Unknown table");
+    // P4.5: information_schema si descrive da sé, le tabelle che gli strumenti cercano, SHOW STATUS LIKE, sql_mode
+    t("SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'COLUMNS'", "SYSTEM VIEW");
+    t("SELECT COUNT(*) > 30 FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'information_schema'", "1");
+    t("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'KEYWORDS' ORDER BY ORDINAL_POSITION", "WORD;RESERVED");
+    t("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'information_schema'", "1");
+    t("SELECT RESERVED FROM information_schema.KEYWORDS WHERE WORD = 'SELECT'", "1");
+    t("SELECT CHARACTER_SET_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY WHERE COLLATION_NAME = 'utf8mb4_bin'", "utf8mb4");
+    t("SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES", "0");
+    t("SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES", "0");
+    t("SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES", "0");
+    t("SELECT COUNT(*) FROM information_schema.FILES", "0");
+    t("SELECT COUNT(*) FROM information_schema.INNODB_TRX", "0");
+    t("SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE = 'ALTER'", "ALTER");
+    t("CREATE TABLE geo (id INT, p POINT)", "OK:0");
+    t("SELECT TABLE_NAME, COLUMN_NAME, GEOMETRY_TYPE_NAME FROM information_schema.ST_GEOMETRY_COLUMNS", "geo|p|point");
+    t("DROP TABLE geo", "OK:0");
+    t("SHOW STATUS LIKE 'Innodb_page_size'", "Innodb_page_size|4096");
+    t("SHOW GLOBAL STATUS WHERE Variable_name = 'Innodb_deadlocks'", "Innodb_deadlocks|0");
+    t("SELECT VARIABLE_VALUE > 0 FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = 'Open_tables'", "1");
+    t("SELECT @@sql_mode", "PIPES_AS_CONCAT,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE");
+    // P3.12: più di 32 argomenti (WordPress post__in: ORDER BY FIELD(ID, ...); prima "Too many function arguments",
+    // e oltre il 32° FIELD li ignorava)
+    t("SELECT FIELD(35, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), GREATEST(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), LEAST(40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1), ELT(40, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), COALESCE(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,7)", "35|40|1|40|7");
+    t("SELECT JSON_LENGTH(JSON_ARRAY(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40)), (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34) = (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34)", "40|1");
+    t("CREATE TABLE fpo (ID INT PRIMARY KEY)", "OK:0");
+    t("INSERT INTO fpo VALUES (3), (17), (40), (1)", "OK:4");
+    t("SELECT ID FROM fpo WHERE ID IN (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40) ORDER BY FIELD(fpo.ID, 40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1)", "40;17;3;1");
+    t("DROP TABLE fpo", "OK:0");
     t("SHOW CREATE DATABASE wp", "#1");
     t("SHOW DATABASES LIKE 'w%'", "wp");
     t("SHOW ENGINES", "#1");

@@ -590,6 +590,7 @@ static void draw_grid(SchemaView* v) {
     if (v->zoom < 0.55f) return;
     Color dot = ui_alpha(TH_TEXT_FAINT, 70);
     float step = GRID;
+    while (step * v->zoom < 16) step *= 2;   // puntini mai più fitti di 16 px: meno disegni a zoom basso
     float x0 = floorf(v->pan_x / step) * step, y0 = floorf(v->pan_y / step) * step;
     float x1 = WX(v, v->canvas.x + v->canvas.w), y1 = WY(v, v->canvas.y + v->canvas.h);
     for (float y = y0; y <= y1; y += step)
@@ -704,6 +705,26 @@ static void card_label(SchemaView* v, float x, float y, float nx, float ny, cons
     text_at(v, s, SX(v, best_x) - fw / 2, SY(v, best_y) - fh / 2, c, F_SMALL, FONT_MONO);
 }
 
+// linea di una relazione ritagliata al canvas (Liang-Barsky, con un margine per lo spessore):
+// con lo zoom alto o tabelle lontane i tratti fuori vista non vengono rasterizzati
+static void canvas_line(SchemaView* v, float x0, float y0, float x1, float y1, float th, Color c) {
+    float m = th + 4, lo[2] = { (float)v->canvas.x - m, (float)v->canvas.y - m };
+    float hi[2] = { (float)(v->canvas.x + v->canvas.w) + m, (float)(v->canvas.y + v->canvas.h) + m };
+    float p0[2] = { x0, y0 }, d[2] = { x1 - x0, y1 - y0 }, t0 = 0, t1 = 1;
+    for (int a = 0; a < 2; a++) {
+        if (fabsf(d[a]) < 1e-6f) {
+            if (p0[a] < lo[a] || p0[a] > hi[a]) return;
+            continue;
+        }
+        float ta = (lo[a] - p0[a]) / d[a], tb = (hi[a] - p0[a]) / d[a];
+        if (ta > tb) { float t = ta; ta = tb; tb = t; }
+        if (ta > t0) t0 = ta;
+        if (tb < t1) t1 = tb;
+        if (t0 > t1) return;
+    }
+    ui_line(v->win, x0 + d[0] * t0, y0 + d[1] * t0, x0 + d[0] * t1, y0 + d[1] * t1, th, c);
+}
+
 static void draw_rel(SchemaView* v, int k) {
     const SmRel* r = &v->m.r[k];
     RelGeo g;
@@ -712,7 +733,7 @@ static void draw_rel(SchemaView* v, int k) {
     Color c = sel ? TH_ACCENT : hov ? TH_TEXT : TH_TEXT_DIM;
     float th = fmaxf(1.0f, v->zoom * (sel ? 2.2f : 1.4f));
     for (int s = 0; s + 1 < g.n; s++)
-        ui_line(v->win, (float)SX(v, g.p[s][0]), (float)SY(v, g.p[s][1]), (float)SX(v, g.p[s + 1][0]), (float)SY(v, g.p[s + 1][1]), th, c);
+        canvas_line(v, (float)SX(v, g.p[s][0]), (float)SY(v, g.p[s][1]), (float)SX(v, g.p[s + 1][0]), (float)SY(v, g.p[s + 1][1]), th, c);
     float ax = g.p[0][0], ay = g.p[0][1], bx = g.p[g.n - 1][0], by = g.p[g.n - 1][1];
     float adx = g.p[1][0] - ax, ady = g.p[1][1] - ay, bdx = g.p[g.n - 2][0] - bx, bdy = g.p[g.n - 2][1] - by;
     if (g.n == 4) {   // a gomito: le cardinalità accanto al tratto verticale, vicino agli angoli
@@ -733,8 +754,8 @@ static void draw_rel(SchemaView* v, int k) {
             float tx = (float)SX(v, bx), ty = (float)SY(v, by);
             float l1x = (float)SX(v, bx + ux * s - uy * s * 0.55f), l1y = (float)SY(v, by + uy * s + ux * s * 0.55f);
             float l2x = (float)SX(v, bx + ux * s + uy * s * 0.55f), l2y = (float)SY(v, by + uy * s - ux * s * 0.55f);
-            ui_line(v->win, tx, ty, l1x, l1y, th, c);
-            ui_line(v->win, tx, ty, l2x, l2y, th, c);
+            canvas_line(v, tx, ty, l1x, l1y, th, c);
+            canvas_line(v, tx, ty, l2x, l2y, th, c);
         }
     } else if (er_link(v, r->child)) {
         card_label(v, bx, by, bdx, bdy, r->one_to_one ? "(0,1)" : "(0,N)", lc, pbx, pby, pbw, pbh);

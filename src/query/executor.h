@@ -43,6 +43,19 @@ typedef struct UserVars UserVars;
 UserVars* executor_uservars(void);
 void      executor_set_uservars(UserVars* v);
 void      executor_uservars_free(UserVars* v);
+// stato che MySQL tiene per connessione: LAST_INSERT_ID(), FOUND_ROWS(), ROW_COUNT(). Nell'executor è per thread;
+// db_api lo salva e lo ripristina con la sessione (AUD-6: prima una sessione vedeva l'id generato da un'altra)
+typedef struct { int64_t last_insert_id; long long found_rows; long long row_count; } ExecSessionState;
+void      executor_session_state(ExecSessionState* out);
+void      executor_set_session_state(const ExecSessionState* in);
+// lock con nome (GET_LOCK, RELEASE_LOCK, IS_FREE_LOCK, IS_USED_LOCK, RELEASE_ALL_LOCKS): li tiene db_api per la
+// sessione (AUD-8). op: 0 GET (senza attesa), 1 RELEASE, 2 IS_FREE, 3 IS_USED (id di chi lo tiene), 4 RELEASE_ALL.
+// Ritorna il valore SQL, -1 = NULL
+typedef long long (*ExecNamedLockHook)(int op, const char* name);
+void      executor_set_named_lock_hook(ExecNamedLockHook h);
+// risultato di GET_LOCK già deciso da db_api (attesa fatta fuori dal motore per SELECT GET_LOCK(nome, secondi)):
+// la prossima chiamata a GET_LOCK di questo thread lo restituisce senza riprovare
+void      executor_named_lock_preset(int r);
 // PREPARE / EXECUTE / DEALLOCATE PREPARE della sessione
 bool        executor_prepare_store(const char* name, const char* sql);
 const char* executor_prepare_get(const char* name);

@@ -93,7 +93,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean test test-asan test-tsan test-win fuzz windows bench bench-readme bench-baseline bench-check server lib dist
+.PHONY: all full clean test test-asan test-tsan test-offline test-win fuzz windows bench bench-readme bench-baseline bench-check server lib dist
 
 all: full server
 
@@ -218,6 +218,10 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 	./test_server_tsan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_web_tsan $(TEST_WEB_SRCS) -lm -pthread -ldl
 	./test_web_tsan
+
+# P4.23: le suite del server con la guardia di rete (tests/netguard.c): nessun traffico fuori dal loopback
+test-offline: test_server test_web test_mail test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
+	sh tests/check_offline.sh
 
 TEST_MY_SRCS = tests/test_mysql_import.c src/widgets/mysql_import.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
@@ -433,7 +437,7 @@ build-win/%.o: %.c
 
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
-	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_db_tools test_db_tools_asan test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv
+	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_db_tools test_db_tools_asan test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv libnetguard.so
 	$(RM) -r obj build-win build-server build-dist dist
 
 -include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d)
@@ -501,6 +505,7 @@ dist: all windows
 	cp -r packaging/www build-dist/$(PKG_WIN)/www
 	cp dist/segvault dist/segvault-server packaging/linux/start-server.sh packaging/README.txt build-dist/$(PKG_LIN)/
 	cp -r packaging/www build-dist/$(PKG_LIN)/www
+	for d in build-dist/$(PKG_WIN) build-dist/$(PKG_LIN); do cp LICENSE NOTICE assets/fonts/OFL-*.txt "$$d"/; done
 	cd build-dist && bsdtar -a -cf ../dist/$(PKG_WIN).zip $(PKG_WIN) && tar -czf ../dist/$(PKG_LIN).tar.gz $(PKG_LIN)
 	cd dist && sha256sum segvault segvault-server segvault-server-static segvault.exe segvault-server.exe $(PKG_WIN).zip $(PKG_LIN).tar.gz > SHA256SUMS
 	@echo "=== dist/: eseguibili, $(PKG_WIN).zip, $(PKG_LIN).tar.gz, SHA256SUMS (da allegare alla release) ==="

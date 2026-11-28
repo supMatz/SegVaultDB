@@ -33,7 +33,9 @@ typedef struct {
                               // upload_max_filesize del php-cgi avviato da SegVault: un solo limite
     size_t      max_header;   // byte massimi delle intestazioni di una richiesta (0 = 64 KB; più: 431)
     int         max_per_addr; // connessioni contemporanee da un indirizzo non locale (0 = 32)
-    int         max_clients;  // connessioni contemporanee (0 = 64)
+    int         max_clients;  // connessioni HTTP (e HTTPS) contemporanee (0 = 64, 256 con HTTPS)
+    int         max_mysql;    // connessioni MySQL contemporanee, @@max_connections (0 = 151 come MariaDB)
+    int         max_smtp;     // connessioni SMTP contemporanee (0 = 16)
     int         timeout_ms;   // una richiesta che lavora più a lungo viene interrotta (0 = mai)
     bool        quiet;        // niente log delle richieste su stderr
     bool        require_login;// le richieste /api devono avere utente e password (Authorization: Basic)

@@ -83,7 +83,10 @@ struct MailStore {
     long     next_id;
     MailNotify notify;
     void*    notify_ud;
+    atomic_long seq;                     // cresce a ogni messaggio salvato o cancellato (flusso di eventi, P4.14)
 };
+
+long mail_seq(MailStore* m) { return atomic_load(&m->seq); }
 
 void mail_set_notify(MailStore* m, MailNotify fn, void* ud) { m->notify = fn; m->notify_ud = ud; }
 
@@ -483,6 +486,7 @@ int mail_count(MailStore* m) {
 }
 
 static void remove_at(MailStore* m, int i) {
+    atomic_fetch_add(&m->seq, 1);
     char path[1200];
     eml_path(m, m->v[i].id, path, sizeof(path));
     remove(path);
@@ -514,6 +518,7 @@ static long store_message(MailStore* m, const char* client, const char* from, ch
         summarize(&e, f.data, f.len);
         add_entry(m, &e);
         while (m->n > MAIL_MAX_KEEP) remove_at(m, 0);
+        atomic_fetch_add(&m->seq, 1);
     } else remove(path);
     mx_unlock(&m->mx);
     if (ok && m->notify) m->notify(m->notify_ud, client ? client : "", e.from, e.to, e.subject, id);
@@ -723,7 +728,8 @@ static const char MAIL_PAGE[] =
 "else if(tab=='text')$('#body').innerHTML='<pre>'+esc(m.text||'')+'</pre>';"
 "else{const s=await (await fetch(id+'.eml')).text();$('#body').innerHTML='<pre>'+esc(s)+'</pre>'}}"
 "$('#q').oninput=list;$('#clr').onclick=async()=>{if(!msgs.length)return;await fetch('api/messages',{method:'DELETE'});cur=null;$('#view').innerHTML='';load()};"
-"load();setInterval(load,1500);"
+"let poll=setInterval(load,15000);load();"
+"try{const es=new EventSource('api/events');es.onmessage=()=>load();es.onerror=()=>{if(es.readyState==2){clearInterval(poll);poll=setInterval(load,1500)}}}catch(e){clearInterval(poll);poll=setInterval(load,1500)}"
 "</script></body></html>";
 
 static int find_idx(MailStore* m, long id) {

@@ -9,9 +9,12 @@ Each line is  op|a|b|k|result .  Expected values:
   ROUND(a, k)   half away from zero to k digits
   <     1 or 0
   SUM   the exact sum of three DECIMAL(30, 8) values, scale 8
+  % MOD remainder with the sign of the dividend (truncated division), scale = max(scale a, scale b); b = 0: NULL
+  DIV   truncated quotient as an integer; outside 64 bits: the BIGINT error; b = 0: NULL
+  FLOOR CEIL ABS CAST(a AS DECIMAL(40, k))   exact
 """
 import sys
-from decimal import Decimal, ROUND_HALF_UP, getcontext
+from decimal import Decimal, ROUND_HALF_UP, ROUND_FLOOR, ROUND_CEILING, getcontext
 
 getcontext().prec = 200
 
@@ -38,7 +41,25 @@ def expected(op, a, b, k):
     if op == "SUM":
         vals = [Decimal(x) for x in [a] + b.split(";")]
         return fixed(sum(fixed_d(v, 8) for v in vals), 8)
+    if op in ("FLOOR", "CEIL"):
+        return str(int(A.to_integral_value(rounding=ROUND_FLOOR if op == "FLOOR" else ROUND_CEILING)))
+    if op == "ABS":
+        return fixed(abs(A), scale(a))
+    if op == "CAST":
+        return fixed(A, k)
     B = Decimal(b)
+    if op in ("%", "MOD"):
+        if B == 0:
+            return "NULL"
+        r = A - B * (A / B).to_integral_value(rounding="ROUND_DOWN")
+        return fixed(r, max(scale(a), scale(b)))
+    if op == "DIV":
+        if B == 0:
+            return "NULL"
+        q = int((A / B).to_integral_value(rounding="ROUND_DOWN"))
+        if not INT64[0] <= q <= INT64[1]:
+            return "ERR BIGINT value is out of range in 'DIV'"
+        return str(q)
     if "." not in a and "." not in b and op in "+-*":   # due interi: aritmetica a 64 bit, oltre è un errore (come MySQL)
         r = int(a) + int(b) if op == "+" else int(a) - int(b) if op == "-" else int(a) * int(b)
         if not INT64[0] <= r <= INT64[1]:

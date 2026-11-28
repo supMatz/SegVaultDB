@@ -11,6 +11,7 @@
 #include "stats.h"
 #include "decimal.h"
 #include "../bridge/auth.h"
+#include "../bridge/locks.h"
 #include "platform_compat.h"
 #include <string.h>
 #include <ctype.h>
@@ -572,6 +573,12 @@ static bool ident_in_text(const char* text, const char* name) {
 // arresto anomalo) il catalogo punta ancora alle pagine di prima.
 // conv >= 0: la colonna conv cambia tipo e ogni valore passa dal testo (con i controlli del nuovo tipo);
 // cmsg riceve l'errore di conversione
+// chiavi PRIMARY / UNIQUE ricontrollate durante un cambio di tipo (definite dopo StrMap e tuple_key)
+typedef struct KeyChecks KeyChecks;
+static KeyChecks* keychecks_new(const TableSchema* ns, int conv);
+static const char* keychecks_add(KeyChecks* k, const TableSchema* ns, const Tuple* nt, int conv, char* msg, size_t mn);
+static void keychecks_free(KeyChecks* k);
+
 static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, const int* map, const char* def,
                                 int conv, char* cmsg, size_t cmsgn, uint32_t* out_root, uint32_t* out_pages) {
     uint32_t root;
@@ -582,11 +589,20 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
     const char* fail = (!nh || !scan) ? "Cannot read the table" : NULL;
     Tuple* t;
     RID rid;
+    // colonna convertita (cambio di tipo): i vincoli PRIMARY / UNIQUE che la contengono si ricontrollano sulle righe
+    // nuove, perché la conversione può rendere uguali valori diversi ('007' e '7' in INT, 'a' e 'a ' in CHAR). Prima
+    // l'ALTER riusciva e lasciava doppioni nella chiave primaria (AUD-1)
+    KeyChecks* kc = conv >= 0 && !fail ? keychecks_new(ns, conv) : NULL;
+    if (conv >= 0 && !fail && !kc) fail = "Out of memory";
     while (!fail && (t = heap_scan_next(scan, &rid)) != NULL) {
         Tuple* nt = tuple_create(ns->num_columns);
         if (!nt) { tuple_free(t); fail = "Out of memory"; break; }
         for (int i = 0; i < ns->num_columns && !fail; i++) {
-            if (i == conv && !t->values[map[i]].is_null) {
+            if (i == conv && t->values[map[i]].is_null && !ns->columns[i].nullable) {   // MODIFY ... NOT NULL (AUD-9)
+                snprintf(cmsg, cmsgn, "Cannot change the type of '%.64s': it contains NULL and the new definition is NOT NULL",
+                         ns->columns[i].name);
+                fail = cmsg;
+            } else if (i == conv && !t->values[map[i]].is_null) {
                 char txt[4096], why[200];
                 value_to_string(&t->values[map[i]], ts->columns[map[i]].type, txt, sizeof(txt));
                 if (check_value(&ns->columns[i], txt, why, sizeof(why))) {
@@ -598,12 +614,14 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
             else column_set_from_text(&nt->values[i], &ns->columns[i], def);
         }
         if (!fail && has_generated(ns)) fail = gen_compute(ctx, ns, nt, cmsg, cmsgn);   // colonne calcolate
+        if (!fail && kc) fail = keychecks_add(kc, ns, nt, conv, cmsg, cmsgn);
         if (fail) { tuple_free(nt); tuple_free(t); break; }
         RID nr;
         if (heap_insert(nh, nt, ns, &nr) != SV_OK) fail = "Cannot write the new rows (disk full?)";
         tuple_free(nt);
         tuple_free(t);
     }
+    keychecks_free(kc);
     if (scan) heap_scan_close(scan);
     if (nh) { *out_root = nh->root_page_id; *out_pages = nh->num_pages; }
     free(nh);
@@ -710,11 +728,24 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
     Column nc = *col;
     nc.type = parse_type(d->type);
     nc.size = d->size;
+    // tutto il tipo nuovo, come in CREATE TABLE (AUD-2): prima restavano sqltype, UNSIGNED e scala della colonna
+    // vecchia (DECIMAL(10,2) -> (10,4) teneva 2 decimali, TINYINT restava un INT senza limiti, INT(11) -> BIGINT
+    // veniva scritto INT(11) da SHOW CREATE TABLE e dal dump)
+    snprintf(nc.sqltype, sizeof(nc.sqltype), "%s", d->sqltype);
+    nc.flags = (uint8_t)((col->flags & ~COLF_UNSIGNED) | (d->flags & COLF_UNSIGNED));
+    nc.decimal_prec = nc.type == SV_TYPE_DECIMAL ? (d->has_scale ? d->scale + 1 : d->size > 0 ? 1 : 0) : 0;
+    // NOT NULL / NULL / DEFAULT di MODIFY / CHANGE nello stesso passo (AUD-9): tutto o niente
+    if (n->alter_table.modify_nn == 1) nc.nullable = false;
+    else if (n->alter_table.modify_nn == -1 && !nc.primary_key) nc.nullable = true;
+    if (n->alter_table.modify_def) {
+        snprintf(nc.default_val, sizeof(nc.default_val), "%s", d->default_val);
+        nc.has_default = strcasecmp(d->default_val, "NULL") != 0;
+    }
     if (col->auto_increment && nc.type != SV_TYPE_INT && nc.type != SV_TYPE_BIGINT) {
         snprintf(msg, sizeof(msg), "Column '%.64s' is AUTO_INCREMENT: it must stay an integer", name);
         return result_error_msg(msg);
     }
-    if (nc.default_val[0] && strcasecmp(nc.default_val, "NULL") && check_value(&nc, nc.default_val, msg, sizeof(msg))) {
+    if (nc.default_val[0] && strcasecmp(nc.default_val, "NULL") && !default_is_now(nc.default_val) && check_value(&nc, nc.default_val, msg, sizeof(msg))) {
         char m2[400];
         snprintf(m2, sizeof(m2), "DEFAULT does not fit the new type (%s): change it first", msg);
         return result_error_msg(m2);
@@ -946,6 +977,14 @@ static QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
             return result_error_msg(msg);
         }
         Constraint* c = &ts->constraints[k];
+        if (n->alter_table.drop_kind && c->kind != (ConstraintKind)n->alter_table.drop_kind) {   // DROP CHECK / FOREIGN KEY
+            static const char* const KN[] = { "", "PRIMARY KEY", "UNIQUE", "FOREIGN KEY", "CHECK" };
+            static const char* const HOW[] = { "", "DROP PRIMARY KEY", "DROP INDEX", "DROP FOREIGN KEY", "DROP CHECK" };
+            int ck = c->kind >= CONS_PRIMARY && c->kind <= CONS_CHECK ? (int)c->kind : 0;
+            snprintf(msg, sizeof(msg), "Constraint '%.64s' is a %s, not a %s: use %s or DROP CONSTRAINT", c->name, KN[ck],
+                     n->alter_table.drop_kind == CONS_CHECK ? "CHECK" : "FOREIGN KEY", HOW[ck]);
+            return result_error_msg(msg);
+        }
         if (c->kind == CONS_PRIMARY || c->kind == CONS_UNIQUE) {
             // una chiave usata da una chiave esterna non si può togliere
             for (int i = 0; i < db->num_tables; i++)
@@ -1572,6 +1611,55 @@ static bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, in
         len += strlen(buf + len);
     }
     return true;
+}
+
+struct KeyChecks { int n; struct { int cols[SV_MAX_KEY_COLS]; int ncols; bool pk; const char* name; StrMap seen; } k[]; };
+
+static KeyChecks* keychecks_new(const TableSchema* ns, int conv) {
+    KeyChecks* kc = sv_try_calloc(1, sizeof(KeyChecks) + sizeof(kc->k[0]) * ((size_t)ns->num_constraints + 1));
+    if (!kc) return NULL;
+    bool pk_cons = false;
+    for (int i = 0; i < ns->num_constraints; i++) {
+        const Constraint* c = &ns->constraints[i];
+        if (c->kind != CONS_PRIMARY && c->kind != CONS_UNIQUE) continue;
+        if (c->kind == CONS_PRIMARY) pk_cons = true;
+        bool has = false;
+        for (int q = 0; q < c->ncols; q++) if (c->cols[q] == conv) has = true;
+        if (!has || c->ncols > SV_MAX_KEY_COLS) continue;
+        for (int q = 0; q < c->ncols; q++) kc->k[kc->n].cols[q] = c->cols[q];
+        kc->k[kc->n].ncols = c->ncols;
+        kc->k[kc->n].pk = c->kind == CONS_PRIMARY;
+        kc->k[kc->n].name = c->name;
+        kc->n++;
+    }
+    if (!pk_cons && ns->columns[conv].primary_key) {           // chiave primaria solo come attributo della colonna
+        kc->k[kc->n].cols[0] = conv; kc->k[kc->n].ncols = 1; kc->k[kc->n].pk = true; kc->k[kc->n].name = "PRIMARY";
+        kc->n++;
+    }
+    return kc;
+}
+
+static const char* keychecks_add(KeyChecks* kc, const TableSchema* ns, const Tuple* nt, int conv, char* msg, size_t mn) {
+    for (int u = 0; u < kc->n; u++) {
+        char key[KEY_BUF];
+        if (!tuple_key(ns, nt, kc->k[u].cols, kc->k[u].ncols, key, sizeof(key))) continue;   // con un NULL: non conta
+        SMSlot* sl = sm_slot(&kc->k[u].seen, key, true);
+        if (!sl) return "Out of memory";
+        if (sl->val >= 0) {
+            for (char* q = key; *q; q++) if (*q == '\x1f') *q = '-';
+            snprintf(msg, mn, "Cannot change the type of '%.64s': Duplicate entry '%.80s' for %s '%.64s'",
+                     ns->columns[conv].name, key, kc->k[u].pk ? "primary key" : "unique key", kc->k[u].name);
+            return msg;
+        }
+        sl->val = 1;
+    }
+    return NULL;
+}
+
+static void keychecks_free(KeyChecks* kc) {
+    if (!kc) return;
+    for (int u = 0; u < kc->n; u++) sm_free(&kc->k[u].seen);
+    free(kc);
 }
 
 static bool mi_add_key(MemIndex* ix, const char* key, RID rid) {
@@ -2355,6 +2443,13 @@ static void ctx_error(EvalCtx* c, const char* fmt, const char* a) {
     snprintf(c->err, sizeof(c->err), fmt, a);
 }
 
+// risultato DOUBLE: un infinito è l'errore di MySQL "DOUBLE value is out of range" (CR-B10; prima NULL senza errore),
+// NaN resta NULL (SQRT(-1), come MySQL)
+static void ev_num_range(EvalCtx* c, EvalVal* v, double x, const char* what) {
+    if (x == x && x - x != 0) { ctx_error(c, "DOUBLE value is out of range in '%s'", what); ev_null(v); return; }
+    ev_num(v, x);
+}
+
 // ── binding: risolve le colonne e controlla funzioni e aggregati prima di eseguire ──
 
 typedef enum { BIND_ROW, BIND_AGG_OK } BindMode;   // BIND_AGG_OK: SELECT, HAVING, ORDER BY
@@ -2399,27 +2494,27 @@ static const FuncDef FUNCS[] = {
     { "UPPER", 1, 1 }, { "UCASE", 1, 1 }, { "LOWER", 1, 1 }, { "LCASE", 1, 1 },
     { "LENGTH", 1, 1 }, { "CHAR_LENGTH", 1, 1 }, { "CHARACTER_LENGTH", 1, 1 },
     { "TRIM", 1, 1 }, { "LTRIM", 1, 1 }, { "RTRIM", 1, 1 },
-    { "CONCAT", 1, 32 }, { "CONCAT_WS", 2, 32 }, { "SUBSTRING", 2, 3 }, { "SUBSTR", 2, 3 },
+    { "CONCAT", 1, 65535 }, { "CONCAT_WS", 2, 65535 }, { "SUBSTRING", 2, 3 }, { "SUBSTR", 2, 3 },
     { "LEFT", 2, 2 }, { "RIGHT", 2, 2 }, { "REPLACE", 3, 3 }, { "INSERT", 4, 4 }, { "REVERSE", 1, 1 },
     { "ABS", 1, 1 }, { "ROUND", 1, 2 }, { "FLOOR", 1, 1 }, { "CEIL", 1, 1 }, { "CEILING", 1, 1 },
     { "MOD", 2, 2 }, { "POWER", 2, 2 }, { "POW", 2, 2 }, { "SQRT", 1, 1 }, { "SIGN", 1, 1 },
-    { "COALESCE", 1, 32 }, { "IFNULL", 2, 2 }, { "NULLIF", 2, 2 }, { "IF", 3, 3 },
+    { "COALESCE", 1, 65535 }, { "IFNULL", 2, 2 }, { "NULLIF", 2, 2 }, { "IF", 3, 3 },
     { "NOW", 0, 0 }, { "CURRENT_TIMESTAMP", 0, 0 }, { "CURDATE", 0, 0 }, { "CURRENT_DATE", 0, 0 },
     { "YEAR", 1, 1 }, { "MONTH", 1, 1 }, { "DAY", 1, 1 },
     { "JSON_EXTRACT", 2, 2 }, { "JSON_UNQUOTE", 1, 1 }, { "JSON_VALID", 1, 1 }, { "JSON_TYPE", 1, 1 },
-    { "JSON_LENGTH", 1, 2 }, { "JSON_OBJECT", 0, 32 }, { "JSON_ARRAY", 0, 32 },
+    { "JSON_LENGTH", 1, 2 }, { "JSON_OBJECT", 0, 65535 }, { "JSON_ARRAY", 0, 65535 },
     { "MATCH_AGAINST", 3, 18 },
     { "DATABASE", 0, 0 }, { "SCHEMA", 0, 0 }, { "VERSION", 0, 0 }, { "LAST_INSERT_ID", 0, 1 },
     // MySQL
     { "LOCATE", 2, 3 }, { "INSTR", 2, 2 }, { "LPAD", 3, 3 }, { "RPAD", 3, 3 }, { "REPEAT", 2, 2 }, { "SPACE", 1, 1 },
-    { "FIELD", 2, 32 }, { "FIND_IN_SET", 2, 2 }, { "ELT", 2, 32 }, { "SUBSTRING_INDEX", 3, 3 }, { "ASCII", 1, 1 }, { "ORD", 1, 1 },
-    { "CHAR", 1, 32 }, { "HEX", 1, 1 }, { "UNHEX", 1, 1 }, { "MD5", 1, 1 }, { "SHA1", 1, 1 }, { "SHA", 1, 1 }, { "SHA2", 2, 2 },
+    { "FIELD", 2, 65535 }, { "FIND_IN_SET", 2, 2 }, { "ELT", 2, 65535 }, { "SUBSTRING_INDEX", 3, 3 }, { "ASCII", 1, 1 }, { "ORD", 1, 1 },
+    { "CHAR", 1, 65535 }, { "HEX", 1, 1 }, { "UNHEX", 1, 1 }, { "MD5", 1, 1 }, { "SHA1", 1, 1 }, { "SHA", 1, 1 }, { "SHA2", 2, 2 },
     { "TO_BASE64", 1, 1 }, { "FROM_BASE64", 1, 1 }, { "QUOTE", 1, 1 }, { "STRCMP", 2, 2 }, { "FORMAT", 2, 3 },
     { "BIT_LENGTH", 1, 1 }, { "OCTET_LENGTH", 1, 1 }, { "CHARSET", 1, 1 }, { "COLLATION", 1, 1 },
     { "REGEXP_LIKE", 2, 3 }, { "REGEXP_REPLACE", 3, 6 }, { "REGEXP_SUBSTR", 2, 5 }, { "REGEXP_INSTR", 2, 6 }, { "TRIM_EX", 3, 3 },
     { "BIN", 1, 1 }, { "OCT", 1, 1 }, { "CRC32", 1, 1 }, { "INET_ATON", 1, 1 }, { "INET_NTOA", 1, 1 },
     { "RAND", 0, 1 }, { "PI", 0, 0 }, { "EXP", 1, 1 }, { "LN", 1, 1 }, { "LOG", 1, 2 }, { "LOG10", 1, 1 }, { "LOG2", 1, 1 },
-    { "TRUNCATE", 2, 2 }, { "GREATEST", 2, 32 }, { "LEAST", 2, 32 }, { "RADIANS", 1, 1 }, { "DEGREES", 1, 1 },
+    { "TRUNCATE", 2, 2 }, { "GREATEST", 2, 65535 }, { "LEAST", 2, 65535 }, { "RADIANS", 1, 1 }, { "DEGREES", 1, 1 },
     { "SIN", 1, 1 }, { "COS", 1, 1 }, { "TAN", 1, 1 }, { "COT", 1, 1 }, { "ASIN", 1, 1 }, { "ACOS", 1, 1 }, { "ATAN", 1, 2 },
     { "ATAN2", 2, 2 }, { "INTDIV", 2, 2 },
     { "DATE_FORMAT", 2, 2 }, { "TIME_FORMAT", 2, 2 }, { "STR_TO_DATE", 2, 2 }, { "UNIX_TIMESTAMP", 0, 1 }, { "FROM_UNIXTIME", 1, 2 },
@@ -2437,18 +2532,18 @@ static const FuncDef FUNCS[] = {
     { "GET_LOCK", 2, 2 }, { "RELEASE_LOCK", 1, 1 }, { "IS_FREE_LOCK", 1, 1 }, { "IS_USED_LOCK", 1, 1 }, { "RELEASE_ALL_LOCKS", 0, 0 },
     { "ANY_VALUE", 1, 1 }, { "ISNULL", 1, 1 }, { "VALUES", 1, 1 },
     // operatori e variabili (dal parser)
-    { "__UVAR", 1, 1 }, { "__SYSVAR", 1, 1 }, { "__UASSIGN", 2, 2 }, { "__BITNOT", 1, 1 }, { "__COLLATE", 2, 2 }, { "__DEFAULT", 0, 0 }, { "__BITAND", 2, 2 },
+    { "__UVAR", 1, 1 }, { "__SYSVAR", 1, 1 }, { "__UASSIGN", 2, 2 }, { "__BITNOT", 1, 1 }, { "__COLLATE", 2, 2 }, { "__TNORM", 2, 2 }, { "__DEFAULT", 0, 0 }, { "__BITAND", 2, 2 },
     { "__BITOR", 2, 2 }, { "__BITXOR", 2, 2 }, { "__SHL", 2, 2 }, { "__SHR", 2, 2 }, { "__NSEQ", 2, 2 }, { "__XOR", 2, 2 },
     { "__PIPES", 2, 2 }, { "__ISTRUE", 1, 1 }, { "__ISFALSE", 1, 1 },
     // JSON (modifica e ricerca), testo, date
-    { "JSON_SET", 3, 31 }, { "JSON_INSERT", 3, 31 }, { "JSON_REPLACE", 3, 31 }, { "JSON_REMOVE", 2, 32 },
-    { "JSON_ARRAY_APPEND", 3, 31 }, { "JSON_KEYS", 1, 2 }, { "JSON_CONTAINS", 2, 3 }, { "JSON_CONTAINS_PATH", 3, 32 },
-    { "JSON_SEARCH", 3, 3 }, { "JSON_PRETTY", 1, 1 }, { "JSON_DEPTH", 1, 1 }, { "JSON_MERGE_PATCH", 2, 32 },
-    { "JSON_MERGE_PRESERVE", 2, 32 }, { "JSON_MERGE", 2, 32 }, { "JSON_ARRAY_INSERT", 3, 31 },
+    { "JSON_SET", 3, 65535 }, { "JSON_INSERT", 3, 65535 }, { "JSON_REPLACE", 3, 65535 }, { "JSON_REMOVE", 2, 65535 },
+    { "JSON_ARRAY_APPEND", 3, 65535 }, { "JSON_KEYS", 1, 2 }, { "JSON_CONTAINS", 2, 3 }, { "JSON_CONTAINS_PATH", 3, 65535 },
+    { "JSON_SEARCH", 3, 3 }, { "JSON_PRETTY", 1, 1 }, { "JSON_DEPTH", 1, 1 }, { "JSON_MERGE_PATCH", 2, 65535 },
+    { "JSON_MERGE_PRESERVE", 2, 65535 }, { "JSON_MERGE", 2, 65535 }, { "JSON_ARRAY_INSERT", 3, 65535 },
     { "JSON_QUOTE", 1, 1 }, { "JSON_STORAGE_SIZE", 1, 1 },
     { "INITCAP", 1, 1 }, { "SPLIT_PART", 3, 3 }, { "TRANSLATE", 3, 3 }, { "CHR", 1, 1 }, { "CONV", 3, 3 },
     { "SOUNDEX", 1, 1 }, { "OVERLAY", 3, 4 }, { "DATE_TRUNC", 2, 2 }, { "DATE_PART", 2, 2 }, { "STARTS_WITH", 2, 2 },
-    { "REGEXP_COUNT", 2, 2 }, { "MAKE_SET", 2, 32 }, { "EXPORT_SET", 3, 5 },
+    { "REGEXP_COUNT", 2, 2 }, { "MAKE_SET", 2, 65 }, { "EXPORT_SET", 3, 5 },
     { "NEXTVAL", 1, 1 }, { "CURRVAL", 1, 1 }, { "SETVAL", 2, 3 }, { "LASTVAL", 0, 0 },
 };
 
@@ -2493,6 +2588,7 @@ static bool qualifier_exists(BindCtx* b, const char* qual) {
 }
 
 static void temporal_literal(const ASTExpr* col, ASTExpr* lit, BindCtx* b);
+static void temporal_operand(ASTExpr* cmp, BindCtx* b);
 
 static void bind_expr(ASTExpr* e, BindCtx* b) {
     if (!e || b->err[0]) return;
@@ -2669,6 +2765,7 @@ static void bind_expr(ASTExpr* e, BindCtx* b) {
             if (e->type == EXPR_BINARY && e->op <= OP_GE && !b->err[0]) {   // = <> < > <= >=
                 temporal_literal(e->left, e->right, b);
                 temporal_literal(e->right, e->left, b);
+                temporal_operand(e, b);
             }
             return;
     }
@@ -2853,8 +2950,8 @@ static const char* const SYSVARS[][2] = {
         { "character_set_client", "utf8mb4" }, { "character_set_connection", "utf8mb4" }, { "character_set_results", "utf8mb4" },
         { "character_set_server", "utf8mb4" }, { "character_set_database", "utf8mb4" }, { "collation_connection", "utf8mb4_general_ci" },
         { "collation_server", "utf8mb4_general_ci" }, { "collation_database", "utf8mb4_general_ci" }, { "wait_timeout", "28800" },
-        { "interactive_timeout", "28800" }, { "lower_case_table_names", "1" }, { "transaction_isolation", "SERIALIZABLE" },
-        { "tx_isolation", "SERIALIZABLE" }, { "transaction_read_only", "0" }, { "time_zone", "SYSTEM" }, { "system_time_zone", "UTC" },
+        { "interactive_timeout", "28800" }, { "lower_case_table_names", "1" }, { "transaction_isolation", "READ-COMMITTED" },
+        { "tx_isolation", "READ-COMMITTED" }, { "transaction_read_only", "0" }, { "time_zone", "SYSTEM" }, { "system_time_zone", "UTC" },
         { "auto_increment_increment", "1" }, { "auto_increment_offset", "1" }, { "max_connections", "64" },
         { "default_storage_engine", "SegVault" }, { "storage_engine", "SegVault" }, { "sql_auto_is_null", "0" },
         { "sql_select_limit", "18446744073709551615" }, { "group_concat_max_len", "1024" }, { "max_sp_recursion_depth", "16" },
@@ -2863,6 +2960,14 @@ static const char* const SYSVARS[][2] = {
         { "explicit_defaults_for_timestamp", "ON" }, { "default_week_format", "0" }, { "div_precision_increment", "4" },
         { NULL, NULL },
 };
+// sql_mode che descrive i controlli che il motore fa davvero (P4.5; prima ''): errori sui valori fuori tipo
+// (STRICT_TRANS_TABLES: tutte le tabelle sono transazionali), mese o giorno 0 rifiutati ma '0000-00-00' accettato
+// (NO_ZERO_IN_DATE senza NO_ZERO_DATE), divisione per zero = NULL, GROUP BY permissivo. Fuori dal protocollo
+// MySQL || concatena (PIPES_AS_CONCAT). SET sql_mode è accettato ma non cambia questi controlli
+bool executor_mysql_mode(void);
+static const char* sql_mode_value(void) {
+    return executor_mysql_mode() ? "STRICT_TRANS_TABLES,NO_ZERO_IN_DATE" : "PIPES_AS_CONCAT,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE";
+}
 static const char* sysvar_value(const char* name) {
     for (size_t i = 0; SYSVARS[i][0]; i++) if (!strcasecmp(SYSVARS[i][0], name)) return SYSVARS[i][1];
     return NULL;
@@ -2896,22 +3001,42 @@ static int coll_kind(const ASTExpr* x) {
     return 1;
 }
 
+static bool tnorm_text(const char* sv, int kind, char* buf, size_t n);
 static bool eval_internal(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     const char* f = e->func;
     const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
     if (f[0] != '_' || f[1] != '_') return false;
     if (FIS("__DEFAULT")) { ev_null(out); return true; }   // DEFAULT fuori da VALUES / SET col = DEFAULT
+    if (FIS("__TNORM")) {                                  // testo di una data nella forma di un DATE (1) / DATETIME (2)
+        eval_expr(e->args[0], c, out);
+        if (out->null || out->is_num) return true;
+        char buf[40];
+        const char* sv = ev_s(out);
+        if (tnorm_text(sv, (int)e->args[1]->int_val, buf, sizeof(buf)) && strcmp(buf, sv)) ev_set_text(c, out, buf, strlen(buf));
+        return true;
+    }
     if (FIS("__UVAR"))   { uservar_get(e->args[0]->str_val, out); return true; }
     if (FIS("__SYSVAR")) {
-        if (!strcasecmp(e->args[0]->str_val, "foreign_key_checks")) { ev_int(out, executor_fk_checks()); return true; }
-        if (!strcasecmp(e->args[0]->str_val, "cache_size")) { ev_int(out, db_cache_size()); return true; }
-        if (!strcasecmp(e->args[0]->str_val, "synchronous")) {
+        const char* vn = e->args[0]->str_val;
+        bool glob = !strncasecmp(vn, "global.", 7);      // @@global.x (il lexer toglie session. e local.)
+        if (glob) vn += 7;
+        if (!strcasecmp(vn, "foreign_key_checks")) { ev_int(out, executor_fk_checks()); return true; }
+        if (!strcasecmp(vn, "cache_size")) { ev_int(out, db_cache_size()); return true; }
+        if (!strcasecmp(vn, "synchronous")) {
             out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = db_synchronous();
             return true;
         }
-        if (!strcasecmp(e->args[0]->str_val, "identity") || !strcasecmp(e->args[0]->str_val, "last_insert_id")) { ev_int(out, g_last_insert_id); return true; }
-        const char* v = sysvar_value(e->args[0]->str_val);
-        if (!v) { ctx_error(c, "Unknown system variable '%s'", e->args[0]->str_val); ev_null(out); return true; }
+        if (!strcasecmp(vn, "transaction_isolation") || !strcasecmp(vn, "tx_isolation")) {   // della sessione o globale (P1.19)
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = db_isolation(glob);
+            return true;
+        }
+        if (!strcasecmp(vn, "identity") || !strcasecmp(vn, "last_insert_id")) { ev_int(out, g_last_insert_id); return true; }
+        if (!strcasecmp(vn, "sql_mode")) {
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = sql_mode_value();
+            return true;
+        }
+        const char* v = sysvar_value(vn);
+        if (!v) { ctx_error(c, "Unknown system variable '%s'", vn); ev_null(out); return true; }
         double d;
         if (v[0] && text_is_number(v, &d) && strlen(v) < 18) ev_int(out, (int64_t)d);
         else { out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = v; }
@@ -3336,6 +3461,22 @@ static double ft_score(const char* const* docs, int nd, char* q, bool boolean) {
 static _Thread_local long long g_found_rows;
 static _Thread_local long long g_select_total;    // righe dell'ultima query prima di OFFSET / LIMIT     // FOUND_ROWS(): righe dell'ultima SELECT (senza LIMIT con SQL_CALC_FOUND_ROWS)
 static _Thread_local long long g_row_count = -1; // ROW_COUNT(): righe modificate dall'ultimo statement
+static ExecNamedLockHook g_nlock_hook;                  // impostato una volta da db_init
+void executor_set_named_lock_hook(ExecNamedLockHook h) { g_nlock_hook = h; }
+#define NL_NONE (-2)
+static _Thread_local int g_nl_preset = NL_NONE;
+void executor_named_lock_preset(int r) { g_nl_preset = r; }
+
+void executor_session_state(ExecSessionState* out) {
+    out->last_insert_id = g_last_insert_id;
+    out->found_rows = g_found_rows;
+    out->row_count = g_row_count;
+}
+void executor_set_session_state(const ExecSessionState* in) {
+    g_last_insert_id = in->last_insert_id;
+    g_found_rows = in->found_rows;
+    g_row_count = in->row_count;
+}
 
 // ── date ──
 typedef struct { int y, mo, d, h, mi, s; long us; bool has_date, has_time; } MyDT;
@@ -3464,6 +3605,64 @@ static void temporal_literal(const ASTExpr* col, ASTExpr* lit, BindCtx* b) {
     lit->str_val = nv;
 }
 
+// testo di una data nella forma di un DATE (kind 1) o DATETIME (2); false = non è una data (resta com'è)
+static bool tnorm_text(const char* sv, int kind, char* buf, size_t n) {
+    MyDT d;
+    if (!mydt_parse(sv, &d) || !d.has_date) return false;
+    if (kind == 1) {
+        if (d.has_time && (d.h || d.mi || d.s || d.us)) return false;   // un orario vero: resta (viene dopo la mezzanotte)
+        mydt_text(&d, false, buf, n);
+    } else {
+        if (!d.has_time) { d.h = d.mi = d.s = 0; d.us = 0; d.has_time = true; }
+        mydt_text(&d, true, buf, n);
+    }
+    return true;
+}
+
+// tipo DATE / DATETIME di una colonna legata (0 = altro)
+static DataType bound_temporal(const ASTExpr* col, const BindCtx* b) {
+    if (!col || col->type != EXPR_COLUMN || col->bound <= 0 || col->rt_const) return 0;
+    const BindCtx* bb = b;
+    for (int k = 0; k < col->outer && bb; k++) bb = bb->outer;
+    int s = BOUND_SRC(col->bound), c = BOUND_COL(col->bound);
+    if (!bb || s >= bb->nsrc || !bb->src[s].ts || c >= bb->src[s].ts->num_columns) return 0;
+    DataType t = bb->src[s].ts->columns[c].type;
+    return t == SV_TYPE_DATE || t == SV_TYPE_DATETIME ? t : 0;
+}
+
+// CR-B10: colonna DATE / DATETIME confrontata con un'espressione calcolata (t = CURDATE(), t > DATE_SUB(...),
+// d = t fra un DATE e un DATETIME): come temporal_literal ma a ogni valutazione, con __TNORM(espr, tipo) intorno
+// all'altro operando (il DATE diventa DATETIME a mezzanotte, come in MySQL). Prima si confrontavano i testi:
+// '2026-11-28 00:00:00' = '2026-11-28' era falso
+static void temporal_operand(ASTExpr* cmp, BindCtx* b) {
+    for (int side = 0; side < 2; side++) {
+        ASTExpr* col = side ? cmp->right : cmp->left;
+        ASTExpr** other = side ? &cmp->left : &cmp->right;
+        DataType t = bound_temporal(col, b);
+        ASTExpr* o = *other;
+        if (!t || !o || o->type == EXPR_STRING || o->type == EXPR_NULL || o->type == EXPR_INT || o->type == EXPR_FLOAT || o->param) continue;
+        if (o->type == EXPR_FUNC && !strcmp(o->func, "__TNORM")) return;     // già fatto (piano rifatto, prepared)
+        DataType ot = bound_temporal(o, b);
+        if (o->type == EXPR_COLUMN && !(ot && ot != t)) continue;     // colonna dello stesso tipo o non di date: com'era
+        if (ot == SV_TYPE_DATE && t == SV_TYPE_DATETIME) { /* d = t: il DATE diventa DATETIME */ }
+        else if (ot == SV_TYPE_DATETIME && t == SV_TYPE_DATE) continue;   // lo fa il giro con i lati scambiati
+        ASTExpr* w = sv_calloc(1, sizeof(ASTExpr));
+        ASTExpr** args = w ? sv_calloc(2, sizeof(ASTExpr*)) : NULL;
+        ASTExpr* k = args ? sv_calloc(1, sizeof(ASTExpr)) : NULL;
+        if (!k) { free(args); free(w); return; }
+        k->type = EXPR_INT;
+        k->int_val = t == SV_TYPE_DATETIME ? 2 : 1;
+        w->type = EXPR_FUNC;
+        snprintf(w->func, sizeof(w->func), "__TNORM");
+        w->args = args;
+        w->nargs = 2;
+        args[0] = o;
+        args[1] = k;
+        w->depth = o->depth + 1;
+        *other = w;
+        return;
+    }
+}
 
 static void local_now(MyDT* t, bool utc) {
     time_t now = time(NULL);
@@ -3768,6 +3967,7 @@ static bool regex_limit_error(EvalCtx* c, EvalVal* out) {
     return true;
 }
 
+static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     const char* f = e->func;
     const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
@@ -3790,7 +3990,7 @@ static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         return true;
     }
     if (FIS("UUID_SHORT")) { ev_int(out, ((int64_t)time(NULL) << 24) | (rand() & 0xffffff)); return true; }
-    if (FIS("RELEASE_ALL_LOCKS")) { ev_int(out, 0); return true; }
+    if (FIS("RELEASE_ALL_LOCKS")) { ev_int(out, g_nlock_hook ? g_nlock_hook(4, "") : 0); return true; }
     if (FIS("UTC_TIMESTAMP") || FIS("UTC_DATE") || FIS("UTC_TIME") || FIS("SYSDATE") ||
         FIS("LOCALTIME") || FIS("LOCALTIMESTAMP") || FIS("CURTIME") || FIS("CURRENT_TIME")) {
         MyDT t;
@@ -3846,8 +4046,23 @@ static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         return true;
     }
 
-    int na = e->nargs < 32 ? e->nargs : 32;
-    EvalVal a[na > 0 ? na : 1];                                // solo gli argomenti che ci sono (stack dei thread)
+    // i valori degli argomenti: sullo stack fino a 32, oltre sul heap (P3.12: FIELD(ID, ...40 id...) di WordPress;
+    // prima gli argomenti dopo il 32° si ignoravano)
+    if (e->nargs <= 32) {
+        EvalVal a[32];
+        return eval_mysql_vals(e, c, out, a, e->nargs);
+    }
+    EvalVal* a = sv_malloc(sizeof(EvalVal) * (size_t)e->nargs);
+    if (!a) { ctx_error(c, "%s", "Out of memory"); ev_null(out); return true; }
+    bool r = eval_mysql_vals(e, c, out, a, e->nargs);
+    free(a);
+    return r;
+}
+
+// eval_mysql con lo spazio per i valori degli argomenti (na = e->nargs)
+static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    const char* f = e->func;
+    const size_t flen = strlen(f);
     // ELT, FIELD, GREATEST, LEAST, ISNULL, CHAR, CONCAT-like: i NULL hanno regole proprie
     bool null_ok = FIS("FIELD") || FIS("ELT") || FIS("ISNULL") || FIS("CHAR") || FIS("VALUES") ||
                    FIS("ANY_VALUE") || FIS("LAST_INSERT_ID") || FIS("QUOTE") || FIS("CAST");
@@ -4217,7 +4432,26 @@ static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     }
     // numeri
     if (FIS("RAND")) { srand((unsigned)I(0)); ev_num(out, (double)rand() / ((double)RAND_MAX + 1.0)); return true; }
-    if (FIS("INTDIV")) { double y = N(1); if (y == 0) { ev_null(out); return true; } ev_int(out, (int64_t)(N(0) / y)); return true; }
+    if (FIS("INTDIV")) {                               // a DIV b: esatto per interi e decimali (AUD-3: prima un double)
+        if (a[0].is_int && a[1].is_int) {
+            if (a[1].inum == 0) { ev_null(out); return true; }
+            if (a[0].inum == INT64_MIN && a[1].inum == -1) { ctx_error(c, "%s", "BIGINT value is out of range in 'DIV'"); ev_null(out); return true; }
+            ev_int(out, a[0].inum / a[1].inum);
+            return true;
+        }
+        Dec dx, dy, dq;
+        if (ev_dec_pair(&a[0], &a[1], &dx, &dy)) {
+            int64_t iv;
+            if (dec_is_zero(&dy)) { ev_null(out); return true; }
+            if (!dec_intdiv(&dx, &dy, &dq) || !dec_to_i64(&dq, &iv)) { ctx_error(c, "%s", "BIGINT value is out of range in 'DIV'"); ev_null(out); return true; }
+            ev_int(out, iv);
+            return true;
+        }
+        double y = N(1);
+        if (y == 0) { ev_null(out); return true; }
+        ev_int(out, (int64_t)(N(0) / y));
+        return true;
+    }
     if (FIS("GREATEST") || FIS("LEAST")) {
         bool g = f[0] == 'G';
         int best = 0;
@@ -4245,7 +4479,7 @@ static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             if (!strcmp(f, MATH[i].n)) {
                 double x = N(0), r = 0;
                 switch (MATH[i].k) {
-                    case 1: r = exp(x); break;
+                    case 1: r = exp(x); if (r - r != 0) { ctx_error(c, "%s", "DOUBLE value is out of range in 'exp'"); ev_null(out); return true; } break;
                     case 2: if (x <= 0) { ev_null(out); return true; } r = log(x); break;
                     case 3: if (x <= 0) { ev_null(out); return true; } r = log10(x); break;
                     case 4: if (x <= 0) { ev_null(out); return true; } r = log2(x); break;
@@ -4296,6 +4530,14 @@ static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             int p = 10, sc = 0;
             sscanf(ty, "%*[A-Z] ( %d , %d", &p, &sc);
             sscanf(ty, "%*[A-Z](%d,%d", &p, &sc);
+            // dal valore esatto: interi, decimali e testo numerico (AUD-3: prima dal double, 1e+35 al posto di 35 cifre)
+            Dec cx, cr;
+            if (sc > DEC_MAX_SCALE) sc = DEC_MAX_SCALE;
+            if (sc < 0) sc = 0;
+            if ((ev_get_dec(&a[0], &cx) || (!a[0].is_num && dec_parse(S(0), &cx))) && dec_round(&cx, sc, &cr)) {
+                ev_dec(out, &cr);
+                return true;
+            }
             char buf[120];
             snprintf(buf, sizeof(buf), "%.17g", N(0));
             char rnd[160];
@@ -4467,8 +4709,17 @@ static bool eval_mysql(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         ev_int(out, 0);
         return true;
     }
-    if (FIS("GET_LOCK") || FIS("RELEASE_LOCK") || FIS("IS_FREE_LOCK")) { ev_int(out, 1); return true; }
-    if (FIS("IS_USED_LOCK")) { ev_null(out); return true; }
+    if (FIS("GET_LOCK") || FIS("RELEASE_LOCK") || FIS("IS_FREE_LOCK") || FIS("IS_USED_LOCK")) {
+        // lock con nome della sessione (AUD-8: prima sempre 1 / NULL, nessuna mutua esclusione). Dentro una query
+        // GET_LOCK non aspetta (aspettare con il motore preso fermerebbe chi deve rilasciare): l'attesa con timeout
+        // la fa db_api per SELECT GET_LOCK(nome, secondi), e qui arriva il risultato già deciso
+        int op = FIS("GET_LOCK") ? 0 : FIS("RELEASE_LOCK") ? 1 : FIS("IS_FREE_LOCK") ? 2 : 3;
+        long long r;
+        if (op == 0 && g_nl_preset != NL_NONE) { r = g_nl_preset; g_nl_preset = NL_NONE; }
+        else r = g_nlock_hook ? g_nlock_hook(op, S(0)) : (op == 3 ? -1 : 1);
+        if (r < 0) ev_null(out); else ev_int(out, r);
+        return true;
+    }
     if (FIS("TIME_TO_SEC")) {
         MyDT t;
         if (!mydt_parse(S(0), &t)) { ev_null(out); return true; }
@@ -5190,13 +5441,23 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     }
     // numeriche
     double x = ev_as_num(&a[0]);
+    // FLOOR / CEIL / ABS / MOD: esatti per interi e decimali (AUD-3: prima un double, sbagliato oltre 2^53 o 15 cifre)
+    Dec ndx, ndr;
     if (FIS("ABS")) {
         if (a[0].is_int && a[0].inum != INT64_MIN) ev_int(out, a[0].inum < 0 ? -a[0].inum : a[0].inum);
+        else if (a[0].is_int) { ctx_error(c, "%s", "BIGINT value is out of range in 'abs'"); ev_null(out); }
+        else if (a[0].is_dec && ev_get_dec(&a[0], &ndx)) { ndx.neg = false; ev_dec(out, &ndx); }
         else ev_num(out, fabs(x));
         return;
     }
     if (FIS("SIGN"))  { ev_int(out, x > 0 ? 1 : x < 0 ? -1 : 0); return; }
     if (FIS("FLOOR") || !strncmp(f, "CEIL", 4)) {
+        if (a[0].is_int) { ev_int(out, a[0].inum); return; }
+        if (a[0].is_dec && ev_get_dec(&a[0], &ndx) && dec_floor_ceil(&ndx, f[0] != 'F', &ndr)) {
+            int64_t iv;
+            if (dec_to_i64(&ndr, &iv)) ev_int(out, iv); else ev_dec(out, &ndr);
+            return;
+        }
         double r = f[0] == 'F' ? floor(x) : ceil(x);
         if (r >= -9.2e18 && r <= 9.2e18) ev_int(out, (int64_t)r); else ev_num(out, r);
         return;
@@ -5224,12 +5485,18 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             ev_int(out, a[0].inum % a[1].inum);
             return;
         }
+        Dec ndy;
+        if (ev_dec_pair(&a[0], &a[1], &ndx, &ndy)) {                 // come l'operatore %
+            if (dec_is_zero(&ndy) || !dec_mod(&ndx, &ndy, &ndr)) { ev_null(out); return; }
+            ev_dec(out, &ndr);
+            return;
+        }
         double y = ev_as_num(&a[1]);
         if (y == 0) { ev_null(out); return; }
         ev_num(out, fmod(x, y));
         return;
     }
-    if (!strncmp(f, "POW", 3)) { ev_num(out, pow(x, ev_as_num(&a[1]))); return; }
+    if (!strncmp(f, "POW", 3)) { ev_num_range(c, out, pow(x, ev_as_num(&a[1])), "pow"); return; }
     if (FIS("SQRT"))    { if (x < 0) ev_null(out); else ev_num(out, sqrt(x)); return; }
     ev_null(out);
 }
@@ -5499,6 +5766,7 @@ static void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                 case OP_NEG:
                     if (a.null) { ev_null(out); return; }
                     if (a.is_int && a.inum != INT64_MIN) ev_int(out, -a.inum);
+                    else if (a.is_int) { ctx_error(c, "%s", "BIGINT value is out of range in '-(-9223372036854775808)'"); ev_null(out); }
                     else {
                         Dec d;
                         if (a.is_dec && ev_get_dec(&a, &d)) { if (d.n) d.neg = !d.neg; ev_dec(out, &d); }
@@ -5571,7 +5839,8 @@ static void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                         ev_null(out);
                         return;
                     }
-                    ev_num(out, e->op == OP_PLUS ? x + y : e->op == OP_MINUS ? x - y : x * y);
+                    ev_num_range(c, out, e->op == OP_PLUS ? x + y : e->op == OP_MINUS ? x - y : x * y,
+                                 e->op == OP_PLUS ? "+" : e->op == OP_MINUS ? "-" : "*");
                     return;
                 }
                 case OP_MOD: {                                   // come MOD(a, b)
@@ -5601,7 +5870,7 @@ static void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                     }
                     double y = ev_as_num(&b);
                     if (y == 0) { ev_null(out); return; }            // divisione per zero: NULL (come MySQL)
-                    ev_num(out, ev_as_num(&a) / y);
+                    ev_num_range(c, out, ev_as_num(&a) / y, "/");
                     return;
                 }
                 default: ev_null(out); return;
@@ -6618,6 +6887,18 @@ static bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err,
         { "SEQUENCES", "SEQUENCE_CATALOG:s,SEQUENCE_SCHEMA:s,SEQUENCE_NAME:s,DATA_TYPE:s,START_VALUE:i,MINIMUM_VALUE:i,MAXIMUM_VALUE:i,"
                        "INCREMENT:i,CYCLE_OPTION:s,CURRENT_VALUE:i" },
         { "GLOBAL_VARIABLES", "VARIABLE_NAME:s,VARIABLE_VALUE:s" },
+        // P4.5: quelle che gli strumenti di amministrazione (DBeaver, HeidiSQL, Workbench, phpMyAdmin) si aspettano
+        { "GLOBAL_STATUS", "VARIABLE_NAME:s,VARIABLE_VALUE:s" },
+        { "SESSION_STATUS", "VARIABLE_NAME:s,VARIABLE_VALUE:s" },
+        { "KEYWORDS", "WORD:s,RESERVED:i" },
+        { "SCHEMA_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
+        { "TABLE_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
+        { "COLUMN_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,COLUMN_NAME:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
+        { "COLLATION_CHARACTER_SET_APPLICABILITY", "COLLATION_NAME:s,CHARACTER_SET_NAME:s" },
+        { "FILES", "FILE_ID:i,FILE_NAME:s,FILE_TYPE:s,TABLESPACE_NAME:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,ENGINE:s,STATUS:s" },
+        { "INNODB_TRX", "trx_id:s,trx_state:s,trx_started:s,trx_requested_lock_id:s,trx_wait_started:s,trx_weight:i,"
+                        "trx_mysql_thread_id:i,trx_query:s,trx_isolation_level:s" },
+        { "ST_GEOMETRY_COLUMNS", "TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,COLUMN_NAME:s,SRS_NAME:s,SRS_ID:i,GEOMETRY_TYPE_NAME:s" },
     };
     int ti = -1;
     for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!strcmp(up, T[i].name)) ti = (int)i;
@@ -6765,7 +7046,20 @@ static bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err,
                         isb_row(&b); isb_s(&b, "def"); isb_s(&b, sch); isb_s(&b, c->name); isb_s(&b, c->check); isb_end(&b);
                     }
                     break;
-                default: break;
+                default:
+                    if (!strcmp(T[ti].name, "ST_GEOMETRY_COLUMNS"))         // colonne spaziali (P4.5)
+                        for (int c = 0; c < tb->num_columns; c++) {
+                            const char* st = tb->columns[c].sqltype;
+                            static const char* const GT[] = { "geometrycollection", "multilinestring", "multipolygon", "multipoint",
+                                                              "linestring", "polygon", "geometry", "point" };
+                            const char* gt = NULL;
+                            for (size_t k = 0; st && k < sizeof(GT) / sizeof(GT[0]) && !gt; k++)
+                                if (!strncasecmp(st, GT[k], strlen(GT[k]))) gt = GT[k];
+                            if (!gt) continue;
+                            isb_row(&b); isb_s(&b, "def"); isb_s(&b, sch); isb_s(&b, tb->name); isb_s(&b, tb->columns[c].name);
+                            isb_null(&b); isb_null(&b); isb_s(&b, gt); isb_end(&b);
+                        }
+                    break;
             }
         }
         if (ti == 1)                                                 // TABLES: anche le viste
@@ -6831,7 +7125,116 @@ static bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err,
             isb_end(&b);
         }
     if (!strcmp(T[ti].name, "SESSION_VARIABLES") || !strcmp(T[ti].name, "GLOBAL_VARIABLES"))
-        for (int i = 0; SYSVARS[i][0] && b.ok; i++) { isb_row(&b); isb_s(&b, SYSVARS[i][0]); isb_s(&b, SYSVARS[i][1]); isb_end(&b); }
+        for (int i = 0; SYSVARS[i][0] && b.ok; i++) {
+            const char* v = SYSVARS[i][1];
+            if (!strcmp(SYSVARS[i][0], "transaction_isolation") || !strcmp(SYSVARS[i][0], "tx_isolation"))
+                v = db_isolation(!strcmp(T[ti].name, "GLOBAL_VARIABLES"));
+            else if (!strcmp(SYSVARS[i][0], "sql_mode")) v = sql_mode_value();
+            isb_row(&b); isb_s(&b, SYSVARS[i][0]); isb_s(&b, v); isb_end(&b);
+        }
+    if (ti == 0) {                                               // SCHEMATA: anche information_schema stesso (P4.5)
+        isb_row(&b); isb_s(&b, "def"); isb_s(&b, "information_schema"); isb_s(&b, "utf8mb3"); isb_s(&b, "utf8mb3_general_ci");
+        isb_null(&b); isb_s(&b, "NO"); isb_end(&b);
+    }
+    if (ti == 1 || ti == 2)                                      // TABLES / COLUMNS di information_schema (P4.5)
+        for (size_t i = 0; i < sizeof(T) / sizeof(T[0]) && b.ok; i++) {
+            if (ti == 1) {
+                isb_row(&b); isb_s(&b, "def"); isb_s(&b, "information_schema"); isb_s(&b, T[i].name); isb_s(&b, "SYSTEM VIEW");
+                isb_null(&b); isb_i(&b, 10); isb_null(&b); isb_i(&b, 0); isb_i(&b, 0); isb_i(&b, 0); isb_i(&b, 0); isb_i(&b, 0);
+                isb_i(&b, 0); isb_null(&b); isb_null(&b); isb_null(&b); isb_null(&b); isb_null(&b); isb_null(&b); isb_s(&b, "");
+                isb_s(&b, ""); isb_end(&b);
+                continue;
+            }
+            int ord = 0;
+            for (const char* p = T[i].spec; *p && b.ok;) {
+                const char* colon = strchr(p, ':');
+                if (!colon) break;
+                char cn[64];
+                snprintf(cn, sizeof(cn), "%.*s", (int)(colon - p), p);
+                bool num = colon[1] == 'i';
+                isb_row(&b); isb_s(&b, "def"); isb_s(&b, "information_schema"); isb_s(&b, T[i].name); isb_s(&b, cn); isb_i(&b, ++ord);
+                isb_null(&b); isb_s(&b, "YES"); isb_s(&b, num ? "bigint" : "varchar");
+                if (num) { isb_null(&b); isb_null(&b); isb_i(&b, 19); isb_i(&b, 0); }
+                else { isb_i(&b, 256); isb_i(&b, 1024); isb_null(&b); isb_null(&b); }
+                isb_null(&b);
+                if (num) { isb_null(&b); isb_null(&b); } else { isb_s(&b, "utf8mb3"); isb_s(&b, "utf8mb3_general_ci"); }
+                isb_s(&b, num ? "bigint" : "varchar(256)"); isb_s(&b, ""); isb_s(&b, ""); isb_s(&b, "select"); isb_s(&b, ""); isb_s(&b, "");
+                isb_null(&b); isb_end(&b);
+                const char* comma = strchr(colon, ',');
+                if (!comma) break;
+                p = comma + 1;
+            }
+        }
+    if (!strcmp(T[ti].name, "GLOBAL_STATUS") || !strcmp(T[ti].name, "SESSION_STATUS")) {   // contatori del motore (P4.5)
+        BufferStats st;
+        bp_stats(x->bp, &st);
+        unsigned long long waits = 0, deadlocks = 0;
+        lk_stats(&waits, &deadlocks);
+        int ntab = 0;
+        for (int d = 0; d < cat->num_databases; d++) ntab += cat->databases[d].num_tables;
+        char v[15][32];
+        snprintf(v[0], 32, "%llu", (unsigned long long)st.requests);
+        snprintf(v[1], 32, "%llu", (unsigned long long)st.misses);
+        snprintf(v[2], 32, "%d", x->bp->capacity);
+        snprintf(v[3], 32, "%d", x->bp->num_used);
+        snprintf(v[4], 32, "%d", x->bp->capacity - x->bp->num_used);
+        snprintf(v[5], 32, "%llu", (unsigned long long)st.dirty_writes);
+        snprintf(v[6], 32, "%lld", x->wal ? (long long)wal_bytes(x->wal) : 0LL);
+        snprintf(v[7], 32, "%llu", waits);
+        snprintf(v[8], 32, "%llu", deadlocks);
+        snprintf(v[9], 32, "%d", ntab);
+        snprintf(v[10], 32, "%llu", x->wal ? (unsigned long long)x->wal->checkpoints : 0ULL);
+        snprintf(v[11], 32, "%llu", (unsigned long long)st.evictions);
+        snprintf(v[12], 32, "%d", SV_PAGE_SIZE);
+        snprintf(v[13], 32, "%llu", x->wal ? (unsigned long long)x->wal->sequence : 0ULL);
+        snprintf(v[14], 32, "%llu", (unsigned long long)st.new_pages);
+        const char* const N[15] = { "Innodb_buffer_pool_read_requests", "Innodb_buffer_pool_reads", "Innodb_buffer_pool_pages_total",
+                                    "Innodb_buffer_pool_pages_data", "Innodb_buffer_pool_pages_free", "Innodb_buffer_pool_pages_flushed",
+                                    "Innodb_os_log_written", "Innodb_row_lock_waits", "Innodb_deadlocks", "Open_tables",
+                                    "Innodb_checkpoints", "Innodb_buffer_pool_wait_free", "Innodb_page_size", "Innodb_log_writes",
+                                    "Innodb_pages_created" };
+        for (int i = 0; i < 15 && b.ok; i++) { isb_row(&b); isb_s(&b, N[i]); isb_s(&b, v[i]); isb_end(&b); }
+    }
+    if (!strcmp(T[ti].name, "KEYWORDS"))
+        for (int i = 0; lexer_keyword_at(i) && b.ok; i++) { isb_row(&b); isb_s(&b, lexer_keyword_at(i)); isb_i(&b, 1); isb_end(&b); }
+    if (!strcmp(T[ti].name, "COLLATION_CHARACTER_SET_APPLICABILITY")) {
+        static const char* const CA[][2] = { { "utf8mb4_general_ci", "utf8mb4" }, { "utf8mb4_unicode_ci", "utf8mb4" }, { "utf8mb4_unicode_520_ci", "utf8mb4" },
+                                             { "utf8mb4_0900_ai_ci", "utf8mb4" }, { "utf8mb4_bin", "utf8mb4" }, { "utf8mb3_general_ci", "utf8mb3" },
+                                             { "latin1_swedish_ci", "latin1" }, { "ascii_general_ci", "ascii" }, { "binary", "binary" } };
+        for (int i = 0; i < 9 && b.ok; i++) { isb_row(&b); isb_s(&b, CA[i][0]); isb_s(&b, CA[i][1]); isb_end(&b); }
+    }
+    // permessi (P4.5): GRANT su *.* -> USER_PRIVILEGES, su db.* -> SCHEMA_PRIVILEGES, su db.tabella -> TABLE_PRIVILEGES.
+    // Un utente vede i suoi, un amministratore (e la GUI, senza utente) tutti; root senza utenti ha tutto
+    int pk = !strcmp(T[ti].name, "USER_PRIVILEGES") ? 1 : !strcmp(T[ti].name, "SCHEMA_PRIVILEGES") ? 2 : !strcmp(T[ti].name, "TABLE_PRIVILEGES") ? 3 : 0;
+    if (pk) {
+        bool all = !x->user || !x->user[0] || auth_is_admin(x->user);
+        if (pk == 1 && (!x->user || !x->user[0]))
+            for (int k = 0; k < 7 && b.ok; k++) {
+                isb_row(&b); isb_s(&b, "'root'@'localhost'"); isb_s(&b, "def"); isb_s(&b, auth_priv_name(1u << k)); isb_s(&b, "YES"); isb_end(&b);
+            }
+        for (int u = 0; u < auth_user_count() && b.ok; u++) {
+            const char* un = auth_user_name(u);
+            if (!un || (!all && strcasecmp(un, x->user))) continue;
+            char grantee[160];
+            snprintf(grantee, sizeof(grantee), "'%s'@'%%'", un);
+            const char* gr = auth_is_admin(un) ? "YES" : "NO";
+            int ng = auth_grant_count(un);
+            for (int g = 0; g < ng && b.ok; g++) {
+                char gdb[64], gtb[64];
+                unsigned pv = 0;
+                if (!auth_grant_at(un, g, gdb, gtb, &pv)) continue;
+                int kind = !strcmp(gdb, "*") ? 1 : !strcmp(gtb, "*") ? 2 : 3;
+                if (kind != pk) continue;
+                for (int k = 0; k < 7 && b.ok; k++) {
+                    if (!(pv & (1u << k))) continue;
+                    isb_row(&b); isb_s(&b, grantee); isb_s(&b, "def");
+                    if (pk >= 2) isb_s(&b, gdb);
+                    if (pk == 3) isb_s(&b, gtb);
+                    isb_s(&b, auth_priv_name(1u << k)); isb_s(&b, gr); isb_end(&b);
+                }
+            }
+        }
+    }
     if (!b.ok) { snprintf(err, errn, "Out of memory while reading information_schema"); return false; }
     ts->num_rows = (uint64_t)s->n;
     s->loaded = true;
@@ -12860,6 +13263,8 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
 
     if (catalog_get_col_index(ts, n->create_index.col_name) < 0)
         return unknown_column_error(n->create_index.col_name, "CREATE INDEX");
+    for (int k = 1; k < n->create_index.ncols; k++)
+        if (catalog_get_col_index(ts, n->create_index.cols[k]) < 0) return unknown_column_error(n->create_index.cols[k], "CREATE INDEX");
     for (int i = 0; i < ts->num_indexes; i++)
         if (!strcasecmp(ts->indexes[i].name, n->create_index.index_name))
             return result_error_msg("An index with this name already exists on the table");
@@ -12871,6 +13276,10 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
     snprintf(idx.name, sizeof(idx.name), "%s", n->create_index.index_name);
     snprintf(idx.col_name, sizeof(idx.col_name), "%s", n->create_index.col_name);
     snprintf(idx.type, sizeof(idx.type), "BTREE");
+    if (n->create_index.ncols > 1) {                               // tutte le colonne, come KEY in CREATE TABLE
+        idx.ncols = (uint8_t)n->create_index.ncols;
+        for (int k = 0; k < n->create_index.ncols; k++) snprintf(idx.cols[k], sizeof(idx.cols[k]), "%s", n->create_index.cols[k]);
+    }
 
     if (catalog_add_index(ctx->catalog, db->name, n->create_index.table_name, &idx) != SV_OK)
         return result_error_msg("Failed to create index");
@@ -13885,9 +14294,15 @@ static QueryResult* executor_run_impl(ExecCtx* ctx, ASTNode* stmt) {
         case NODE_DROP_TABLE: {
             // in una routine si eliminano solo le tabelle TEMPORARY che le routine hanno creato
             Database* cdb = catalog_current_db(ctx->catalog);
-            if (ctx->routine && !(cdb && rt_is_temp(cdb->name, stmt->drop_table.table_name))) {
-                if (stmt->if_exists && cdb && !catalog_get_table(ctx->catalog, cdb->name, stmt->drop_table.table_name)) return result_ok_msg(0);
-                return result_error_msg("Only TEMPORARY tables created by the routine can be dropped inside a routine");
+            if (ctx->routine) {                  // ogni tabella della lista, non solo la prima
+                for (int k = -1; k < stmt->drop_table.nmore; k++) {
+                    const char* tn = k < 0 ? stmt->drop_table.table_name : stmt->drop_table.more[k];
+                    if (cdb && rt_is_temp(cdb->name, tn)) continue;
+                    if (stmt->if_exists && cdb && !catalog_get_table(ctx->catalog, cdb->name, tn)) continue;
+                    return result_error_msg("Only TEMPORARY tables created by the routine can be dropped inside a routine");
+                }
+                if (stmt->if_exists && cdb && !catalog_get_table(ctx->catalog, cdb->name, stmt->drop_table.table_name) &&
+                    stmt->drop_table.nmore == 0) return result_ok_msg(0);
             }
             if (stmt->drop_table.nmore == 0) return exec_drop_table(ctx, stmt);
             // DROP TABLE a, b, c: una dopo l'altra (con IF EXISTS quelle che mancano si saltano)

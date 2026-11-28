@@ -40,3 +40,12 @@ make                        # ./segvault (desktop app) and ./segvault-server
 * [CONTRIBUTING.md](CONTRIBUTING.md) — build, tests (`make test`, fault-injection durability suite), style
 * [CHANGELOG.md](CHANGELOG.md) — release notes
 * [TODO.md](TODO.md) — engineering roadmap
+
+## Licence
+
+SegVaultDB is free software under the **MIT License** ([LICENSE](LICENSE)); `SELECT @@license` answers `MIT`.
+Third-party components (the embedded fonts under the SIL Open Font License, OpenSSL loaded at run time when present,
+PHP downloaded by `get-php.cmd`) are listed in [NOTICE](NOTICE).
+
+No telemetry: nothing leaves the computer unless you configure it (proxy / FastCGI targets); `make test-offline`
+runs the server suites under a network guard that fails on any non-loopback connection.

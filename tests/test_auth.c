@@ -66,6 +66,7 @@ int main(void) {
     ok("INSERT INTO prodotto VALUES (1, 'pane', 1.5), (2, 'latte', 1.2)");
     ok("INSERT INTO ordine VALUES (1, 1, 3)");
     ok("INSERT INTO segreto VALUES (1, 'shh')");
+    ok("CREATE TABLE bozza (id INT PRIMARY KEY)");
     ok("CREATE PROCEDURE leggi() SELECT nome FROM prodotto WHERE id = 1");
     ok("CREATE PROCEDURE azzera() UPDATE prodotto SET prezzo = 0");
     ok("CREATE PROCEDURE spia() BEGIN SELECT 1; SELECT x FROM segreto; END");
@@ -85,6 +86,7 @@ int main(void) {
     CHECK(db_login("anna", "segreta1") && !db_login("anna", "sbagliata") && !db_login("nessuno", "x"), "login");
     CHECK(ok("GRANT SELECT ON shop.* TO anna"), "grant db: %s", g_err);
     CHECK(ok("GRANT INSERT, UPDATE ON ordine TO anna"), "grant table in current db: %s", g_err);
+    CHECK(ok("GRANT DROP ON shop.bozza TO anna"), "grant drop on one table: %s", g_err);
     CHECK(ok("REVOKE SELECT ON shop.* FROM anna") && ok("GRANT SELECT ON shop.* TO anna"), "revoke and grant again");
     CHECK(ok("GRANT SELECT ON shop.prodotto TO bob"), "bob: one table");
     CHECK(ok("GRANT ALL ON *.* TO capo WITH GRANT OPTION"), "admin");
@@ -104,6 +106,13 @@ int main(void) {
     CHECK(denied("DELETE FROM ordine WHERE id = 2"), "no delete: %s", g_err);
     CHECK(denied("INSERT INTO prodotto VALUES (3, 'x', 1)"), "no insert on prodotto");
     CHECK(denied("DROP TABLE segreto"), "no drop");
+    // DROP TABLE a, b: il permesso serve su ogni tabella, non solo sulla prima
+    CHECK(denied("DROP TABLE bozza, segreto") && rows("SELECT * FROM bozza") == 0, "drop list: second table checked: %s", g_err);
+    CHECK(denied("DROP TABLE IF EXISTS bozza, segreto"), "drop list with IF EXISTS");
+    CHECK(!ok("DROP TABLE bozza, hr.stipendio"), "drop list: table of another database");
+    db_set_user(NULL);
+    CHECK(rows("SELECT * FROM segreto") == 1 && rows("SELECT * FROM hr.stipendio") == 0, "nothing dropped: %s", g_err);
+    db_set_user("anna");
     CHECK(denied("CREATE TABLE nuova (id INT)"), "no create");
     CHECK(denied("ALTER TABLE prodotto ADD COLUMN c INT"), "no alter");
     CHECK(denied("CREATE USER x IDENTIFIED BY 'xxxx'") && denied("GRANT SELECT ON *.* TO anna"), "no user management");

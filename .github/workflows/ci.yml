@@ -35,6 +35,9 @@ jobs:
       - name: Engine tests under AddressSanitizer + UBSan
         run: make test-asan
 
+      - name: No telemetry (server suites under the network guard, P4.23)
+        run: make test-offline
+
       - name: Build (Windows, MinGW-w64)
         run: make -j"$(nproc)" windows 2>&1 | tee build-win.log
 

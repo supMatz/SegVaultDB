@@ -382,6 +382,8 @@ bool        db_set_synchronous(const char* mode);
 void        db_set_cache_size(long mb);
 long        db_cache_size(void);
 const char* db_synchronous(void);
+// livello di isolamento della sessione attiva (global: delle sessioni nuove), come @@transaction_isolation
+const char* db_isolation(bool global);
 void        db_sync_tick(void);
 // byte di log oltre i quali parte un checkpoint (default 16 MB; per i test e i carichi grandi)
 void        db_set_checkpoint_bytes(long long bytes);

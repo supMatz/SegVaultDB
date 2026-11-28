@@ -333,6 +333,7 @@ static void fmt_rec(const ASTExpr* e, char* out, size_t n, size_t* len, bool top
                     if (!strcmp(f, "__UASSIGN") && e->nargs == 2) { fmt_put(out, n, len, " := "); fmt_rec(e->args[1], out, n, len, false); if (!top) fmt_put(out, n, len, ")"); }
                     break;
                 }
+                if (!strcmp(f, "__TNORM")) { fmt_rec(e->args[0], out, n, len, top); break; }   // conversione di date dell'executor
                 if (!strcmp(f, "__BITNOT")) { fmt_put(out, n, len, "~"); fmt_rec(e->args[0], out, n, len, false); break; }
                 if (!strcmp(f, "__ISTRUE") || !strcmp(f, "__ISFALSE")) {
                     fmt_rec(e->args[0], out, n, len, false);
@@ -684,7 +685,36 @@ static ASTExpr* parse_case(ParserState* ps) {
     return e;
 }
 
-#define MAX_FUNC_ARGS 32
+#define MAX_FUNC_ARGS 32                 // posti iniziali di una lista di argomenti (cresce: args_room)
+#define SV_MAX_FUNC_ARGS 65535           // argomenti di una chiamata / valori di una riga (P3.12: erano 32, e
+                                         // ORDER BY FIELD(ID, ...40 id...) di WordPress falliva)
+
+// spazio per un argomento in più in *args (capacità *cap, raddoppiata quando serve); false = memoria esaurita
+static bool args_room(ASTExpr*** args, int n, int* cap) {
+    if (n < *cap) return true;
+    int nc = *cap * 2;
+    ASTExpr** na = sv_realloc(*args, sizeof(ASTExpr*) * (size_t)nc);
+    if (!na) return false;
+    memset(na + *cap, 0, sizeof(ASTExpr*) * (size_t)(nc - *cap));
+    *args = na;
+    *cap = nc;
+    return true;
+}
+
+// lista di nomi che cresce raddoppiando (DROP TABLE a, b, …; CHECK TABLE a, b, …)
+static bool names_push(ParserState* ps, char (**arr)[64], int* n, int* cap, const char* text) {
+    if (*n >= 65535) return false;
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 8;
+        char (*na)[64] = sv_realloc(*arr, sizeof(**arr) * (size_t)nc);
+        if (!na) return false;
+        *arr = na;
+        *cap = nc;
+    }
+    (*arr)[*n][0] = '\0';
+    copy_text(ps, (*arr)[(*n)++], 64, text);
+    return true;
+}
 
 // nome '(' argomenti ')' -> EXPR_FUNC o EXPR_AGG
 static ASTExpr* parse_call(ParserState* ps) {
@@ -703,8 +733,10 @@ static ASTExpr* parse_call(ParserState* ps) {
     } else if (peek(ps).type != TOK_RPAREN) {
         e->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*));
         if (!e->args) { ast_expr_free(e); return NULL; }
+        int cap = MAX_FUNC_ARGS;
         do {
-            if (e->nargs >= MAX_FUNC_ARGS) { parse_fail(ps, "Too many function arguments", peek(ps)); break; }
+            if (e->nargs >= SV_MAX_FUNC_ARGS) { parse_fail(ps, "Too many function arguments (max 65535)", peek(ps)); break; }
+            if (!args_room(&e->args, e->nargs, &cap)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
             ASTExpr* a = parse_expr(ps);
             if (!a) break;
             e->args[e->nargs++] = a;
@@ -1199,8 +1231,10 @@ static ASTExpr* parse_primary(ParserState* ps) {
                 if (!row || !(row->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*)))) { free(row); ast_expr_free(e); return NULL; }
                 snprintf(row->func, sizeof(row->func), "__ROW");
                 row->args[row->nargs++] = e;
+                int rcap = MAX_FUNC_ARGS;
                 while (ps->result->success && match(ps, TOK_COMMA)) {
-                    if (row->nargs >= MAX_FUNC_ARGS) { parse_fail(ps, "Too many values in a row", peek(ps)); break; }
+                    if (row->nargs >= SV_MAX_FUNC_ARGS) { parse_fail(ps, "Too many values in a row (max 65535)", peek(ps)); break; }
+                    if (!args_room(&row->args, row->nargs, &rcap)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
                     ASTExpr* x = parse_expr(ps);
                     if (!x) break;
                     row->args[row->nargs++] = x;
@@ -2632,7 +2666,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
         int count = 0;
         bool ok = true;
         if (peek(ps).type != TOK_RPAREN) do {                     // "()" = una riga di soli default
-            if (count >= 64) { parse_fail(ps, "Too many values in INSERT (max 64)", peek(ps)); ok = false; break; }
+            if (count >= SV_MAX_COLUMNS) { parse_fail(ps, "Too many values in INSERT (max 1024 per row)", peek(ps)); ok = false; break; }
             if (total + count >= cap) {
                 int nc = cap ? cap * 2 : 64;
                 ASTExpr** nv = sv_realloc(n->insert_stmt.values, sizeof(ASTExpr*) * (size_t)nc);
@@ -4548,6 +4582,16 @@ static ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(sql, sizeof(sql), "SELECT * FROM (SELECT VARIABLE_NAME AS `Variable_name`, VARIABLE_VALUE AS `Value` "
                  "FROM information_schema.SESSION_VARIABLES WHERE 1 = 1%s) AS v", like);
         if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
+    } else if (!full && ((ident_is(ps, "STATUS") && (next_is(ps, 1, TOK_LIKE) || next_is(ps, 1, TOK_WHERE))) ||
+                         ((ident_is(ps, "GLOBAL") || ident_is(ps, "SESSION")) && peek2_ident(ps, "STATUS")))) {
+        // SHOW [GLOBAL | SESSION] STATUS [LIKE | WHERE] (P4.5): i contatori con i nomi di MySQL. SHOW STATUS da solo
+        // resta il riepilogo di SegVault (cache delle pagine, log)
+        if (!ident_is(ps, "STATUS")) consume(ps);
+        consume(ps);
+        if (!show_filter(ps, "VARIABLE_NAME", like, sizeof(like), where, sizeof(where))) return NULL;
+        snprintf(sql, sizeof(sql), "SELECT * FROM (SELECT VARIABLE_NAME AS `Variable_name`, VARIABLE_VALUE AS `Value` "
+                 "FROM information_schema.GLOBAL_STATUS WHERE 1 = 1%s) AS v", like);
+        if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
     } else if (!full && ident_is(ps, "ENGINES")) {
         consume(ps);
         snprintf(sql, sizeof(sql), "SELECT ENGINE AS `Engine`, SUPPORT AS `Support`, COMMENT AS `Comment`, TRANSACTIONS AS `Transactions`, "
@@ -4587,36 +4631,20 @@ static ASTNode* parse_show_mysql(ParserState* ps) {
     return parse_generated(ps, sql);
 }
 
-// attributi dopo il tipo in MODIFY / CHANGE: NOT NULL, NULL e DEFAULT diventano operazioni ALTER concatenate dopo
-// `after` sulla colonna col (prima erano saltati: MODIFY a INT NOT NULL lasciava la colonna senza NOT NULL). Gli
-// altri attributi (COMMENT, AFTER, CHARACTER SET, ...) restano accettati senza effetto
-static void parse_modify_attrs(ParserState* ps, ASTNode* n, ASTNode* after, const char* col) {
-    int nn = -1;                                  // 1 NOT NULL, 0 NULL, -1 non detto
-    bool has_def = false;
-    char def[sizeof(n->alter_table.alter_def.default_val)] = "";
+// attributi dopo il tipo in MODIFY / CHANGE: NOT NULL, NULL e DEFAULT vanno nel nodo del cambio di tipo e si applicano
+// nella stessa riscrittura delle righe, quindi tutto o niente (AUD-9: prima erano passi ALTER separati e un NOT NULL
+// fallito lasciava il tipo già cambiato). Gli altri attributi (COMMENT, AFTER, CHARACTER SET, ...) sono accettati
+static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
     while (ps->result->success && peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
-        if (peek(ps).type == TOK_NOT && next_is(ps, 1, TOK_NULL)) { consume(ps); consume(ps); nn = 1; continue; }
-        if (peek(ps).type == TOK_NULL) { consume(ps); nn = 0; continue; }
-        if (ident_is(ps, "DEFAULT")) { consume(ps); has_def = parse_default_value(ps, def, sizeof(def)); continue; }
-        consume(ps);
-    }
-    if (!ps->result->success) return;
-    int kinds[2] = { nn == 1 ? ALT_SET_NOT_NULL : nn == 0 ? ALT_DROP_NOT_NULL : ALT_NONE, has_def ? ALT_SET_DEFAULT : ALT_NONE };
-    for (int i = 0; i < 2; i++) {
-        if (kinds[i] == ALT_NONE) continue;
-        ASTNode* op = sv_calloc(1, sizeof(ASTNode));
-        if (!op) { parse_fail(ps, "Out of memory", peek(ps)); return; }
-        op->type = NODE_ALTER_TABLE;
-        snprintf(op->alter_table.table_name, sizeof(op->alter_table.table_name), "%s", n->alter_table.table_name);
-        snprintf(op->alter_table.alter_col, sizeof(op->alter_table.alter_col), "%s", col);
-        op->alter_table.alter_kind = kinds[i];
-        if (kinds[i] == ALT_SET_DEFAULT) {
-            snprintf(op->alter_table.alter_def.default_val, sizeof(op->alter_table.alter_def.default_val), "%s", def);
-            op->alter_table.alter_def.has_default = true;
+        if (peek(ps).type == TOK_NOT && next_is(ps, 1, TOK_NULL)) { consume(ps); consume(ps); n->alter_table.modify_nn = 1; continue; }
+        if (peek(ps).type == TOK_NULL) { consume(ps); n->alter_table.modify_nn = -1; continue; }
+        if (ident_is(ps, "DEFAULT")) {
+            consume(ps);
+            ColumnDef* d = &n->alter_table.alter_def;
+            if (parse_default_value(ps, d->default_val, sizeof(d->default_val))) { d->has_default = true; n->alter_table.modify_def = true; }
+            continue;
         }
-        op->chain = after->chain;
-        after->chain = op;
-        after = op;
+        consume(ps);
     }
 }
 
@@ -4637,7 +4665,6 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                 if (!parse_type_spec(ps, d)) { if (ps->result->success) parse_fail(ps, "Expected the column type", peek(ps)); return; }
                 copy_text(ps, n->alter_table.alter_col, sizeof(n->alter_table.alter_col), a.text);
                 n->alter_table.alter_kind = ALT_TYPE;
-                ASTNode* last = n;
                 if (strcasecmp(a.text, b.text)) {                 // nome nuovo: prima il tipo, poi RENAME COLUMN
                     ASTNode* rn = sv_calloc(1, sizeof(ASTNode));
                     if (!rn) { parse_fail(ps, "Out of memory", peek(ps)); return; }
@@ -4647,9 +4674,8 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     copy_text(ps, rn->alter_table.rename_to, sizeof(rn->alter_table.rename_to), b.text);
                     rn->chain = n->chain;
                     n->chain = rn;
-                    last = rn;
                 }
-                parse_modify_attrs(ps, n, last, b.text);         // NOT NULL / NULL / DEFAULT, sul nome nuovo
+                parse_modify_attrs(ps, n);                       // NOT NULL / NULL / DEFAULT con il tipo (prima del RENAME)
                 return;
             }
             if (match(ps, TOK_RENAME) && ident_is(ps, "COLUMN")) {         // RENAME COLUMN a TO b
@@ -4739,6 +4765,7 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     consume(ps);
                     Token ck = consume(ps);
                     copy_text(ps, n->alter_table.drop_constraint, sizeof(n->alter_table.drop_constraint), ck.text);
+                    n->alter_table.drop_kind = CONS_CHECK;
                     return;
                 }
                 if (ident_is(ps, "FOREIGN") && next_is(ps, 1, TOK_KEY)) {       // DROP FOREIGN KEY nome (MySQL)
@@ -4746,6 +4773,7 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     Token fk = consume(ps);
                     if (fk.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the foreign key name", fk); return; }
                     copy_text(ps, n->alter_table.drop_constraint, sizeof(n->alter_table.drop_constraint), fk.text);
+                    n->alter_table.drop_kind = CONS_FOREIGN;
                     return;
                 }
                 if (!ident_is(ps, "CONSTRAINT")) {                          // DROP [COLUMN] nome
@@ -4772,7 +4800,7 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                 if (modify) {                                     // MODIFY c tipo [attributi di MySQL: accettati]
                     n->alter_table.alter_kind = ALT_TYPE;
                     parse_type_spec(ps, d);
-                    parse_modify_attrs(ps, n, n, n->alter_table.alter_col);
+                    parse_modify_attrs(ps, n);
                     return;
                 }
                 if (ident_is(ps, "TYPE")) { consume(ps); n->alter_table.alter_kind = ALT_TYPE; parse_type_spec(ps, d); return; }
@@ -4827,6 +4855,7 @@ static ASTNode* parse_statement(ParserState* ps) {
         n->set_fk_checks = -1;
         n->set_sync = -1;
         n->set_cache_mb = -1;
+        n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
         return n;
     }
@@ -4860,10 +4889,12 @@ static ASTNode* parse_statement(ParserState* ps) {
         snprintf(n->maint.op, sizeof(n->maint.op), "%s", op.text);
         for (char* c = n->maint.op; *c; c++) *c = (char)toupper((unsigned char)*c);
         do {
-            if (n->maint.ntables >= 16) { parse_fail(ps, "Too many tables (max 16)", peek(ps)); return n; }
             Token tn = table_tok(ps);
             if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); return n; }
-            copy_text(ps, n->maint.tables[n->maint.ntables++], 64, tn.text);
+            if (!names_push(ps, &n->maint.tables, &n->maint.ntables, &n->maint.cap_tables, tn.text)) {
+                parse_fail(ps, "Too many tables (max 65535)", tn);
+                return n;
+            }
         } while (match(ps, TOK_COMMA));
         while (ident_is(ps, "QUICK") || ident_is(ps, "FAST") || ident_is(ps, "MEDIUM") || ident_is(ps, "EXTENDED") ||
                ident_is(ps, "CHANGED") || word_is(ps, "FOR") || ident_is(ps, "UPGRADE")) consume(ps);   // opzioni di MySQL
@@ -4948,12 +4979,15 @@ static ASTNode* parse_statement(ParserState* ps) {
                 Token tn = table_tok(ps);
                 copy_text(ps, n->create_index.table_name, sizeof(n->create_index.table_name), tn.text);
                 expect(ps, TOK_LPAREN);
-                char cols[8][64];
+                char cols[SV_MAX_KEY_COLS][64];
                 int ncols = 0;
                 while (ps->result->success) {
                     Token cn = consume(ps);
                     if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", cn); break; }
-                    if (ncols < 8) copy_text(ps, cols[ncols++], sizeof(cols[0]), cn.text);
+                    // oltre il limite un errore (AUD-5: prima le colonne dopo l'ottava sparivano in silenzio, e un
+                    // UNIQUE su 10 colonne rifiutava righe valide che differivano nelle ultime)
+                    if (ncols >= SV_MAX_KEY_COLS) { parse_fail(ps, "Too many columns in the index (max 16)", cn); break; }
+                    copy_text(ps, cols[ncols++], sizeof(cols[0]), cn.text);
                     if (peek(ps).type == TOK_LPAREN) { consume(ps); consume(ps); expect(ps, TOK_RPAREN); }   // prefisso: col(10)
                     if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
                     if (match(ps, TOK_COMMA)) continue;
@@ -4962,6 +4996,8 @@ static ASTNode* parse_statement(ParserState* ps) {
                 }
                 if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
                 if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
+                for (int k = 0; k < ncols; k++) snprintf(n->create_index.cols[k], sizeof(n->create_index.cols[k]), "%.63s", cols[k]);
+                n->create_index.ncols = ncols;
                 if (unique_index && ps->result->success) {
                     // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
                     char table[64], name[64];
@@ -5043,10 +5079,12 @@ static ASTNode* parse_statement(ParserState* ps) {
                 Token tn = table_tok(ps);
                 copy_text(ps, n->drop_table.table_name, sizeof(n->drop_table.table_name), tn.text);
                 while (match(ps, TOK_COMMA)) {                    // DROP TABLE a, b, c
-                    if (n->drop_table.nmore >= 15) { parse_fail(ps, "Too many tables (max 16)", peek(ps)); break; }
                     Token t2 = table_tok(ps);
                     if (t2.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", t2); break; }
-                    copy_text(ps, n->drop_table.more[n->drop_table.nmore++], 64, t2.text);
+                    if (!names_push(ps, &n->drop_table.more, &n->drop_table.nmore, &n->drop_table.cap_more, t2.text)) {
+                        parse_fail(ps, "Too many tables (max 65535)", t2);
+                        break;
+                    }
                 }
                 if (ident_is(ps, "CASCADE") || ident_is(ps, "RESTRICT")) consume(ps);
             } else if (sub.type == TOK_VIEW) {
@@ -5082,7 +5120,70 @@ static ASTNode* parse_statement(ParserState* ps) {
             n->set_fk_checks = -1;
             n->set_sync = -1;
             n->set_cache_mb = -1;
+            n->set_iso = -1;
+            int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
             while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON) {
+                if (word_is(ps, "GLOBAL") || word_is(ps, "SESSION") || word_is(ps, "LOCAL")) {
+                    scope = word_is(ps, "GLOBAL") ? 2 : 1;
+                    consume(ps);
+                    continue;
+                }
+                // SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x [, READ WRITE | READ ONLY]: senza GLOBAL / SESSION
+                // vale solo per la prossima transazione, come MySQL
+                if (peek(ps).type == TOK_TRANSACTION) {
+                    consume(ps);
+                    for (;;) {
+                        if (word_is(ps, "ISOLATION") && peek2_ident(ps, "LEVEL")) {
+                            consume(ps); consume(ps);
+                            int lv = -2;
+                            if (word_is(ps, "SERIALIZABLE")) { consume(ps); lv = 3; }
+                            else if (word_is(ps, "REPEATABLE") && peek2_ident(ps, "READ")) { consume(ps); consume(ps); lv = 2; }
+                            else if (word_is(ps, "READ")) {
+                                consume(ps);
+                                if (word_is(ps, "COMMITTED")) { consume(ps); lv = 1; }
+                                else if (word_is(ps, "UNCOMMITTED")) { consume(ps); lv = 0; }
+                            }
+                            if (lv == -2) { parse_fail(ps, "Expected READ UNCOMMITTED, READ COMMITTED, REPEATABLE READ or SERIALIZABLE", peek(ps)); break; }
+                            n->set_iso = lv;
+                            n->set_iso_scope = scope < 0 ? 0 : scope;
+                        } else if (word_is(ps, "READ") && (peek2_ident(ps, "WRITE") || peek2_ident(ps, "ONLY"))) {
+                            consume(ps); consume(ps);             // READ WRITE / READ ONLY: accettati
+                        } else {
+                            parse_fail(ps, "Expected ISOLATION LEVEL, READ WRITE or READ ONLY after SET TRANSACTION", peek(ps));
+                            break;
+                        }
+                        if (!match(ps, TOK_COMMA)) break;
+                    }
+                    scope = -1;
+                    continue;
+                }
+                {   // transaction_isolation = 'READ-COMMITTED' (anche tx_isolation, @@[global. | session.]...)
+                    Token iv = peek(ps);
+                    const char* nm = iv.type == TOK_IDENTIFIER && iv.text ? iv.text : "";
+                    int sc = scope < 0 ? 1 : scope;
+                    if (nm[0] == '@' && nm[1] == '@') nm += 2;
+                    if (!strncasecmp(nm, "global.", 7)) { nm += 7; sc = 2; }
+                    else if (!strncasecmp(nm, "session.", 8)) { nm += 8; sc = 1; }
+                    else if (!strncasecmp(nm, "local.", 6)) { nm += 6; sc = 1; }
+                    if ((!strcasecmp(nm, "transaction_isolation") || !strcasecmp(nm, "tx_isolation")) && next_is(ps, 1, TOK_EQ)) {
+                        consume(ps); consume(ps);
+                        Token v = consume(ps);
+                        const char* vt = v.text ? v.text : "";
+                        char norm[64];
+                        size_t k = 0;
+                        for (; vt[k] && k < sizeof(norm) - 1; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
+                        norm[k] = 0;
+                        int lv = !strcasecmp(norm, "READ-UNCOMMITTED") ? 0 : !strcasecmp(norm, "READ-COMMITTED") ? 1 :
+                                 !strcasecmp(norm, "REPEATABLE-READ") ? 2 : !strcasecmp(norm, "SERIALIZABLE") ? 3 :
+                                 v.type == TOK_INTEGER && atoi(vt) >= 0 && atoi(vt) <= 3 ? atoi(vt) : -2;
+                        n->set_iso = lv;
+                        n->set_iso_scope = sc;
+                        if (lv == -2) snprintf(n->set_iso_bad, sizeof(n->set_iso_bad), "%s", vt);
+                        scope = -1;
+                        if (!match(ps, TOK_COMMA)) break;
+                        continue;
+                    }
+                }
                 // @x = espr / @x := espr: variabile di sessione (l'espressione può contenere virgole fra parentesi)
                 if (peek(ps).type == TOK_IDENTIFIER && peek(ps).text[0] == '@' && peek(ps).text[1] != '@' &&
                     (next_is(ps, 1, TOK_EQ) || next_is(ps, 1, TOK_ASSIGN))) {
@@ -5511,6 +5612,12 @@ static void free_node(ASTNode* n) {
             for (int j = 0; j < n->set_n; j++) ast_expr_free(n->set_exprs[j]);
             free(n->set_exprs);
             free(n->set_names);
+            break;
+        case NODE_DROP_TABLE:
+            free(n->drop_table.more);
+            break;
+        case NODE_TABLE_MAINT:
+            free(n->maint.tables);
             break;
         default:
             break;

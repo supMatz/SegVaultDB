@@ -156,6 +156,8 @@ struct SvServer {
     sock_t         to_close[8];         // socket in ascolto di servizi fermati: li chiude il ciclo di accept
     int            n_to_close;
     uint8_t*       conn_kind;           // per slot di conns[]: 0 HTTP, 1 MySQL, 2 SMTP, 3 TLS
+    int            nslots;              // slot di conns[]: max_clients + max_mysql + max_smtp (P2.16)
+    _Atomic long long* conn_idle;       // per slot: da quando (ms) una connessione HTTP keep-alive aspetta la richiesta (0 = al lavoro)
     uint64_t*      conn_addr;           // per slot: indirizzo remoto (hash; 0 = locale), per il limite per indirizzo
     struct { uint64_t key; int fails; double last, until; } login_fail[LOGIN_SLOTS];   // login sbagliati (utente + indirizzo, e solo indirizzo)
     char           tls_info[300];
@@ -2815,6 +2817,44 @@ static bool api_route(const char* sub) {
     return false;
 }
 
+// GET /.segvault/mail/api/events (P4.14): flusso Server-Sent Events, un evento a ogni messaggio salvato o cancellato
+// (la pagina della posta si aggiorna subito invece di chiedere ogni 1,5 s). Tiene il thread della connessione (o un
+// worker HTTP/2): al massimo MAIL_SSE_MAX flussi insieme, oltre 503 e la pagina torna a chiedere da sé
+#define MAIL_SSE_MAX 8
+static atomic_int g_mail_sse;
+static void mail_events(SvServer* s, Request* rq, Response* rs) {
+    if (atomic_fetch_add(&g_mail_sse, 1) >= MAIL_SSE_MAX) {
+        atomic_fetch_sub(&g_mail_sse, 1);
+        json_error(rs, 503, "too many mail event streams");
+        return;
+    }
+    static const char H[] = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+                            "X-Accel-Buffering: no\r\nConnection: close\r\n\r\nretry: 2000\n\n";
+    rs->status = 200;
+    rs->close = true;
+    rs->streamed = true;
+    snprintf(rs->detail, sizeof(rs->detail), "mail events");
+    bool ok = send_all(rq->fd, H, sizeof(H) - 1);
+    long last = mail_seq(s->mail);
+    double ping = now_ms();
+    while (ok && !s->stop) {
+        long cur = mail_seq(s->mail);
+        if (cur != last) {
+            last = cur;
+            char b[96];
+            int n = snprintf(b, sizeof(b), "data: {\"total\":%d,\"seq\":%ld}\n\n", mail_count(s->mail), cur);
+            ok = send_all(rq->fd, b, (size_t)n);
+            ping = now_ms();
+        } else if (now_ms() - ping > 15000) {
+            ok = send_all(rq->fd, ": ping\n\n", 8);
+            ping = now_ms();
+        }
+        SvPoll pf = { rq->fd, 1, 0 };                   // il browser ha chiuso (o ha mandato altro): basta
+        if (ok && sv_poll(&pf, 1, 50) > 0) break;
+    }
+    atomic_fetch_sub(&g_mail_sse, 1);
+}
+
 static void route(SvServer* s, Request* rq, Response* rs) {
     size_t apl = strlen(s->api);
     bool api = apl && !strncmp(rq->path, s->api, apl) && (rq->path[apl] == '\0' || rq->path[apl] == '/');
@@ -2954,6 +2994,11 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         if (strcmp(rq->method, "GET") && strcmp(rq->method, "HEAD") && rq->origin[0] &&
             !(!strncmp(rq->origin, "http://", 7) && !strcasecmp(rq->origin + 7, rq->host)) &&
             !(!strncmp(rq->origin, "https://", 8) && !strcasecmp(rq->origin + 8, rq->host))) { json_error(rs, 403, "Origin not allowed"); return; }
+        if (!strcmp(rq->path, "/.segvault/mail/api/events")) {
+            if (strcmp(rq->method, "GET")) { json_error(rs, 405, "use GET"); return; }
+            mail_events(s, rq, rs);
+            return;
+        }
         const char* ct = NULL;
         const char* xh = NULL;
         int st = mail_web(s->mail, rq->method, rq->path + 15, rq->query, &rs->body, &ct, &xh);
@@ -3462,6 +3507,9 @@ static bool serve_one(SvServer* s, Conn* c, InBuf* in) {
     // ogni 14 s non tiene più occupato un posto per sempre: slowloris)
     char* hend = NULL;
     double hfirst = in->len ? now_ms() : 0;
+    // keep-alive in attesa della prossima richiesta: con il budget HTTP pieno la si può chiudere (take_slot, P2.16)
+    bool idle = !in->len && c->slot >= 0 && s->conn_idle;
+    if (idle) atomic_store(&s->conn_idle[c->slot], (long long)now_ms() + 1);
     while (!(hend = in->data ? strstr(in->data, "\r\n\r\n") : NULL)) {
         bool late = hfirst > 0 && now_ms() - hfirst > HEADER_DEADLINE_MS;
         if (in->len >= s->max_header || late) {
@@ -3472,9 +3520,16 @@ static bool serve_one(SvServer* s, Conn* c, InBuf* in) {
             free(rs.body.data);
             return false;
         }
-        if (!fill(c->fd, in, in->len + 1, &s->stop)) return false;
+        bool got = fill(c->fd, in, in->len + 1, &s->stop);
+        if (idle) {
+            long long t = atomic_load(&s->conn_idle[c->slot]);
+            idle = false;
+            if (t < 0 || !atomic_compare_exchange_strong(&s->conn_idle[c->slot], &t, 0)) return false;   // chiusa da take_slot
+        }
+        if (!got) return false;
         if (!hfirst) hfirst = now_ms();
     }
+    if (idle) { long long t = atomic_load(&s->conn_idle[c->slot]); if (t > 0) atomic_compare_exchange_strong(&s->conn_idle[c->slot], &t, 0); }
     size_t head_len = (size_t)(hend - in->data) + 4;
     if (head_len > s->max_header) {               // arrivate tutte insieme, ma oltre il limite: 431 lo stesso
         Response rs = { .close = true };
@@ -3944,7 +3999,7 @@ static void my_kill(SvServer* s, Conn* c, MwOut* o, const char* user, uint32_t i
     int found = -1;
     bool allowed = false;
     mx_lock(&s->conn_mx);
-    for (int i = 0; s->procs && i < s->cfg.max_clients; i++)
+    for (int i = 0; s->procs && i < s->nslots; i++)
         if (s->procs[i].used && s->procs[i].id == id) {
             found = i;
             allowed = admin || !strcmp(s->procs[i].user, user ? user : "");
@@ -3969,7 +4024,7 @@ static void my_processlist(SvServer* s, MwOut* o, const char* user) {
     r.num_cols = 8;
     r.col_names = (char**)N;
     // una riga per connessione (P3.11: 256 al massimo e ~430 KB sullo stack; max_clients può essere di più)
-    int cap = s->cfg.max_clients > 0 ? s->cfg.max_clients : 1;
+    int cap = s->nslots > 0 ? s->nslots : 1;
     Row* rows = calloc((size_t)cap, sizeof(Row));
     char (*buf)[8][210] = malloc(sizeof(*buf) * (size_t)cap);
     if (!rows || !buf) { free(rows); free(buf); mw_err(o, 1037, "HY001", "Out of memory"); return; }
@@ -3977,7 +4032,7 @@ static void my_processlist(SvServer* s, MwOut* o, const char* user) {
     int n = 0;
     double now = now_ms();
     mx_lock(&s->conn_mx);
-    for (int i = 0; s->procs && i < s->cfg.max_clients && n < cap; i++) {
+    for (int i = 0; s->procs && i < s->nslots && n < cap; i++) {
         MyProc* p = &s->procs[i];
         if (!p->used || (!admin && strcmp(p->user, user))) continue;
         snprintf(buf[n][0], 210, "%u", p->id);
@@ -4879,6 +4934,44 @@ static bool __attribute__((unused)) self_exe(char* out, size_t n) {
 
 enum { CK_HTTP = 0, CK_MYSQL = 1, CK_SMTP = 2, CK_TLS = 3 };
 
+// uno slot libero di conns[] per una connessione di quel tipo, entro il suo budget (P2.16: HTTP + HTTPS max_clients,
+// MySQL max_mysql, SMTP max_smtp) e il limite per indirizzo; -1 = nessuno. Con il budget HTTP pieno si chiude la
+// connessione keep-alive inattiva da più tempo (come fanno nginx e Apache: il browser la riapre da solo) e si
+// aspetta che il suo thread liberi il posto. Lo chiama solo il ciclo di accept: uno slot trovato libero resta libero
+static int take_slot(SvServer* s, int kind, uint64_t akey) {
+    bool web = kind == CK_HTTP || kind == CK_TLS;
+    int budget = kind == CK_MYSQL ? s->cfg.max_mysql : kind == CK_SMTP ? s->cfg.max_smtp : s->cfg.max_clients;
+    int per_addr = s->cfg.max_per_addr > 0 ? s->cfg.max_per_addr : MAX_PER_ADDR;
+    for (int round = 0; round < 2; round++) {
+        mx_lock(&s->conn_mx);
+        int slot = -1, same = 0, used = 0, victim = -1;
+        long long oldest = 0;
+        for (int i = 0; i < s->nslots; i++) {
+            if (s->conns[i] == BAD_SOCK) { if (slot < 0) slot = i; continue; }
+            if (akey && s->conn_addr && s->conn_addr[i] == akey) same++;
+            int k = s->conn_kind[i];
+            if (k == kind || (web && (k == CK_HTTP || k == CK_TLS))) used++;
+            long long t = atomic_load(&s->conn_idle[i]);
+            if (k == CK_HTTP && t > 0 && (victim < 0 || t < oldest)) { victim = i; oldest = t; }
+        }
+        if (akey && same >= per_addr) { mx_unlock(&s->conn_mx); return -1; }
+        if (used < budget && slot >= 0) { mx_unlock(&s->conn_mx); return slot; }
+        if (round == 1 || !web || victim < 0) { mx_unlock(&s->conn_mx); return -1; }
+        // -1 = scelta: se intanto è arrivata una richiesta (il thread ha già rimesso 0) non la si tocca
+        if (!atomic_compare_exchange_strong(&s->conn_idle[victim], &oldest, -1)) { mx_unlock(&s->conn_mx); continue; }
+        shutdown(s->conns[victim], 2);              // il thread della connessione esce e libera lo slot
+        mx_unlock(&s->conn_mx);
+        for (double t0 = now_ms(); now_ms() - t0 < 500;) {
+            mx_lock(&s->conn_mx);
+            bool freed = s->conns[victim] == BAD_SOCK;
+            mx_unlock(&s->conn_mx);
+            if (freed) break;
+            sleep_ms(1);
+        }
+    }
+    return -1;
+}
+
 static void svc_port_error(SvServer* s, int port, const char* what, char* err, size_t errsz) {
     char who[160];
     if (sv_port_owner(port, who, sizeof(who))) snprintf(err, errsz, "port %d (%s) is in use by %s", port, what, who);
@@ -4902,7 +4995,7 @@ static void svc_unpublish(SvServer* s, sock_t* slot, int kind) {
     }
     mx_unlock(&s->svc_mx);
     mx_lock(&s->conn_mx);
-    for (int i = 0; s->conns && i < s->cfg.max_clients; i++)
+    for (int i = 0; s->conns && i < s->nslots; i++)
         if (s->conns[i] != BAD_SOCK && s->conn_kind[i] == kind) shutdown(s->conns[i], 2);
     mx_unlock(&s->conn_mx);
 }
@@ -4961,7 +5054,7 @@ static bool svc_mysql_start(SvServer* s, char* err, size_t errsz) {
     sock_t fd = listen_tcp(s->cfg.bind_addr, s->cfg.mysql_port, &port);
     if (fd == BAD_SOCK) { svc_port_error(s, s->cfg.mysql_port, "MySQL", err, errsz); return false; }
     s->mysql_port = port;
-    mw_set_config(s->tls != NULL, s->cfg.max_clients);
+    mw_set_config(s->tls != NULL, s->cfg.max_mysql);
     svc_publish(s, &s->mysql_fd, fd);
 #ifndef _WIN32
     if (s->cfg.mysql_socket && s->cfg.mysql_socket[0] && s->mysql_unix_fd == BAD_SOCK) {   // socket Unix (solo il proprietario)
@@ -5136,6 +5229,13 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     s->max_header = s->cfg.max_header ? s->cfg.max_header : MAX_HEADER;
     if (s->max_header < 4096) s->max_header = 4096;
     if (s->cfg.max_clients <= 0) s->cfg.max_clients = cfg->https ? 256 : 64;   // HTTPS: ogni connessione ne usa almeno due
+    // budget separati (P2.16): 64 client MySQL inattivi non tolgono più il posto ai siti, e viceversa
+    if (s->cfg.max_mysql <= 0) s->cfg.max_mysql = 151;
+    if (s->cfg.max_smtp <= 0) s->cfg.max_smtp = 16;
+    if (s->cfg.max_clients > 100000) s->cfg.max_clients = 100000;
+    if (s->cfg.max_mysql > 100000) s->cfg.max_mysql = 100000;
+    if (s->cfg.max_smtp > 10000) s->cfg.max_smtp = 10000;
+    s->nslots = s->cfg.max_clients + s->cfg.max_mysql + s->cfg.max_smtp;
     s->token      = cfg->token && cfg->token[0] ? strdup(cfg->token) : NULL;
     s->cors       = cfg->cors_origin && cfg->cors_origin[0] ? strdup(cfg->cors_origin) : NULL;
     s->default_db = cfg->default_db && cfg->default_db[0] ? strdup(cfg->default_db) : NULL;
@@ -5144,10 +5244,11 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
         size_t l = s->static_dir ? strlen(s->static_dir) : 0;
         while (l > 1 && (s->static_dir[l - 1] == '/' || s->static_dir[l - 1] == '\\')) s->static_dir[--l] = '\0';
     }
-    s->conns = malloc(sizeof(sock_t) * (size_t)s->cfg.max_clients);
-    s->conn_kind = calloc((size_t)s->cfg.max_clients, 1);
-    s->conn_addr = calloc((size_t)s->cfg.max_clients, sizeof(uint64_t));
-    s->procs = calloc((size_t)s->cfg.max_clients, sizeof(MyProc));
+    s->conns = malloc(sizeof(sock_t) * (size_t)s->nslots);
+    s->conn_kind = calloc((size_t)s->nslots, 1);
+    s->conn_addr = calloc((size_t)s->nslots, sizeof(uint64_t));
+    s->conn_idle = calloc((size_t)s->nslots, sizeof(*s->conn_idle));
+    s->procs = calloc((size_t)s->nslots, sizeof(MyProc));
     s->listen_fd = BAD_SOCK;
     s->mysql_fd = BAD_SOCK;
     mx_init(&s->conn_mx);
@@ -5161,8 +5262,8 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     s->self_exe_path = DUP(cfg->self_exe);
     #undef DUP
     s->cfg.php_cgi = s->cfg.php_fcgi = s->cfg.mail_dir = s->cfg.cert_dir = s->cfg.self_exe = NULL;
-    if (!s->conns || !s->conn_kind) { snprintf(err, errsz, "out of memory"); sv_server_free(s); return NULL; }
-    for (int i = 0; i < s->cfg.max_clients; i++) s->conns[i] = BAD_SOCK;
+    if (!s->conns || !s->conn_kind || !s->conn_idle) { snprintf(err, errsz, "out of memory"); sv_server_free(s); return NULL; }
+    for (int i = 0; i < s->nslots; i++) s->conns[i] = BAD_SOCK;
     s->started_ms = now_ms();
     if (s->default_db && !valid_ident(s->default_db)) { snprintf(err, errsz, "invalid default database name"); sv_server_free(s); return NULL; }
     if (cfg->audit_file && cfg->audit_file[0]) {
@@ -5381,17 +5482,12 @@ void sv_server_run(SvServer* s) {
             }
             if (ab) { akey = 1469598103934665603ull; for (size_t i = 0; i < al; i++) akey = (akey ^ ab[i]) * 1099511628211ull; akey |= 1; }
         }
+        int slot = take_slot(s, is_mysql ? CK_MYSQL : is_smtp ? CK_SMTP : is_tls ? CK_TLS : CK_HTTP, akey);
         mx_lock(&s->conn_mx);
-        int slot = -1, same = 0;
-        for (int i = 0; i < s->cfg.max_clients; i++) {
-            if (s->conns[i] == BAD_SOCK) { if (slot < 0) slot = i; }
-            else if (akey && s->conn_addr && s->conn_addr[i] == akey) same++;
-        }
-        int per_addr = s->cfg.max_per_addr > 0 ? s->cfg.max_per_addr : MAX_PER_ADDR;
-        if (akey && same >= per_addr) slot = -1;
         if (slot >= 0) {
             s->conns[slot] = fd; s->conn_kind[slot] = is_mysql ? CK_MYSQL : is_smtp ? CK_SMTP : is_tls ? CK_TLS : CK_HTTP; s->active++;
             if (s->conn_addr) s->conn_addr[slot] = akey;
+            atomic_store(&s->conn_idle[slot], 0);
         }
         mx_unlock(&s->conn_mx);
         if (slot < 0 && is_tls) { sock_close(fd); continue; }
@@ -5466,7 +5562,7 @@ void sv_server_free(SvServer* s) {
         mx_lock(&s->conn_mx);
         int active = s->active;
         if (tries == 0)
-            for (int i = 0; i < s->cfg.max_clients; i++)
+            for (int i = 0; i < s->nslots; i++)
                 if (s->conns[i] != BAD_SOCK) shutdown(s->conns[i], 2);   // SHUT_RDWR / SD_BOTH
         mx_unlock(&s->conn_mx);
         if (active == 0) break;
@@ -5501,6 +5597,7 @@ void sv_server_free(SvServer* s) {
     free(s->self_exe_path);
     free(s->conn_kind);
     free(s->conn_addr);
+    free((void*)s->conn_idle);
     free(s->procs);
     mail_store_free(s->mail);
     tls_free(s->tls);
