@@ -1915,6 +1915,53 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
     free(keys);
 }
 
+// P1.18: SELECT ... WHERE pk = v [OR / IN ...] FOR UPDATE (FOR SHARE) su una tabella: IX + X sulle chiavi (IS + S). Prima un
+// lock S sulla tabella fino al COMMIT: due transazioni che leggevano con FOR UPDATE righe diverse e poi le aggiornavano
+// (il carrello di un negozio) convertivano entrambe S -> X e una finiva in deadlock (1213)
+static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls) {
+    if (g_chg_lost || ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_S) return;
+    if (st->type != NODE_SELECT || st->select_stmt.num_joins || st->select_stmt.from_sub || st->select_stmt.set_next ||
+        st->select_stmt.from_tf || st->select_stmt.num_ctes || !st->select_stmt.where) return;
+    const char* tname = st->select_stmt.table_name;
+    if (!tname[0] || strcasecmp(tname, ls->r[0].table) || ls->r[0].db >= g_db.catalog->num_databases) return;
+    Database* d = &g_db.catalog->databases[ls->r[0].db];
+    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, tname);
+    if (!ts) return;
+    int pk = -1, npk = 0;
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+    for (int k = 0; k < ts->num_constraints; k++)
+        if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; if (npk == 1) pk = ts->constraints[k].cols[0]; }
+    if (npk != 1 || pk < 0) return;
+    bool share = false;
+    for (int i = 0; tl && i + 1 < tl->count; i++) {
+        const Token* t = &tl->tokens[i];
+        if (t->type == TOK_FOR && tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "SHARE")) share = true;
+        if (t->text && !strcasecmp(t->text, "LOCK") && tl->tokens[i + 1].type == TOK_IN) share = true;
+    }
+    char (*keys)[24] = sv_malloc(sizeof(*keys) * ROW_LOCK_MAX);
+    if (!keys) return;
+    const char* alias = st->select_stmt.table_alias[0] ? st->select_stmt.table_alias : ts->name;
+    int nk = row_where_keys(st->select_stmt.where, &ts->columns[pk], alias, keys, 0);
+    if (nk < 0 && strcasecmp(alias, ts->name)) nk = row_where_keys(st->select_stmt.where, &ts->columns[pk], ts->name, keys, 0);
+    if (nk < 0 || nk + 2 > MAX_STMT_LOCKS) { free(keys); return; }
+    LkReq tab = ls->r[0], glob = ls->r[1];
+    tab.mode = share ? LK_IS : LK_IX;
+    ls->n = 0;
+    ls->r[ls->n++] = tab;
+    for (int k = 0; k < nk; k++) {
+        LkReq q;
+        q.db = tab.db;
+        q.mode = share ? LK_S : LK_X;
+        snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", tab.table, keys[k]);
+        bool dup = false;
+        for (int j = 1; j < ls->n && !dup; j++) dup = !strcmp(ls->r[j].table, q.table);
+        if (!dup) ls->r[ls->n++] = q;
+    }
+    ls->r[ls->n++] = glob;
+    g_row_stmts++;
+    free(keys);
+}
+
 static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
     ls->n = 0;
     ls->overflow = false;
@@ -1929,6 +1976,7 @@ static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int 
     g->mode = kind == 3 || ls->overflow ? LK_X : LK_S;
     if (ls->n < MAX_STMT_LOCKS) ls->n++;
     if (kind == 2 && g_row_locks_on) row_lock_refine(st, ls);
+    else if (kind == 1 && g_row_locks_on && locking_read(tl)) row_lock_select(st, tl, ls);
 }
 
 static const void* lock_owner(void);
