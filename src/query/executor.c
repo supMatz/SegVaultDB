@@ -1533,7 +1533,7 @@ typedef struct MemIndex {
     // all'ultimo checkpoint); in map ci sono solo le chiavi lette o cambiate da allora, con la lista intera dei RID
     // (una lista vuota nasconde la chiave della base). Niente lettura della tabella per costruirlo
     uint32_t  base_root;
-    bool      base_ord;     // la base ha le chiavi intere in forma ordinata (TREE_ORD): si convertono per cercarle
+    uint8_t   base_fl;      // forma delle chiavi della base (TREE_ORD, TREE_DUPS del descrittore dell'albero)
     BufferPool* bp;
     uint64_t  built_seq;    // sequenza delle modifiche (db_api) quando è stato costruito: un ROLLBACK che annulla
                             // modifiche più recenti lo scarta (le sue chiavi le includono senza diario)
@@ -1765,6 +1765,32 @@ static void tkey_dec(const char* tk, char* out, size_t n) {
     unsigned long long u = strtoull(tk, NULL, 16) ^ 0x8000000000000000ULL;
     snprintf(out, n, "%lld", (long long)u);
 }
+// P1.15: albero con una voce per riga ("chiave\x01" + 8 cifre della pagina + 4 dello slot) per le colonne con più di
+// BPT_MAX_RIDS righe per chiave (stato, città, categoria): prima nessun albero, e dopo un riavvio la prima ricerca
+// ricostruiva l'indice leggendo tutta la tabella. La ricerca di una chiave è l'intervallo del suo prefisso
+#define TREE_DUPS 0x40
+#define TREE_DUPS_HI "\x01zzzzzzzzzzzz"                       // dopo ogni suffisso (cifre esadecimali < 'z')
+typedef struct { RID* r; int n, cap; bool oom; } RidAcc;
+static bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n);
+static int tree_get(BufferPool* bp, uint32_t root, uint8_t fl, const char* key, RID** r, int* n) {
+    *r = NULL;
+    *n = 0;
+    char tb[24];
+    const char* tk = (fl & TREE_ORD) ? tkey_enc(key, tb) : key;
+    if (!tk) return 0;                                           // non intero in una colonna intera: nessuna riga
+    if (!(fl & TREE_DUPS)) return bpt_lookup(bp, root, tk, r, n, NULL);
+    size_t kl = strlen(tk);
+    if (kl + 16 > BPT_MAX_KEY) return 0;
+    char lo[BPT_MAX_KEY + 1], hi[BPT_MAX_KEY + 1];
+    snprintf(lo, sizeof(lo), "%s\x01", tk);
+    snprintf(hi, sizeof(hi), "%s" TREE_DUPS_HI, tk);
+    RidAcc acc = { NULL, 0, 0, false };
+    if (!bpt_range(bp, root, lo, hi, false, rid_acc_cb, &acc) || acc.oom) { free(acc.r); return -1; }
+    if (!acc.n) { free(acc.r); return 0; }
+    *r = acc.r;
+    *n = acc.n;
+    return 1;
+}
 
 static const RidList* mi_lookup(MemIndex* ix, const char* key) {
     SMSlot* s = sm_slot(&ix->map, key, false);
@@ -1772,10 +1798,7 @@ static const RidList* mi_lookup(MemIndex* ix, const char* key) {
     if (!ix->base_root) return NULL;
     RID* r = NULL;
     int n = 0;
-    char tb[24];
-    const char* tk = ix->base_ord ? tkey_enc(key, tb) : key;
-    if (!tk) return NULL;
-    int f = bpt_lookup(ix->bp, ix->base_root, tk, &r, &n, NULL);
+    int f = tree_get(ix->bp, ix->base_root, ix->base_fl, key, &r, &n);
     if (f < 0) {                                   // lo statement fallisce; il prossimo ricostruisce l'indice dalla tabella
         tree_mark_bad(ix->base_root);
         heap_damage_note(ix->base_root, "an unreadable on-disk index (rebuilt from the table by the next statement)");
@@ -1796,9 +1819,7 @@ static bool mi_fault_in(MemIndex* ix, const char* key) {
     if (s && s->val >= 0) return true;
     RID* r = NULL;
     int n = 0;
-    char tb[24];
-    const char* tk = ix->base_ord ? tkey_enc(key, tb) : key;
-    int f = tk ? bpt_lookup(ix->bp, ix->base_root, tk, &r, &n, NULL) : 0;
+    int f = tree_get(ix->bp, ix->base_root, ix->base_fl, key, &r, &n);
     if (f < 0) {
         tree_mark_bad(ix->base_root);
         heap_damage_note(ix->base_root, "an unreadable on-disk index (rebuilt from the table by the next statement)");
@@ -1990,7 +2011,7 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     int ti = ncols == 1 ? tree_for(ts, cols[0]) : -1;
     if (ti >= 0) {                                              // P1.15: l'albero su disco fa da base, niente lettura
         ix->base_root = ts->tree_root[ti];
-        ix->base_ord = (ts->tree_ci[ti] & TREE_ORD) != 0;
+        ix->base_fl = ts->tree_ci[ti] & (TREE_ORD | TREE_DUPS);
         ix->has_max = ts->tree_hasmax[ti] != 0;
         ix->max_int = ts->tree_max[ti];
         ix->next = g_mem_indexes;
@@ -2207,8 +2228,15 @@ int executor_lazy_roots(uint32_t** roots) {
 // indice pigro -> completo: le chiavi della base che non sono in map (P1.15). false = albero illeggibile o memoria
 static bool lazy_fill_cb(void* ctx, const char* key, const RID* rids, int n) {
     MemIndex* ix = ctx;
-    char db[32];
-    if (ix->base_ord) { tkey_dec(key, db, sizeof(db)); key = db; }
+    char kb[BPT_MAX_KEY + 1], db[32];
+    if (ix->base_fl & TREE_DUPS) {                           // via il suffisso della riga
+        const char* cut = strchr(key, '\x01');
+        size_t l = cut ? (size_t)(cut - key) : strlen(key);
+        memcpy(kb, key, l);
+        kb[l] = '\0';
+        key = kb;
+    }
+    if (ix->base_fl & TREE_ORD) { tkey_dec(key, db, sizeof(db)); key = db; }
     SMSlot* s = sm_slot(&ix->map, key, false);
     if (s && s->val >= 0) return true;                       // cambiata da allora: vale quella in memoria
     for (int i = 0; i < n; i++) if (!mi_add_key(ix, key, rids[i])) return false;
@@ -2273,7 +2301,7 @@ static uint8_t tree_ci_mark(const TableSchema* ts, int col) { return col_is_ci(t
 static int tree_for(const TableSchema* ts, int col) {
     for (int i = 0; i < ts->ntrees; i++)
         if (ts->tree_col[i] == col && ts->tree_root[i] && ts->tree_tabroot[i] == ts->root_page_id && !tree_is_bad(ts->tree_root[i]) &&
-            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~TREE_ORD) == tree_ci_mark(ts, col)) return i;
+            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~(TREE_ORD | TREE_DUPS)) == tree_ci_mark(ts, col)) return i;
     return -1;
 }
 
@@ -2305,15 +2333,52 @@ static int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, cons
     int ti = tree_for(ts, col);
     if (ti < 0 || mi_exists(db, ts->name, ts->columns[col].name)) return -1;
     if (heap_snapshot_active(ts->root_page_id)) return -1;
-    char tb[24];
-    const char* tk = (ts->tree_ci[ti] & TREE_ORD) ? tkey_enc(key, tb) : key;
-    if (!tk) return 0;                                           // non intero in una colonna intera: nessuna riga
-    int f = bpt_lookup(x->bp, ts->tree_root[ti], tk, r, n, NULL);
+    int f = tree_get(x->bp, ts->tree_root[ti], ts->tree_ci[ti], key, r, n);
     if (f < 0) tree_mark_bad(ts->tree_root[ti]);               // illeggibile: da qui l'indice si costruisce dalla tabella
     return f < 0 ? -1 : f;
 }
 
 typedef struct { const char* key; int list; } TreeKey;
+static int rid_order(const void* a, const void* b) {
+    const RID* x = a; const RID* y = b;
+    if (x->page_id != y->page_id) return x->page_id < y->page_id ? -1 : 1;
+    return x->slot_id < y->slot_id ? -1 : x->slot_id > y->slot_id;
+}
+// P1.15: albero con una voce per riga (TREE_DUPS) dalle chiavi già ordinate tk: "chiave\x01pppppppps ssss" in ordine
+static int tree_build_dups(BufferPool* bp, const TreeKey* tk, int n, MemIndex* ix, uint64_t lsn, uint32_t* root, bool* dups) {
+    size_t total = 0, bytes = 0;
+    for (int i = 0; i < n; i++) {
+        size_t kl = strlen(tk[i].key);
+        if (kl + 13 > BPT_MAX_KEY) return SV_FULL;                // chiave lunga: niente albero
+        for (size_t j = 0; j < kl; j++) if ((unsigned char)tk[i].key[j] < 0x02) return SV_FULL;   // il separatore non sarebbe univoco
+        total += (size_t)ix->lists[tk[i].list].n;
+        bytes += (size_t)ix->lists[tk[i].list].n * (kl + 14);
+    }
+    if (!total || total > (size_t)INT_MAX) return SV_FULL;
+    char* kbuf = sv_try_malloc(bytes);
+    BptEntry* e = sv_try_malloc(sizeof(BptEntry) * total);
+    RID* rbuf = sv_try_malloc(sizeof(RID) * total);
+    if (!kbuf || !e || !rbuf) { free(kbuf); free(e); free(rbuf); return SV_FULL; }
+    size_t m = 0, o = 0;
+    for (int i = 0; i < n; i++) {
+        const RidList* l = &ix->lists[tk[i].list];
+        RID* rs = rbuf + m;
+        memcpy(rs, l->r, sizeof(RID) * (size_t)l->n);
+        qsort(rs, (size_t)l->n, sizeof(RID), rid_order);
+        for (int k = 0; k < l->n; k++) {
+            int w = snprintf(kbuf + o, bytes - o, "%s\x01%08x%04x", tk[i].key, rs[k].page_id, (unsigned)rs[k].slot_id);
+            e[m] = (BptEntry){ kbuf + o, &rs[k], 1 };
+            o += (size_t)w + 1;
+            m++;
+        }
+    }
+    int rc = bpt_build(bp, e, (int)m, lsn, root, NULL);
+    free(kbuf);
+    free(e);
+    free(rbuf);
+    if (rc == SV_OK) *dups = true;
+    return rc;
+}
 static int treekey_cmp(const void* a, const void* b) { return strcmp(((const TreeKey*)a)->key, ((const TreeKey*)b)->key); }
 
 // scrive gli alberi degli indici in memoria che non ne hanno uno valido (nessuna transazione aperta: gli indici
@@ -2365,10 +2430,12 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
         for (int i = 0; i < n; i++) e[i] = (BptEntry){ tk[i].key, ix->lists[tk[i].list].r, ix->lists[tk[i].list].n };
         uint32_t root = 0;
         int rc = bpt_build(ctx->bp, e, n, lsn, &root, NULL);
+        bool dups = false;
+        if (rc == SV_FULL) rc = tree_build_dups(ctx->bp, tk, n, ix, lsn, &root, &dups);   // troppi doppioni: una voce per riga
         free(tk);
         free(e);
         free(enc);
-        if (rc != SV_OK) continue;                          // chiave lunga o troppi doppioni: niente albero
+        if (rc != SV_OK) continue;                          // chiave lunga: niente albero
         int slot = -1;
         for (int i = 0; i < ts->ntrees; i++) if (ts->tree_col[i] == col) slot = i;
         if (slot >= 0) tree_garbage_add(ts->tree_root[slot]);   // albero vecchio (tabella riscritta)
@@ -2376,7 +2443,7 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
         else { tree_garbage_add(root); continue; }
         ts->tree_col[slot] = (uint16_t)col;
         ts->tree_type[slot] = (uint8_t)ts->columns[col].type;
-        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0));
+        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0) | (dups ? TREE_DUPS : 0));
         ts->tree_root[slot] = root;
         ts->tree_tabroot[slot] = ts->root_page_id;
         ts->tree_hasmax[slot] = ix->has_max;
@@ -7504,7 +7571,6 @@ static void find_range(SelectPlan* p, int s, ExprVec* conds) {
 // valuta gli estremi dell'intervallo e prende i RID dall'indice; false = indice non utilizzabile
 // (tipo dell'estremo non confrontabile con quello della colonna, memoria, lettura annullata)
 // RID raccolti da bpt_range (in ordine di chiave)
-typedef struct { RID* r; int n, cap; bool oom; } RidAcc;
 static bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n) {
     (void)key;
     RidAcc* a = ctx;
@@ -7550,7 +7616,7 @@ static bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
     if (ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD) && !heap_snapshot_active(S->ts->root_page_id)) {
         MemIndex* have = mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name);
         if (!have || have->base_root) {
-            char lb[24], hb[24];
+            char lb[24], hb[40];
             const char* lk = NULL, *hk = NULL;
             if (bx[0]) {
                 double d = lo.is_int ? (double)lo.inum : ceil(lo.num);
@@ -7561,7 +7627,8 @@ static bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
             if (bx[1]) {
                 double d = hi.is_int ? (double)hi.inum : floor(hi.num);
                 long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
-                snprintf(hb, sizeof(hb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
+                snprintf(hb, sizeof(hb), "%016llx%s", (unsigned long long)v ^ 0x8000000000000000ULL,
+                         (S->ts->tree_ci[ti] & TREE_DUPS) ? TREE_DUPS_HI : "");
                 hk = hb;
             }
             RidAcc acc = { NULL, 0, 0, false };
