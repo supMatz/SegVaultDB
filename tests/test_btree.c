@@ -19,6 +19,16 @@ static void check(int cond, const char* what, long i) {
     if (!cond && failures++ < 10) printf("FAIL: %s (%ld)\n", what, i);
 }
 
+// P1.15: bpt_range raccoglie le chiavi visitate (fino a stop)
+typedef struct { int got[64]; int n, stop; } RangeAcc;
+static bool range_acc(void* ctx, const char* key, const RID* r, int n) {
+    (void)r; (void)n;
+    RangeAcc* a = ctx;
+    if (a->n < 64) a->got[a->n] = atoi(key + 1);
+    a->n++;
+    return !(a->stop && a->n >= a->stop);
+}
+
 static int g_pages;
 static void count_page(void* ctx, uint32_t pid) { (void)ctx; (void)pid; g_pages++; }
 
@@ -62,6 +72,34 @@ int main(void) {
     check(reads_max <= 3, "pages read per lookup", reads_max);
     g_pages = 0;
     check(bpt_pages(bp, root, count_page, NULL) && g_pages == pages, "every page listed once", g_pages);
+    // P1.15: intervalli in ordine crescente e decrescente, con e senza estremi, fermati dopo k chiavi (LIMIT)
+    {
+        unsigned seed = 7;
+        for (int t = 0; t < 3000; t++) {
+            seed = seed * 1103515245u + 12345u;
+            int a = (int)((seed >> 8) % 41000) - 500, b = a + (int)((seed >> 4) % 300);
+            bool desc = t & 1, nolo = t % 11 == 0, nohi = t % 13 == 0;
+            int stop = t % 3 == 0 ? (int)(seed % 20) + 1 : 0;
+            char lo[16], hi[16];
+            snprintf(lo, sizeof(lo), "k%08d", a < 0 ? 0 : a);
+            snprintf(hi, sizeof(hi), "k%08d", b < 0 ? 0 : b);
+            RangeAcc acc = { {0}, 0, stop };
+            bool ok = bpt_range(bp, root, nolo || a < 0 ? NULL : lo, nohi ? NULL : hi, desc, range_acc, &acc);
+            // atteso: le chiavi pari fra gli estremi, nell'ordine richiesto
+            int lo_v = nolo || a < 0 ? 0 : a, hi_v = nohi ? 2 * (N - 1) : (b < 0 ? 0 : b);
+            int want[64], nw = 0, total = 0;
+            for (int i = 0; i < N; i++) {
+                int k = desc ? 2 * (N - 1 - i) : 2 * i;
+                if (k < lo_v || k > hi_v) continue;
+                if (stop && total >= stop) break;
+                if (nw < 64) want[nw++] = k;
+                total++;
+            }
+            bool same = ok && acc.n == total;
+            for (int i = 0; same && i < nw && i < acc.n && i < 64; i++) same = acc.got[i] == want[i];
+            check(same, "range", t);
+        }
+    }
     // chiave troppo lunga: SV_FULL e nessuna pagina persa (tornano tutte libere)
     static char longkey[BPT_MAX_KEY + 10];
     memset(longkey, 'x', sizeof(longkey) - 1);

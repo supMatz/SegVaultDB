@@ -1533,6 +1533,7 @@ typedef struct MemIndex {
     // all'ultimo checkpoint); in map ci sono solo le chiavi lette o cambiate da allora, con la lista intera dei RID
     // (una lista vuota nasconde la chiave della base). Niente lettura della tabella per costruirlo
     uint32_t  base_root;
+    bool      base_ord;     // la base ha le chiavi intere in forma ordinata (TREE_ORD): si convertono per cercarle
     BufferPool* bp;
     uint64_t  built_seq;    // sequenza delle modifiche (db_api) quando è stato costruito: un ROLLBACK che annulla
                             // modifiche più recenti lo scarta (le sue chiavi le includono senza diario)
@@ -1746,13 +1747,35 @@ static bool tree_is_bad(uint32_t root) {
 static _Thread_local RidList g_mi_scratch[MI_SCRATCH];
 static _Thread_local int g_mi_scratch_next;
 
+// ── chiavi intere degli alberi in ordine numerico (P1.15) ──
+// Negli indici in memoria una chiave intera è il suo decimale ("-5", "123"): in ordine di testo "10" < "9", e l'albero
+// su disco (confronto byte per byte) non poteva servire intervalli né ORDER BY. Gli alberi nuovi delle colonne intere
+// hanno la chiave in 16 cifre esadecimali di x con il bit del segno invertito: l'ordine del testo è quello dei numeri.
+// Il descrittore lo dice (TREE_ORD in tree_ci): un binario precedente non lo riconosce e ignora l'albero
+#define TREE_ORD 0x80
+static const char* tkey_enc(const char* dec, char* out) {           // NULL: non è un intero (nessuna riga può averlo)
+    char* end;
+    errno = 0;
+    long long x = strtoll(dec, &end, 10);
+    if (end == dec || *end || errno) return NULL;
+    snprintf(out, 17, "%016llx", (unsigned long long)x ^ 0x8000000000000000ULL);
+    return out;
+}
+static void tkey_dec(const char* tk, char* out, size_t n) {
+    unsigned long long u = strtoull(tk, NULL, 16) ^ 0x8000000000000000ULL;
+    snprintf(out, n, "%lld", (long long)u);
+}
+
 static const RidList* mi_lookup(MemIndex* ix, const char* key) {
     SMSlot* s = sm_slot(&ix->map, key, false);
     if (s && s->val >= 0) return &ix->lists[s->val];
     if (!ix->base_root) return NULL;
     RID* r = NULL;
     int n = 0;
-    int f = bpt_lookup(ix->bp, ix->base_root, key, &r, &n, NULL);
+    char tb[24];
+    const char* tk = ix->base_ord ? tkey_enc(key, tb) : key;
+    if (!tk) return NULL;
+    int f = bpt_lookup(ix->bp, ix->base_root, tk, &r, &n, NULL);
     if (f < 0) {                                   // lo statement fallisce; il prossimo ricostruisce l'indice dalla tabella
         tree_mark_bad(ix->base_root);
         heap_damage_note(ix->base_root, "an unreadable on-disk index (rebuilt from the table by the next statement)");
@@ -1773,7 +1796,9 @@ static bool mi_fault_in(MemIndex* ix, const char* key) {
     if (s && s->val >= 0) return true;
     RID* r = NULL;
     int n = 0;
-    int f = bpt_lookup(ix->bp, ix->base_root, key, &r, &n, NULL);
+    char tb[24];
+    const char* tk = ix->base_ord ? tkey_enc(key, tb) : key;
+    int f = tk ? bpt_lookup(ix->bp, ix->base_root, tk, &r, &n, NULL) : 0;
     if (f < 0) {
         tree_mark_bad(ix->base_root);
         heap_damage_note(ix->base_root, "an unreadable on-disk index (rebuilt from the table by the next statement)");
@@ -1965,6 +1990,7 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     int ti = ncols == 1 ? tree_for(ts, cols[0]) : -1;
     if (ti >= 0) {                                              // P1.15: l'albero su disco fa da base, niente lettura
         ix->base_root = ts->tree_root[ti];
+        ix->base_ord = (ts->tree_ci[ti] & TREE_ORD) != 0;
         ix->has_max = ts->tree_hasmax[ti] != 0;
         ix->max_int = ts->tree_max[ti];
         ix->next = g_mem_indexes;
@@ -2181,6 +2207,8 @@ int executor_lazy_roots(uint32_t** roots) {
 // indice pigro -> completo: le chiavi della base che non sono in map (P1.15). false = albero illeggibile o memoria
 static bool lazy_fill_cb(void* ctx, const char* key, const RID* rids, int n) {
     MemIndex* ix = ctx;
+    char db[32];
+    if (ix->base_ord) { tkey_dec(key, db, sizeof(db)); key = db; }
     SMSlot* s = sm_slot(&ix->map, key, false);
     if (s && s->val >= 0) return true;                       // cambiata da allora: vale quella in memoria
     for (int i = 0; i < n; i++) if (!mi_add_key(ix, key, rids[i])) return false;
@@ -2245,7 +2273,7 @@ static uint8_t tree_ci_mark(const TableSchema* ts, int col) { return col_is_ci(t
 static int tree_for(const TableSchema* ts, int col) {
     for (int i = 0; i < ts->ntrees; i++)
         if (ts->tree_col[i] == col && ts->tree_root[i] && ts->tree_tabroot[i] == ts->root_page_id && !tree_is_bad(ts->tree_root[i]) &&
-            ts->tree_type[i] == (uint8_t)ts->columns[col].type && ts->tree_ci[i] == tree_ci_mark(ts, col)) return i;
+            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~TREE_ORD) == tree_ci_mark(ts, col)) return i;
     return -1;
 }
 
@@ -2277,7 +2305,10 @@ static int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, cons
     int ti = tree_for(ts, col);
     if (ti < 0 || mi_exists(db, ts->name, ts->columns[col].name)) return -1;
     if (heap_snapshot_active(ts->root_page_id)) return -1;
-    int f = bpt_lookup(x->bp, ts->tree_root[ti], key, r, n, NULL);
+    char tb[24];
+    const char* tk = (ts->tree_ci[ti] & TREE_ORD) ? tkey_enc(key, tb) : key;
+    if (!tk) return 0;                                           // non intero in una colonna intera: nessuna riga
+    int f = bpt_lookup(x->bp, ts->tree_root[ti], tk, r, n, NULL);
     if (f < 0) tree_mark_bad(ts->tree_root[ti]);               // illeggibile: da qui l'indice si costruisce dalla tabella
     return f < 0 ? -1 : f;
 }
@@ -2318,13 +2349,25 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
         BptEntry* e = sv_try_malloc(sizeof(BptEntry) * (size_t)(ix->nlists ? ix->nlists : 1));
         if (!tk || !e) { free(tk); free(e); continue; }
         int n = 0;
-        for (int i = 0; i < ix->nlists; i++) if (ix->lists[i].n > 0) tk[n++] = (TreeKey){ ix->lkeys[i], i };
+        // colonne intere: chiavi ordinate come numeri (TREE_ORD)
+        bool ordk = (ts->columns[col].type == SV_TYPE_INT || ts->columns[col].type == SV_TYPE_BIGINT) && !col_is_ci(ts, col);
+        char (*enc)[17] = ordk ? sv_try_malloc(sizeof(*enc) * (size_t)(ix->nlists ? ix->nlists : 1)) : NULL;
+        if (ordk && !enc) { free(tk); free(e); continue; }
+        bool bad = false;
+        for (int i = 0; i < ix->nlists && !bad; i++) {
+            if (ix->lists[i].n <= 0) continue;
+            const char* k = ix->lkeys[i];
+            if (ordk && !(k = tkey_enc(k, enc[n]))) bad = true;
+            tk[n++] = (TreeKey){ k, i };
+        }
+        if (bad) { free(enc); free(tk); free(e); continue; }
         qsort(tk, (size_t)n, sizeof(TreeKey), treekey_cmp);
         for (int i = 0; i < n; i++) e[i] = (BptEntry){ tk[i].key, ix->lists[tk[i].list].r, ix->lists[tk[i].list].n };
         uint32_t root = 0;
         int rc = bpt_build(ctx->bp, e, n, lsn, &root, NULL);
         free(tk);
         free(e);
+        free(enc);
         if (rc != SV_OK) continue;                          // chiave lunga o troppi doppioni: niente albero
         int slot = -1;
         for (int i = 0; i < ts->ntrees; i++) if (ts->tree_col[i] == col) slot = i;
@@ -2333,7 +2376,7 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
         else { tree_garbage_add(root); continue; }
         ts->tree_col[slot] = (uint16_t)col;
         ts->tree_type[slot] = (uint8_t)ts->columns[col].type;
-        ts->tree_ci[slot] = tree_ci_mark(ts, col);
+        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0));
         ts->tree_root[slot] = root;
         ts->tree_tabroot[slot] = ts->root_page_id;
         ts->tree_hasmax[slot] = ix->has_max;
@@ -7460,6 +7503,24 @@ static void find_range(SelectPlan* p, int s, ExprVec* conds) {
 
 // valuta gli estremi dell'intervallo e prende i RID dall'indice; false = indice non utilizzabile
 // (tipo dell'estremo non confrontabile con quello della colonna, memoria, lettura annullata)
+// RID raccolti da bpt_range (in ordine di chiave)
+typedef struct { RID* r; int n, cap; bool oom; } RidAcc;
+static bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n) {
+    (void)key;
+    RidAcc* a = ctx;
+    if (a->n + n > a->cap) {
+        int nc = a->cap ? a->cap * 2 : 256;
+        while (nc < a->n + n) nc *= 2;
+        RID* nv = sv_try_realloc(a->r, sizeof(RID) * (size_t)nc);
+        if (!nv) { a->oom = true; return false; }
+        a->r = nv;
+        a->cap = nc;
+    }
+    memcpy(a->r + a->n, rids, sizeof(RID) * (size_t)n);
+    a->n += n;
+    return true;
+}
+
 static bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
     Source* S = &p->src[s];
     Database* db = S->db[0] ? catalog_get_db(p->x->catalog, S->db) : catalog_current_db(p->x->catalog);
@@ -7481,6 +7542,37 @@ static bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
             snprintf(keep[k], sizeof(keep[k]), "%s", bt);
             if (col_is_ci(S->ts, ci)) u8_ci_fold(keep[k], keep[k]);   // stessa piegatura delle chiavi dell'indice
             bv[k]->str = keep[k];
+        }
+    }
+    // P1.15: albero su disco con chiavi intere ordinate e nessun indice completo in memoria (dopo un riavvio): l'intervallo
+    // dall'albero, senza costruire l'indice leggendo tutta la tabella (5 milioni di righe: 340 ms per 1 000 righe)
+    int ti = numeric ? tree_for(S->ts, ci) : -1;
+    if (ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD) && !heap_snapshot_active(S->ts->root_page_id)) {
+        MemIndex* have = mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name);
+        if (!have || have->base_root) {
+            char lb[24], hb[24];
+            const char* lk = NULL, *hk = NULL;
+            if (bx[0]) {
+                double d = lo.is_int ? (double)lo.inum : ceil(lo.num);
+                long long v = lo.is_int ? lo.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
+                snprintf(lb, sizeof(lb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
+                lk = lb;
+            }
+            if (bx[1]) {
+                double d = hi.is_int ? (double)hi.inum : floor(hi.num);
+                long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
+                snprintf(hb, sizeof(hb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
+                hk = hb;
+            }
+            RidAcc acc = { NULL, 0, 0, false };
+            if (bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc) && !acc.oom) {
+                *rids = acc.r;
+                *n = acc.n;
+                return true;
+            }
+            free(acc.r);
+            tree_mark_bad(S->ts->tree_root[ti]);
+            return false;
         }
     }
     MemIndex* ix = mi_get(p->x, db->name, S->ts, ci);
@@ -8296,6 +8388,22 @@ static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalC
                 return ok;
 }
 
+// P1.15: righe nell'ordine dell'albero fino a need (ORDER BY ... LIMIT)
+typedef struct { SelectPlan* p; int s; HeapFile* hf; EvalCtx* ec; Tuple** cur; int* cap; HeapKeep hk; uint8_t* used; Tuple* view;
+                 char* sbuf; size_t scap; long need; bool ok; } OlimCtx;
+static bool olim_cb(void* ctx, const char* key, const RID* rids, int n) {
+    (void)key;
+    OlimCtx* o = ctx;
+    for (int i = 0; i < n && o->ok; i++) {
+        size_t len = 0;
+        uint8_t* own = NULL;
+        const uint8_t* data = heap_row_kept(o->hf, rids[i], &o->hk, &len, &own);
+        if (data && view_push(o->p, o->s, o->ec, o->cur, o->cap, o->view, o->used, data, len, rids[i], &o->sbuf, &o->scap) < 0) o->ok = false;
+        free(own);
+    }
+    return o->ok && o->p->src[o->s].n < o->need;
+}
+
 static bool plan_load(SelectPlan* p) {
     if (p->loaded) return true;
     p->loaded = true;
@@ -8318,6 +8426,33 @@ static bool plan_load(SelectPlan* p) {
             !p->resid.n && !p->pre_dyn[0].n && !p->compound && !p->next_arm && !p->correlated && !p->src[0].lateral)
             scan_max = (long)n->select_stmt.offset + n->select_stmt.limit;
         if (p->batch > 0) scan_max = p->batch;            // a blocchi (mai insieme a LIMIT: vedi plan_streamable)
+    }
+    // P1.15: ORDER BY colonna intera indicizzata [DESC] LIMIT n su una tabella: le righe nell'ordine dell'albero su
+    // disco finché OFFSET + LIMIT passano i filtri (l'ordinamento di dopo le rimette in fila: stesso risultato). Prima
+    // si leggeva tutta la tabella (5 milioni di righe: 870 ms per 10 righe). ASC su una colonna che ammette NULL no
+    // (i NULL vengono prima e l'albero non li ha); se l'albero finisce prima, la lettura normale
+    int olim_col = -1;
+    bool olim_desc = false;
+    long olim_need = 0;
+    {
+        const ASTNode* n = p->n;
+        const ASTExpr* oe = n->select_stmt.num_order == 1 ? n->select_stmt.order_exprs[0] : NULL;
+        if (oe && p->nsrc == 1 && n->select_stmt.has_limit && n->select_stmt.limit >= 0 && n->select_stmt.offset >= 0 &&
+            !n->select_stmt.calc_found && !p->grouped && !n->select_stmt.distinct && !p->nwins && !p->resid.n &&
+            !p->pre_dyn[0].n && !p->compound && !p->next_arm && !p->correlated && !p->src[0].lateral && p->batch <= 0 &&
+            p->probe_col[0] < 0 && p->range_col[0] < 0 && !p->src[0].is_view && p->src[0].ts &&
+            oe->type == EXPR_COLUMN && oe->bound > 0 && !oe->outer && BOUND_SRC(oe->bound) == 0 &&
+            (!n->select_stmt.order_nulls || !n->select_stmt.order_nulls[0])) {
+            int c = BOUND_COL(oe->bound);
+            bool desc = n->select_stmt.order_desc && n->select_stmt.order_desc[0];
+            const Column* col = &p->src[0].ts->columns[c];
+            bool nullable = col->nullable && !col->primary_key;
+            if ((col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) && (desc || !nullable)) {
+                olim_col = c;
+                olim_desc = desc;
+                olim_need = (long)n->select_stmt.offset + n->select_stmt.limit;
+            }
+        }
     }
     Database* db = catalog_current_db(p->x->catalog);
     Tuple* cur[MAX_SOURCES] = {0};
@@ -8355,6 +8490,25 @@ static bool plan_load(SelectPlan* p) {
             if (!hf) { snprintf(p->err, sizeof(p->err), "Failed to read table '%.64s'", S->table); return false; }
             int cap = 0;
             bool done = false;
+            if (s == 0 && olim_col >= 0 && db) {
+                int ti = tree_for(S->ts, olim_col);
+                MemIndex* have = ti >= 0 ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[olim_col].name) : NULL;
+                if (ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD) && !heap_snapshot_active(S->ts->root_page_id) && (!have || have->base_root)) {
+                    OlimCtx oc = { p, s, hf, &ec, cur, &cap, {0}, used_after_read(p, s), tuple_create(S->ts->num_columns),
+                                   NULL, SV_PAGE_SIZE + 64, olim_need, true };
+                    oc.sbuf = sv_malloc(oc.scap);
+                    if (oc.used && oc.view && oc.sbuf) {
+                        bool read = bpt_range(p->x->bp, S->ts->tree_root[ti], NULL, NULL, olim_desc, olim_cb, &oc);
+                        if (read && oc.ok && S->n >= olim_need) { done = true; p->used_index[s] = true; p->used_tree[s] = true; }
+                        else S->n = 0;                     // l'albero non basta (NULL, errore): la lettura normale
+                    }
+                    heap_keep_release(hf, &oc.hk);
+                    if (oc.view) { for (int c = 0; c < oc.view->num_values; c++) oc.view->values[c].owns_str = false; tuple_free(oc.view); }
+                    free(oc.sbuf);
+                    free(oc.used);
+                    if (!oc.ok) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+                }
+            }
             // P1.18: versione confermata (altre transazioni hanno righe aperte nella tabella) e ricerca per chiave con un
             // indice già in memoria: le righe dell'indice nella loro versione confermata (quelle nuove non confermate
             // spariscono), più quelle che altri hanno modificato (la loro versione confermata può avere la chiave

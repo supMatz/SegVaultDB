@@ -41,6 +41,11 @@ int bpt_lookup(BufferPool* bp, uint32_t root, const char* key, RID** rids, int* 
 // ogni chiave con i suoi RID, in ordine di chiave (fn: false = basta). false se una pagina non si legge
 bool bpt_iterate(BufferPool* bp, uint32_t root, bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx);
 
+// P1.15: le chiavi fra lo e hi (inclusi; NULL = senza limite), in ordine crescente o (desc) decrescente; fn = false
+// ferma la visita. false se una pagina non si legge
+bool bpt_range(BufferPool* bp, uint32_t root, const char* lo, const char* hi, bool desc,
+               bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx);
+
 // chiama fn per ogni pagina dell'albero (liberazione, VACUUM). false se una pagina non si legge
 bool bpt_pages(BufferPool* bp, uint32_t root, void (*fn)(void* ctx, uint32_t page), void* ctx);
 

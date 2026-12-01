@@ -283,3 +283,71 @@ static int iter_page(BufferPool* bp, uint32_t pid, int depth, bool (*fn)(void*, 
 bool bpt_iterate(BufferPool* bp, uint32_t root, bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx) {
     return iter_page(bp, root, 0, fn, ctx) >= 0;
 }
+
+// ── intervallo in ordine (P1.15): chiavi fra lo e hi (inclusi; NULL = senza limite), crescenti o decrescenti ──
+// Un figlio di un nodo interno copre le chiavi da quella della sua voce (compresa) a quella della voce seguente
+// (esclusa): si scende solo nei figli che possono averne nell'intervallo. fn = false: basta (LIMIT)
+
+typedef struct { const char* lo; size_t lol; const char* hi; size_t hil; bool desc; bool (*fn)(void*, const char*, const RID*, int); void* ctx; } Range;
+
+static int range_page(BufferPool* bp, uint32_t pid, int depth, const Range* q) {
+    if (depth > 16) return -1;
+    Page* p = bp_fetch(bp, pid);
+    if (!p) return -1;
+    if (!(p->flags & PAGE_FLAG_INDEX)) { bp_unpin(bp, pid, false); return -1; }
+    int rc = 1;
+    int ns = p->num_slots;
+    if (p->flags & PAGE_FLAG_INNER) {
+        uint32_t* kids = sv_try_malloc(sizeof(uint32_t) * (size_t)(ns ? ns : 1));
+        bool* want = sv_try_malloc(sizeof(bool) * (size_t)(ns ? ns : 1));
+        if (!kids || !want) { free(kids); free(want); bp_unpin(bp, pid, false); return -1; }
+        for (int s = 0; s < ns && rc == 1; s++) {
+            const uint8_t *k, *rest;
+            uint16_t klen, restlen;
+            if (!slot_key(p, s, &k, &klen, &rest, &restlen) || restlen < 4) { rc = -1; break; }
+            kids[s] = get32(rest);
+            want[s] = !(q->hi && s > 0 && key_cmp(k, klen, q->hi, q->hil) > 0);   // prima chiave del figlio oltre hi
+            if (q->lo && s > 0 && key_cmp(k, klen, q->lo, q->lol) <= 0) want[s - 1] = false;   // il precedente finisce prima di lo
+        }
+        bp_unpin(bp, pid, false);
+        for (int i = 0; i < ns && rc == 1; i++) {
+            int s = q->desc ? ns - 1 - i : i;
+            if (want[s]) rc = range_page(bp, kids[s], depth + 1, q);
+        }
+        free(kids);
+        free(want);
+        return rc;
+    }
+    char key[BPT_MAX_KEY + 1];
+    RID* r = NULL;
+    int cap = 0;
+    for (int i = 0; i < ns && rc == 1; i++) {
+        int s = q->desc ? ns - 1 - i : i;
+        const uint8_t *k, *rest;
+        uint16_t klen, restlen;
+        if (!slot_key(p, s, &k, &klen, &rest, &restlen) || klen > BPT_MAX_KEY || restlen < 2) { rc = -1; break; }
+        if (q->lo && key_cmp(k, klen, q->lo, q->lol) < 0) { if (q->desc) break; continue; }
+        if (q->hi && key_cmp(k, klen, q->hi, q->hil) > 0) { if (q->desc) continue; break; }
+        int nr = get16(rest);
+        if (nr < 0 || (size_t)restlen < 2 + 6 * (size_t)nr) { rc = -1; break; }
+        if (nr > cap) {
+            RID* nv = sv_try_realloc(r, sizeof(RID) * (size_t)nr);
+            if (!nv) { rc = -1; break; }
+            r = nv;
+            cap = nr;
+        }
+        for (int j = 0; j < nr; j++) { r[j].page_id = get32(rest + 2 + 6 * j); r[j].slot_id = get16(rest + 2 + 6 * j + 4); }
+        memcpy(key, k, klen);
+        key[klen] = '\0';
+        if (!q->fn(q->ctx, key, r, nr)) rc = 0;
+    }
+    free(r);
+    bp_unpin(bp, pid, false);
+    return rc;
+}
+
+bool bpt_range(BufferPool* bp, uint32_t root, const char* lo, const char* hi, bool desc,
+               bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx) {
+    Range q = { lo, lo ? strlen(lo) : 0, hi, hi ? strlen(hi) : 0, desc, fn, ctx };
+    return range_page(bp, root, 0, &q) >= 0;
+}
