@@ -154,6 +154,8 @@ static void usage(const char* argv0) {
            "                            when full, the oldest idle keep-alive connection is closed\n"
            "      --timeout S       stop a request that runs longer than S seconds (default 30, 0 = never)\n"
            "      --no-auth         allow listening on a non-local address without a token\n"
+           "      --index-memory MB in-memory indexes above this go to disk at the next checkpoint (default: half\n"
+           "                        the page cache, at least 64 MB)\n"
            "      --open            no root password: any name logs in as root from this computer (a new data\n"
            "                        directory otherwise gets one in DATA_DIR/root-password; the same OS user\n"
            "                        still logs in without it over the Unix socket and, on Linux, local TCP)\n"
@@ -252,6 +254,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(a, "--users")) cfg.require_login = true;
         else if (ARG("--synchronous", "--synchronous")) sync_mode = argv[++i];
         else if (ARG("--cache-size", "--cache-size")) db_set_cache_size(atol(argv[++i]));
+        else if (ARG("--index-memory", "--index-memory")) db_set_index_memory(atoll(argv[++i]) << 20);
         else if (ARG("--backup-dir", "--backup-dir")) g_bk_dir = argv[++i];
         else if (ARG("--audit", "--audit")) cfg.audit_file = argv[++i];
         else if (ARG("--mysql-port", "--mysql-port")) { cfg.mysql = true; cfg.mysql_port = atoi(argv[++i]); }

@@ -17,6 +17,8 @@ static int tests = 0, failed = 0;
 static double now_ms_sql(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6; }
 #define CHECK_SQL(cond, ...) do { tests++; if (!(cond)) { failed++; printf("FAIL %d: ", tests); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
+size_t executor_index_bytes(void);   // src/query/executor.c
+
 static void render(const QueryResult* r, char* out, size_t n) {
     size_t len = 0;
     out[0] = '\0';
@@ -2417,6 +2419,81 @@ int main(void) {
         }
         t("SELECT id FROM pso WHERE g = 0 AND v > 10 ORDER BY id LIMIT 2", "#2");
         t("DROP TABLE pso", "OK:0");
+    }
+
+    // P1.15: indici in memoria oltre il limite (qui 1 byte) -> alberi su disco e indici pigri a ogni checkpoint.
+    // Le letture con l'indice devono dare quello che dà la scansione, fra scritture, ROLLBACK, checkpoint e riavvio
+    {
+        db_set_index_memory(1);
+        t("CREATE TABLE shr (id INT PRIMARY KEY, g INT, c VARCHAR(10), KEY shr_g (g), KEY shr_c (c))", "OK:0");
+        char q[64000];
+        size_t o = (size_t)snprintf(q, sizeof(q), "INSERT INTO shr VALUES ");
+        for (int i = 1; i <= 400; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, "%s(%d,%d,'c%d')", i > 1 ? "," : "", i, i % 7, i % 11);
+        t(q, "OK:400");
+        t("SELECT COUNT(*) FROM shr WHERE g = 3", "57");
+        t("SELECT COUNT(*) FROM shr WHERE c = 'c3'", "37");
+        size_t before = executor_index_bytes();
+        t("CHECKPOINT", "OK:0");
+        size_t after = executor_index_bytes();
+        tests++;
+        if (!(before > 10000 && after < before / 4)) { failed++; printf("FAIL index memory not reduced by the checkpoint: %zu -> %zu bytes\n", before, after); }
+        unsigned seed = 12345;
+        int bad = 0;
+        for (int step = 0; step < 160 && bad < 3; step++) {
+            int k = (int)(rand_r(&seed) % 9);
+            int a = 1 + (int)(rand_r(&seed) % 450), b = (int)(rand_r(&seed) % 9);
+            switch (k) {
+                case 0: snprintf(q, sizeof(q), "INSERT INTO shr VALUES (%d, %d, 'c%d')", 1000 + step, b, a % 11); break;
+                case 1: snprintf(q, sizeof(q), "DELETE FROM shr WHERE id = %d", a); break;
+                case 2: snprintf(q, sizeof(q), "UPDATE shr SET g = %d WHERE id = %d", b, a); break;
+                case 3: snprintf(q, sizeof(q), "UPDATE shr SET c = 'c%d' WHERE g = %d", a % 11, b); break;
+                case 4: snprintf(q, sizeof(q), "UPDATE shr SET id = id + 5000 WHERE id = %d", a); break;
+                case 5: snprintf(q, sizeof(q), "CHECKPOINT"); break;
+                case 6: snprintf(q, sizeof(q), "BEGIN; DELETE FROM shr WHERE g = %d; UPDATE shr SET g = g + 1 WHERE id < %d; ROLLBACK", b, a); break;
+                case 7: snprintf(q, sizeof(q), "CHECKPOINT"); break;
+                default: snprintf(q, sizeof(q), "UPDATE shr SET g = g WHERE id = %d", a); break;
+            }
+            QueryResult* w = db_execute(q);
+            db_result_free(w);
+            if (step == 80) {                                     // riavvio a metà: gli alberi scritti tornano dal catalogo
+                char curdb[128];
+                snprintf(curdb, sizeof(curdb), "USE %s", db_current_database() ? db_current_database() : "shop");
+                db_shutdown();
+                if (!db_init("sv_sql_test")) { printf("FAIL: reopen (index memory)\n"); failed++; break; }
+                db_set_index_memory(1);
+                QueryResult* u = db_execute(curdb);
+                db_result_free(u);
+            }
+            for (int v = 0; v < 6; v++) {
+                char x[256], y[256], rx[8192], ry[8192];
+                int g = v % 7;
+                switch (v) {
+                    case 0: snprintf(x, sizeof(x), "SELECT id, g, c FROM shr WHERE id = %d", a);
+                            snprintf(y, sizeof(y), "SELECT id, g, c FROM shr WHERE id + 0 = %d", a); break;
+                    case 1: snprintf(x, sizeof(x), "SELECT COUNT(*), SUM(id) FROM shr WHERE g = %d", b % 7);
+                            snprintf(y, sizeof(y), "SELECT COUNT(*), SUM(id) FROM shr WHERE g + 0 = %d", b % 7); break;
+                    case 2: snprintf(x, sizeof(x), "SELECT COUNT(*), SUM(id) FROM shr WHERE c = 'c%d'", a % 11);
+                            snprintf(y, sizeof(y), "SELECT COUNT(*), SUM(id) FROM shr WHERE CONCAT(c, '') = 'c%d'", a % 11); break;
+                    case 3: snprintf(x, sizeof(x), "SELECT id FROM shr WHERE g = %d ORDER BY id LIMIT 4", g);
+                            snprintf(y, sizeof(y), "SELECT id FROM shr WHERE g + 0 = %d ORDER BY id LIMIT 4", g); break;
+                    case 4: snprintf(x, sizeof(x), "SELECT id FROM shr WHERE g = %d ORDER BY id DESC LIMIT 4", b % 7);
+                            snprintf(y, sizeof(y), "SELECT id FROM shr WHERE g + 0 = %d ORDER BY id DESC LIMIT 4", b % 7); break;
+                    default: snprintf(x, sizeof(x), "SELECT COUNT(*) FROM shr WHERE id BETWEEN %d AND %d", a, a + 60);
+                             snprintf(y, sizeof(y), "SELECT COUNT(*) FROM shr WHERE id + 0 BETWEEN %d AND %d", a, a + 60); break;
+                }
+                QueryResult* rx_ = db_execute(x);
+                QueryResult* ry_ = db_execute(y);
+                rx[0] = ry[0] = '\0';
+                if (rx_ && rx_->success) render(rx_, rx, sizeof(rx)); else snprintf(rx, sizeof(rx), "ERR %s", rx_ ? rx_->error : "");
+                if (ry_ && ry_->success) render(ry_, ry, sizeof(ry)); else snprintf(ry, sizeof(ry), "ERR %s", ry_ ? ry_->error : "");
+                tests++;
+                if (strcmp(rx, ry)) { failed++; bad++; printf("FAIL index memory step %d after '%s': %s\n   index: %s\n   scan:  %s\n", step, q, x, rx, ry); }
+                db_result_free(rx_);
+                db_result_free(ry_);
+            }
+        }
+        t("DROP TABLE shr", "OK:0");
+        db_set_index_memory(0);
     }
 
     db_shutdown();

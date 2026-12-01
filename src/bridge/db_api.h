@@ -404,6 +404,9 @@ const char* db_isolation(bool global);
 void        db_sync_tick(void);
 // byte di log oltre i quali parte un checkpoint (default 16 MB; per i test e i carichi grandi)
 void        db_set_checkpoint_bytes(long long bytes);
+// P1.15: memoria massima degli indici in memoria: oltre, al checkpoint gli indici vanno su disco come alberi e in
+// memoria restano solo le modifiche (0 = metà della cache delle pagine, almeno 64 MB)
+void        db_set_index_memory(long long bytes);
 // flag di annullamento della connessione di questo thread (KILL QUERY): != 0 ferma lo statement in corso
 void        db_set_thread_cancel(atomic_int* flag);
 // colonne di una SELECT senza eseguirla (nessuna riga, nessun effetto): NULL se sql non è una SELECT sola

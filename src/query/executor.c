@@ -1551,6 +1551,7 @@ typedef struct MemIndex {
     uint8_t   base_fl;      // forma delle chiavi della base (TREE_ORD, TREE_DUPS del descrittore dell'albero)
     BufferPool* bp;
     int       pkcol;        // colonna della chiave primaria intera di una colonna sola (-1: nessuna; vedi RidList)
+    long      nrids;        // RID nelle liste (stima della memoria senza scorrerle: executor_index_bytes)
     uint64_t  built_seq;    // sequenza delle modifiche (db_api) quando è stato costruito: un ROLLBACK che annulla
                             // modifiche più recenti lo scarta (le sue chiavi le includono senza diario)
     struct MemIndex* next;
@@ -1711,6 +1712,7 @@ static bool mi_add_key_pk(MemIndex* ix, const char* key, RID rid, bool has_pk, i
         l->r = nr;
         l->cap = nc;
     }
+    ix->nrids++;
     l->pk_sorted = l->n == 0 ? has_pk : l->pk_sorted && has_pk && pk > l->last_pk;
     l->last_pk = pk;
     l->r[l->n++] = rid;
@@ -1725,7 +1727,7 @@ static bool row_pk(const MemIndex* ix, const TableSchema* ts, const Tuple* t, in
 }
 
 // via un RID dalla lista: in ordine se la lista è ordinata per chiave primaria, altrimenti scambio con l'ultimo
-static void rl_remove_at(RidList* l, int i) {
+static void rl_remove_at(RidList* l, int i) {   // (chi chiama scala MemIndex.nrids)
     if (l->pk_sorted) memmove(l->r + i, l->r + i + 1, sizeof(RID) * (size_t)(l->n - i - 1)), l->n--;
     else l->r[i] = l->r[--l->n];
 }
@@ -1759,7 +1761,7 @@ static void mi_remove_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t,
     if (!s || s->val < 0) return;
     RidList* l = &ix->lists[s->val];
     for (int i = 0; i < l->n; i++)
-        if (l->r[i].page_id == rid.page_id && l->r[i].slot_id == rid.slot_id) { rl_remove_at(l, i); return; }
+        if (l->r[i].page_id == rid.page_id && l->r[i].slot_id == rid.slot_id) { rl_remove_at(l, i); ix->nrids--; return; }
 }
 
 // alberi su disco trovati illeggibili (pagina danneggiata): non si usano più fino al riavvio (P1.15)
@@ -1864,6 +1866,7 @@ static bool mi_fault_in(MemIndex* ix, const char* key) {
     if (ok) {
         RidList* l = &ix->lists[sm_slot(&ix->map, key, false)->val];
         l->n = 0;                                                  // via il provvisorio
+        ix->nrids--;
         for (int i = 0; i < n && ok; i++) ok = mi_add_key(ix, key, r[i]);
     }
     free(r);
@@ -2173,7 +2176,7 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
             if (!s || s->val < 0) continue;
             RidList* l = &ix->lists[s->val];
             for (int k = 0; k < l->n; k++)
-                if (l->r[k].page_id == e->rid.page_id && l->r[k].slot_id == e->rid.slot_id) { rl_remove_at(l, k); break; }
+                if (l->r[k].page_id == e->rid.page_id && l->r[k].slot_id == e->rid.slot_id) { rl_remove_at(l, k); ix->nrids--; break; }
         } else if ((ix->base_root && !mi_fault_in(ix, e->key)) || !mi_add_key(ix, e->key, e->rid)) {
             executor_invalidate_table(bp, db, table, root_page_id);    // (memoria / albero illeggibile)
             return;
@@ -2453,9 +2456,47 @@ static int tree_build_dups(BufferPool* bp, const TreeKey* tk, int n, MemIndex* i
 }
 static int treekey_cmp(const void* a, const void* b) { return strcmp(((const TreeKey*)a)->key, ((const TreeKey*)b)->key); }
 
+// stima veloce (O(indici)): tabella hash, liste con due copie delle chiavi (~24 byte l'una), RID
+size_t executor_index_bytes(void) {
+    size_t b = 0;
+    for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next)
+        b += sizeof(MemIndex) + ix->map.cap * sizeof(SMSlot) + (size_t)ix->caplists * (sizeof(RidList) + sizeof(char*) + 2 * 40) +
+             (size_t)(ix->nrids > 0 ? ix->nrids : 0) * sizeof(RID) + (size_t)ix->nlists * 16 + (size_t)ix->nord * 12;
+    return b;
+}
+
+// P1.15: dopo aver scritto l'albero di un indice completo, l'indice torna pigro con l'albero come base: in memoria
+// restano solo le chiavi cambiate da qui (prima un indice costruito o caricato col server acceso restava tutto in
+// memoria fino alla chiusura: 5 milioni di righe, 1,6 GB). Col motore in esclusiva, senza transazioni aperte
+static void mi_to_lazy(MemIndex* ix, uint32_t root, uint8_t fl) {
+    sm_free(&ix->map);
+    for (int i = 0; i < ix->nlists; i++) { free(ix->lists[i].r); free(ix->lkeys[i]); }
+    free(ix->lists);
+    free(ix->lkeys);
+    free(ix->ord);
+    free(ix->okey);
+    ix->lists = NULL;
+    ix->lkeys = NULL;
+    ix->ord = NULL;
+    ix->okey = NULL;
+    ix->nlists = ix->caplists = ix->nord = 0;
+    ix->nrids = 0;
+    ix->ord_ok = false;
+    ix->has_long = false;
+    ix->base_root = root;
+    ix->base_fl = fl;
+}
+
 // scrive gli alberi degli indici in memoria che non ne hanno uno valido (nessuna transazione aperta: gli indici
-// descrivono le righe confermate). Ritorna gli alberi scritti
-int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
+// descrivono le righe confermate). Ritorna gli alberi scritti. shrink_over > 0: solo se gli indici in memoria
+// superano tanti byte, e gli indici scritti tornano pigri (la memoria scende alle sole modifiche)
+static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size_t shrink_over);
+int executor_trees_shrink(ExecCtx* ctx, uint64_t lsn, size_t over) {
+    if (!over || executor_index_bytes() <= over) return 0;
+    return trees_write_impl(ctx, lsn, false, over);
+}
+int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) { return trees_write_impl(ctx, lsn, build_missing, 0); }
+static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size_t shrink_over) {
     int written = 0;
     // colonne indicizzate senza albero né indice in memoria (un DDL li butta tutti: CREATE INDEX dopo un import
     // grande lasciava ogni indice da ricostruire con una scansione completa e GB di memoria dopo ogni riavvio,
@@ -2480,7 +2521,20 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
         TableSchema* ts = catalog_get_table(ctx->catalog, ix->db, ix->table);
         if (!ts || ts->num_rows < TREE_MIN_ROWS) continue;
         int col = ix->cols[0];
-        if (col < 0 || col >= ts->num_columns || tree_for(ts, col) >= 0) continue;
+        if (col < 0 || col >= ts->num_columns) continue;
+        int have = tree_for(ts, col);
+        if (have >= 0) {
+            // albero valido (nessuna scrittura da quando è stato scritto: le scritture lo scartano), indice completo:
+            // per ridurre la memoria basta prendere l'albero come base
+            if (shrink_over && !ix->base_root && ts->tree_root[have]) {
+                sv_rw_wr(&g_mi_lock);
+                mi_to_lazy(ix, ts->tree_root[have], ts->tree_ci[have]);
+                sv_rw_wrunlock(&g_mi_lock);
+                written++;
+            }
+            continue;
+        }
+        if (shrink_over && ix->base_root && ix->nlists < 4096) continue;   // già pigro con poche modifiche: resta così
         if (ix->base_root && !mi_materialize(ix)) continue;     // pigro con modifiche: base + modifiche
         TreeKey* tk = sv_try_malloc(sizeof(TreeKey) * (size_t)(ix->nlists ? ix->nlists : 1));
         BptEntry* e = sv_try_malloc(sizeof(BptEntry) * (size_t)(ix->nlists ? ix->nlists : 1));
@@ -2521,6 +2575,11 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
         ts->tree_hasmax[slot] = ix->has_max;
         ts->tree_max[slot] = ix->max_int;
         written++;
+        if (shrink_over) {
+            sv_rw_wr(&g_mi_lock);
+            mi_to_lazy(ix, root, ts->tree_ci[slot]);
+            sv_rw_wrunlock(&g_mi_lock);
+        }
     }
     if (nfresh) {                                            // quelli costruiti qui: la memoria torna subito
         sv_rw_wr(&g_mi_lock);
