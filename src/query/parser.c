@@ -16,7 +16,7 @@ typedef struct {
     bool       plain_table;    // lo statement usa anche tabelle senza database
     int        gs_nested;      // rilettura di una SELECT con ROLLUP / CUBE / GROUPING SETS (un ramo)
     char       tok_db[64];     // database dell'ultimo nome di tabella letto ("" = senza)
-    char       dbs[8][64];     // tutti i database nominati dallo statement
+    char       dbs[SV_MAX_STMT_DBS][64];   // tutti i database nominati dallo statement
     int        ndbs;
     int        ntables;        // nomi di tabella letti nello statement (il primo è la destinazione di INSERT / UPDATE / DELETE)
     bool       first_qualified;
@@ -98,7 +98,10 @@ static Token table_tok(ParserState* ps) {
         bool seen = false;                                  // elenco dei database (permessi)
         for (int i = 0; i < ps->ndbs; i++) if (!strcasecmp(ps->dbs[i], t.text)) seen = true;
         if (!seen && !is_info) {
-            if (ps->ndbs >= 8) parse_fail(ps, "Too many databases in one statement (max 8)", t);
+            if (ps->ndbs >= SV_MAX_STMT_DBS) {
+                char m[64]; snprintf(m, sizeof(m), "Too many databases in one statement (max %d)", SV_MAX_STMT_DBS);
+                parse_fail(ps, m, t);
+            }
             else snprintf(ps->dbs[ps->ndbs++], 64, "%s", t.text);
         }
         return n;
@@ -179,10 +182,42 @@ static void subq_release(SubQuery* q) {
     free(q);
 }
 
-static void win_free(WindowSpec* w) {
-    if (!w) return;
+// un'espressione in più in PARTITION BY (is_ord = false) o ORDER BY di una finestra; false = memoria esaurita
+// (x è liberata). Il limite (SV_MAX_ORDER) lo controlla chi legge il testo.
+static bool win_add(WindowSpec* w, bool is_ord, ASTExpr* x, bool desc) {
+    if (!x) return false;
+    int* n = is_ord ? &w->nord : &w->npart;
+    int* cap = is_ord ? &w->cap_ord : &w->cap_part;
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 4;
+        ASTExpr** a = sv_realloc(is_ord ? w->ord : w->part, sizeof(ASTExpr*) * (size_t)nc);
+        if (!a) { ast_expr_free(x); return false; }
+        if (is_ord) w->ord = a; else w->part = a;
+        if (is_ord) {
+            bool* d = sv_realloc(w->desc, sizeof(bool) * (size_t)nc);
+            if (!d) { ast_expr_free(x); return false; }
+            w->desc = d;
+        }
+        *cap = nc;
+    }
+    if (is_ord) { w->ord[*n] = x; w->desc[*n] = desc; }
+    else w->part[*n] = x;
+    (*n)++;
+    return true;
+}
+
+// le liste di una finestra (non la struttura)
+static void win_clear(WindowSpec* w) {
     for (int i = 0; i < w->npart; i++) ast_expr_free(w->part[i]);
     for (int i = 0; i < w->nord; i++) ast_expr_free(w->ord[i]);
+    free(w->part); free(w->ord); free(w->desc);
+    w->part = w->ord = NULL; w->desc = NULL;
+    w->npart = w->nord = w->cap_part = w->cap_ord = 0;
+}
+
+static void win_free(WindowSpec* w) {
+    if (!w) return;
+    win_clear(w);
     free(w);
 }
 
@@ -250,11 +285,10 @@ ASTExpr* ast_expr_clone(const ASTExpr* e) {
         c->win->frame = e->win->frame; c->win->fs = e->win->fs; c->win->fe = e->win->fe;
         c->win->fs_off = e->win->fs_off; c->win->fe_off = e->win->fe_off;
         c->win->range_time = e->win->range_time;
-        for (int i = 0; i < e->win->npart; i++) { c->win->part[i] = ast_expr_clone(e->win->part[i]); c->win->npart = i + 1; if (!c->win->part[i]) { ast_expr_free(c); return NULL; } }
-        for (int i = 0; i < e->win->nord; i++) {
-            c->win->ord[i] = ast_expr_clone(e->win->ord[i]); c->win->desc[i] = e->win->desc[i]; c->win->nord = i + 1;
-            if (!c->win->ord[i]) { ast_expr_free(c); return NULL; }
-        }
+        for (int i = 0; i < e->win->npart; i++)
+            if (!win_add(c->win, false, ast_expr_clone(e->win->part[i]), false)) { ast_expr_free(c); return NULL; }
+        for (int i = 0; i < e->win->nord; i++)
+            if (!win_add(c->win, true, ast_expr_clone(e->win->ord[i]), e->win->desc[i])) { ast_expr_free(c); return NULL; }
     }
     if (e->left && !(c->left = ast_expr_clone(e->left))) { ast_expr_free(c); return NULL; }
     if (e->right && !(c->right = ast_expr_clone(e->right))) { ast_expr_free(c); return NULL; }
@@ -689,6 +723,8 @@ static ASTExpr* parse_case(ParserState* ps) {
 #define SV_MAX_FUNC_ARGS 65535           // argomenti di una chiamata / valori di una riga (P3.12: erano 32, e
                                          // ORDER BY FIELD(ID, ...40 id...) di WordPress falliva)
 
+#define SV_MAX_ROUTINE_PARAMS 1024        // parametri di una routine / argomenti di CALL (P3.12: erano 32)
+
 // spazio per un argomento in più in *args (capacità *cap, raddoppiata quando serve); false = memoria esaurita
 static bool args_room(ASTExpr*** args, int n, int* cap) {
     if (n < *cap) return true;
@@ -713,6 +749,20 @@ static bool names_push(ParserState* ps, char (**arr)[64], int* n, int* cap, cons
     }
     (*arr)[*n][0] = '\0';
     copy_text(ps, (*arr)[(*n)++], 64, text);
+    return true;
+}
+
+// una tabella bersaglio in più per DELETE a, b FROM … (limite: le tabelle di una JOIN)
+static bool del_target_push(ParserState* ps, ASTNode* n, Token t) {
+    if (n->delete_stmt.num_targets >= SV_MAX_DML_TABLES) {
+        char m[60]; snprintf(m, sizeof(m), "Too many tables in DELETE (max %d)", SV_MAX_DML_TABLES);
+        parse_fail(ps, m, t);
+        return false;
+    }
+    if (!names_push(ps, &n->delete_stmt.targets, &n->delete_stmt.num_targets, &n->delete_stmt.cap_targets, t.text)) {
+        parse_fail(ps, "Out of memory", t);
+        return false;
+    }
     return true;
 }
 
@@ -797,21 +847,27 @@ static void parse_window_spec(ParserState* ps, WindowSpec* w) {
             consume(ps);
             expect(ps, TOK_BY);
             do {
-                if (w->npart >= 8) { parse_fail(ps, "Too many PARTITION BY expressions (max 8)", peek(ps)); break; }
+                if (w->npart >= SV_MAX_ORDER) {
+                    char m[64]; snprintf(m, sizeof(m), "Too many PARTITION BY expressions (max %d)", SV_MAX_ORDER);
+                    parse_fail(ps, m, peek(ps)); break;
+                }
                 ASTExpr* x = parse_expr(ps);
                 if (!x) break;
-                w->part[w->npart++] = x;
+                if (!win_add(w, false, x, false)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
             } while (ps->result->success && match(ps, TOK_COMMA));
         }
         if (ps->result->success && match(ps, TOK_ORDER)) {
             expect(ps, TOK_BY);
             do {
-                if (w->nord >= 8) { parse_fail(ps, "Too many ORDER BY expressions in OVER (max 8)", peek(ps)); break; }
+                if (w->nord >= SV_MAX_ORDER) {
+                    char m[64]; snprintf(m, sizeof(m), "Too many ORDER BY expressions in OVER (max %d)", SV_MAX_ORDER);
+                    parse_fail(ps, m, peek(ps)); break;
+                }
                 ASTExpr* x = parse_expr(ps);
                 if (!x) break;
-                w->ord[w->nord] = x;
-                if (match(ps, TOK_DESC)) w->desc[w->nord] = true; else match(ps, TOK_ASC);
-                w->nord++;
+                bool desc = match(ps, TOK_DESC);
+                if (!desc) match(ps, TOK_ASC);
+                if (!win_add(w, true, x, desc)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
             } while (ps->result->success && match(ps, TOK_COMMA));
         }
         if (ps->result->success && (ident_is(ps, "ROWS") || ident_is(ps, "RANGE"))) parse_frame(ps, w);
@@ -1874,8 +1930,12 @@ static TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap) {
     if (a[0] && match(ps, TOK_LPAREN)) {                  // alias(colonne)
         do {
             Token c = consume(ps);
-            if (c.type != TOK_IDENTIFIER || t->ncolnames >= 8) { parse_fail(ps, "Expected a column name", c); break; }
-            copy_text(ps, t->colnames[t->ncolnames++], 64, c.text);
+            if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); break; }
+            if (t->ncolnames >= SV_MAX_COLUMNS) {             // (P3.12: oltre 8 diceva "Expected a column name")
+                char m[60]; snprintf(m, sizeof(m), "Too many column names (max %d)", SV_MAX_COLUMNS);
+                parse_fail(ps, m, c); break;
+            }
+            if (!names_push(ps, &t->colnames, &t->ncolnames, &t->cap_colnames, c.text)) { parse_fail(ps, "Out of memory", c); break; }
         } while (match(ps, TOK_COMMA));
         if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')'", peek(ps));
     }
@@ -1975,8 +2035,11 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
             do {
                 Token c = consume(ps);
                 if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in USING", c); break; }
-                if (j->nusing >= 8) { parse_fail(ps, "Too many columns in USING (max 8)", c); break; }
-                copy_text(ps, j->using_cols[j->nusing++], 64, c.text);
+                if (j->nusing >= SV_MAX_COLUMNS) {
+                    char m[60]; snprintf(m, sizeof(m), "Too many columns in USING (max %d)", SV_MAX_COLUMNS);
+                    parse_fail(ps, m, c); break;
+                }
+                if (!names_push(ps, &j->using_cols, &j->nusing, &j->cap_using, c.text)) { parse_fail(ps, "Out of memory", c); break; }
             } while (match(ps, TOK_COMMA));
             if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the USING columns", peek(ps));
         }
@@ -1984,19 +2047,20 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
     }
 }
 
-// OVER nome -> copia della finestra definita con WINDOW nome AS (...)
-static void win_resolve(ASTExpr* e, const char* name, const WindowSpec* def) {
-    if (!e) return;
+// OVER nome -> copia della finestra definita con WINDOW nome AS (...); false = memoria esaurita
+// (prima un clone fallito lasciava NULL nella lista)
+static bool win_resolve(ASTExpr* e, const char* name, const WindowSpec* def) {
+    if (!e) return true;
     if (e->type == EXPR_WINDOW && e->win && e->win->ref[0] && !strcasecmp(e->win->ref, name)) {
         WindowSpec* w = e->win;
         w->ref[0] = '\0';
-        for (int i = 0; i < def->npart; i++) w->part[w->npart++] = ast_expr_clone(def->part[i]);
-        for (int i = 0; i < def->nord; i++) { w->ord[w->nord] = ast_expr_clone(def->ord[i]); w->desc[w->nord] = def->desc[i]; w->nord++; }
+        for (int i = 0; i < def->npart; i++) if (!win_add(w, false, ast_expr_clone(def->part[i]), false)) return false;
+        for (int i = 0; i < def->nord; i++) if (!win_add(w, true, ast_expr_clone(def->ord[i]), def->desc[i])) return false;
         w->frame = def->frame; w->fs = def->fs; w->fe = def->fe; w->fs_off = def->fs_off; w->fe_off = def->fe_off;
     }
-    win_resolve(e->left, name, def);
-    win_resolve(e->right, name, def);
-    for (int i = 0; i < e->nargs; i++) win_resolve(e->args[i], name, def);
+    if (!win_resolve(e->left, name, def) || !win_resolve(e->right, name, def)) return false;
+    for (int i = 0; i < e->nargs; i++) if (!win_resolve(e->args[i], name, def)) return false;
+    return true;
 }
 
 // una finestra OVER nome senza WINDOW nome AS (...)
@@ -2014,9 +2078,15 @@ static void parse_select_into(ParserState* ps, ASTNode* n) {
     consume(ps);
     if (ident_is(ps, "OUTFILE") || ident_is(ps, "DUMPFILE")) { parse_fail(ps, "SELECT ... INTO OUTFILE is not supported: use Export", peek(ps)); return; }
     do {
-        if (n->select_stmt.num_into >= 16) { parse_fail(ps, "Too many INTO variables (max 16)", peek(ps)); return; }
-        if (!parse_target(ps, n->select_stmt.into[n->select_stmt.num_into], 64)) return;
-        n->select_stmt.num_into++;
+        if (n->select_stmt.num_into >= SV_MAX_COLUMNS) {
+            char m[60]; snprintf(m, sizeof(m), "Too many INTO variables (max %d)", SV_MAX_COLUMNS);
+            parse_fail(ps, m, peek(ps)); return;
+        }
+        char v[64];
+        Token at = peek(ps);
+        if (!parse_target(ps, v, sizeof(v))) return;
+        if (!names_push(ps, &n->select_stmt.into, &n->select_stmt.num_into, &n->select_stmt.cap_into, "")) { parse_fail(ps, "Out of memory", at); return; }
+        snprintf(n->select_stmt.into[n->select_stmt.num_into - 1], 64, "%s", v);
     } while (match(ps, TOK_COMMA));
 }
 
@@ -2294,10 +2364,10 @@ static ASTNode* parse_select_core(ParserState* ps) {
             memset(&def, 0, sizeof(def));
             parse_window_spec(ps, &def);
             if (ps->result->success) {
-                for (int i = 0; i < n->select_stmt.num_cols; i++) win_resolve(n->select_stmt.columns[i], nm.text, &def);
+                for (int i = 0; i < n->select_stmt.num_cols; i++)
+                    if (!win_resolve(n->select_stmt.columns[i], nm.text, &def)) { parse_fail(ps, "Out of memory", nm); break; }
             }
-            for (int i = 0; i < def.npart; i++) ast_expr_free(def.part[i]);
-            for (int i = 0; i < def.nord; i++) ast_expr_free(def.ord[i]);
+            win_clear(&def);
         } while (ps->result->success && match(ps, TOK_COMMA));
     }
     // ROLLUP / CUBE / GROUPING SETS: questo nodo è il primo insieme, gli altri sono riletture della stessa SELECT
@@ -2443,8 +2513,11 @@ static ASTNode* parse_query(ParserState* ps) {
                 do {
                     Token col = consume(ps);
                     if (col.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", col); break; }
-                    if (c->ncols >= 16) { parse_fail(ps, "Too many columns (max 16)", col); break; }
-                    copy_text(ps, c->cols[c->ncols++], 64, col.text);
+                    if (c->ncols >= SV_MAX_COLUMNS) {
+                        char m[60]; snprintf(m, sizeof(m), "Too many columns (max %d)", SV_MAX_COLUMNS);
+                        parse_fail(ps, m, col); break;
+                    }
+                    if (!names_push(ps, &c->cols, &c->ncols, &c->cap_cols, col.text)) { parse_fail(ps, "Out of memory", col); break; }
                 } while (match(ps, TOK_COMMA));
                 if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the column names", peek(ps));
                 if (!ps->result->success) break;
@@ -2456,14 +2529,14 @@ static ASTNode* parse_query(ParserState* ps) {
             if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the WITH query", peek(ps)); break; }
         } while (match(ps, TOK_COMMA));
         if (!ps->result->success) {
-            for (int i = 0; i < nctes; i++) free_node(ctes[i].node);
+            for (int i = 0; i < nctes; i++) { free_node(ctes[i].node); free(ctes[i].cols); }
             free(ctes);
             return NULL;
         }
     }
 
     ASTNode* head = parse_select_core(ps);
-    if (!head) { for (int i = 0; i < nctes; i++) free_node(ctes[i].node); free(ctes); return NULL; }
+    if (!head) { for (int i = 0; i < nctes; i++) { free_node(ctes[i].node); free(ctes[i].cols); } free(ctes); return NULL; }
     head->select_stmt.ctes = ctes;
     head->select_stmt.num_ctes = nctes;
     ASTNode* tail = head;
@@ -2752,8 +2825,7 @@ static void parse_delete(ParserState* ps, ASTNode* n) {
         do {
             Token t = consume(ps);
             if (t.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name after DELETE", t); return; }
-            if (n->delete_stmt.num_targets >= 8) { parse_fail(ps, "Too many tables in DELETE (max 8)", t); return; }
-            copy_text(ps, n->delete_stmt.targets[n->delete_stmt.num_targets++], 64, t.text);
+            if (!del_target_push(ps, n, t)) return;
             if (match(ps, TOK_DOT)) consume(ps);                 // a.*
         } while (match(ps, TOK_COMMA));
         if (!match(ps, TOK_FROM)) { parse_fail(ps, "Expected FROM", peek(ps)); return; }
@@ -2773,8 +2845,7 @@ static void parse_delete(ParserState* ps, ASTNode* n) {
         do {
             Token t = consume(ps);
             if (t.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", t); return; }
-            if (n->delete_stmt.num_targets >= 8) { parse_fail(ps, "Too many tables in DELETE (max 8)", t); return; }
-            copy_text(ps, n->delete_stmt.targets[n->delete_stmt.num_targets++], 64, t.text);
+            if (!del_target_push(ps, n, t)) return;
             if (match(ps, TOK_DOT)) consume(ps);
         } while (match(ps, TOK_COMMA));
         if (!ident_is(ps, "USING")) { parse_fail(ps, "Expected USING", peek(ps)); return; }
@@ -2792,13 +2863,13 @@ static void parse_delete(ParserState* ps, ASTNode* n) {
         int end = scan_until(ps, tstart, FROM_END, 3);
         n->delete_stmt.multi_from = text_of(ps, tstart, end);
         ps->pos = end;
-        snprintf(n->delete_stmt.targets[0], 64, "%s", n->delete_stmt.table_name);
         // l'alias (se c'è) è la tabella da cui cancellare
+        Token tg = tn;
         if (end - tstart >= 2) {
             const Token* last = &ps->tokens->tokens[end - 1];
-            if (last->type == TOK_IDENTIFIER && end - 1 > tstart) copy_text(ps, n->delete_stmt.targets[0], 64, last->text);
+            if (last->type == TOK_IDENTIFIER && end - 1 > tstart) tg = *last;
         }
-        n->delete_stmt.num_targets = 1;
+        if (!del_target_push(ps, n, tg)) return;
         tail_texts(ps, &n->delete_stmt.multi_where, &n->delete_stmt.order_limit);
         return;
     }
@@ -2808,8 +2879,7 @@ static void parse_delete(ParserState* ps, ASTNode* n) {
         if (ps->result->success && (peek(ps).type == TOK_ORDER || peek(ps).type == TOK_LIMIT)) {   // ... WHERE x ORDER BY / LIMIT
             n->delete_stmt.multi_where = text_of(ps, wstart, ps->pos);
             n->delete_stmt.multi_from = sv_strdup(n->delete_stmt.table_name);
-            snprintf(n->delete_stmt.targets[0], 64, "%s", n->delete_stmt.table_name);
-            n->delete_stmt.num_targets = 1;
+            if (!del_target_push(ps, n, tn)) return;
             int start = ps->pos, end = scan_until(ps, start, NULL, 0);
             n->delete_stmt.order_limit = text_of(ps, start, end);
             ps->pos = end;
@@ -2900,6 +2970,7 @@ void trig_program_free(TrigProgram* p) {
     if (!p) return;
     ast_expr_free(p->when);
     trig_stmts_free(p->v, p->n);
+    free(p->of_cols);
     free(p);
 }
 
@@ -3317,8 +3388,11 @@ static void parse_trigger_rest(ParserState* ps, TrigProgram* p) {
         do {
             Token c = consume(ps);
             if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name after OF", c); return; }
-            if (p->n_of >= 8) { parse_fail(ps, "Too many columns after OF (max 8)", c); return; }
-            copy_text(ps, p->of_cols[p->n_of++], 64, c.text);
+            if (p->n_of >= SV_MAX_COLUMNS) {
+                char m[60]; snprintf(m, sizeof(m), "Too many columns after OF (max %d)", SV_MAX_COLUMNS);
+                parse_fail(ps, m, c); return;
+            }
+            if (!names_push(ps, &p->of_cols, &p->n_of, &p->cap_of, c.text)) { parse_fail(ps, "Out of memory", c); return; }
         } while (match(ps, TOK_COMMA));
     }
     if (match(ps, TOK_FOR)) {
@@ -3399,7 +3473,17 @@ static void parse_routine_def(ParserState* ps, RoutineDef* d) {
     if (!expect(ps, TOK_LPAREN)) return;
     if (!match(ps, TOK_RPAREN)) {
         do {
-            if (d->nparams >= 32) { parse_fail(ps, "Too many parameters (max 32)", peek(ps)); return; }
+            if (d->nparams >= SV_MAX_ROUTINE_PARAMS) {
+                char m[60]; snprintf(m, sizeof(m), "Too many parameters (max %d)", SV_MAX_ROUTINE_PARAMS);
+                parse_fail(ps, m, peek(ps)); return;
+            }
+            if (d->nparams >= d->cap_params) {
+                int nc = d->cap_params ? d->cap_params * 2 : 8;
+                RoutineParam* np = sv_realloc(d->params, sizeof(RoutineParam) * (size_t)nc);
+                if (!np) { parse_fail(ps, "Out of memory", peek(ps)); return; }
+                d->params = np;
+                d->cap_params = nc;
+            }
             RoutineParam* p = &d->params[d->nparams];
             memset(p, 0, sizeof(*p));
             p->mode = PARAM_IN;
@@ -3446,6 +3530,7 @@ static void parse_routine_def(ParserState* ps, RoutineDef* d) {
 void routine_def_free(RoutineDef* d) {
     if (!d) return;
     trig_program_free(d->prog);
+    free(d->params);
     free(d);
 }
 
@@ -3704,7 +3789,15 @@ static void parse_call_stmt(ParserState* ps, ASTNode* n) {
     if (!match(ps, TOK_LPAREN)) return;                   // CALL p senza parentesi
     if (match(ps, TOK_RPAREN)) return;
     do {
-        if (n->call.nargs >= 32) { parse_fail(ps, "Too many arguments (max 32)", peek(ps)); return; }
+        if (n->call.nargs >= SV_MAX_ROUTINE_PARAMS) {
+            char m[60]; snprintf(m, sizeof(m), "Too many arguments (max %d)", SV_MAX_ROUTINE_PARAMS);
+            parse_fail(ps, m, peek(ps)); return;
+        }
+        if (!n->call.cap_args) {
+            n->call.args = sv_calloc(8, sizeof(ASTExpr*));
+            if (!n->call.args) { parse_fail(ps, "Out of memory", peek(ps)); return; }
+            n->call.cap_args = 8;
+        } else if (!args_room(&n->call.args, n->call.nargs, &n->call.cap_args)) { parse_fail(ps, "Out of memory", peek(ps)); return; }
         ASTExpr* e = parse_expr(ps);
         if (!e) return;
         n->call.args[n->call.nargs++] = e;
@@ -5388,10 +5481,15 @@ static ASTNode* parse_statement(ParserState* ps) {
     // RETURNING espr [[AS] nome], ... | *
     if (ps->result->success && (n->type == NODE_INSERT || n->type == NODE_UPDATE || n->type == NODE_DELETE) && ident_is(ps, "RETURNING")) {
         consume(ps);
-        n->returning = sv_calloc(64, sizeof(ASTExpr*));
+        int rcap = MAX_FUNC_ARGS;
+        n->returning = sv_calloc((size_t)rcap, sizeof(ASTExpr*));
         if (!n->returning) { parse_fail(ps, "Out of memory", peek(ps)); return n; }
         do {
-            if (n->nret >= 64) { parse_fail(ps, "Too many RETURNING expressions (max 64)", peek(ps)); break; }
+            if (n->nret >= SV_MAX_COLUMNS) {                  // (P3.12: erano 64)
+                char m[64]; snprintf(m, sizeof(m), "Too many RETURNING expressions (max %d)", SV_MAX_COLUMNS);
+                parse_fail(ps, m, peek(ps)); break;
+            }
+            if (!args_room(&n->returning, n->nret, &rcap)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
             ASTExpr* e;
             if (peek(ps).type == TOK_STAR) { consume(ps); e = new_expr(EXPR_STAR); }
             else {
@@ -5446,7 +5544,16 @@ ParseResult* parser_parse(TokenList* tokens) {
         if (stmt) {
             memcpy(stmt->qual_db, ps.qual_db, sizeof(stmt->qual_db));
             stmt->qual_mixed = ps.qual_db[0] && ps.plain_table;
-            memcpy(stmt->qual_dbs, ps.dbs, sizeof(stmt->qual_dbs));
+            if (ps.ndbs > 0) {
+                stmt->qual_dbs = sv_malloc(sizeof(ps.dbs[0]) * (size_t)ps.ndbs);
+                if (!stmt->qual_dbs) {                      // senza l'elenco i permessi non si verificano: errore
+                    free_node(stmt);
+                    snprintf(r->error, sizeof(r->error), "Out of memory");
+                    r->success = false;
+                    return r;
+                }
+                memcpy(stmt->qual_dbs, ps.dbs, sizeof(ps.dbs[0]) * (size_t)ps.ndbs);
+            }
             stmt->nqual_dbs = ps.ndbs;
             // SELECT con tabelle qualificate (non information_schema): ogni sorgente usa il suo database,
             // quelle senza database il corrente (come MySQL); niente cambio di database per lo statement
@@ -5484,6 +5591,7 @@ static void tf_free(TableFunc* t) {
     if (!t) return;
     for (int i = 0; i < t->nargs; i++) ast_expr_free(t->args[i]);
     free(t->cols);
+    free(t->colnames);
     free(t);
 }
 
@@ -5530,24 +5638,27 @@ ColumnDef* ast_create_new_col(ASTNode* n) {
 static void free_node(ASTNode* n) {
     if (!n) return;
     free_node(n->chain);
+    free(n->qual_dbs);
     for (int j = 0; j < n->nret; j++) ast_expr_free(n->returning[j]);
     free(n->returning);
     switch (n->type) {
         case NODE_SELECT:
             for (int j = 0; j < n->select_stmt.num_cols; j++) ast_expr_free(n->select_stmt.columns[j]);
             free(n->select_stmt.columns);
+            free(n->select_stmt.into);
             ast_expr_free(n->select_stmt.where);
             ast_expr_free(n->select_stmt.having);
             for (int j = 0; j < n->select_stmt.num_joins; j++) {
                 ast_expr_free(n->select_stmt.joins[j].condition);
                 free_node(n->select_stmt.joins[j].sub);
+                free(n->select_stmt.joins[j].using_cols);
             }
             free_node(n->select_stmt.from_sub);
             tf_free(n->select_stmt.from_tf);
             for (int j = 0; j < n->select_stmt.num_joins; j++) tf_free(n->select_stmt.joins[j].tf);
             free(n->select_stmt.joins);
             free_node(n->select_stmt.set_next);
-            for (int j = 0; j < n->select_stmt.num_ctes; j++) free_node(n->select_stmt.ctes[j].node);
+            for (int j = 0; j < n->select_stmt.num_ctes; j++) { free_node(n->select_stmt.ctes[j].node); free(n->select_stmt.ctes[j].cols); }
             free(n->select_stmt.ctes);
             for (int j = 0; j < n->select_stmt.num_group; j++) ast_expr_free(n->select_stmt.group_exprs[j]);
             for (int j = 0; j < n->select_stmt.num_order; j++) ast_expr_free(n->select_stmt.order_exprs[j]);
@@ -5582,6 +5693,7 @@ static void free_node(ASTNode* n) {
         case NODE_DELETE:
             ast_expr_free(n->delete_stmt.where);
             free(n->delete_stmt.multi_from); free(n->delete_stmt.multi_where); free(n->delete_stmt.order_limit);
+            free(n->delete_stmt.targets);
             break;
         case NODE_EXPLAIN:
             free_node((ASTNode*)n->explain.stmt);
@@ -5597,6 +5709,7 @@ static void free_node(ASTNode* n) {
             break;
         case NODE_CALL:
             for (int j = 0; j < n->call.nargs; j++) ast_expr_free(n->call.args[j]);
+            free(n->call.args);
             break;
         case NODE_MERGE:
             free(n->merge.source); free(n->merge.on);

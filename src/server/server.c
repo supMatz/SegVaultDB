@@ -3971,15 +3971,18 @@ typedef struct MyProc {
     atomic_int cancel;
 } MyProc;
 
-static void proc_begin(SvServer* s, Conn* c, const char* sql) {
+// (il database è quello della sessione della connessione: db_current_database() prendeva il motore in
+// esclusiva, così ogni comando aspettava le letture in corso delle altre connessioni, e dava la sessione attiva)
+static void proc_begin(SvServer* s, Conn* c, DbSession* ds, const char* sql) {
     if (!s->procs) return;
     MyProc* p = &s->procs[c->slot];
+    char cd[SV_MAX_NAME_LEN];
+    db_session_db(ds, cd, sizeof(cd));
     mx_lock(&s->conn_mx);
     p->busy = true;
     p->since = now_ms();
     one_line(p->info, sizeof(p->info), sql ? sql : "");
-    const char* cd = db_current_database();
-    snprintf(p->db, sizeof(p->db), "%s", cd ? cd : "");
+    snprintf(p->db, sizeof(p->db), "%s", cd);
     atomic_store(&p->cancel, 0);
     mx_unlock(&s->conn_mx);
 }
@@ -4223,6 +4226,56 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
     free(ranges);
 }
 
+// P1.17: una sola SELECT fuori da una transazione, senza prendere il motore in esclusiva: in parallelo con le
+// letture delle altre connessioni (prima ogni comando di ogni connessione aspettava tutti gli altri). false = non
+// adatta (più istruzioni, non una SELECT semplice, una tabella in scrittura in una transazione aperta...): o resta
+// vuoto e il chiamante usa la via normale.
+static bool my_query_ro(SvServer* s, Conn* c, MwOut* o, char* sql, const char* user, DbSession* ds, bool autocommit, bool binary,
+                        DbPrepared* prep, char* const* lits, int nlits) {
+    if (db_session_in_transaction(ds)) return false;
+    const char* p = sql;
+    while (isspace((unsigned char)*p)) p++;
+    if (strncasecmp(p, "SELECT", 6) || !(isspace((unsigned char)p[6]) || p[6] == '(')) return false;
+    SqlRange rg[2];
+    int len = (int)strlen(sql), nst = sql_split(sql, len, rg, 2), ncode = 0;
+    for (int k = 0; k < nst; k++) if (rg[k].has_code) ncode++;
+    if (nst >= 2 && ncode != 1) return false;                // più istruzioni: via normale (una dopo l'altra)
+    unsigned st = autocommit ? MW_STATUS_AUTOCOMMIT : 0;
+    if (mw_client_noise(o, sql, st)) return true;           // SELECT @@variabili; azzera anche gli avvisi dei SET
+    char dbn[128];
+    db_session_db(ds, dbn, sizeof(dbn));
+    MySink msink = { o, dbn, st };
+    DbRowSink dsink = { &msink, my_sink_begin, my_sink_rows };   // (protocollo binario: risultato intero)
+    bool refused = false;
+    double q0 = now_ms();
+    QueryResult* r = NULL;
+    if (prep) {                                               // l'albero già analizzato (P2.2), poi il testo
+        r = db_session_read_prepared(ds, prep, (const char* const*)lits, nlits, user, s->cfg.timeout_ms, &refused);
+        if (refused) { db_result_free(r); r = NULL; refused = false; prep = NULL; }
+    }
+    if (!prep) r = db_session_read(ds, sql, user, s->cfg.timeout_ms, binary ? NULL : &dsink, &refused);
+    if (refused) { db_result_free(r); o->n = 0; return false; }
+    if (!r || !r->success) {                                  // le letture riuscite non vanno nel registro di audit
+        Response rs = {0};
+        snprintf(rs.client, sizeof(rs.client), "%s", c->client);
+        mx_lock(&s->exec_mx);                                 // il file di audit si scrive con exec_mx (raro: errori)
+        audit_stmt(s, &rs, user, sql, r);
+        mx_unlock(&s->exec_mx);
+    }
+    char det[160];
+    if (!r || !r->success) snprintf(det, sizeof(det), "%.150s", r ? r->error : "out of memory");
+    else if (r->streamed) snprintf(det, sizeof(det), "%lld row%s", r->streamed_rows, r->streamed_rows == 1 ? "" : "s");
+    else snprintf(det, sizeof(det), "%d row%s", r->num_rows, r->num_rows == 1 ? "" : "s");
+    log_entry(s, c->client, "mysql", "SQL", sql, det, user, r && r->success ? 200 : 500, now_ms() - q0,
+              r && r->success ? (r->streamed ? (int)r->streamed_rows : r->num_rows) : 0);
+    if (!r || !r->success) my_error(o, r ? r->error : "out of memory");
+    else if (r->streamed) mw_eof(o, st);
+    else if (r->num_cols > 0) { if (binary) mw_resultset_binary(o, r, dbn, st); else mw_resultset(o, r, dbn, st); }
+    else mw_ok(o, 0, 0, st, NULL);
+    db_result_free(r);
+    return true;
+}
+
 // prepared statement di una connessione
 typedef struct {
     uint32_t    id;
@@ -4346,7 +4399,11 @@ static void my_prepare(MyStmts* ss, MwOut* o, const char* sql) {
     db_result_free(meta);
 }
 
-static void my_execute(SvServer* s, Conn* c, MyStmts* ss, MwOut* o, const uint8_t* p, size_t n, const char* user) {
+// (fuori dal motore: una SELECT senza cursore fuori da una transazione va in parallelo, P1.17; il resto entra nel
+// motore qui, dopo il bind dei parametri, che si fa una volta sola: consuma i dati di COM_STMT_SEND_LONG_DATA)
+static bool my_enter(SvServer* s, DbSession* ds);
+static void my_leave(SvServer* s, DbSession* ds);
+static void my_execute(SvServer* s, Conn* c, MyStmts* ss, MwOut* o, const uint8_t* p, size_t n, const char* user, DbSession* ds) {
     if (n < 5) { mw_err(o, 1835, "HY000", "Malformed COM_STMT_EXECUTE packet"); return; }
     uint32_t id = (uint32_t)p[1] | (uint32_t)p[2] << 8 | (uint32_t)p[3] << 16 | (uint32_t)p[4] << 24;
     MyStmt* st = stmt_find(ss, id);
@@ -4364,7 +4421,15 @@ static void my_execute(SvServer* s, Conn* c, MyStmts* ss, MwOut* o, const uint8_
     stmt_close_cursor(st);                                 // un nuovo EXECUTE chiude il cursore precedente
     if (!st->prep_tried) { st->prep = db_prepared_new(st->sql); st->prep_tried = true; }   // al primo EXECUTE
     bool want_cursor = (p[5] & 0x07) != 0;                 // CURSOR_TYPE_READ_ONLY / FOR_UPDATE / SCROLLABLE
-    my_query_ex(s, c, o, sql, user, true, &ss->autocommit, want_cursor ? &st->cur : NULL, st->prep, lits, st->nparams);
+    if (want_cursor || !my_query_ro(s, c, o, sql, user, ds, ss->autocommit, true, st->prep, lits, st->nparams)) {
+        if (!my_enter(s, ds)) mw_err(o, 1205, "HY000", "Lock wait timeout exceeded: another session has an open transaction");
+        else {
+            if (!db_set_user(user)) mw_err(o, 1045, "28000", "The user no longer exists");
+            else my_query_ex(s, c, o, sql, user, true, &ss->autocommit, want_cursor ? &st->cur : NULL, st->prep, lits, st->nparams);
+            db_set_user(NULL);
+            my_leave(s, ds);
+        }
+    }
     for (int i = 0; lits && i < st->nparams; i++) free(lits[i]);
     free(lits);
     free(sql);
@@ -4443,22 +4508,14 @@ static void serve_mysql(Conn* c) {
         return;
     }
     login_succeeded(s, lg.user, c->client);
-    mx_lock(&s->exec_mx);
-    DbSession* ds = db_session_new();
-    mx_unlock(&s->exec_mx);
+    DbSession* ds = db_session_new();                      // P1.17: il login non aspetta il motore
     if (!ds) { mw_err(&o, 1040, "08004", "Too many connections"); my_send(c, &o); free(o.p); free(in.data); return; }
     const char* first_db = lg.db[0] ? lg.db : s->default_db;
     bool ok = true;
     if (first_db && first_db[0]) {
-        if (!my_enter(s, ds)) ok = false;
-        else {
-            db_set_user(user);
-            QueryResult* r = my_use_db(first_db);
-            if (!r || !r->success) { my_error(&o, r ? r->error : "out of memory"); ok = false; }
-            db_result_free(r);
-            db_set_user(NULL);
-            my_leave(s, ds);
-        }
+        char uerr[300];
+        if (!sv_name_ok(first_db) || strlen(first_db) >= SV_MAX_NAME_LEN) { my_error(&o, "Unknown database (invalid name)"); ok = false; }
+        else if (!db_session_use(ds, first_db, user, uerr, sizeof(uerr))) { my_error(&o, uerr); ok = false; }
     }
     MyStmts stmts = { .autocommit = true };
     if (s->procs) {                                        // voce di SHOW PROCESSLIST, flag di KILL QUERY
@@ -4570,8 +4627,19 @@ static void serve_mysql(Conn* c) {
             // KILL / SHOW PROCESSLIST: risposta già in o (senza entrare nel motore)
         } else if (cmd == MW_COM_QUERY || cmd == MW_COM_INIT_DB || cmd == MW_COM_RESET_CONNECTION ||
                    cmd == MW_COM_STMT_PREPARE || cmd == MW_COM_STMT_EXECUTE) {
-            proc_begin(s, c, cmd == MW_COM_QUERY ? (pk.p[pk.n] = 0, (char*)pk.p + 1) : cmd == MW_COM_STMT_EXECUTE ? "(prepared statement)" : "");
-            if (!my_enter(s, ds)) mw_err(&o, 1205, "HY000", "Lock wait timeout exceeded: another session has an open transaction");
+            proc_begin(s, c, ds, cmd == MW_COM_QUERY ? (pk.p[pk.n] = 0, (char*)pk.p + 1) : cmd == MW_COM_STMT_EXECUTE ? "(prepared statement)" : "");
+            char uerr[300];
+            if (cmd == MW_COM_QUERY && (pk.p[pk.n] = 0, my_query_ro(s, c, &o, (char*)pk.p + 1, user, ds, stmts.autocommit, false, NULL, NULL, 0))) {
+                // letta in parallelo (P1.17)
+            } else if (cmd == MW_COM_STMT_EXECUTE) {          // entra nel motore da sé, se serve (P1.17)
+                my_execute(s, c, &stmts, &o, pk.p, pk.n, user, ds);
+            } else if (cmd == MW_COM_INIT_DB) {               // USE senza il motore in esclusiva (P1.17)
+                pk.p[pk.n] = 0;
+                const char* nm = (const char*)pk.p + 1;
+                if (sv_name_ok(nm) && strlen(nm) < SV_MAX_NAME_LEN && db_session_use(ds, nm, user, uerr, sizeof(uerr)))
+                    mw_ok(&o, 0, 0, MW_STATUS_AUTOCOMMIT, NULL);
+                else my_error(&o, sv_name_ok(nm) && strlen(nm) < SV_MAX_NAME_LEN ? uerr : "Unknown database (invalid name)");
+            } else if (!my_enter(s, ds)) mw_err(&o, 1205, "HY000", "Lock wait timeout exceeded: another session has an open transaction");
             else {
                 if (!db_set_user(user)) mw_err(&o, 1045, "28000", "The user no longer exists");
                 else if (cmd == MW_COM_QUERY) {
@@ -4581,8 +4649,6 @@ static void serve_mysql(Conn* c) {
                 } else if (cmd == MW_COM_STMT_PREPARE) {
                     pk.p[pk.n] = 0;
                     my_prepare(&stmts, &o, (char*)pk.p + 1);
-                } else if (cmd == MW_COM_STMT_EXECUTE) {
-                    my_execute(s, c, &stmts, &o, pk.p, pk.n, user);
                 } else if (cmd == MW_COM_INIT_DB) {
                     QueryResult* r = my_use_db((char*)pk.p + 1);
                     if (r && r->success) mw_ok(&o, 0, 0, MW_STATUS_AUTOCOMMIT, NULL);

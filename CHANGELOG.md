@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Concurrency over the MySQL protocol: a `SELECT` outside a transaction (plain or prepared, `COM_STMT_EXECUTE`) no longer takes the whole engine; reads from different connections run in parallel (4 reads of 93 ms finished in 96 ms instead of 377 ms), and login, `USE` and `COM_INIT_DB` no longer wait for running statements. Each command also took the engine exclusively just to show its database in `SHOW PROCESSLIST` (and showed another session's database).
+- Group commit: with `synchronous = FULL`, and for every `COMMIT`, the log is flushed outside the engine and one fsync covers all the transactions that committed meanwhile; other sessions keep working during the fsync. 8 sessions committing together: 4 554 commits/s instead of 1 298.
+- `FOUND_ROWS()` after a `SELECT` whose rows were streamed to a MySQL client returned 0.
+- Row-level locking: `UPDATE` / `DELETE` by primary key and `INSERT … VALUES` lock only the rows they touch (plus an intention lock on the table), so transactions writing different rows of the same table no longer wait for each other (before, the second one waited for the first COMMIT and failed with 1205 after the timeout). The same row still waits; crossed rows give a deadlock (1213). Readers see the committed version of a table written by several transactions at once, and each transaction sees its own rows. Statements that scan, use subqueries, triggers or foreign keys keep the table lock. 8 sessions writing one table with `synchronous = FULL`: 4 733 commits/s.
+
+- Engine limits raised to MySQL size (each was an error, never silent): stored routines take up to 1024 parameters and `CALL` 1024 arguments (32 before); `SELECT … INTO` up to 1024 variables (16); `JOIN … USING` and trigger `UPDATE OF` up to 1024 columns (8); multi-table `DELETE` / `UPDATE` up to 61 target tables, like the tables of a join (8); 64 different databases in one statement (8); `PARTITION BY` / `ORDER BY` inside `OVER` up to 4096 expressions (8); a CTE column list `WITH x(c1, …)` up to 1024 columns (16); a table function alias `jt(c1, …)` up to 1024 names (8, and the error said "Expected a column name"); `RETURNING` up to 1024 expressions (64); `EXECUTE … USING` up to 65 535 variables (64).
+- Multi-table `DELETE` / `UPDATE` read only the first 16 tables of the `FROM`: a target table listed after the 16th was reported as "Unknown table".
+- `RETURNING *, *` on a wide table dropped the result columns after the 1024th without an error; it is now refused before anything is written.
+
 ## 1.6.0 — 2026-11-28
 
 MIT licence, real transaction isolation levels and named locks, separate connection budgets per protocol, a fluid schema designer on large databases, and security fixes (`DROP TABLE` lists, grants). Nothing changes on disk: a 1.5.x data directory opens as it is.

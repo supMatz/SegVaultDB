@@ -56,12 +56,14 @@ SCOPO: Implementazione del bridge GUI <-> DB engine.
 #include "locks.h"
 #include "../storage/page_migrate.h"
 #include "../query/stats.h"
+#include "../query/u8case.h"
 #include "sv_alloc.h"
 #include "sv_strbuf.h"
 static SvRwLock g_db_rw;
 static _Thread_local int g_lock_depth;
 static void chg_hook(uint64_t tx, const char* db, const char* table, uint8_t type, RID rid, RID nrid, const uint8_t* old, size_t ol);
 static void on_chain_abandoned(uint32_t first, uint32_t total);
+static bool page_guard(uint32_t pid);
 static void on_table_dropped(uint32_t root);
 static void pf_stmt_end(void);
 static void pf_process(void);
@@ -70,6 +72,7 @@ static void on_trees_dropped(void);
 static long long named_lock_hook(int op, const char* name);
 static const void* lock_owner(void);
 static void wait_outside_engine(unsigned long long seq, double deadline);
+static bool log_durable(uint64_t* epoch_out);
 static uint64_t chg_seq_now(void);
 static uint64_t tx_now(void);
 static int cat_save(void);
@@ -79,6 +82,7 @@ static void db_mutex_init(void) {
     lk_init();
     executor_set_change_hook(chg_hook);
     heap_set_abandon_hook(on_chain_abandoned);     // spazio liberato subito (P1.5)
+    heap_set_page_guard(page_guard);               // P1.18: niente spazio nelle pagine con modifiche aperte altrui
     executor_set_drop_hook(on_table_dropped);
     executor_set_tree_hook(on_trees_dropped);
     executor_set_named_lock_hook(named_lock_hook);
@@ -86,6 +90,19 @@ static void db_mutex_init(void) {
 }
 static void db_lock(void)       { if (g_lock_depth++ == 0) sv_rw_wr(&g_db_rw); }
 static void db_unlock(void)     { if (--g_lock_depth == 0) sv_rw_wrunlock(&g_db_rw); }
+// lock del motore in lettura su questo thread (letture in parallelo). Il lock dà la precedenza agli scrittori e
+// non è rientrante: un thread che lo ha già non lo riprende (con uno scrittore in coda resterebbe fermo per
+// sempre: le colonne del risultato MySQL chiedono i flag delle colonne mentre la lettura è in corso)
+static _Thread_local int g_rd_depth;
+static bool db_rd_lock(void) {
+    if (g_lock_depth || g_rd_depth++) return false;      // già dentro (esclusivo o in lettura)
+    sv_rw_rd(&g_db_rw);
+    return true;
+}
+static void db_rd_unlock(bool taken) {
+    if (g_lock_depth) return;
+    if (--g_rd_depth == 0 && taken) sv_rw_rdunlock(&g_db_rw);
+}
 
 static char g_init_error[400];
 const char* db_init_error(void) { return g_init_error; }
@@ -312,6 +329,7 @@ static bool db_init_impl(const char* data_directory) {
     g_db.exec_ctx.wal     = g_db.wal;
     g_db.exec_ctx.tx_id   = 0;
     g_engine_gen++;
+    gc_init(g_db.wal->fd, g_db.wal->fsize);            // group commit (P1.20): il log aperto è già su disco
     {                                           // statistiche dell'ottimizzatore (ANALYZE): danneggiate = nessuna
         char sp[1100];
         snprintf(sp, sizeof(sp), "%s" SV_PATH_SEP "segvault.stats", data_directory);
@@ -401,7 +419,9 @@ static bool do_checkpoint(void) {
     int n = 0;
     for (int i = 0; i < g_db.txm->num_transactions; i++)
         if (g_db.txm->transactions[i].active) act[n++] = g_db.txm->transactions[i].tx_id;
+    gc_hold();                            // group commit: nessun fsync in corso mentre il file del log cambia
     bool ok = wal_checkpoint_keep(g_db.wal, act, n) == SV_OK;
+    gc_release(g_db.wal->fd, g_db.wal->fsize);
     if (ok) g_ckpt_kept = wal_bytes(g_db.wal);
     if (ok) page_header_write(g_db.db_fd, (uint64_t)wal_size(g_db.wal));   // da dove ripartirebbe un log nuovo
     return ok;
@@ -1145,7 +1165,9 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
     if (result && result->success && !g_db.exec_ctx.tx_id && g_db.wal && g_db.wal->unsynced && !io_failed() &&
         stmt->type != NODE_SELECT && stmt->type != NODE_SHOW && stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN) {
         double now = get_time_ms();
-        if (g_sync_mode == 2 || (g_sync_mode == 1 && now - g_last_sync >= SYNC_NORMAL_MS)) {
+        if (g_sync_mode == 2) {                       // FULL: fsync di gruppo fuori dal motore (P1.20)
+            if (log_durable(NULL)) g_last_sync = now;
+        } else if (g_sync_mode == 1 && now - g_last_sync >= SYNC_NORMAL_MS) {
             if (wal_flush(g_db.wal) == SV_OK) g_last_sync = now;
         } else if (g_sync_mode >= 1) wal_write_buffer(g_db.wal);
     }
@@ -1252,6 +1274,7 @@ static uint64_t chg_seq_now(void) { return g_chg_seq; }
 static uint64_t g_tx_begin_seq;                  // g_chg_seq al BEGIN della transazione corrente
 static uint64_t tx_now(void) { return g_db.exec_ctx.tx_id; }
 
+static void pg_note(const TxChange* c);
 static void chg_hook(uint64_t tx, const char* db, const char* table, uint8_t type, RID rid, RID nrid, const uint8_t* old, size_t ol) {
     if (g_nchg == g_capchg) {
         int nc = g_capchg ? g_capchg * 2 : 256;
@@ -1280,6 +1303,68 @@ static void chg_hook(uint64_t tx, const char* db, const char* table, uint8_t typ
         else { c->type = 0; g_chg_lost = true; }
     }
     g_nchg++;
+    pg_note(c);
+}
+
+// ── pagine con modifiche aperte, per transazione (P1.18) ──
+// Righe diverse di una tabella possono essere di transazioni aperte diverse: una pagina con modifiche di A non
+// riceve spazio nuovo da B (heap_set_page_guard), così il ROLLBACK di A trova il posto per rimettere le sue righe.
+// Indirizzamento aperto per pagina (le voci di una pagina stanno nella stessa sequenza di sondaggio); n == 0 libero.
+// Si aggiunge a ogni modifica, si ricostruisce a fine transazione (chg_drop, che è già O(voci)).
+typedef struct { uint32_t pid; int n; uint64_t tx; } PgUse;
+static PgUse*  g_pg;
+static size_t  g_pgcap, g_pgn;
+static size_t pg_hash(uint32_t pid, size_t cap) { return (size_t)((pid * 0x9E3779B1u) >> 7) & (cap - 1); }
+static bool pg_add(uint32_t pid, uint64_t tx);
+static bool pg_grow(void) {
+    size_t nc = g_pgcap ? g_pgcap * 2 : 1024;
+    PgUse* old = g_pg;
+    size_t oc = g_pgcap;
+    PgUse* nv = sv_try_malloc(sizeof(PgUse) * nc);
+    if (!nv) return false;
+    memset(nv, 0, sizeof(PgUse) * nc);
+    g_pg = nv;
+    g_pgcap = nc;
+    g_pgn = 0;
+    for (size_t i = 0; i < oc; i++)
+        if (old[i].n) {
+            size_t h = pg_hash(old[i].pid, g_pgcap);
+            while (g_pg[h].n) h = (h + 1) & (g_pgcap - 1);
+            g_pg[h] = old[i];
+            g_pgn++;
+        }
+    free(old);
+    return true;
+}
+static bool pg_add(uint32_t pid, uint64_t tx) {
+    if (!tx || !pid) return true;
+    if ((g_pgn + 1) * 2 > g_pgcap && !pg_grow()) return false;
+    size_t h = pg_hash(pid, g_pgcap);
+    for (; g_pg[h].n; h = (h + 1) & (g_pgcap - 1))
+        if (g_pg[h].pid == pid && g_pg[h].tx == tx) { g_pg[h].n++; return true; }
+    g_pg[h] = (PgUse){ pid, 1, tx };
+    g_pgn++;
+    return true;
+}
+static bool g_pg_lost;                 // una pagina non registrata (memoria): ogni pagina conta come occupata
+static bool page_guard(uint32_t pid) {
+    if (g_pg_lost) return g_nchg > 0;
+    if (!g_pgn) return false;
+    uint64_t me = g_db.exec_ctx.tx_id;
+    for (size_t h = pg_hash(pid, g_pgcap); g_pg[h].n; h = (h + 1) & (g_pgcap - 1))
+        if (g_pg[h].pid == pid && g_pg[h].tx != me) return true;
+    return false;
+}
+static void pg_note(const TxChange* c) {
+    bool ok = pg_add(c->rid.page_id, c->tx);
+    if (c->type == LOG_UPDATE_MOVE) ok = pg_add(c->nrid.page_id, c->tx) && ok;
+    if (!ok) g_pg_lost = true;
+}
+static void pg_rebuild(void) {
+    if (g_pgcap) memset(g_pg, 0, sizeof(PgUse) * g_pgcap);
+    g_pgn = 0;
+    g_pg_lost = false;
+    for (int i = 0; i < g_nchg; i++) pg_note(&g_chg[i]);
 }
 
 // via le voci della transazione tx dopo il numero after (0 = tutte): COMMIT, ROLLBACK, ROLLBACK TO
@@ -1292,6 +1377,7 @@ static void chg_drop(uint64_t tx, uint64_t after) {
     }
     g_nchg = k;
     if (g_nchg == 0) { g_nctab = 0; g_ctab_last = -1; }   // nessuna modifica in sospeso: id da capo
+    pg_rebuild();
 }
 
 typedef struct { RID rid; const uint8_t* old; size_t ol; bool fresh, dead; } SnapRow;
@@ -1352,7 +1438,9 @@ static void snapshot_clear(void) {
 }
 
 // versione confermata della tabella (db, table) rispetto alla transazione tx
-static bool snapshot_build(uint64_t tx, int dbi, const char* table, HeapSnapshot* out) {
+// tx != 0: le modifiche di quella transazione; tx == 0 (P1.18, più transazioni scrivono righe diverse della
+// tabella): quelle di tutte le transazioni aperte tranne except (chi legge vede le sue)
+static bool snapshot_build(uint64_t tx, uint64_t except, int dbi, const char* table, HeapSnapshot* out) {
     if (dbi < 0 || dbi >= g_db.catalog->num_databases || g_nsnaps >= 16) return false;
     Database* d = &g_db.catalog->databases[dbi];
     TableSchema* ts = catalog_get_table(g_db.catalog, d->name, table);
@@ -1366,7 +1454,7 @@ static bool snapshot_build(uint64_t tx, int dbi, const char* table, HeapSnapshot
     bool fail = false;
     for (int i = 0; tid >= 0 && i < g_nchg && !fail; i++) {
         const TxChange* c = &g_chg[i];
-        if (c->tx != tx || c->tid != (uint16_t)tid) continue;
+        if (c->tid != (uint16_t)tid || (tx ? c->tx != tx : (!c->tx || c->tx == except))) continue;
         if (!c->type) { fail = true; break; }
         if (n + 2 > cap) {
             cap = cap ? cap * 2 : 64;
@@ -1454,6 +1542,8 @@ static bool locking_read(const TokenList* tl) {
 // ── lock delle tabelle per statement (transazioni concorrenti, vedi locks.h) ──
 
 static int g_lock_wait_ms = 30000;
+static bool g_row_locks_on = true;        // P1.18: lock per riga (db_set_row_locks: false = solo tabelle)
+void db_set_row_locks(bool on) { g_row_locks_on = on; }
 void db_set_lock_wait_timeout(int ms) { g_lock_wait_ms = ms > 0 ? ms : 30000; }
 #define MAX_STMT_LOCKS 96
 
@@ -1582,6 +1672,174 @@ static bool call_changes_schema(const ASTNode* st, int dbi) {
 }
 
 // lock di uno statement: le tabelle del suo testo, più il lock globale (S per tutti, X per lo schema)
+// ── lock per riga (P1.18) ──
+// Una scrittura semplice non prende tutta la tabella (X) ma un lock d'intenzione (IX, compatibile con gli altri IX)
+// più un lock X per ogni riga che tocca, deciso prima di eseguire come i lock delle tabelle:
+//   UPDATE t SET ... WHERE pk = v [OR pk = w ...]  (anche IN (...) e AND con altre condizioni)
+//   DELETE FROM t WHERE pk = v ...
+//   INSERT INTO t ... VALUES (...)   (le chiavi esplicite; AUTO_INCREMENT generato: nessuna riga da bloccare)
+// Solo su una tabella senza trigger e senza chiavi esterne (né sue né che la riferiscono: nella LockSet
+// ci sarebbero altre tabelle), con chiave primaria di una colonna intera o di testo, e senza toccare valori UNIQUE
+// che un'altra transazione potrebbe voler reinserire (UPDATE di colonne UNIQUE, DELETE con UNIQUE oltre la chiave
+// primaria): così una riga rimessa da un ROLLBACK non può mai scontrarsi con una confermata nel frattempo.
+// Tutto il resto resta col lock X della tabella. Due transazioni che toccano righe diverse lavorano insieme;
+// sulla stessa riga la seconda aspetta (o deadlock, 1213).
+#define ROW_LOCK_MAX 64
+
+// testo canonico della chiave: lo stesso per ogni forma con cui il motore troverebbe la riga; false = non si sa
+static bool row_key_text(const Column* col, const ASTExpr* v, char* out, size_t n) {
+    if (!v) return false;
+    bool ints = col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT;
+    bool text = col->type == SV_TYPE_VARCHAR || col->type == SV_TYPE_CHAR || col->type == SV_TYPE_TEXT;
+    if (ints) {
+        long long x;
+        if (v->type == EXPR_INT) x = v->int_val;
+        else if (v->type == EXPR_UNARY && v->op == OP_NEG && v->left && v->left->type == EXPR_INT) x = -v->left->int_val;
+        else if (v->type == EXPR_STRING && v->str_val && v->str_val[0]) {
+            char* end;
+            errno = 0;
+            x = strtoll(v->str_val, &end, 10);
+            if (*end || errno) return false;                   // '5.0', '5 ', '05x': come li confronta il motore? non si sa
+        } else return false;
+        snprintf(out, n, "i%lld", x);
+        return true;
+    }
+    if (text && v->type == EXPR_STRING && v->str_val) {
+        // collation _ci (u8_ci_hash, come u8_ci_cmp) e spazi finali tolti: due forme della stessa riga danno lo stesso
+        // lock; due righe diverse con lo stesso hash si aspettano soltanto (mai il contrario)
+        size_t l = strlen(v->str_val);
+        while (l && v->str_val[l - 1] == ' ') l--;
+        char* t = sv_malloc(l + 1);
+        if (!t) return false;
+        memcpy(t, v->str_val, l);
+        t[l] = '\0';
+        snprintf(out, n, "s%016llx", (unsigned long long)u8_ci_hash(t));
+        free(t);
+        return true;
+    }
+    return false;
+}
+
+static bool row_is_pk(const ASTExpr* c, const char* pk, const char* table) {
+    return c && c->type == EXPR_COLUMN && !strcasecmp(c->col_name, pk) && (!c->table_name[0] || !strcasecmp(c->table_name, table));
+}
+
+// chiavi della condizione: -1 = può toccare righe qualsiasi
+static int row_where_keys(const ASTExpr* e, const Column* pkc, const char* table, char (*keys)[24], int n) {
+    if (!e || e->type != EXPR_BINARY) return -1;
+    if (e->op == OP_OR) {
+        int a = row_where_keys(e->left, pkc, table, keys, n);
+        return a < 0 ? -1 : row_where_keys(e->right, pkc, table, keys, a);
+    }
+    if (e->op == OP_AND) {
+        int a = row_where_keys(e->left, pkc, table, keys, n);
+        return a >= 0 ? a : row_where_keys(e->right, pkc, table, keys, n);
+    }
+    if (e->op != OP_EQ || n >= ROW_LOCK_MAX) return -1;
+    const ASTExpr* c = e->left, *v = e->right;
+    if (!row_is_pk(c, pkc->name, table)) { c = e->right; v = e->left; }
+    if (!row_is_pk(c, pkc->name, table) || !row_key_text(pkc, v, keys[n], sizeof(keys[n]))) return -1;
+    return n + 1;
+}
+
+static bool col_is_unique(const TableSchema* ts, int ci) {
+    if (ts->columns[ci].primary_key || ts->columns[ci].unique) return true;
+    for (int k = 0; k < ts->num_constraints; k++) {
+        const Constraint* c = &ts->constraints[k];
+        if (c->kind != CONS_PRIMARY && c->kind != CONS_UNIQUE) continue;
+        for (int j = 0; j < c->ncols; j++) if (c->cols[j] == ci) return true;
+    }
+    for (int k = 0; k < ts->num_indexes; k++) {
+        const Index* ix = &ts->indexes[k];
+        if (!ix->unique) continue;
+        if (!strcasecmp(ix->col_name, ts->columns[ci].name)) return true;
+        for (int j = 0; j < ix->ncols; j++) if (!strcasecmp(ix->cols[j], ts->columns[ci].name)) return true;
+    }
+    return false;
+}
+
+// vincoli di unicità oltre alla chiave primaria (colonna pk)
+static bool table_has_other_unique(const TableSchema* ts, int pk) {
+    for (int c = 0; c < ts->num_columns; c++) if (c != pk && col_is_unique(ts, c)) return true;
+    for (int k = 0; k < ts->num_constraints; k++)               // UNIQUE di più colonne che comprende la chiave
+        if (ts->constraints[k].kind == CONS_UNIQUE && ts->constraints[k].ncols > 1) return true;
+    for (int k = 0; k < ts->num_indexes; k++) if (ts->indexes[k].unique && ts->indexes[k].ncols > 1) return true;
+    return false;
+}
+
+static int g_row_stmts;                    // statement eseguiti con i lock per riga (diagnostica, test)
+int db_row_lock_statements(void) { return g_row_stmts; }
+
+static void row_lock_refine(const ASTNode* st, LockSet* ls) {
+    if (g_chg_lost || ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_X) return;
+    if (st->returning || st->nret) return;
+    const char* tname = st->type == NODE_INSERT ? st->insert_stmt.table_name : st->type == NODE_UPDATE ? st->update_stmt.table_name
+                      : st->type == NODE_DELETE ? st->delete_stmt.table_name : NULL;
+    if (!tname || strcasecmp(tname, ls->r[0].table)) return;
+    if (ls->r[0].db >= g_db.catalog->num_databases) return;
+    Database* d = &g_db.catalog->databases[ls->r[0].db];
+    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, tname);
+    if (!ts) return;
+    for (int g = 0; g < d->num_triggers; g++) if (!strcasecmp(d->triggers[g].table_name, ts->name)) return;
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].flags & COLF_GENERATED) return;
+    int pk = -1, npk = 0;
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+    for (int k = 0; k < ts->num_constraints; k++)
+        if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; if (npk == 1) pk = ts->constraints[k].cols[0]; }
+    char (*keys)[24] = sv_malloc(sizeof(*keys) * ROW_LOCK_MAX);
+    if (!keys) return;
+    int nk = -1;
+    if (st->type == NODE_UPDATE || st->type == NODE_DELETE) {
+        if (npk != 1 || pk < 0) { free(keys); return; }
+        const Column* pkc = &ts->columns[pk];
+        if (st->type == NODE_UPDATE) {
+            if (st->update_stmt.multi_from) { free(keys); return; }
+            for (int k = 0; k < st->update_stmt.num_sets; k++) {
+                int ci = catalog_get_col_index(ts, st->update_stmt.set_cols[k]);
+                if (ci < 0 || col_is_unique(ts, ci)) { free(keys); return; }
+            }
+            nk = row_where_keys(st->update_stmt.where, pkc, ts->name, keys, 0);
+        } else {
+            if (st->delete_stmt.multi_from || table_has_other_unique(ts, pk)) { free(keys); return; }
+            nk = row_where_keys(st->delete_stmt.where, pkc, ts->name, keys, 0);
+        }
+    } else if (st->type == NODE_INSERT) {
+        const ASTNode* n = st;
+        if (n->insert_stmt.select || n->insert_stmt.mode != INS_NORMAL || n->insert_stmt.num_dup || n->insert_stmt.num_rows <= 0) { free(keys); return; }
+        nk = 0;
+        if (npk == 1 && pk >= 0) {
+            int at = -1;                                         // posizione della chiave fra i valori
+            if (n->insert_stmt.num_cols == 0) at = pk;
+            else for (int k = 0; k < n->insert_stmt.num_cols; k++) if (!strcasecmp(n->insert_stmt.columns[k], ts->columns[pk].name)) at = k;
+            bool gen = ts->columns[pk].auto_increment;
+            if (at < 0 && !gen) { free(keys); return; }          // chiave dal DEFAULT: non si sa
+            for (int r = 0; at >= 0 && r < n->insert_stmt.num_rows && nk >= 0; r++) {
+                const ASTExpr* v = at < n->insert_stmt.num_values ? n->insert_stmt.values[r * n->insert_stmt.num_values + at] : NULL;
+                if (gen && v && (v->type == EXPR_NULL || (v->type == EXPR_INT && v->int_val == 0))) continue;   // generata
+                if (nk >= ROW_LOCK_MAX || !row_key_text(&ts->columns[pk], v, keys[nk], sizeof(keys[nk]))) nk = -1;
+                else nk++;
+            }
+        } else if (npk > 1) nk = -1;                             // chiave di più colonne: la tabella intera
+    }
+    if (nk < 0 || ls->n + nk > MAX_STMT_LOCKS) { free(keys); return; }
+    LkReq tab = ls->r[0], glob = ls->r[1];
+    tab.mode = LK_IX;
+    ls->n = 0;
+    ls->r[ls->n++] = tab;
+    for (int k = 0; k < nk; k++) {
+        LkReq q;
+        q.db = tab.db;
+        q.mode = LK_X;
+        snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", tab.table, keys[k]);
+        bool dup = false;
+        for (int j = 1; j < ls->n && !dup; j++) dup = !strcmp(ls->r[j].table, q.table);
+        if (!dup) ls->r[ls->n++] = q;
+    }
+    ls->r[ls->n++] = glob;
+    g_row_stmts++;
+    free(keys);
+}
+
 static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
     ls->n = 0;
     ls->overflow = false;
@@ -1595,6 +1853,7 @@ static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int 
     snprintf(g->table, sizeof(g->table), "*");
     g->mode = kind == 3 || ls->overflow ? LK_X : LK_S;
     if (ls->n < MAX_STMT_LOCKS) ls->n++;
+    if (kind == 2 && g_row_locks_on) row_lock_refine(st, ls);
 }
 
 static const void* lock_owner(void);
@@ -1618,12 +1877,16 @@ static bool try_snapshot(const LockSet* ls) {
     LkReq rest[MAX_STMT_LOCKS];
     int nr = 0;
     snapshot_clear();
+    uint64_t mytx = owner_tx(owner);
     for (int i = 0; i < ls->n; i++) {
         const LkReq* q = &ls->r[i];
-        const void* xo = q->mode == LK_S && q->db >= 0 ? lk_x_holder(q->db, q->table, owner) : NULL;
-        if (xo) {
-            uint64_t tx = owner_tx(xo);
-            if (!tx || !snapshot_build(tx, q->db, q->table, &g_snaps[g_nsnaps])) { snapshot_clear(); return false; }
+        // chi scrive la tabella: una transazione col lock X, o (P1.18) più transazioni con IX, ognuna sulle sue righe
+        const void* hs[16];
+        int nh = q->mode == LK_S && q->db >= 0 ? lk_holders(q->db, q->table, owner, LK_S, hs, 16) : 0;
+        if (nh > 0) {
+            bool ok = nh <= 16;
+            for (int h = 0; ok && h < nh; h++) if (!owner_tx(hs[h])) ok = false;   // statement in autocommit: si aspetta
+            if (!ok || !snapshot_build(nh == 1 ? owner_tx(hs[0]) : 0, mytx, q->db, q->table, &g_snaps[g_nsnaps])) { snapshot_clear(); return false; }
             g_nsnaps++;
         } else rest[nr++] = *q;
     }
@@ -1636,13 +1899,15 @@ static bool try_snapshot(const LockSet* ls) {
 // fuori dal motore e dalla sessione finché un lock cambia (o arriva deadline), poi di nuovo dentro con la sessione.
 // Solo al primo livello (g_lock_depth == 1): chi aspetta non tiene il motore, così chi deve rilasciare può entrare.
 // Usata dall'attesa dei lock delle tabelle e da SELECT GET_LOCK(nome, secondi) (AUD-8)
-static void wait_outside_engine(unsigned long long seq, double deadline) {
+// fn(arg) fuori dal motore (col motore in esclusiva a profondità 1): la sessione attiva esce (le altre entrano),
+// poi rientra. Per le attese dei lock e per l'fsync del group commit (P1.20)
+static void engine_step_out(void (*fn)(void*), void* arg) {
     DbSession* s = g_active;
     if (s) { session_save(s); session_load(&g_default_session); g_active = NULL; }
     g_lock_depth = 0;
     if (s) lk_notify();                             // la sessione è uscita: chi aspettava di entrare entra
     sv_rw_wrunlock(&g_db_rw);
-    wait_lock_change(seq, deadline);
+    fn(arg);
     sv_rw_wr(&g_db_rw);
     g_lock_depth = 1;
     if (s) {
@@ -1660,6 +1925,46 @@ static void wait_outside_engine(unsigned long long seq, double deadline) {
         session_load(s);
         g_active = s;
     }
+}
+
+typedef struct { unsigned long long seq; double deadline; } LockWaitArg;
+static void lock_wait_fn(void* a) { LockWaitArg* w = a; wait_lock_change(w->seq, w->deadline); }
+static void wait_outside_engine(unsigned long long seq, double deadline) {
+    LockWaitArg w = { seq, deadline };
+    engine_step_out(lock_wait_fn, &w);
+}
+
+// ── group commit (P1.20) ──
+// Il log su disco fino a quanto scritto finora. Col motore in esclusiva a profondità 1: le voci nel file, poi
+// fuori dal motore (e dal turno del server) l'fsync di gruppo, uno per tutti i COMMIT scritti nel frattempo
+// (locks.c: gc_wait); intanto le altre sessioni lavorano. I lock della transazione restano fino al ritorno: chi
+// legge non vede dati confermati prima che siano su disco. Annidati (profondità > 1): l'fsync qui, come prima.
+static int gc_fsync_fd(int fd) { return fd >= 0 ? sv_fsync(fd) : -1; }
+typedef struct { int64_t target; uint64_t epoch; bool ok; } GcArg;
+static void gc_wait_fn(void* a) {
+    GcArg* g = a;
+    if (g_wait_leave) g_wait_leave(g_wait_ud);
+    g->ok = gc_wait(g->target, g->epoch, gc_fsync_fd);
+    if (g_wait_enter) g_wait_enter(g_wait_ud);
+}
+static bool log_durable(uint64_t* epoch_out) {
+    if (wal_write_buffer(g_db.wal) != SV_OK) return false;
+    int64_t target = g_db.wal->fsize;
+    if (g_lock_depth != 1) {
+        bool ok = wal_flush(g_db.wal) == SV_OK;
+        if (ok) gc_note_synced(g_db.wal->fsize);
+        if (epoch_out) *epoch_out = gc_note_written(0);
+        return ok;
+    }
+    GcArg g = { target, gc_note_written(target), false };
+    if (epoch_out) *epoch_out = g.epoch;
+    engine_step_out(gc_wait_fn, &g);
+    if (!g.ok) { g_db.wal->failed = true; return false; }
+    if (g_db.wal->fsize == target && g_db.wal->blen == 0) {   // niente scritto da altri nel frattempo
+        g_db.wal->unsynced = false;
+        g_db.wal->synced_lsn = wal_size(g_db.wal);
+    }
+    return true;
 }
 
 static int acquire_locks(const LockSet* ls, bool allow_snapshot) {
@@ -1758,26 +2063,35 @@ static QueryResult* prepared_statement(const TokenList* tk) {
     if (TW(0, "EXECUTE") && n >= 2 && t[1].type == TOK_IDENTIFIER) {
         const char* sql = executor_prepare_get(t[1].text);
         if (!sql) { char m[200]; snprintf(m, sizeof(m), "Unknown prepared statement handler (%.64s) given to EXECUTE", t[1].text); return result_error(m); }
-        char* args[64];
-        int na = 0;
+        // (P3.12: erano 64 variabili in un array fisso; ora quanti i ? di un prepared statement, 65 535)
+        char** args = NULL;
+        int na = 0, cap = 0;
+        #define EXEC_ARGS_FREE() do { for (int k_ = 0; k_ < na; k_++) free(args[k_]); free(args); } while (0)
         if (TW(2, "USING")) {
             for (int i = 3; i < n && t[i].type != TOK_EOF && t[i].type != TOK_SEMICOLON; i++) {
                 if (t[i].type == TOK_COMMA) continue;
-                if (na == 64) { for (int k = 0; k < na; k++) free(args[k]); return result_error("EXECUTE ... USING takes at most 64 variables"); }
-                if (t[i].type != TOK_IDENTIFIER || t[i].text[0] != '@') { for (int k = 0; k < na; k++) free(args[k]); return result_error("EXECUTE ... USING takes @variables"); }
+                if (na == 65535) { EXEC_ARGS_FREE(); return result_error("EXECUTE ... USING takes at most 65535 variables"); }
+                if (t[i].type != TOK_IDENTIFIER || t[i].text[0] != '@') { EXEC_ARGS_FREE(); return result_error("EXECUTE ... USING takes @variables"); }
+                if (na == cap) {
+                    int nc = cap ? cap * 2 : 16;
+                    char** g = sv_realloc(args, sizeof(char*) * (size_t)nc);
+                    if (!g) { EXEC_ARGS_FREE(); return result_error("Out of memory"); }
+                    args = g;
+                    cap = nc;
+                }
                 args[na++] = executor_uservar_literal(t[i].text + 1);
             }
         }
         int need = 0;
         for (const char* p = next_placeholder(sql); p; p = next_placeholder(p + 1)) need++;
         if (need != na) {
-            for (int k = 0; k < na; k++) free(args[k]);
+            EXEC_ARGS_FREE();
             return result_error("Incorrect arguments to EXECUTE: the number of ? and of USING variables differ");
         }
         size_t len = strlen(sql) + 1;
         for (int k = 0; k < na; k++) len += args[k] ? strlen(args[k]) : 4;
         char* full = sv_malloc(len);
-        if (!full) { for (int k = 0; k < na; k++) free(args[k]); return result_error("Out of memory"); }
+        if (!full) { EXEC_ARGS_FREE(); return result_error("Out of memory"); }
         size_t o = 0;
         const char* from = sql;
         int k = 0;
@@ -1789,7 +2103,8 @@ static QueryResult* prepared_statement(const TokenList* tk) {
             k++;
         }
         strcpy(full + o, from);
-        for (int i = 0; i < na; i++) free(args[i]);
+        EXEC_ARGS_FREE();
+        #undef EXEC_ARGS_FREE
         QueryResult* r = db_execute_impl(full);
         free(full);
         return r;
@@ -2157,15 +2472,19 @@ static bool db_commit_impl(void) {
     // il record COMMIT deve essere su disco prima di rispondere OK. Se la scrittura o l'fsync falliscono
     // il log torna alla lunghezza di prima, così il COMMIT non può arrivare su disco più tardi: la
     // transazione non c'è (il recupero all'avvio la annulla) e la risposta lo dice
+    // P1.20: l'fsync è di gruppo e fuori dal motore (log_durable); se il file del log è stato riscritto nel
+    // frattempo (checkpoint) la posizione di prima non vale più e non si accorcia niente
     int64_t before = -1;
+    uint64_t ep0 = gc_note_written(0), ep1 = ep0;
     bool ok = wal_write_buffer(g_db.wal) == SV_OK;
     if (ok) before = sv_lseek(g_db.wal->fd, 0, SEEK_END);
     ok = ok && wal_write(g_db.wal, LOG_COMMIT, g_db.exec_ctx.tx_id, 0, (SVRID){0,0}, NULL, 0, NULL, 0) == SV_OK &&
-         wal_flush(g_db.wal) == SV_OK;
+         log_durable(&ep1);
     if (!ok) {
         g_db.wal->failed = true;
         g_db.wal->blen = 0;
-        if (before >= 0 && sv_ftruncate(g_db.wal->fd, before) == 0) g_db.wal->fsize = before;
+        bool same_file = ep0 == ep1 && gc_note_written(0) == ep0;
+        if (same_file && before >= 0 && before < g_db.wal->fsize && sv_ftruncate(g_db.wal->fd, before) == 0) g_db.wal->fsize = before;
         snprintf(g_tx_err, sizeof(g_tx_err), "COMMIT failed, the transaction was not saved: %.300s", io_failed_msg());
         tx_end(false);
         return false;
@@ -2526,14 +2845,14 @@ static unsigned long long g_prep_runs, g_prep_parses;   // esecuzioni dall'alber
 
 void db_prepared_counts(unsigned long long* runs, unsigned long long* parses) {
     db_lock();
-    *runs = g_prep_runs;
-    *parses = g_prep_parses;
+    *runs = __atomic_load_n(&g_prep_runs, __ATOMIC_RELAXED);
+    *parses = __atomic_load_n(&g_prep_parses, __ATOMIC_RELAXED);
     db_unlock();
 }
 
 static bool prep_parse(DbPrepared* p) {
     prep_clear(p);
-    g_prep_parses++;
+    __atomic_add_fetch(&g_prep_parses, 1, __ATOMIC_RELAXED);   // (anche col lock in lettura, P1.17)
     p->tokens = lexer_tokenize(p->sql);
     if (!p->tokens) return false;
     int need = 0;
@@ -2652,7 +2971,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         result = NULL;
         p->broken = true;
     }
-    if (result) { result->exec_time_ms = get_time_ms() - t_start; g_prep_runs++; }
+    if (result) { result->exec_time_ms = get_time_ms() - t_start; __atomic_add_fetch(&g_prep_runs, 1, __ATOMIC_RELAXED); }
     wal_write_buffer(g_db.wal);
     pf_stmt_end();
     pf_process();
@@ -2897,6 +3216,12 @@ void db_session_wait(unsigned long long seq, int max_ms) { lk_wait_sess(seq, max
 
 void db_session_end(DbSession* s) {
     if (!s) return;
+    // una sessione ancora attiva (chi l'ha usata non ha chiamato db_session_leave) esce prima: altrimenti g_active
+    // resterebbe su memoria liberata, e chi rientra nel motore dopo un'attesa (lock, group commit) aspetterebbe per sempre
+    db_lock();
+    bool was_active = g_active == s;
+    db_unlock();
+    if (was_active) db_session_leave(s);
     if (s->tx_id && db_session_enter(s)) {
         db_rollback();
         db_session_leave(s);
@@ -2920,8 +3245,7 @@ bool db_session_blocked(void) { return false; }   // le transazioni non si esclu
 // UNSIGNED 32, AUTO_INCREMENT 512) per una colonna di tabella; 0 se la tabella o la colonna non esistono (P2.8)
 unsigned db_column_flags(const char* db, const char* table, const char* column) {
     if (!g_db.initialized || !db || !db[0] || !table || !table[0] || !column || !column[0]) return 0;
-    bool locked = false;
-    if (g_lock_depth == 0) { sv_rw_rd(&g_db_rw); locked = true; }
+    bool locked = db_rd_lock();
     unsigned fl = 0;
     TableSchema* t = catalog_get_table(g_db.catalog, db, table);
     int ci = -1;
@@ -2953,7 +3277,7 @@ unsigned db_column_flags(const char* db, const char* table, const char* column) 
         if (fl & 2) fl &= ~(unsigned)(4 | 8);                  // come MySQL: la chiave primaria vince
         else if (fl & 4) fl &= ~(unsigned)8;
     }
-    if (locked) sv_rw_rdunlock(&g_db_rw);
+    db_rd_unlock(locked);
     return fl;
 }
 
@@ -2970,8 +3294,7 @@ bool db_statement_is_read(const char* sql) {
         if (n->type == NODE_SELECT) ok = n->select_stmt.num_into == 0;
         else ok = n->type == NODE_SHOW || n->type == NODE_DESCRIBE;
     }
-    bool locked = false;
-    if (ok && g_lock_depth == 0) { sv_rw_rd(&g_db_rw); locked = true; }
+    bool called = ok, locked = called && db_rd_lock();
     for (int i = 0; ok && tokens && i < tokens->count; i++) {
         const Token* t = &tokens->tokens[i];
         if (t->type != TOK_IDENTIFIER || !t->text) continue;
@@ -2985,25 +3308,25 @@ bool db_statement_is_read(const char* sql) {
                     if (d->routines[ri].is_function && !strcasecmp(d->routines[ri].name, t->text)) ok = false;
             }
     }
-    if (locked) sv_rw_rdunlock(&g_db_rw);
+    if (called) db_rd_unlock(locked);
     if (parsed) parse_result_free(parsed);
     if (tokens) lexer_free(tokens);
     return ok;
 }
 
-QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char* user, int timeout_ms, bool* refused) {
-    *refused = false;
-    if (!g_db.initialized || !sql) { *refused = true; return NULL; }
-    double t0 = get_time_ms();
-    sv_rw_rd(&g_db_rw);
-    // una transazione aperta (di una sessione o della GUI): niente letture accanto ai suoi dati non
-    // confermati; e un thread che ha già il lock esclusivo non può prenderlo anche in lettura
-    if (g_lock_depth) { sv_rw_rdunlock(&g_db_rw); *refused = true; return NULL; }
-    TokenList* tokens = lexer_tokenize(sql);
-    ParseResult* parsed = tokens ? parser_parse(tokens) : NULL;
+// Una SELECT con il lock del motore in lettura, accanto ad altre letture (P2.5 per l'API HTTP, P1.17 per il
+// protocollo MySQL). Il database: dbname se c'è, altrimenti sess_db (indice nel catalogo, P1.17: quello della
+// sessione MySQL; READ_DB_DEFAULT = quello della sessione predefinita). sink: righe a blocchi (P1.14).
+// *refused = la via normale (col lock esclusivo) deve rifare tutto: non è una lettura semplice, una tabella è
+// in scrittura in una transazione aperta, o questo thread ha già il lock esclusivo.
+#define READ_DB_DEFAULT (-100)
+// il nucleo, col lock in lettura già preso, su uno statement già analizzato (testo o prepared statement)
+static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const char* dbname, int sess_db, const char* user,
+                                 int timeout_ms, DbRowSink* sink, bool* refused, double t0) {
     QueryResult* r = NULL;
-    // database della richiesta, altrimenti quello della sessione predefinita (non di una sessione attiva)
-    int idx = g_active ? g_default_session.cur_db : g_db.catalog->current_db;
+    // database della richiesta, altrimenti quello della sessione (predefinita: non di una sessione attiva)
+    int idx = sess_db != READ_DB_DEFAULT ? sess_db : g_active ? g_default_session.cur_db : g_db.catalog->current_db;
+    if (idx >= g_db.catalog->num_databases) idx = -1;        // database eliminato dopo l'USE della sessione
     if (dbname && dbname[0]) {
         idx = -1;
         for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, dbname)) idx = i;
@@ -3058,7 +3381,10 @@ QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char
             ctx.user = user && user[0] ? user : NULL;  // permessi di chi legge (non della sessione attiva)
             ctx.priv_off = 0;
             ctx.auth_hook = NULL;
+            ExecRowSink es;                           // righe a blocchi verso chi le ha chieste (P1.14)
+            if (sink) { es.ud = sink->ud; es.begin = sink->begin; es.rows = sink->rows; executor_set_stream_sink(&es); }
             r = executor_run(&ctx, parsed->statements[0]);
+            if (sink) executor_set_stream_sink(NULL);
             bool late = timeout_ms > 0 && get_time_ms() > t0 + timeout_ms && (!r || !r->success);
             sv_scan_set_deadline(0);
             catalog_set_thread_db(-2);
@@ -3073,10 +3399,119 @@ QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char
         if (r) r->exec_time_ms = get_time_ms() - t0;
     } else *refused = true;
     if (rls) { lk_release_all(&ro_owner); free(rls); }
+    return r;
+}
+
+static QueryResult* readonly_exec(const char* sql, const char* dbname, int sess_db, const char* user, int timeout_ms,
+                                  DbRowSink* sink, bool* refused) {
+    *refused = false;
+    if (!g_db.initialized || !sql) { *refused = true; return NULL; }
+    double t0 = get_time_ms();
+    // un thread che ha già il lock (esclusivo o in lettura) non lo riprende: la via normale
+    if (g_lock_depth || g_rd_depth) { *refused = true; return NULL; }
+    db_rd_lock();
+    TokenList* tokens = lexer_tokenize(sql);
+    ParseResult* parsed = tokens ? parser_parse(tokens) : NULL;
+    QueryResult* r = readonly_run(tokens, parsed, dbname, sess_db, user, timeout_ms, sink, refused, t0);
     if (parsed) parse_result_free(parsed);
     if (tokens) lexer_free(tokens);
-    sv_rw_rdunlock(&g_db_rw);
+    db_rd_unlock(true);
     return r;
+}
+
+QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char* user, int timeout_ms, bool* refused) {
+    return readonly_exec(sql, dbname, READ_DB_DEFAULT, user, timeout_ms, NULL, refused);
+}
+
+// P1.17: una SELECT di una sessione (protocollo MySQL) senza entrare nel motore in esclusiva, accanto alle
+// letture delle altre connessioni. Solo fuori da una transazione (una transazione aperta legge le sue modifiche
+// e, in REPEATABLE READ, tiene i suoi lock: via normale). LAST_INSERT_ID() / FOUND_ROWS() / ROW_COUNT() sono
+// quelli della sessione, e FOUND_ROWS() dopo la SELECT cambia come nella via normale. La sessione non deve essere
+// attiva (db_session_enter): la usa solo il thread della sua connessione.
+QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, int timeout_ms, DbRowSink* sink, bool* refused) {
+    if (!s || s->tx_id) {
+        *refused = true;
+        return NULL;
+    }
+    ExecSessionState saved;
+    executor_session_state(&saved);
+    executor_set_session_state(&s->ex);
+    QueryResult* r = readonly_exec(sql, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, sink, refused);
+    if (!*refused) executor_session_state(&s->ex);
+    executor_set_session_state(&saved);
+    return r;
+}
+
+// nome del database corrente di una sessione non attiva ("" = nessuno)
+void db_session_db(const DbSession* s, char* out, size_t n) {
+    if (n) out[0] = '\0';
+    if (!s || !g_db.initialized || !n) return;
+    bool lk = db_rd_lock();
+    if (s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases) snprintf(out, n, "%s", g_db.catalog->databases[s->cur_db].name);
+    db_rd_unlock(lk);
+}
+
+// P1.17: un prepared statement (COM_STMT_EXECUTE) come db_session_read, riusando l'albero già analizzato coi
+// valori dei '?' (P2.2): l'albero è della connessione, che lo usa da un solo thread. Albero da rifare (lo schema è
+// cambiato), statement non adatto, un '?' rianalizzato dal testo: *refused, e la via normale (db_prepared_exec)
+QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* const* lits, int n, const char* user,
+                                      int timeout_ms, bool* refused) {
+    *refused = true;
+    if (!s || s->tx_id || !p || p->broken || !g_db.initialized || g_lock_depth || g_rd_depth) return NULL;
+    double t0 = get_time_ms();
+    db_rd_lock();
+    QueryResult* r = NULL;
+    // schema cambiato: si rianalizza qui (il parser non tocca lo stato condiviso), come db_prepared_exec
+    if (p->gen != g_schema_gen || p->engine_gen != g_engine_gen) { if (!prep_parse(p)) p->broken = true; }
+    bool fresh = !p->broken && p->parsed && n == p->nparams;
+    for (int i = 0; fresh && i < p->nnodes; i++) {
+        int k = p->nodes[i]->param;
+        if (k < 1 || k > n || !prep_bind(p->nodes[i], lits[k - 1])) fresh = false;
+    }
+    if (fresh) {
+        ExecSessionState saved;
+        executor_session_state(&saved);
+        executor_set_session_state(&s->ex);
+        *refused = false;
+        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, NULL, refused, t0);
+        if (r && !r->success && strstr(r->error, "placeholders work only in prepared statements")) {   // via normale
+            db_result_free(r);
+            r = NULL;
+            *refused = true;
+        }
+        if (!*refused) {
+            executor_session_state(&s->ex);
+            __atomic_add_fetch(&g_prep_runs, 1, __ATOMIC_RELAXED);
+        }
+        executor_set_session_state(&saved);
+    }
+    db_rd_unlock(true);
+    return r;
+}
+
+// USE di una sessione che non è nel motore (login, COM_INIT_DB): basta il lock in lettura. false = errore in err
+bool db_session_use(DbSession* s, const char* name, const char* user, char* err, size_t errn) {
+    if (!s || !name || !g_db.initialized) { snprintf(err, errn, "Database not found"); return false; }
+    bool lk = db_rd_lock();
+    int idx = -1;
+    for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, name)) idx = i;
+    bool ok = idx >= 0;
+    if (!ok) snprintf(err, errn, "Database not found");
+    if (ok && user && user[0]) {
+        ASTNode* u = sv_calloc(1, sizeof(ASTNode));          // lo stesso controllo dello statement USE
+        if (!u) { ok = false; snprintf(err, errn, "Out of memory"); }
+        else {
+            u->type = NODE_USE;
+            snprintf(u->use_stmt.db_name, sizeof(u->use_stmt.db_name), "%s", name);
+            const char* cur = s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases ? g_db.catalog->databases[s->cur_db].name : "";
+            ok = auth_user_exists(user) && auth_check(user, u, cur, err, errn);
+            if (!ok && !err[0]) snprintf(err, errn, "The user no longer exists");
+            free(u);
+        }
+    }
+    if (ok) s->cur_db = idx;
+    db_rd_unlock(lk);
+    return ok;
 }
 
 bool db_engine_stats(DbEngineStats* out) {
@@ -3099,6 +3534,7 @@ bool db_engine_stats(DbEngineStats* out) {
         out->wal_bytes = g_db.wal ? (long long)wal_bytes(g_db.wal) : 0;
         out->wal_records = g_db.wal ? (unsigned long long)g_db.wal->sequence : 0;
         out->checkpoints = g_db.wal ? (unsigned long long)g_db.wal->checkpoints : 0;
+        gc_stats(&out->log_group_fsyncs, &out->log_group_waits);
         out->databases = g_db.catalog ? g_db.catalog->num_databases : 0;
         for (int i = 0; g_db.catalog && i < g_db.catalog->num_databases; i++) out->tables += g_db.catalog->databases[i].num_tables;
         out->in_transaction = g_db.exec_ctx.tx_id != 0;

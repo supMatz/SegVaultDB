@@ -1717,8 +1717,7 @@ int main(void) {
         for (int i = 1; i < 17; i++) k += snprintf(q + k, sizeof(q) - (size_t)k, ", c%d", i);
         snprintf(q + k, sizeof(q) - (size_t)k, "))");
         t(q, "ERR:Too many columns in the key (max 16)");
-        t("DROP TABLE f10", "OK:0");
-        t("DROP TABLE k16", "OK:0");
+        // k16 e f10 restano: si ricontrollano dopo il riavvio (chiavi a 16 colonne nel formato v8 del catalogo)
     }
     {   // P3.12: 20 indici e 20 chiavi esterne in un CREATE TABLE come quelli di mysqldump (erano 16 + 16); MERGE largo
         static char q[30000];
@@ -2129,6 +2128,19 @@ int main(void) {
     // i vincoli restano dopo un riavvio
     db_shutdown();
     if (!db_init("sv_sql_test")) { printf("FAIL: reopen\n"); return 1; }
+    // P3.12: chiavi di 12 / 16 / 10 colonne e una FK di 12 dopo il riavvio (il catalogo v8 scrive solo ncols colonne)
+    t("USE rt", "OK:0");
+    t("INSERT INTO k16 VALUES (1,2,3,4,5,6,7,8,9,10,11,12,0,0,0,0)", "ERR:uplicate");
+    t("INSERT INTO k16 VALUES (1,2,3,4,5,6,7,8,9,10,11,98,13,14,15,16)", "OK:1");          // diversa alla 12ª colonna
+    t("SELECT c15 FROM k16 WHERE c0 = 1 AND c1 = 2 AND c2 = 3 AND c3 = 4 AND c4 = 5 AND c5 = 6 AND c6 = 7 AND c7 = 8 "
+      "AND c8 = 9 AND c9 = 10 AND c10 = 11 AND c11 = 98", "16");
+    t("INSERT INTO f10 VALUES (3, 1,2,3,4,5,6,7,8,9,10,11,77)", "ERR:oreign");
+    t("INSERT INTO f10 VALUES (3, 1,2,3,4,5,6,7,8,9,10,11,99)", "OK:1");
+    t("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = 'rt' AND table_name = 'k16' AND index_name = 'uq'", "16");
+    t("SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) FROM information_schema.statistics WHERE table_schema = 'rt' "
+      "AND table_name = 'k16' AND index_name = 'kk'", "c15,c14,c13,c12,c11,c10,c9,c8,c7,c6");
+    t("DROP TABLE f10", "OK:0");
+    t("DROP TABLE k16", "OK:0");
     t("USE vinc", "OK:0");
     t("INSERT INTO esame VALUES (2, 'BD1', 30, 0)", "ERR:Duplicate entry '2-BD1'");
     t("INSERT INTO esame VALUES (9, 'BD1', 30, 0)", "ERR:Foreign key");
@@ -2182,6 +2194,150 @@ int main(void) {
         t("CREATE PROCEDURE pdrop() BEGIN CREATE TEMPORARY TABLE tdr (id INT); DROP TABLE tdr, larga; END", "OK:0");
         t("CALL pdrop()", "ERR:Only TEMPORARY tables");
         t("SELECT COUNT(*) FROM larga", "2");
+    }
+    // P3.12 (d): routine con più di 32 parametri, SELECT … INTO oltre 16 variabili, DELETE multi-tabella oltre 8
+    // bersagli (e un bersaglio oltre la 16ª tabella del FROM), USING / UPDATE OF oltre 8 colonne, più di 8 database
+    {
+        static char q[16384];
+        size_t o = (size_t)snprintf(q, sizeof(q), "CREATE PROCEDURE p40(OUT s INT");
+        for (int i = 1; i <= 40; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", IN a%d INT", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, ") BEGIN SET s = a1");
+        for (int i = 2; i <= 40; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, " + a%d", i);
+        snprintf(q + o, sizeof(q) - o, "; END");
+        t(q, "OK:0");
+        o = (size_t)snprintf(q, sizeof(q), "CALL p40(@s");
+        for (int i = 1; i <= 40; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", %d", i);
+        snprintf(q + o, sizeof(q) - o, ")");
+        t(q, "OK:0");
+        t("SELECT @s", "820");
+        t("CALL p40(@s, 1)", "ERR:expects 41 arguments, got 2");
+        o = (size_t)snprintf(q, sizeof(q), "CREATE FUNCTION f40(a1 INT");
+        for (int i = 2; i <= 40; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", a%d INT", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, ") RETURNS INT RETURN a1 * a40");
+        t(q, "OK:0");
+        o = (size_t)snprintf(q, sizeof(q), "SELECT f40(2");
+        for (int i = 2; i <= 40; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", %d", i);
+        snprintf(q + o, sizeof(q) - o, ")");
+        t(q, "80");
+        o = (size_t)snprintf(q, sizeof(q), "CREATE PROCEDURE ptroppi(a0 INT");
+        for (int i = 1; i <= 1024; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", a%d INT", i);
+        snprintf(q + o, sizeof(q) - o, ") BEGIN END");
+        t(q, "ERR:Too many parameters (max 1024)");
+        t("DROP PROCEDURE p40", "OK:0");
+        t("DROP FUNCTION f40", "OK:0");
+
+        o = (size_t)snprintf(q, sizeof(q), "SELECT 1");
+        for (int i = 2; i <= 20; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", %d", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, " INTO @v1");
+        for (int i = 2; i <= 20; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", @v%d", i);
+        t(q, "OK:1");
+        t("SELECT @v1, @v17, @v20", "1|17|20");
+
+        // 20 tabelle: DELETE di 10 in una volta, poi di una sola che nel FROM viene dopo la 16ª
+        for (int i = 0; i < 20; i++) {
+            snprintf(q, sizeof(q), "CREATE TABLE dm%d (id INT PRIMARY KEY)", i);
+            t(q, "OK:0");
+            snprintf(q, sizeof(q), "INSERT INTO dm%d VALUES (1), (2)", i);
+            t(q, "OK:2");
+        }
+        o = (size_t)snprintf(q, sizeof(q), "DELETE dm0");
+        for (int i = 1; i < 10; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", dm%d", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, " FROM dm0");
+        for (int i = 1; i < 10; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, " JOIN dm%d ON dm%d.id = dm0.id", i, i);
+        snprintf(q + o, sizeof(q) - o, " WHERE dm0.id = 1");
+        t(q, "OK:10");
+        t("SELECT (SELECT COUNT(*) FROM dm0) + (SELECT COUNT(*) FROM dm9) + (SELECT COUNT(*) FROM dm10)", "4");
+        o = (size_t)snprintf(q, sizeof(q), "DELETE x18 FROM dm0 x0");
+        for (int i = 1; i < 20; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, " JOIN dm%d x%d ON x%d.id = x0.id", i, i, i);
+        snprintf(q + o, sizeof(q) - o, " WHERE x0.id = 2");
+        t(q, "OK:1");
+        t("SELECT COUNT(*) FROM dm18", "1");
+        t("SELECT COUNT(*) FROM dm17", "2");
+        o = (size_t)snprintf(q, sizeof(q), "DROP TABLE dm0");
+        for (int i = 1; i < 20; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", dm%d", i);
+        t(q, "OK:0");
+
+        // JOIN … USING e UPDATE OF con 10 colonne
+        const char* cols = "c0 INT, c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT";
+        const char* names = "c0, c1, c2, c3, c4, c5, c6, c7, c8, c9";
+        snprintf(q, sizeof(q), "CREATE TABLE ua (%s)", cols);
+        t(q, "OK:0");
+        snprintf(q, sizeof(q), "CREATE TABLE ub (%s)", cols);
+        t(q, "OK:0");
+        t("INSERT INTO ua VALUES (0, 1, 2, 3, 4, 5, 6, 7, 8, 9), (0, 1, 2, 3, 4, 5, 6, 7, 8, 0)", "OK:2");
+        t("INSERT INTO ub VALUES (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)", "OK:1");
+        snprintf(q, sizeof(q), "SELECT COUNT(*), MAX(c9) FROM ua JOIN ub USING (%s)", names);
+        t(q, "1|9");
+        t("CREATE TABLE ulog (n INT)", "OK:0");
+        snprintf(q, sizeof(q), "CREATE TRIGGER uof AFTER UPDATE OF %s ON ua FOR EACH ROW INSERT INTO ulog VALUES (NEW.c9)", names);
+        t(q, "OK:0");
+        t("UPDATE ua SET c9 = 19 WHERE c9 = 9", "OK:1");                     // c9 è la 10ª colonna della lista
+        t("SELECT n FROM ulog", "19");
+        t("DROP TABLE ua, ub, ulog", "OK:0");
+
+        // OVER con più di 8 espressioni in PARTITION BY e ORDER BY (erano 8), anche da WINDOW w AS (...)
+        t("CREATE TABLE wk (a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT, i INT, j INT)", "OK:0");
+        t("INSERT INTO wk VALUES (1,1,1,1,1,1,1,1,1,1), (1,1,1,1,1,1,1,1,1,2), (1,1,1,1,1,1,1,1,2,1)", "OK:3");
+        t("SELECT j, ROW_NUMBER() OVER (PARTITION BY a, b, c, d, e, f, g, h, i ORDER BY a, b, c, d, e, f, g, h, i, j DESC) "
+          "FROM wk ORDER BY i, j", "1|2;2|1;1|1");
+        t("SELECT COUNT(*) OVER w FROM wk WHERE i = 1 WINDOW w AS (PARTITION BY a, b, c, d, e, f, g, h, i ORDER BY j, a, b, c, d, e, f, g, h ROWS "
+          "BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) ORDER BY j", "2;2");
+        t("DROP TABLE wk", "OK:0");
+
+        // WITH x(20 colonne) (erano 16), alias(10 colonne) di una funzione tabella (erano 8, con un messaggio sbagliato),
+        // RETURNING con 70 espressioni (erano 64) e RETURNING *, * oltre 1024 colonne rifiutato prima di scrivere,
+        // EXECUTE … USING con 70 variabili (erano 64)
+        o = (size_t)snprintf(q, sizeof(q), "WITH x(c1");
+        for (int i = 2; i <= 20; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", c%d", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, ") AS (SELECT 1");
+        for (int i = 2; i <= 20; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", %d", i);
+        snprintf(q + o, sizeof(q) - o, ") SELECT c1 + c20 FROM x");
+        t(q, "21");
+        t("SELECT * FROM JSON_TABLE('[[1,2,3,4,5,6,7,8,9,10]]', '$[*]' COLUMNS (a INT PATH '$[0]', b INT PATH '$[1]', "
+          "c INT PATH '$[2]', d INT PATH '$[3]', e INT PATH '$[4]', f INT PATH '$[5]', g INT PATH '$[6]', h INT PATH '$[7]', "
+          "i INT PATH '$[8]', j INT PATH '$[9]')) AS jt(k1, k2, k3, k4, k5, k6, k7, k8, k9, k10) WHERE k10 = 10", "1|2|3|4|5|6|7|8|9|10");
+        t("CREATE TABLE rr (id INT PRIMARY KEY, v INT)", "OK:0");
+        o = (size_t)snprintf(q, sizeof(q), "INSERT INTO rr VALUES (1, 5) RETURNING id");
+        for (int i = 1; i < 70; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", v + %d", i);
+        QueryResult* rr = db_execute(q);
+        if (!rr || !rr->success || rr->num_cols != 70 || rr->num_rows != 1) { printf("FAIL: RETURNING 70 expressions: %s\n", rr ? rr->error : "null"); failed++; }
+        tests++;
+        db_result_free(rr);
+        o = (size_t)snprintf(q, sizeof(q), "CREATE TABLE rw (c0 INT");
+        for (int i = 1; i < 600; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", c%d INT", i);
+        snprintf(q + o, sizeof(q) - o, ")");
+        t(q, "OK:0");
+        t("INSERT INTO rw (c0) VALUES (1) RETURNING *, *", "ERR:Too many RETURNING columns (max 1024)");
+        t("SELECT COUNT(*) FROM rw", "0");                               // rifiutato prima di scrivere
+        t("DROP TABLE rr, rw", "OK:0");
+        o = (size_t)snprintf(q, sizeof(q), "PREPARE somma FROM 'SELECT ?");
+        for (int i = 1; i < 70; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, " + ?");
+        snprintf(q + o, sizeof(q) - o, "'");
+        t(q, "OK:0");
+        t("SET @u = 2", "OK:0");
+        o = (size_t)snprintf(q, sizeof(q), "EXECUTE somma USING @u");
+        for (int i = 1; i < 70; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, ", @u");
+        t(q, "140");
+        t("DEALLOCATE PREPARE somma", "OK:0");
+
+        // 10 database in uno statement (erano 8)
+        for (int i = 0; i < 10; i++) {
+            snprintf(q, sizeof(q), "CREATE DATABASE mdb%d", i);
+            t(q, "OK:0");
+            snprintf(q, sizeof(q), "CREATE TABLE mdb%d.t (id INT)", i);
+            t(q, "OK:0");
+            snprintf(q, sizeof(q), "INSERT INTO mdb%d.t VALUES (%d)", i, i);
+            t(q, "OK:1");
+        }
+        o = (size_t)snprintf(q, sizeof(q), "SELECT x0.id");
+        for (int i = 1; i < 10; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, " + x%d.id", i);
+        o += (size_t)snprintf(q + o, sizeof(q) - o, " FROM mdb0.t x0");
+        for (int i = 1; i < 10; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, " CROSS JOIN mdb%d.t x%d", i, i);
+        t(q, "45");
+        for (int i = 0; i < 10; i++) {
+            snprintf(q, sizeof(q), "DROP DATABASE mdb%d", i);
+            t(q, "OK:0");
+        }
     }
 
     db_shutdown();

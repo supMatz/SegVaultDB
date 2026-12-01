@@ -106,6 +106,8 @@ void heap_damage_note(uint32_t page, const char* what);
 
 // catene di overflow abbandonate (P1.5): first = prima pagina, total = byte della riga
 void heap_set_abandon_hook(void (*hook)(uint32_t first, uint32_t total));
+// P1.18: guard(pid) = la pagina ha modifiche aperte di un'altra transazione: nessuno spazio nuovo occupato lì
+void heap_set_page_guard(bool (*guard)(uint32_t pid));
 void heap_chain_abandoned(uint32_t first, uint32_t total);
 
 #endif

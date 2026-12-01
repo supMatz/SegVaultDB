@@ -320,6 +320,15 @@ unsigned db_column_flags(const char* db, const char* table, const char* column);
 // true se l'SQL contiene solo letture senza effetti (SELECT senza INTO / funzioni dell'utente, SHOW, DESCRIBE)
 bool db_statement_is_read(const char* sql);
 QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char* user, int timeout_ms, bool* refused);
+// P1.17: SELECT di una sessione fuori dal motore esclusivo (in parallelo con le altre letture); solo fuori da una
+// transazione e con la sessione non attiva. *refused = rifarla con db_session_enter + db_execute(_stream)
+QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, int timeout_ms, DbRowSink* sink, bool* refused);
+// USE per una sessione non attiva (login, COM_INIT_DB) senza il lock esclusivo; false = errore in err
+bool db_session_use(DbSession* s, const char* name, const char* user, char* err, size_t errn);
+// P1.18: lock per riga per le scritture semplici (default sì; false = solo lock delle tabelle, come prima)
+void db_set_row_locks(bool on);
+int  db_row_lock_statements(void);   // statement eseguiti coi lock per riga (diagnostica, test)
+void db_session_db(const DbSession* s, char* out, size_t n);   // database corrente di una sessione non attiva
 
 // modalità MySQL per il thread corrente (connessioni del protocollo MySQL): regole permissive di MySQL
 void db_set_mysql_mode(bool on);
@@ -336,6 +345,7 @@ typedef struct {
     bool      in_transaction;
     int       open_transactions;   // transazioni aperte in tutte le sessioni
     unsigned long long lock_waits, deadlocks;
+    unsigned long long log_group_fsyncs, log_group_waits;   // group commit (P1.20): fsync fatti, commit che li hanno aspettati
 } DbEngineStats;
 bool db_engine_stats(DbEngineStats* out);
 
@@ -362,6 +372,9 @@ int         db_login_native(const char* user, const uint8_t scramble[20], const 
 // testo con i valori). exec: lits[i] = valore del '?' numero i+1 come letterale SQL ("12", "'x'", "NULL");
 // NULL = usare il testo (schema cambiato in modo che lo statement non si analizza più, valore non letterale)
 typedef struct DbPrepared DbPrepared;
+// db_session_read per un prepared statement già analizzato (riusa l'albero coi valori dei '?')
+QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* const* lits, int n, const char* user,
+                                      int timeout_ms, bool* refused);
 DbPrepared*  db_prepared_new(const char* sql);
 QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n);
 int          db_prepared_params(const DbPrepared* p);

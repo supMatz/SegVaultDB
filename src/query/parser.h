@@ -51,11 +51,11 @@ enum { FRAME_NONE, FRAME_ROWS, FRAME_RANGE };
 
 // OVER ( [PARTITION BY ...] [ORDER BY ...] [ROWS | RANGE frame] )
 typedef struct WindowSpec {
-    struct ASTExpr* part[8];
-    int             npart;
-    struct ASTExpr* ord[8];
-    bool            desc[8];
-    int             nord;
+    struct ASTExpr** part;         // PARTITION BY (heap; P3.12: erano 8)
+    int             npart, cap_part;
+    struct ASTExpr** ord;          // ORDER BY (heap, con desc; P3.12: erano 8)
+    bool*           desc;
+    int             nord, cap_ord;
     int             frame;         // FRAME_*
     int             fs, fe;        // FB_* di inizio e fine
     int64_t         fs_off, fe_off;// n di "n PRECEDING / n FOLLOWING"
@@ -192,8 +192,8 @@ typedef struct TableFunc {
     TFCol*    cols;            // JSON_TABLE: COLUMNS (...), con le NESTED PATH appiattite
     int       ncols;
     int       nout;            // colonne prodotte
-    char      colnames[8][64]; // alias(colonne)
-    int       ncolnames;
+    char    (*colnames)[64];   // alias(colonne) (heap; P3.12: erano 8)
+    int       ncolnames, cap_colnames;
 } TableFunc;
 
 typedef struct {
@@ -203,8 +203,8 @@ typedef struct {
     char       alias[64];      // "" = nessun alias
     struct ASTNode* sub;       // JOIN (SELECT ...) alias: tabella derivata
     bool       natural;        // NATURAL JOIN: uguaglianza sulle colonne con lo stesso nome
-    char       using_cols[8][64];   // JOIN ... USING (colonne)
-    int        nusing;
+    char     (*using_cols)[64];    // JOIN ... USING (colonne) (heap; P3.12: erano 8)
+    int        nusing, cap_using;
     bool       using_built;    // condizione ON già costruita da NATURAL / USING
     bool       lateral;        // LATERAL (subquery) / CROSS APPLY / OUTER APPLY: ricalcolata per ogni riga a sinistra
     TableFunc* tf;             // JOIN JSON_TABLE(...) / GENERATE_SERIES(...) (sempre laterale)
@@ -215,8 +215,8 @@ typedef struct {
 typedef struct {
     char            name[64];
     struct ASTNode* node;
-    char            cols[16][64];  // WITH nome (colonne) AS ...
-    int             ncols;
+    char          (*cols)[64];     // WITH nome (colonne) AS ... (heap; P3.12: erano 16)
+    int             ncols, cap_cols;
     bool            recursive;     // WITH RECURSIVE
     void*           work;          // durante il calcolo ricorsivo: righe dell'iterazione precedente
 } ASTCte;
@@ -224,7 +224,9 @@ typedef struct {
 // operatori insiemistici fra SELECT
 enum { SETOP_NONE, SETOP_UNION, SETOP_INTERSECT, SETOP_EXCEPT };
 
+#define SV_MAX_STMT_DBS 64         // database diversi in uno statement (P3.12: erano 8)
 #define SV_MAX_JOINS   60          // come MySQL: 61 tabelle in una SELECT
+#define SV_MAX_DML_TABLES (SV_MAX_JOINS + 1)   // tabelle di un DELETE / UPDATE multi-tabella
 // ORDER BY / GROUP BY: liste dinamiche (P3.12: erano 8 e 16); il tetto ferma solo testi assurdi
 #define SV_MAX_ORDER   4096
 #define SV_MAX_GROUP   4096
@@ -240,7 +242,7 @@ typedef struct ASTNode {
     char     qual_db[64];      // database dei nomi qualificati (shop.prodotto); "" = quello corrente
     bool     qual_mixed;       // anche tabelle senza database: valide solo se il corrente è qual_db
     // tutti i database nominati (shop.prodotto JOIN uni.esame): i permessi si controllano su ognuno
-    char     qual_dbs[8][64];
+    char   (*qual_dbs)[64];         // database nominati dallo statement (heap, NULL se nessuno; permessi)
     int      nqual_dbs;
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
     int      set_sync;         // NODE_SET: synchronous = OFF 0 / NORMAL 1 / FULL 2 (-1 = non nominato, -2 = valore sbagliato)
@@ -279,8 +281,8 @@ typedef struct ASTNode {
             bool       distinct;
             bool       calc_found;     // SQL_CALC_FOUND_ROWS: FOUND_ROWS() = righe senza LIMIT
             // SELECT ... INTO v1, @v2: i valori dell'unica riga vanno nelle variabili (routine o sessione)
-            char       into[16][64];
-            int        num_into;
+            char     (*into)[64];          // SELECT … INTO variabili (heap; P3.12: erano 16)
+            int        num_into, cap_into;
             ASTExpr**  group_exprs;    // num_group (cap_group allocate)
             int        num_group, cap_group;
             ASTExpr*   having;
@@ -331,8 +333,8 @@ typedef struct ASTNode {
             char*      multi_from;
             char*      multi_where;
             char*      order_limit;
-            char       targets[8][64];        // tabelle (o alias) da cui si cancella
-            int        num_targets;
+            char     (*targets)[64];        // tabelle (o alias) da cui si cancella (heap; P3.12: erano 8)
+            int        num_targets, cap_targets;
         } delete_stmt;
         struct {
             char       db_name[64];
@@ -439,8 +441,8 @@ typedef struct ASTNode {
         } merge;
         struct {
             char       name[64];
-            ASTExpr*   args[32];
-            int        nargs;
+            ASTExpr**  args;                // heap (P3.12: erano 32 dentro il nodo)
+            int        nargs, cap_args;
         } call;
         struct {
             char       path[512];
@@ -524,8 +526,8 @@ typedef struct TrigStmt {
 typedef struct {
     bool       success;
     char       error[256];
-    char       of_cols[8][64];      // UPDATE OF colonne
-    int        n_of;
+    char     (*of_cols)[64];       // UPDATE OF colonne (heap; P3.12: erano 8)
+    int        n_of, cap_of;
     bool       for_each_row;        // false = FOR EACH STATEMENT
     ASTExpr*   when;
     TrigStmt** v;
@@ -544,8 +546,8 @@ typedef struct {
 typedef struct {
     bool         success;
     char         error[256];
-    RoutineParam params[32];
-    int          nparams;
+    RoutineParam* params;           // heap (P3.12: erano 32, ~9 KB fissi)
+    int          nparams, cap_params;
     bool         is_function;
     ColumnDef    ret;               // RETURNS
     TrigProgram* prog;

@@ -129,6 +129,71 @@ static void* li_thread(void* p) {
     return NULL;
 }
 
+// ── P1.18: lock per riga ──
+// una transazione di trasferimento: due conti, importo, COMMIT o ROLLBACK; deadlock / attesa scaduta = riprova
+typedef struct { int tid, rounds, commits, rollbacks, deadlocks, errors; atomic_int* stop; char err[200]; } XferArg;
+static bool sx(const char* sql, char* err, size_t en) {
+    QueryResult* r = db_execute(sql);
+    bool g = r && r->success;
+    if (!g && err && !err[0]) snprintf(err, en, "%.150s | %.40s", r ? r->error : "null", sql);
+    db_result_free(r);
+    return g;
+}
+static void* xfer_thread(void* p) {
+    XferArg* a = p;
+    DbSession* s = db_session_new();
+    unsigned seed = 12345u + (unsigned)a->tid * 7919u;
+    enter_wait(s);
+    sx("USE a", NULL, 0);
+    db_session_leave(s);
+    while (!atomic_load(a->stop)) {
+        int x = (int)(rand_r(&seed) % 40) + 1, y = (int)(rand_r(&seed) % 40) + 1, amt = (int)(rand_r(&seed) % 50) + 1;
+        if (x == y) continue;
+        bool rb = rand_r(&seed) % 4 == 0;
+        char q1[96], q2[96], e[200] = "";
+        snprintf(q1, sizeof q1, "UPDATE acc SET bal = bal - %d WHERE id = %d", amt, x);
+        snprintf(q2, sizeof q2, "UPDATE acc SET bal = bal + %d WHERE id = %d", amt, y);
+        // ogni statement in un turno sul motore, come le richieste di connessioni diverse
+        enter_wait(s); bool ok1 = sx("BEGIN", e, sizeof e) && sx(q1, e, sizeof e); db_session_leave(s);
+        usleep(rand_r(&seed) % 500);
+        bool ok2 = false;
+        if (ok1) { enter_wait(s); ok2 = sx(q2, e, sizeof e); db_session_leave(s); }
+        enter_wait(s);
+        if (ok1 && ok2 && !rb) { if (sx("COMMIT", e, sizeof e)) a->commits++; else a->errors++; }
+        else {
+            if (db_session_in_transaction(s)) sx("ROLLBACK", NULL, 0);
+            if (ok1 && ok2) a->rollbacks++;
+            else if (strstr(e, "Deadlock") || strstr(e, "Lock wait")) a->deadlocks++;
+            else { a->errors++; if (!a->err[0]) snprintf(a->err, sizeof a->err, "%s", e); }
+        }
+        db_session_leave(s);
+        a->rounds++;
+    }
+    db_session_end(s);
+    return NULL;
+}
+// legge la somma (versione confermata) finché stop: deve essere sempre la stessa
+typedef struct { atomic_int* stop; long long expect; int reads, bad; long long seen; } SumArg;
+static void* sum_thread(void* p) {
+    SumArg* a = p;
+    DbSession* s = db_session_new();
+    enter_wait(s); sx("USE a", NULL, 0); db_session_leave(s);
+    while (!atomic_load(a->stop)) {
+        enter_wait(s);
+        QueryResult* r = db_execute("SELECT SUM(bal), COUNT(*) FROM acc");
+        if (r && r->success && r->num_rows == 1) {
+            long long v = atoll(r->rows[0].cells[0].value), c = atoll(r->rows[0].cells[1].value);
+            a->reads++;
+            if (v != a->expect || c != 40) { a->bad++; a->seen = v; }
+        }
+        db_result_free(r);
+        db_session_leave(s);
+        usleep(200);
+    }
+    db_session_end(s);
+    return NULL;
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_sess_test && mkdir -p sv_sess_test") != 0) return 1;
@@ -535,6 +600,148 @@ int main(void) {
         CHECK(cd && !strcmp(cd, "a"), "current database unchanged by concurrent DDL: %s", cd ? cd : "(none)");
     }
 
+    // ── P1.18: lock per riga. Prima ogni scrittura prendeva la tabella intera (X) fino al COMMIT: due transazioni
+    // che toccavano righe diverse della stessa tabella si mettevano in fila (1205 dopo l'attesa) ──
+    {
+        ok("USE a");
+        ok("CREATE TABLE r (id INT PRIMARY KEY, v INT)");
+        ok("INSERT INTO r SELECT g.n, 0 FROM GENERATE_SERIES(1, 20) AS g(n)");
+        db_set_lock_wait_timeout(2000);
+        DbSession* ra = db_session_new();
+        DbSession* rb = db_session_new();
+        int rs0 = db_row_lock_statements();
+        // righe diverse: B non aspetta A
+        CHECK(db_session_enter(ra) && ok("USE a") && ok("BEGIN") && ok("UPDATE r SET v = 1 WHERE id = 1"), "A updates row 1");
+        db_session_leave(ra);
+        double t0 = now_ms();
+        CHECK(db_session_enter(rb) && ok("USE a") && ok("BEGIN") && ok("UPDATE r SET v = 2 WHERE id = 2"), "B updates row 2 beside A");
+        double tb = now_ms() - t0;
+        CHECK(tb < 100, "B did not wait for A (%.1f ms)", tb);
+        CHECK(db_row_lock_statements() - rs0 >= 2, "row locks used: %d statements", db_row_lock_statements() - rs0);
+        CHECK(ok("INSERT INTO r VALUES (50, 5)") && ok("DELETE FROM r WHERE id = 20"), "B inserts and deletes beside A");
+        CHECK(ok("COMMIT"), "B commits while A is open");
+        db_session_leave(rb);
+        CHECK(db_session_enter(ra) && num("SELECT v FROM r WHERE id = 2") == 2 && num("SELECT v FROM r WHERE id = 1") == 1, "A sees B's commit and its own row");
+        CHECK(ok("COMMIT"), "A commits");
+        db_session_leave(ra);
+        CHECK(num("SELECT SUM(v) FROM a.r") == 1 + 2 + 5 && num("SELECT COUNT(*) FROM a.r") == 20, "both committed: %lld", num("SELECT SUM(v) FROM a.r"));
+
+        // stessa riga: B aspetta il COMMIT di A
+        CHECK(db_session_enter(ra) && ok("BEGIN") && ok("UPDATE r SET v = 30 WHERE id = 3"), "A updates row 3");
+        db_session_leave(ra);
+        DlArg w = { rb, "UPDATE a.r SET v = v + 1 WHERE id = 3", false, "" };
+        pthread_t tw;
+        pthread_create(&tw, NULL, dl_thread, &w);
+        usleep(150000);
+        CHECK(!w.ok && !w.err[0], "B waits for row 3");
+        CHECK(db_session_enter(ra) && ok("COMMIT"), "A commits row 3");
+        db_session_leave(ra);
+        pthread_join(tw, NULL);
+        CHECK(w.ok && num("SELECT v FROM a.r WHERE id = 3") == 31, "B continued after A: %s %lld", w.err, num("SELECT v FROM a.r WHERE id = 3"));
+
+        // righe incrociate: deadlock (1213) per una delle due
+        CHECK(db_session_enter(ra) && ok("BEGIN") && ok("UPDATE r SET v = 4 WHERE id = 4"), "A row 4");
+        db_session_leave(ra);
+        CHECK(db_session_enter(rb) && ok("BEGIN") && ok("UPDATE r SET v = 5 WHERE id = 5"), "B row 5");
+        db_session_leave(rb);
+        DlArg da = { ra, "UPDATE a.r SET v = 44 WHERE id = 5", false, "" }, dbb = { rb, "UPDATE a.r SET v = 55 WHERE id = 4", false, "" };
+        pthread_t t1, t2;
+        pthread_create(&t1, NULL, dl_thread, &da);
+        usleep(50000);
+        pthread_create(&t2, NULL, dl_thread, &dbb);
+        pthread_join(t1, NULL);
+        pthread_join(t2, NULL);
+        CHECK(da.ok != dbb.ok && strstr(da.ok ? dbb.err : da.err, "Deadlock"), "crossed rows: one deadlock: [%s] [%s]", da.err, dbb.err);
+        DbSession* win = da.ok ? ra : rb;
+        CHECK(db_session_enter(win) && ok("COMMIT"), "the winner commits");
+        db_session_leave(win);
+
+        // la stessa chiave di un INSERT non confermato: si aspetta il suo esito
+        CHECK(db_session_enter(ra) && ok("BEGIN") && ok("INSERT INTO r VALUES (100, 1)"), "A inserts key 100");
+        db_session_leave(ra);
+        DlArg ins = { rb, "INSERT INTO a.r VALUES (100, 2)", false, "" };
+        pthread_create(&tw, NULL, dl_thread, &ins);
+        usleep(150000);
+        CHECK(!ins.ok && !ins.err[0], "B waits for the uncommitted key");
+        CHECK(db_session_enter(ra) && ok("ROLLBACK"), "A rolls back");
+        db_session_leave(ra);
+        pthread_join(tw, NULL);
+        CHECK(ins.ok && num("SELECT v FROM a.r WHERE id = 100") == 2, "B's insert went in after A's rollback: %s", ins.err);
+
+        // lettori con due scrittori: la versione confermata (le modifiche di entrambi tolte), ognuno vede le sue
+        ok("UPDATE a.r SET v = 0 WHERE id IN (6, 7)");
+        CHECK(db_session_enter(ra) && ok("BEGIN") && ok("UPDATE r SET v = 66 WHERE id = 6"), "A row 6");
+        db_session_leave(ra);
+        CHECK(db_session_enter(rb) && ok("BEGIN") && ok("UPDATE r SET v = 77 WHERE id = 7") && ok("INSERT INTO r VALUES (101, 1)") &&
+              ok("DELETE FROM r WHERE id = 8"), "B rows 7, 101, 8");
+        CHECK(num("SELECT SUM(v) FROM r WHERE id IN (6, 7)") == 77 && num("SELECT COUNT(*) FROM r WHERE id IN (8, 101)") == 1, "B sees its rows, not A's");
+        db_session_leave(rb);
+        CHECK(num("SELECT SUM(v) FROM a.r WHERE id IN (6, 7)") == 0 && num("SELECT COUNT(*) FROM a.r WHERE id IN (8, 101)") == 1 &&
+              num("SELECT COUNT(*) FROM a.r WHERE id = 8") == 1, "a reader sees neither: %lld", num("SELECT SUM(v) FROM a.r WHERE id IN (6, 7)"));
+        CHECK(db_session_enter(ra) && num("SELECT SUM(v) FROM r WHERE id IN (6, 7)") == 66 && ok("ROLLBACK"), "A sees its row, then rolls back");
+        db_session_leave(ra);
+        CHECK(db_session_enter(rb) && ok("COMMIT"), "B commits");
+        db_session_leave(rb);
+        CHECK(num("SELECT SUM(v) FROM a.r WHERE id IN (6, 7)") == 77 && num("SELECT COUNT(*) FROM a.r WHERE id IN (8, 101)") == 1 &&
+              num("SELECT COUNT(*) FROM a.r WHERE id = 101") == 1, "final: A's change gone, B's kept");
+
+        // il ROLLBACK di A rimette le sue righe anche se B ha riempito le stesse pagine nel frattempo
+        ok("CREATE TABLE rp (id INT PRIMARY KEY, s VARCHAR(400))");
+        for (int i = 1; i <= 60; i++) { char q[600]; snprintf(q, sizeof q, "INSERT INTO a.rp VALUES (%d, REPEAT('a', %d))", i, 100 + i); ok(q); }
+        long long len0 = num("SELECT SUM(LENGTH(s)) FROM a.rp");
+        CHECK(db_session_enter(ra) && ok("BEGIN"), "A begins on rp");
+        for (int i = 1; i <= 60; i += 3) { char q[96]; snprintf(q, sizeof q, "DELETE FROM rp WHERE id = %d", i); ok(q); }
+        for (int i = 2; i <= 60; i += 3) { char q[96]; snprintf(q, sizeof q, "UPDATE rp SET s = 'x' WHERE id = %d", i); ok(q); }
+        db_session_leave(ra);
+        CHECK(db_session_enter(rb) && ok("BEGIN"), "B begins on rp");
+        bool bok = true;
+        for (int i = 1000; i < 1150; i++) { char q[600]; snprintf(q, sizeof q, "INSERT INTO rp VALUES (%d, REPEAT('b', 390))", i); bok = ok(q) && bok; }
+        for (int i = 3; i <= 60; i += 3) { char q[96]; snprintf(q, sizeof q, "UPDATE rp SET s = REPEAT('c', 400) WHERE id = %d", i); bok = ok(q) && bok; }
+        CHECK(bok && ok("COMMIT"), "B fills the pages and grows rows next to A's, then commits");
+        db_session_leave(rb);
+        CHECK(db_session_enter(ra) && ok("ROLLBACK"), "A rolls back");
+        db_session_leave(ra);
+        long long want = len0;
+        for (int i = 3; i <= 60; i += 3) want += 400 - (100 + i);
+        want += 150 * 390;
+        CHECK(num("SELECT COUNT(*) FROM a.rp") == 210 && num("SELECT SUM(LENGTH(s)) FROM a.rp") == want,
+              "all of A's rows back, B's kept: %lld rows, %lld bytes (want %lld)", num("SELECT COUNT(*) FROM a.rp"), num("SELECT SUM(LENGTH(s)) FROM a.rp"), want);
+        CHECK(num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'") == 60 - 20, "A's rows have their old text: %lld", num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'"));
+
+        // stress: 6 sessioni trasferiscono importi fra 40 conti (COMMIT, ROLLBACK, deadlock), 2 lettori controllano
+        // che la somma confermata sia sempre la stessa; poi un riavvio
+        ok("CREATE TABLE acc (id INT PRIMARY KEY, bal INT)");
+        ok("INSERT INTO a.acc SELECT g.n, 1000 FROM GENERATE_SERIES(1, 40) AS g(n)");
+        db_set_lock_wait_timeout(3000);
+        atomic_int stop = 0;
+        enum { NX = 6 };
+        XferArg xa[NX];
+        SumArg sa2[2];
+        pthread_t xt[NX], st2[2];
+        for (int i = 0; i < NX; i++) { memset(&xa[i], 0, sizeof xa[i]); xa[i].tid = i; xa[i].stop = &stop; pthread_create(&xt[i], NULL, xfer_thread, &xa[i]); }
+        for (int i = 0; i < 2; i++) { sa2[i] = (SumArg){ &stop, 40000, 0, 0, 0 }; pthread_create(&st2[i], NULL, sum_thread, &sa2[i]); }
+        usleep(1500 * 1000);
+        atomic_store(&stop, 1);
+        for (int i = 0; i < NX; i++) pthread_join(xt[i], NULL);
+        for (int i = 0; i < 2; i++) pthread_join(st2[i], NULL);
+        int commits = 0, rollbacks = 0, deadlocks = 0, errors = 0, reads = 0, bad = 0;
+        for (int i = 0; i < NX; i++) { commits += xa[i].commits; rollbacks += xa[i].rollbacks; deadlocks += xa[i].deadlocks; errors += xa[i].errors; }
+        for (int i = 0; i < 2; i++) { reads += sa2[i].reads; bad += sa2[i].bad; }
+        printf("row-lock stress: %d commits, %d rollbacks, %d deadlocks / timeouts, %d errors; %d consistent reads\n",
+               commits, rollbacks, deadlocks, errors, reads);
+        CHECK(errors == 0, "no unexpected errors: %s", xa[0].err[0] ? xa[0].err : xa[1].err[0] ? xa[1].err : xa[2].err);
+        CHECK(commits > 50 && rollbacks > 5, "the stress did work: %d commits, %d rollbacks", commits, rollbacks);
+        CHECK(reads > 20 && bad == 0, "every read saw a consistent total: %d bad of %d (saw %lld)", bad, reads, sa2[0].seen ? sa2[0].seen : sa2[1].seen);
+        CHECK(num("SELECT SUM(bal) FROM a.acc") == 40000 && num("SELECT COUNT(*) FROM a.acc") == 40, "money kept: %lld", num("SELECT SUM(bal) FROM a.acc"));
+        db_session_end(ra);
+        db_session_end(rb);
+        db_shutdown();
+        CHECK(db_init("sv_sess_test") && ok("USE a"), "restart after the stress");
+        CHECK(num("SELECT SUM(bal) FROM acc") == 40000 && num("SELECT COUNT(*) FROM acc") == 40 && num("SELECT COUNT(*) FROM rp") == 210,
+              "the same data after a restart: %lld", num("SELECT SUM(bal) FROM acc"));
+        db_set_lock_wait_timeout(300);
+    }
+
     db_shutdown();
     if (system("rm -rf sv_sess_test")) {}
 
@@ -547,6 +754,8 @@ int main(void) {
         ok("CREATE TABLE a (id INT PRIMARY KEY, v TEXT)"); ok("CREATE TABLE b (id INT PRIMARY KEY, v TEXT)");
         ok("CREATE TABLE d (id INT PRIMARY KEY, v TEXT)");
         ok("INSERT INTO a VALUES (1, 'base')");
+        ok("CREATE TABLE e (id INT PRIMARY KEY, v VARCHAR(300))");
+        for (int i = 1; i <= 30; i++) { char q[128]; snprintf(q, sizeof q, "INSERT INTO e VALUES (%d, REPEAT('e', %d))", i, 200 + i); ok(q); }
         DbSession* x1 = db_session_new();
         DbSession* x2 = db_session_new();
         DbSession* x3 = db_session_new();
@@ -557,6 +766,16 @@ int main(void) {
         db_session_enter(x1); ok("INSERT INTO a VALUES (3, 'x1')"); db_session_leave(x1);
         db_session_enter(x2); ok("INSERT INTO b VALUES (2, 'x2')"); ok("COMMIT"); db_session_leave(x2);
         db_session_enter(x3); ok("COMMIT"); db_session_leave(x3);
+        // P1.18: due transazioni intrecciate sulla stessa tabella (lock per riga): x4 confermata, x5 aperta
+        DbSession* x4 = db_session_new();
+        DbSession* x5 = db_session_new();
+        db_session_enter(x5); ok("USE c"); ok("BEGIN"); ok("UPDATE e SET v = 'x5' WHERE id = 1"); ok("DELETE FROM e WHERE id = 2");
+        ok("INSERT INTO e VALUES (50, 'x5')"); db_session_leave(x5);
+        db_session_enter(x4); ok("USE c"); ok("BEGIN"); ok("UPDATE e SET v = REPEAT('f', 290) WHERE id = 3");
+        ok("INSERT INTO e VALUES (60, REPEAT('g', 280))"); ok("DELETE FROM e WHERE id = 4"); db_session_leave(x4);
+        db_session_enter(x5); ok("UPDATE e SET v = 'x5' WHERE id = 5"); db_session_leave(x5);
+        db_session_enter(x4); ok("COMMIT"); db_session_leave(x4);
+        db_session_enter(x5); ok("DELETE FROM e WHERE id = 6"); db_session_leave(x5);
         _exit(0);                                    // x1 aperta: niente COMMIT né db_shutdown
     }
     int st = 0;
@@ -571,6 +790,16 @@ int main(void) {
     }
     CHECK(num("SELECT COUNT(*) FROM b") == 2, "committed transaction kept: %lld", num("SELECT COUNT(*) FROM b"));
     CHECK(num("SELECT COUNT(*) FROM d") == 2 && num("SELECT COUNT(*) FROM d WHERE id = 2") == 0, "ROLLBACK TO inside a committed transaction respected");
+    {   // P1.18: x5 (aperta) annullata riga per riga, x4 (confermata) intatta, sulle stesse pagine
+        long long want = 0;
+        for (int i = 1; i <= 30; i++) if (i != 3 && i != 4) want += 200 + i;
+        want += 290 + 280;
+        CHECK(num("SELECT COUNT(*) FROM e") == 30 && num("SELECT COUNT(*) FROM e WHERE id IN (50)") == 0 &&
+              num("SELECT COUNT(*) FROM e WHERE id IN (2, 6, 60)") == 3 && num("SELECT COUNT(*) FROM e WHERE id = 4") == 0,
+              "interleaved transactions on one table after a crash: %lld rows", num("SELECT COUNT(*) FROM e"));
+        CHECK(num("SELECT SUM(LENGTH(v)) FROM e") == want && num("SELECT COUNT(*) FROM e WHERE v = 'x5'") == 0,
+              "x5's updates undone, x4's kept: %lld bytes (want %lld)", num("SELECT SUM(LENGTH(v)) FROM e"), want);
+    }
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

@@ -12058,7 +12058,7 @@ static QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     }
     // argomenti IN / INOUT: valutati una volta (vedono le variabili della routine che chiama); OUT e INOUT
     // devono essere variabili (@x o locali)
-    EvalVal* av = sv_calloc(32, sizeof(EvalVal));
+    EvalVal* av = sv_calloc((size_t)(d->nparams > 0 ? d->nparams : 1), sizeof(EvalVal));
     if (!fail && !av) fail = "Out of memory";
     TrigScope* caller = ctx->routine;
     if (!fail) {
@@ -13617,24 +13617,27 @@ typedef struct {
 } DmlTarget;
 
 // setbuf: 8 * num_sets interi, una fetta per tabella bersaglio (exec_dml_multi)
-static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf) {
+// al: SV_MAX_DML_TABLES alias del FROM; tg: SV_MAX_DML_TABLES bersagli; setbuf: SV_MAX_DML_TABLES × num_sets
+static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf, char (*al)[2][SV_MAX_NAME_LEN], DmlTarget* tg) {
     bool del = n->type == NODE_DELETE;
     Database* db = catalog_current_db(ctx->catalog);
     if (!db) return result_error_msg("No database selected");
     const char* from = del ? n->delete_stmt.multi_from : n->update_stmt.multi_from;
     const char* where = del ? n->delete_stmt.multi_where : n->update_stmt.multi_where;
     const char* ol = del ? n->delete_stmt.order_limit : n->update_stmt.order_limit;
-    char al[16][2][SV_MAX_NAME_LEN];
-    int nal = from_aliases(from, al, 16);
+    // (P3.12: erano 16 alias: un bersaglio oltre la 16ª tabella del FROM risultava "Unknown table")
+    int nal = from_aliases(from, al, SV_MAX_DML_TABLES);
     if (nal == 0) return result_error_msg("No table in the FROM clause");
     if (ol && nal > 1) return result_error_msg("ORDER BY / LIMIT cannot be used with more than one table (as in MySQL)");
-    DmlTarget tg[8];
     int ntg = 0;
     char msg[400];
     // tabelle bersaglio
     if (del) {
-        // (P3.12: oltre l'8ª tabella le altre erano ignorate senza errore: le loro righe restavano)
-        if (n->delete_stmt.num_targets > 8) return result_error_msg("Too many tables in DELETE (max 8)");
+        // (P3.12: oltre l'8ª tabella le altre erano ignorate senza errore: le loro righe restavano; ora 61)
+        if (n->delete_stmt.num_targets > SV_MAX_DML_TABLES) {
+            snprintf(msg, sizeof(msg), "Too many tables in DELETE (max %d)", SV_MAX_DML_TABLES);
+            return result_error_msg(msg);
+        }
         for (int i = 0; i < n->delete_stmt.num_targets; i++) {
             memset(&tg[ntg], 0, sizeof(tg[ntg]));
             snprintf(tg[ntg].alias, sizeof(tg[ntg].alias), "%s", n->delete_stmt.targets[i]);
@@ -13647,7 +13650,10 @@ static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf) {
             int f = -1;
             for (int i = 0; i < ntg; i++) if (!strcasecmp(tg[i].alias, q)) f = i;
             if (f < 0) {
-                if (ntg >= 8) return result_error_msg("Too many tables in UPDATE (max 8)");
+                if (ntg >= SV_MAX_DML_TABLES) {
+                    snprintf(msg, sizeof(msg), "Too many tables in UPDATE (max %d)", SV_MAX_DML_TABLES);
+                    return result_error_msg(msg);
+                }
                 memset(&tg[ntg], 0, sizeof(tg[ntg]));
                 snprintf(tg[ntg].alias, sizeof(tg[ntg].alias), "%s", q);
                 tg[ntg].sets = setbuf + (size_t)ntg * (size_t)n->update_stmt.num_sets;
@@ -13790,10 +13796,13 @@ static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf) {
 
 static QueryResult* exec_dml_multi(ExecCtx* ctx, ASTNode* n) {
     size_t ns = n->type == NODE_DELETE ? 0 : (size_t)n->update_stmt.num_sets;
-    int* setbuf = sv_calloc(8 * ns + 1, sizeof(int));
-    if (!setbuf) return result_error_msg("Out of memory");
-    QueryResult* r = exec_dml_multi_impl(ctx, n, setbuf);
+    int* setbuf = sv_calloc(SV_MAX_DML_TABLES * ns + 1, sizeof(int));
+    char (*al)[2][SV_MAX_NAME_LEN] = sv_calloc(SV_MAX_DML_TABLES, sizeof(*al));
+    DmlTarget* tg = sv_calloc(SV_MAX_DML_TABLES, sizeof(DmlTarget));   // ~4 KB l'uno: sullo stack erano 8 (33 KB)
+    QueryResult* r = setbuf && al && tg ? exec_dml_multi_impl(ctx, n, setbuf, al, tg) : result_error_msg("Out of memory");
     free(setbuf);
+    free(al);
+    free(tg);
     return r;
 }
 
@@ -14152,6 +14161,16 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
     if (stmt->type == NODE_DELETE && stmt->delete_stmt.multi_from) return result_error_msg("RETURNING is not supported with DELETE ... ORDER BY / LIMIT or joins");
     TableSchema* ts = catalog_get_table(ctx->catalog, db->name, tname);
     if (!ts) return executor_run_impl(ctx, stmt);              // il messaggio d'errore giusto
+    {   // le colonne del risultato (* = tutte): oltre SV_MAX_COLUMNS erano tagliate senza errore; si controlla prima
+        // di scrivere, così lo statement non gira
+        long tot = 0;
+        for (int k = 0; k < stmt->nret; k++) tot += stmt->returning[k]->type == EXPR_STAR ? ts->num_columns : 1;
+        if (tot > SV_MAX_COLUMNS) {
+            char m[80];
+            snprintf(m, sizeof(m), "Too many RETURNING columns (max %d)", SV_MAX_COLUMNS);
+            return result_error_msg(m);
+        }
+    }
     RetCapture saved = g_cap;
     memset(&g_cap, 0, sizeof(g_cap));
     g_cap.on = true;
@@ -14274,7 +14293,8 @@ QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt) {
         sv_scan_abort(NULL);                            // finito lo statement: le altre scansioni del thread ripartono
         // FOUND_ROWS() e ROW_COUNT() riguardano lo statement di primo livello (come in MySQL)
         if (r && r->success && stmt->type == NODE_SELECT)
-            g_found_rows = stmt->select_stmt.calc_found && g_select_total >= 0 ? g_select_total : r->num_rows;
+            g_found_rows = stmt->select_stmt.calc_found && g_select_total >= 0 ? g_select_total
+                         : r->streamed ? r->streamed_rows : r->num_rows;     // (P1.17: righe mandate a blocchi: num_rows è 0)
         if (r && r->success) {
             bool dml = stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE;
             g_row_count = dml ? r->rows_affected : stmt->type == NODE_SELECT ? -1 : 0;

@@ -586,6 +586,19 @@ static void* writer(void* arg) {
 typedef struct { My* m; const char* sql; char out[512]; } CcArg;
 static void* cc_thread(void* p) { CcArg* a = p; char o[512]; my_query(a->m, a->sql, o, sizeof(o)); snprintf(a->out, sizeof(a->out), "%s", o); return NULL; }
 
+// P1.20: 60 INSERT in autocommit sulla tabella gw<t> di una connessione; ok = quanti riusciti
+typedef struct { My* m; int t; int ok; } GwArg;
+static void* gw_thread(void* p) {
+    GwArg* a = p;
+    for (int k = 0; k < 60; k++) {
+        char q[96], o[256];
+        snprintf(q, sizeof(q), "INSERT INTO gw%d VALUES (%d, %d)", a->t, k, k);
+        my_query(a->m, q, o, sizeof(o));
+        if (!strcmp(o, "OK:1")) a->ok++;
+    }
+    return NULL;
+}
+
 // P2.8: pacchetti MySQL di 16 MB e più spezzati (0xFFFFFF + resto, sequenze consecutive)
 static void check_packet_split(void) {
     size_t sizes[] = { 100, 0xFFFFFE, 0xFFFFFF, 0xFFFFFF + 10, 2 * 0xFFFFFF, 2 * 0xFFFFFF + 3 };
@@ -1881,6 +1894,132 @@ int main(void) {
         my_query(&m, "SELECT prezzo FROM p WHERE id = 1; SELECT v FROM q", out, sizeof(out));
         CHECK(!strcmp(out, a_lost ? "4 / 10" : "3 / 20"), "the winner's changes only: %s", out);
         my_query(&m, "DROP TABLE q", out, sizeof(out));
+
+        // P1.17: le SELECT di connessioni diverse vanno in parallelo (prima una alla volta in tutto il server:
+        // 4 letture da 300 ms finivano a 0,3 / 0,6 / 0,9 / 1,2 s), e login / USE / SELECT 1 non aspettano una
+        // lettura lunga. LAST_INSERT_ID() e FOUND_ROWS() restano della connessione.
+        {
+            my_query(&m, "CREATE TABLE cb (id INT PRIMARY KEY, v INT); "
+                         "INSERT INTO cb SELECT g.n, g.n % 97 FROM GENERATE_SERIES(1, 1500) AS g(n)", out, sizeof(out));
+            CHECK(!strcmp(out, "OK:0 / OK:1500"), "table for the parallel reads: %s", out);
+            const char* heavy = "SELECT COUNT(*) FROM cb a, cb b WHERE a.v + b.v = 150";
+            double t1 = now_ms();
+            my_query(&m, heavy, out, sizeof(out));
+            t1 = now_ms() - t1;
+            char one[64];
+            snprintf(one, sizeof(one), "%.63s", out);
+            CHECK(strncmp(one, "ERR", 3) != 0, "heavy read alone: %s", one);
+            enum { NPAR = 4 };
+            My pm[NPAR];
+            CcArg pa[NPAR];
+            pthread_t pt[NPAR];
+            int npm = 0;
+            for (int i = 0; i < NPAR; i++) if (my_connect(&pm[i], mp, "root", "tok4", "t", e, sizeof(e))) npm++;
+            CHECK(npm == NPAR, "%d parallel connections: %s", NPAR, e);
+            double tp = now_ms();
+            for (int i = 0; i < npm; i++) { pa[i] = (CcArg){ &pm[i], heavy, "" }; pthread_create(&pt[i], NULL, cc_thread, &pa[i]); }
+            usleep(20000);
+            // durante le letture: un login nuovo con database, USE e SELECT 1 rispondono subito
+            double tq = now_ms();
+            My ml;
+            bool lg = my_connect(&ml, mp, "root", "tok4", "t", e, sizeof(e));
+            if (lg) { my_query(&ml, "SELECT 1", out, sizeof(out)); }
+            double tl = now_ms() - tq;
+            CHECK(lg && !strcmp(out, "1"), "login + SELECT 1 during the reads: %s %s", e, out);
+            bool slow_box = t1 < 30;                         // query troppo breve per misurare qualcosa
+            CHECK(slow_box || tl < t1 * 0.8, "login + SELECT 1 do not wait for the reads (%.0f ms, one read %.0f ms)", tl, t1);
+            if (lg) close(ml.fd);
+            for (int i = 0; i < npm; i++) pthread_join(pt[i], NULL);
+            tp = now_ms() - tp;
+            bool same = true;
+            for (int i = 0; i < npm; i++) if (strcmp(pa[i].out, one)) same = false;
+            CHECK(same, "parallel reads give the same result: %s / %s", one, npm ? pa[0].out : "");
+            long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+            // in serie sarebbero NPAR × t1; in parallelo poco più di t1 (margine per macchine cariche)
+            CHECK(slow_box || ncpu < NPAR || tp < t1 * 2.5, "%d reads in parallel: %.0f ms, one alone %.0f ms", NPAR, tp, t1);
+            printf("parallel MySQL reads: %d x %.0f ms in %.0f ms (%ld CPUs); login + SELECT 1 meanwhile %.0f ms\n",
+                                        npm, t1, tp, ncpu, tl);
+            // stato della sessione con le letture in parallelo: LAST_INSERT_ID() e FOUND_ROWS() della connessione
+            my_query(&pm[0], "CREATE TABLE ai (id INT AUTO_INCREMENT PRIMARY KEY, x INT); INSERT INTO ai (x) VALUES (1), (2)", out, sizeof(out));
+            my_query(&pm[1], "INSERT INTO ai (x) VALUES (3)", out, sizeof(out));
+            my_query(&pm[0], "SELECT LAST_INSERT_ID()", out, sizeof(out));
+            CHECK(!strcmp(out, "1"), "LAST_INSERT_ID() of this connection: %s", out);
+            my_query(&pm[1], "SELECT LAST_INSERT_ID()", out, sizeof(out));
+            CHECK(!strcmp(out, "3"), "LAST_INSERT_ID() of the other connection: %s", out);
+            my_query(&pm[0], "SELECT SQL_CALC_FOUND_ROWS id FROM ai LIMIT 1", out, sizeof(out));
+            my_query(&pm[0], "SELECT FOUND_ROWS()", out, sizeof(out));
+            CHECK(!strcmp(out, "3"), "SQL_CALC_FOUND_ROWS / FOUND_ROWS(): %s", out);
+            my_query(&pm[1], "SELECT id FROM ai WHERE id > 1", out, sizeof(out));
+            my_query(&pm[1], "SELECT FOUND_ROWS()", out, sizeof(out));
+            CHECK(!strcmp(out, "2"), "FOUND_ROWS() after a plain SELECT: %s", out);
+            // COM_INIT_DB e un database che non c'è
+            my_query(&pm[2], "USE nessuno", out, sizeof(out));
+            CHECK(strstr(out, "ERR:1049"), "USE of a missing database: %s", out);
+            my_query(&pm[2], "SELECT COUNT(*) FROM ai", out, sizeof(out));
+            CHECK(!strcmp(out, "3"), "the session keeps its database: %s", out);
+            my_query(&m, "DROP TABLE cb; DROP TABLE ai", out, sizeof(out));
+            for (int i = 0; i < npm; i++) close(pm[i].fd);
+        }
+
+        // P1.20: group commit. Con synchronous = FULL ogni COMMIT faceva il suo fsync tenendo il motore; ora
+        // l'fsync è fuori dal motore e uno solo per i COMMIT scritti nel frattempo. 8 connessioni scrivono in
+        // autocommit (tabelle diverse: i lock per riga sono P1.18); tutte le righe ci sono, e i numeri si stampano
+        // (quanto si raggruppa dipende dal disco: su tmpfs l'fsync non costa niente)
+        {
+            enum { NW = 8, PER = 60 };
+            my_query(&m, "SET GLOBAL synchronous = FULL", out, sizeof(out));
+            My wm[NW];
+            int nwm = 0;
+            for (int i = 0; i < NW; i++) if (my_connect(&wm[i], mp, "root", "tok4", "t", e, sizeof(e))) nwm++;
+            CHECK(nwm == NW, "%d writer connections: %s", NW, e);
+            for (int i = 0; i < nwm; i++) {
+                char qq[96];
+                snprintf(qq, sizeof(qq), "CREATE TABLE gw%d (id INT PRIMARY KEY, v INT)", i);
+                my_query(&wm[i], qq, out, sizeof(out));
+            }
+            // una connessione sola: il riferimento
+            double t1 = now_ms();
+            for (int k = 0; k < PER; k++) {
+                char qq[96];
+                snprintf(qq, sizeof(qq), "INSERT INTO gw0 VALUES (%d, %d)", 100000 + k, k);
+                my_query(&wm[0], qq, out, sizeof(out));
+            }
+            t1 = now_ms() - t1;
+            DbEngineStats st0, st1;
+            db_engine_stats(&st0);
+            GwArg ga[NW];
+            pthread_t gt[NW];
+            double tp = now_ms();
+            for (int i = 0; i < nwm; i++) {
+                ga[i] = (GwArg){ &wm[i], i, 0 };
+                pthread_create(&gt[i], NULL, gw_thread, &ga[i]);
+            }
+            for (int i = 0; i < nwm; i++) pthread_join(gt[i], NULL);
+            tp = now_ms() - tp;
+            db_engine_stats(&st1);
+            int okn = 0;
+            for (int i = 0; i < nwm; i++) okn += ga[i].ok;
+            CHECK(okn == nwm * PER, "every concurrent autocommit INSERT succeeded: %d of %d", okn, nwm * PER);
+            long long rows = 0;
+            for (int i = 0; i < nwm; i++) {
+                char qq[96];
+                snprintf(qq, sizeof(qq), "SELECT COUNT(*) FROM gw%d WHERE id < 100000", i);
+                my_query(&m, qq, out, sizeof(out));
+                rows += atoll(out);
+            }
+            CHECK(rows == nwm * PER, "all the rows are there: %lld", rows);
+            unsigned long long fs = st1.log_group_fsyncs - st0.log_group_fsyncs, wt = st1.log_group_waits - st0.log_group_waits;
+            CHECK(fs <= wt && wt >= (unsigned long long)(nwm * PER), "group commit counters: %llu fsyncs for %llu commits", fs, wt);
+            printf("group commit: 1 connection %d commits in %.0f ms (%.0f/s); %d connections %d commits in %.0f ms (%.0f/s), %llu fsyncs\n",
+                   PER, t1, PER * 1000.0 / (t1 > 0 ? t1 : 1), nwm, nwm * PER, tp, nwm * PER * 1000.0 / (tp > 0 ? tp : 1), fs);
+            for (int i = 0; i < nwm; i++) {
+                char qq[96];
+                snprintf(qq, sizeof(qq), "DROP TABLE gw%d", i);
+                my_query(&m, qq, out, sizeof(out));
+                close(wm[i].fd);
+            }
+            my_query(&m, "SET GLOBAL synchronous = NORMAL", out, sizeof(out));
+        }
         close(m2.fd);
         close(m.fd);
         if (s4) { sv_server_stop(s4); pthread_join(th4, NULL); sv_server_free(s4); }
