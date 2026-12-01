@@ -183,6 +183,13 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     arena → proiezione → risultato, cioè gli operatori a richiesta di questa voce). Misure su 5 milioni di righe dopo
     un riavvio: `ORDER BY id DESC LIMIT 10` 880 ms e `MAX(col indicizzata)` 600 ms (scansione intera: manca la lettura
     in ordine di indice), `GROUP BY` su 5 M 790 ms.
+  - **2026-12-01, aggregati durante la scansione:** `GROUP BY` (o soli aggregati) su una tabella con COUNT / SUM / AVG
+    / MIN / MAX senza DISTINCT: per gruppo la prima riga e un accumulatore per aggregato, riempiti dalla vista della
+    pagina (`gagg_scan`), invece di tenere tutte le righe. `eval_aggregate` diviso in accumulatore / passo / finale e
+    usato da tutti e due i modi (stessi risultati: somme DECIMAL esatte, overflow, collation di MIN / MAX). 5 M righe:
+    824 ms / +858 MB → 563 ms / +113 MB (solo la cache delle pagine); fuzzer differenziale 1 050 000 query, 0 diverse.
+    `ORDER BY … LIMIT` e `MIN` / `MAX` su colonne intere indicizzate dall'albero su disco (P1.15). **Resta:** join e
+    `ORDER BY` senza indice materializzano ancora; GROUP_CONCAT / DISTINCT negli aggregati.
   - **Where:** `src/query/executor.c` `plan_load` (~`:7024-7070`): the scan path copies every row that passes the
     `WHERE` into the source's arena (`source_push`), all of them, before joins, aggregation or `LIMIT` run;
     `query_exec` → `QueryResult` with every cell as a string (`db_api.h`), then the MySQL / HTTP layers encode it.
