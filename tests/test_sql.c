@@ -2195,6 +2195,21 @@ int main(void) {
         t("CALL pdrop()", "ERR:Only TEMPORARY tables");
         t("SELECT COUNT(*) FROM larga", "2");
     }
+    // P1.14: intervallo con estremi interi esatti: le condizioni dell'intervallo non si ricontrollano; gli altri casi sì
+    {
+        t("CREATE TABLE rng (id INT PRIMARY KEY, v INT)", "OK:0");
+        t("INSERT INTO rng SELECT g.n, g.n % 7 FROM GENERATE_SERIES(1, 300) AS g(n)", "OK:300");
+        t("SELECT COUNT(*), MIN(id), MAX(id) FROM rng WHERE id BETWEEN 10 AND 20", "11|10|20");
+        t("SELECT COUNT(*) FROM rng WHERE id >= 10 AND id <= 20 AND v > 3", "6");
+        t("SELECT COUNT(*), MIN(id), MAX(id) FROM rng WHERE id > 10 AND id < 20", "9|11|19");
+        t("SELECT COUNT(*), MIN(id), MAX(id) FROM rng WHERE id BETWEEN 9.5 AND 12.5", "3|10|12");
+        t("SELECT COUNT(*), MIN(id), MAX(id) FROM rng WHERE id BETWEEN '15' AND '17'", "3|15|17");
+        t("SELECT COUNT(*) FROM rng WHERE id >= 290", "11");
+        t("SELECT COUNT(*) FROM rng WHERE id <= 5 AND id >= 3", "3");
+        t("SELECT COUNT(*) FROM rng WHERE id BETWEEN 20 AND 10", "0");
+        t("SELECT COUNT(*) FROM rng WHERE id BETWEEN -5 AND 2", "2");
+        t("DROP TABLE rng", "OK:0");
+    }
     // P3.12 (d): routine con più di 32 parametri, SELECT … INTO oltre 16 variabili, DELETE multi-tabella oltre 8
     // bersagli (e un bersaglio oltre la 16ª tabella del FROM), USING / UPDATE OF oltre 8 colonne, più di 8 database
     {
