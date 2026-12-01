@@ -1278,8 +1278,15 @@ static const char* ev_s(const EvalVal* cv) {
     EvalVal* v = (EvalVal*)cv;
     if (v->null) return "";
     if (v->str) return v->str;
-    if (v->is_int) snprintf(v->buf, sizeof(v->buf), "%lld", (long long)v->inum);
-    else           snprintf(v->buf, sizeof(v->buf), "%.15g", v->num);
+    if (v->is_int) {                       // ogni intero di ogni riga del risultato passa di qui: senza snprintf
+        char t[24];
+        int k = (int)sizeof(t);
+        unsigned long long u = v->inum < 0 ? 0ULL - (unsigned long long)v->inum : (unsigned long long)v->inum;
+        do { t[--k] = (char)('0' + u % 10); u /= 10; } while (u);
+        if (v->inum < 0) t[--k] = '-';
+        memcpy(v->buf, t + k, sizeof(t) - (size_t)k);
+        v->buf[sizeof(t) - (size_t)k] = '\0';
+    } else snprintf(v->buf, sizeof(v->buf), "%.15g", v->num);
     v->str = v->buf;
     return v->str;
 }
@@ -2524,6 +2531,8 @@ typedef struct {
     HeapScan*    bscan;
     HeapFile*    bhf;
     bool         bmore;                    // la scansione non è finita: c'è un altro blocco
+    ASTExpr*  rcond[2];         // condizioni inclusive (>=, <=) che hanno dato gli estremi dell'intervallo (find_range)
+    void*     fview;            // ExprVec*: filtri di lettura da usare al posto di pre_static (NULL = quelli)
 } Source;
 
 static void src_need(Source* S, int c) { if (S && c >= 0 && c < SV_MAX_COLUMNS && S->needc[c] < 255) S->needc[c]++; }
@@ -7623,6 +7632,7 @@ static void find_range(SelectPlan* p, int s, ExprVec* conds) {
             if (*slot) continue;
             *slot = key;
             p->range_col[s] = ci;
+            p->src[s].rcond[upper ? 1 : 0] = (w->op == OP_LE || w->op == OP_GE) ? w : NULL;
         }
     }
 }
@@ -8416,7 +8426,7 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
 static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, Tuple* view, const uint8_t* used,
                      const uint8_t* data, size_t len, RID rid, char** sbuf, size_t* scap) {
     Source* S = &p->src[s];
-    ExprVec* f = &p->pre_static[s];
+    ExprVec* f = S->fview ? (ExprVec*)S->fview : &p->pre_static[s];   // (intervallo esatto: senza le sue condizioni)
     if (len + 64 > *scap) {                     // riga grande (pagine di overflow): buffer più grande
         char* nb = sv_realloc(*sbuf, len + 64);
         if (!nb) return -1;
@@ -8912,7 +8922,29 @@ static bool plan_load(SelectPlan* p) {
                     if (range_worth(S, nr)) {
                         done = true;
                         p->used_index[s] = true;
-                        if (!rids_rows(p, s, hf, rids, nr, &ec, cur, &cap)) {
+                        // colonna intera, estremi interi esatti e condizioni inclusive: l'indice dà proprio quelle righe, le
+                        // due condizioni non si ricontrollano riga per riga (un intervallo di 1 000 righe: un quarto del tempo)
+                        ExprVec fx = {0};
+                        ASTExpr* fxv[64];
+                        if (is_int_type(S->ts->columns[p->range_col[s]].type) && f->n <= 64) {
+                            bool exact = true;
+                            for (int k = 0; k < 2 && exact; k++) {
+                                ASTExpr* b = k ? p->range_hi[s] : p->range_lo[s];
+                                if (!b) continue;
+                                if (!S->rcond[k]) { exact = false; break; }
+                                EvalVal bv;
+                                eval_expr(b, &ec, &bv);
+                                exact = !bv.null && bv.is_int;
+                            }
+                            if (exact) {
+                                fx.v = fxv;
+                                for (int k = 0; k < f->n; k++) if (f->v[k] != S->rcond[0] && f->v[k] != S->rcond[1]) fxv[fx.n++] = f->v[k];
+                                S->fview = &fx;
+                            }
+                        }
+                        bool rok = rids_rows(p, s, hf, rids, nr, &ec, cur, &cap);
+                        S->fview = NULL;
+                        if (!rok) {
                             free(rids); free(hf);
                             snprintf(p->err, sizeof(p->err), "Out of memory");
                             return false;
