@@ -126,7 +126,8 @@ typedef struct {
 void executor_set_stream_sink(ExecRowSink* sink);
 // chiusura: sequenze salvate col valore esatto (senza la riserva di NEXTVAL)
 void executor_seq_flush(void);
-int  executor_trees_write(ExecCtx* ctx, uint64_t lsn);
+// build_missing (chiusura): anche le colonne indicizzate senza indice in memoria (costruito qui e poi liberato)
+int  executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing);
 int  executor_trees_garbage(uint32_t** roots);
 void executor_trees_drop_all(Catalog* c);
 void executor_trees_count(Catalog* c);

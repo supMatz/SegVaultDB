@@ -2287,8 +2287,26 @@ static int treekey_cmp(const void* a, const void* b) { return strcmp(((const Tre
 
 // scrive gli alberi degli indici in memoria che non ne hanno uno valido (nessuna transazione aperta: gli indici
 // descrivono le righe confermate). Ritorna gli alberi scritti
-int executor_trees_write(ExecCtx* ctx, uint64_t lsn) {
+int executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing) {
     int written = 0;
+    // colonne indicizzate senza albero né indice in memoria (un DDL li butta tutti: CREATE INDEX dopo un import
+    // grande lasciava ogni indice da ricostruire con una scansione completa e GB di memoria dopo ogni riavvio,
+    // 1,6 s e +900 MB per la prima ricerca su 5 milioni di righe): l'indice si costruisce qui una volta, si scrive
+    // l'albero, poi si libera
+    MemIndex* fresh[256];
+    int nfresh = 0;
+    for (int d = 0; build_missing && d < ctx->catalog->num_databases && nfresh < 256; d++) {
+        Database* db = &ctx->catalog->databases[d];
+        for (int t = 0; t < db->num_tables && nfresh < 256; t++) {
+            TableSchema* ts = db->tables[t];
+            if (!ts || ts->num_rows < TREE_MIN_ROWS) continue;
+            for (int c = 0; c < ts->num_columns && nfresh < 256; c++) {
+                if (!col_is_indexed(ts, c) || tree_for(ts, c) >= 0 || mi_exists(db->name, ts->name, ts->columns[c].name)) continue;
+                MemIndex* ix = mi_get(ctx, db->name, ts, c);
+                if (ix && !ix->base_root) fresh[nfresh++] = ix;
+            }
+        }
+    }
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (ix->ncols != 1 || ix->has_long) continue;
         TableSchema* ts = catalog_get_table(ctx->catalog, ix->db, ix->table);
@@ -2321,6 +2339,13 @@ int executor_trees_write(ExecCtx* ctx, uint64_t lsn) {
         ts->tree_hasmax[slot] = ix->has_max;
         ts->tree_max[slot] = ix->max_int;
         written++;
+    }
+    if (nfresh) {                                            // quelli costruiti qui: la memoria torna subito
+        sv_rw_wr(&g_mi_lock);
+        for (int k = 0; k < nfresh; k++)
+            for (MemIndex** pp = &g_mem_indexes; *pp; pp = &(*pp)->next)
+                if (*pp == fresh[k]) { *pp = fresh[k]->next; mi_free(fresh[k]); break; }
+        sv_rw_wrunlock(&g_mi_lock);
     }
     return written;
 }
