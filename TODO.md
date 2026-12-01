@@ -702,7 +702,27 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Do:** a `compat` CI job: `mysql-client` (CLI + `mysqldump` → import round trip of the test database), Node 22 + `mysql2` (prepared + pooled), Python `PyMySQL`, `mysql-connector-python` and an SQLAlchemy ORM smoke test, Java single-file programs with MariaDB Connector/J and MySQL Connector/J, PHP `PDO_MYSQL` with emulated and native prepares, and a crawl of Adminer 4.8 and phpMyAdmin 5.2 pages that fails on any SQL error text. Rejected: one Docker image per tool (slow; no Windows story).
   - **Done when:** the job is green on every push and generates the driver matrix in `docs/API.md`.
 
-- [ ] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
+- [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
+  - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario
+    estratto): stesso client C contro `segvault-server` e MariaDB 10.11.10, stessa durabilità. Risultati (16 CPU,
+    NVMe, 100 000 righe, 3 s per scenario; SegVault / MariaDB):
+
+    | scenario | SegVault | MariaDB | |
+    |---|---|---|---|
+    | caricamento (INSERT da 500 righe) | 511 k righe/s | 242 k | 2,1× |
+    | ricerca per chiave, 1 / 8 / 32 connessioni | 27,5 k / 181 k / 228 k q/s | 16,3 k / 114 k / 186 k | 1,7× / 1,6× / 1,2× |
+    | intervallo di 1 000 righe, 8 conn. | 5,2 M righe/s | 5,5 M | 0,95× |
+    | INSERT in autocommit, 1 / 8 conn. | 1 122 / 4 511 commit/s | 1 162 / 4 263 | 0,97× / 1,06× |
+    | UPDATE di righe diverse, 8 conn. | 4 273 /s | 4 254 | 1,0× |
+    | indice secondario `= v ORDER BY id LIMIT 5` | 42 k q/s | 72 k | **0,59×** |
+    | scansione completa con filtro | 1 590 q/s | 989 | 1,6× |
+    | pagina da 12 query con un UPDATE | 680 pagine/s (p99 14 ms) | 819 (p99 16 ms) | **0,83×** |
+
+    Il bench ha trovato due divari, già ridotti: la pagina mista (297 → 680: una scrittura MySQL entrava nel motore
+    8-10 volte, ognuna aspettando le letture in corso) e l'indice secondario con ORDER BY LIMIT (36 → 42 k: InnoDB
+    tiene la chiave primaria nell'indice secondario, qui si legge ogni riga della chiave).
+  - **Resta:** l'import del dump da 100 MB, il cancello ±15 % e il job settimanale della CI, la tabella nel README;
+    i due divari sopra (P1.17 fase 2: le scritture fermano ancora le letture per la loro durata).
   - **Where:** `bench/suite.c` (SegVault in-process vs SQLite; the only wire scenario `pdo_point_lookup` is absolute and not gated, `bench/compare.py`), `bench/baseline.json`.
   - **Why:** the product competes with XAMPP's MariaDB 10.11.19 and Laragon's MySQL, but no benchmark runs either; `readers_16` uses in-process sessions, so the server-wide serialization of P1.17 (4 × 300 ms queries → 1.2 s over the wire) never shows up.
   - **Do:** `make bench-wire`: start `segvault-server` and MariaDB 10.11 (same minor as XAMPP 8.5.13) from a pinned tarball; one C driver speaking the protocol directly (reuse the `tests/test_server.c` client) with N connections; scenarios: PK lookup at 1 / 8 / 32 connections, 1 000-row range, autocommit INSERT (SegVault `synchronous = FULL` vs `innodb_flush_log_at_trx_commit = 1`), 8 connections updating different rows of one table, a 12-query WordPress-like page, import of a 100 MB dump; p50 / p99 latency and throughput; the same ±15 % gate as `bench/compare.py`. Rejected: sysbench (needs libmysqlclient + Lua, Linux only).
