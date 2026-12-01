@@ -8501,6 +8501,84 @@ static bool rids_rows(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n
     return ok;
 }
 
+// WHERE colonna_indicizzata = v ORDER BY colonna_intera [DESC] LIMIT n (i commenti di un articolo, gli ordini di un
+// cliente): delle righe dell'indice si legge prima solo la colonna dell'ordinamento, poi le righe intere in quell'ordine
+// finché n passano i filtri (più quelle a pari merito con l'ultima: l'ordinamento di dopo sceglie fra loro come prima).
+// Prima tutte le righe della chiave si valutavano e copiavano (500 righe per 5)
+typedef struct { int64_t k; int i; bool null; } PTop;
+static int ptop_asc(const void* a, const void* b) {
+    const PTop* x = a; const PTop* y = b;
+    if (x->k != y->k) return x->k < y->k ? -1 : 1;
+    return x->i - y->i;
+}
+static int ptop_desc(const void* a, const void* b) {
+    const PTop* x = a; const PTop* y = b;
+    if (x->null != y->null) return x->null ? 1 : -1;      // DESC: i NULL in fondo
+    if (x->k != y->k) return x->k > y->k ? -1 : 1;
+    return x->i - y->i;
+}
+static bool rids_rows_top(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n, EvalCtx* ec, Tuple** cur, int* cap,
+                          int col, bool desc, long need) {
+    Source* S = &p->src[s];
+    PTop* v = sv_try_malloc(sizeof(PTop) * (size_t)(n ? n : 1));
+    Tuple* view = tuple_create(S->ts->num_columns);
+    size_t scap = SV_PAGE_SIZE + 64;
+    char* sbuf = sv_malloc(scap);
+    if (!v || !view || !sbuf) {
+        free(v); free(sbuf);
+        if (view) tuple_free(view);
+        return rids_rows(p, s, hf, rids, n, ec, cur, cap);
+    }
+    HeapKeep hk = {0};
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        size_t len = 0;
+        uint8_t* own = NULL;
+        const uint8_t* data = heap_row_kept(hf, rids[i], &hk, &len, &own);
+        if (!data) continue;
+        if (len + 64 > scap) {
+            char* nb = realloc(sbuf, len + 64);
+            if (!nb) { free(own); continue; }
+            sbuf = nb;
+            scap = len + 64;
+        }
+        if (tuple_view(view, data, len, S->ts, sbuf, scap)) {
+            Value* cv = &view->values[col];
+            v[m].null = cv->is_null;
+            v[m].k = cv->is_null ? 0 : S->ts->columns[col].type == SV_TYPE_BIGINT ? cv->bigint_val : cv->int_val;
+            v[m].i = i;
+            m++;
+        }
+        free(own);
+    }
+    heap_keep_release(hf, &hk);
+    for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false;
+    qsort(v, (size_t)m, sizeof(PTop), desc ? ptop_desc : ptop_asc);
+    uint8_t* used = used_after_read(p, s);
+    bool ok = used != NULL;
+    hk = (HeapKeep){0};
+    bool have_last = false;
+    PTop last = {0};
+    for (int j = 0; ok && j < m; j++) {
+        if (S->n >= need && have_last && (v[j].null != last.null || v[j].k != last.k)) break;
+        size_t len = 0;
+        uint8_t* own = NULL;
+        const uint8_t* data = heap_row_kept(hf, rids[v[j].i], &hk, &len, &own);
+        if (!data) continue;
+        int before = S->n;
+        if (view_push(p, s, ec, cur, cap, view, used, data, len, rids[v[j].i], &sbuf, &scap) < 0) ok = false;
+        if (S->n > before) { last = v[j]; have_last = true; }
+        free(own);
+    }
+    heap_keep_release(hf, &hk);
+    for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false;
+    tuple_free(view);
+    free(sbuf);
+    free(used);
+    free(v);
+    return ok;
+}
+
 static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended) {
     Source* S = &p->src[s];
                 uint8_t* used = used_after_read(p, s);
@@ -8717,6 +8795,31 @@ static bool plan_load(SelectPlan* p) {
             }
         }
     }
+    // la stessa forma con una colonna indicizzata = costante: vedi rids_rows_top
+    int ptop_col = -1;
+    bool ptop_desc_ = false;
+    long ptop_need = 0;
+    {
+        const ASTNode* n = p->n;
+        const ASTExpr* oe = n->select_stmt.num_order == 1 ? n->select_stmt.order_exprs[0] : NULL;
+        if (olim_col < 0 && oe && p->nsrc == 1 && n->select_stmt.has_limit && n->select_stmt.limit >= 0 && n->select_stmt.offset >= 0 &&
+            n->select_stmt.offset + n->select_stmt.limit <= 10000 &&
+            !n->select_stmt.calc_found && !p->grouped && !n->select_stmt.distinct && !p->nwins && !p->resid.n &&
+            !p->pre_dyn[0].n && !p->compound && !p->next_arm && !p->correlated && !p->src[0].lateral && p->batch <= 0 &&
+            p->probe_col[0] >= 0 && !p->probe_dyn[0] && !p->src[0].is_view && p->src[0].ts &&
+            oe->type == EXPR_COLUMN && oe->bound > 0 && !oe->outer && BOUND_SRC(oe->bound) == 0 &&
+            (!n->select_stmt.order_nulls || !n->select_stmt.order_nulls[0])) {
+            int c = BOUND_COL(oe->bound);
+            bool desc = n->select_stmt.order_desc && n->select_stmt.order_desc[0];
+            const Column* col = &p->src[0].ts->columns[c];
+            bool nullable = col->nullable && !col->primary_key;
+            if ((col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) && (desc || !nullable)) {
+                ptop_col = c;
+                ptop_desc_ = desc;
+                ptop_need = (long)n->select_stmt.offset + n->select_stmt.limit;
+            }
+        }
+    }
     // SELECT MIN(c) / MAX(c) FROM t [WHERE ...] con c intera indicizzata: la prima riga dell'albero (crescente per MIN,
     // decrescente per MAX) che passa i filtri basta (i NULL non contano negli aggregati; nessuna riga: la lettura normale)
     {
@@ -8891,7 +8994,10 @@ static bool plan_load(SelectPlan* p) {
                         done = true;
                         p->used_index[s] = true;
                         p->used_tree[s] = true;
-                        if (!rids_rows(p, s, hf, tr, tn, &ec, cur, &cap)) { free(tr); free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+                        bool rok = s == 0 && ptop_col >= 0 && tn > 2 * ptop_need + 8
+                                   ? rids_rows_top(p, s, hf, tr, tn, &ec, cur, &cap, ptop_col, ptop_desc_, ptop_need)
+                                   : rids_rows(p, s, hf, tr, tn, &ec, cur, &cap);
+                        if (!rok) { free(tr); free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
                     }
                     free(tr);
                 }
@@ -8905,7 +9011,10 @@ static bool plan_load(SelectPlan* p) {
                 if (ix) {
                     done = true;
                     p->used_index[s] = true;
-                    if (l && !rids_rows(p, s, hf, l->r, l->n, &ec, cur, &cap)) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+                    bool rok = !l || (s == 0 && ptop_col >= 0 && l->n > 2 * ptop_need + 8
+                                      ? rids_rows_top(p, s, hf, l->r, l->n, &ec, cur, &cap, ptop_col, ptop_desc_, ptop_need)
+                                      : rids_rows(p, s, hf, l->r, l->n, &ec, cur, &cap));
+                    if (!rok) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
                 }
             }
             if (!done) {

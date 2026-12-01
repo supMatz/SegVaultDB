@@ -2355,6 +2355,29 @@ int main(void) {
         }
     }
 
+    // WHERE indicizzata = v ORDER BY intera LIMIT n: prima la colonna dell'ordinamento, poi le righe intere (rids_rows_top)
+    {
+        t("CREATE TABLE ptk (id INT PRIMARY KEY, g INT, v INT, w INT, KEY ptk_g (g))", "OK:0");
+        char q[64000];
+        size_t o = (size_t)snprintf(q, sizeof(q), "INSERT INTO ptk VALUES ");
+        for (int i = 0; i < 400; i++)   // id dati in ordine sparso, v con molti pari merito, w nullo ogni 7
+            o += (size_t)snprintf(q + o, sizeof(q) - o, "%s(%d,%d,%d,%s)", i ? "," : "", (i * 37) % 400, i % 4, i % 10,
+                                  i % 7 ? "1" : "NULL");
+        t(q, "OK:400");
+        t("UPDATE ptk SET w = id WHERE w IS NOT NULL", "OK:342");
+        t("SELECT id FROM ptk WHERE g = 1 ORDER BY id LIMIT 3", "1;5;9");
+        t("SELECT id FROM ptk WHERE g = 1 ORDER BY id DESC LIMIT 2", "397;393");
+        t("SELECT id FROM ptk WHERE g = 1 ORDER BY id LIMIT 2 OFFSET 3", "13;17");
+        t("SELECT id FROM ptk WHERE g = 2 AND id % 3 = 0 ORDER BY id LIMIT 3", "6;18;30");
+        t("SELECT COUNT(*) FROM (SELECT id FROM ptk WHERE g = 0 ORDER BY v LIMIT 5) x", "5");
+        t("SELECT v FROM ptk WHERE g = 0 ORDER BY v LIMIT 3", "0;0;0");
+        t("SELECT w FROM ptk WHERE g = 3 ORDER BY w DESC LIMIT 2", "399;395");
+        t("SELECT COUNT(*) FROM (SELECT w FROM ptk WHERE g = 3 ORDER BY w DESC LIMIT 100) x WHERE w IS NULL", "15");
+        t("SELECT w FROM ptk WHERE g = 3 ORDER BY w DESC LIMIT 1 OFFSET 86", "NULL");
+        t("SELECT id FROM ptk WHERE g = 9 ORDER BY id LIMIT 3", "");
+        t("DROP TABLE ptk", "OK:0");
+    }
+
     db_shutdown();
     crash_recovery_test();
     if (system("rm -rf sv_sql_test") != 0) { /* nulla */ }
