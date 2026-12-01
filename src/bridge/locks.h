@@ -14,13 +14,17 @@ SCOPO: lock delle tabelle per le transazioni concorrenti (locking a due fasi str
 #include <stdbool.h>
 #include <stdint.h>
 
-#define LK_S 1
-#define LK_X 2
+// modi (bit): S lettura, X scrittura, IX intenzione di scrivere alcune righe (P1.18: sulla tabella, con un lock X
+// per ogni riga toccata, voce "tabella\x1f<hash della chiave>"). IX è compatibile con IX, non con S né con X.
+#define LK_S  1
+#define LK_X  2
+#define LK_IX 4
+#define LK_NAME_MAX 96    // nome di una voce: tabella (fino a 63) + separatore + hash della chiave
 
 typedef struct {
     int     db;            // indice del database nel catalogo
-    char    table[64];     // nome in minuscolo
-    uint8_t mode;          // LK_S / LK_X
+    char    table[LK_NAME_MAX];   // nome in minuscolo (o tabella\x1f<hash>: una riga, P1.18)
+    uint8_t mode;          // LK_S / LK_X / LK_IX
 } LkReq;
 
 enum { LK_GRANTED = 0, LK_WAIT = 1, LK_DEADLOCK = 2 };
@@ -46,6 +50,10 @@ int  lk_count(const void* owner);         // lock tenuti (diagnostica, test)
 const void* lk_blocker(const void* owner, const LkReq* req, int n);
 // chi (diverso da except) tiene la tabella in modo esclusivo, NULL se nessuno
 const void* lk_x_holder(int db, const char* table, const void* except);
+// chi (diverso da except) tiene la voce in un modo in conflitto con mode: fino a max in out, ritorna quanti sono
+int lk_holders(int db, const char* table, const void* except, uint8_t mode, const void** out, int max);
+// il modo coperto: held copre req (X copre tutto; S+IX copre S e IX)
+bool lk_covers(uint8_t held, uint8_t req);
 // modo con cui owner tiene già ognuno dei lock req (0 = no), prima di uno statement
 void lk_modes(const void* owner, const LkReq* req, int n, uint8_t* out);
 // fine di una lettura semplice in una transazione: lascia i lock S presi da questo statement
@@ -59,5 +67,17 @@ bool lk_wait_change(unsigned long long seen, int max_ms);
 void lk_notify(void);
 unsigned long long lk_sess_seq(void);
 bool lk_wait_sess(unsigned long long seen, int max_ms);
+
+// group commit (P1.20): posizioni nel file del log. gc_init / gc_release col motore in esclusiva (avvio, file del
+// log riscritto da un checkpoint, dopo gc_hold); gc_note_written dopo aver scritto un COMMIT nel file (torna
+// l'epoca da passare a gc_wait); gc_wait fuori dal motore: true quando il log è su disco fino a target (un solo
+// fsync per gruppo, fatto da chi arriva per primo con sync_fn), false se un fsync è fallito
+void     gc_init(int fd, int64_t pos);
+uint64_t gc_note_written(int64_t pos);
+void     gc_note_synced(int64_t pos);
+void     gc_hold(void);
+void     gc_release(int fd, int64_t pos);
+bool     gc_wait(int64_t target, uint64_t epoch, int (*sync_fn)(int fd));
+void     gc_stats(unsigned long long* fsyncs, unsigned long long* waits);
 
 #endif

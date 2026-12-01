@@ -64,7 +64,7 @@ typedef struct { const void* owner; uint8_t mode; } LkHolder;
 
 typedef struct {
     int       db;
-    char      table[64];
+    char      table[LK_NAME_MAX];
     LkHolder* h;
     int       nh, caph;
 } LkEntry;
@@ -115,7 +115,13 @@ static uint8_t held_mode(const LkEntry* e, const void* owner) {
     return 0;
 }
 
-static bool conflicts(uint8_t a, uint8_t b) { return a == LK_X || b == LK_X; }
+// P1.18: modi a bit. X è in conflitto con tutto; S con IX (chi legge tutta la tabella non deve vedere righe di una
+// transazione aperta: legge la versione confermata); IX con IX no (righe diverse: i lock delle righe lo decidono)
+static bool conflicts(uint8_t a, uint8_t b) {
+    if ((a | b) & LK_X) return true;
+    return ((a & LK_S) && (b & LK_IX)) || ((a & LK_IX) && (b & LK_S));
+}
+bool lk_covers(uint8_t held, uint8_t req) { return (held & LK_X) || (held & req) == req; }
 
 static LkWait* wait_of(const void* owner) {
     for (int i = 0; i < g_nw; i++) if (g_w[i].owner == owner) return &g_w[i];
@@ -162,7 +168,7 @@ static int blockers_of(const void* owner, unsigned long long my_ticket, const Lk
     int k = 0;
     LkEntry* e = find(q->db, q->table, false);
     uint8_t mine = held_mode(e, owner);
-    if (mine >= q->mode) return 0;                       // già suo (anche S dentro X)
+    if (lk_covers(mine, q->mode)) return 0;              // già suo (anche S dentro X)
     for (int j = 0; e && j < e->nh; j++) {
         if (e->h[j].owner == owner || !conflicts(q->mode, e->h[j].mode)) continue;
         k++;
@@ -189,7 +195,7 @@ static bool all_free(const void* owner, unsigned long long my_ticket, const LkRe
 
 static bool grant(LkEntry* e, const void* owner, uint8_t mode) {
     for (int i = 0; i < e->nh; i++)
-        if (e->h[i].owner == owner) { if (mode > e->h[i].mode) e->h[i].mode = mode; return true; }   // S -> X
+        if (e->h[i].owner == owner) { e->h[i].mode |= mode; return true; }   // S -> X, IX + S
     if (e->nh >= e->caph) {
         int nc = e->caph ? e->caph * 2 : 4;
         LkHolder* nh = sv_realloc(e->h, sizeof(LkHolder) * (size_t)nc);
@@ -409,11 +415,18 @@ void lk_release_reads(const void* owner, const LkReq* req, int n, const uint8_t*
     mx_lock();
     bool changed = false;
     for (int i = 0; i < n; i++) {
-        if (prior[i] || req[i].db < 0) continue;         // tenuto prima di questo statement, o il lock globale
+        if (req[i].db < 0) continue;                     // il lock globale
+        if (prior[i] && (prior[i] & LK_S)) continue;     // S tenuto prima di questo statement
         LkEntry* e = find(req[i].db, req[i].table, false);
-        for (int j = 0; e && j < e->nh; j++)
+        for (int j = 0; e && !prior[i] && j < e->nh; j++)
             if (e->h[j].owner == owner) {
                 if (e->h[j].mode == LK_S) { e->h[j] = e->h[--e->nh]; changed = true; }
+                break;
+            }
+        // P1.18: S preso da questo statement sopra un IX di prima (riga scritte in questa transazione): torna IX
+        for (int j = 0; e && prior[i] && !(prior[i] & LK_S) && j < e->nh; j++)
+            if (e->h[j].owner == owner) {
+                if ((e->h[j].mode & LK_S) && !(e->h[j].mode & LK_X)) { e->h[j].mode = prior[i]; changed = true; }
                 break;
             }
         if (e && e->nh == 0) { free(e->h); *e = g_e[--g_ne]; }
@@ -478,6 +491,16 @@ const void* lk_blocker(const void* owner, const LkReq* req, int n) {
     return b;
 }
 
+int lk_holders(int db, const char* table, const void* except, uint8_t mode, const void** out, int max) {
+    mx_lock();
+    int n = 0;
+    LkEntry* e = find(db, table, false);
+    for (int j = 0; e && j < e->nh; j++)
+        if (e->h[j].owner != except && conflicts(mode, e->h[j].mode)) { if (n < max) out[n] = e->h[j].owner; n++; }
+    mx_unlock();
+    return n;
+}
+
 const void* lk_x_holder(int db, const char* table, const void* except) {
     mx_lock();
     const void* o = NULL;
@@ -486,4 +509,138 @@ const void* lk_x_holder(int db, const char* table, const void* except) {
         if (e->h[j].owner != except && e->h[j].mode == LK_X) o = e->h[j].owner;
     mx_unlock();
     return o;
+}
+
+// ── group commit (P1.20) ────────────────────────────────────────
+// Chi conferma scrive il record COMMIT nel file del log col motore in esclusiva, poi esce dal motore e aspetta qui
+// che il log sia su disco fin dalla sua posizione. Il primo che trova nessun fsync in corso fa da leader: un solo
+// fsync per tutto ciò che è già scritto nel file (anche i COMMIT degli altri), poi sveglia tutti; chi ha scritto
+// dopo l'inizio di quell'fsync ne aspetta un altro. Prima ogni COMMIT faceva il suo fsync tenendo il motore.
+// Mutex e variabile di condizione propri (separati da quelli dei lock delle tabelle).
+#ifdef _WIN32
+  static SRWLOCK            g_gmx = SRWLOCK_INIT;
+  static CONDITION_VARIABLE g_gcv = CONDITION_VARIABLE_INIT;
+  static void gmx_lock(void)   { AcquireSRWLockExclusive(&g_gmx); }
+  static void gmx_unlock(void) { ReleaseSRWLockExclusive(&g_gmx); }
+  static void gcv_wait_ms(int ms) { SleepConditionVariableSRW(&g_gcv, &g_gmx, (DWORD)(ms > 0 ? ms : 0), 0); }
+  static void gcv_broadcast(void) { WakeAllConditionVariable(&g_gcv); }
+  static void gcv_init(void) {}
+#else
+  static pthread_mutex_t g_gmx = PTHREAD_MUTEX_INITIALIZER;
+  static pthread_cond_t  g_gcv;
+  static bool            g_gcv_ready;
+  static void gmx_lock(void)   { pthread_mutex_lock(&g_gmx); }
+  static void gmx_unlock(void) { pthread_mutex_unlock(&g_gmx); }
+  static void gcv_init(void) {
+      pthread_condattr_t a;
+      pthread_condattr_init(&a);
+  #if !defined(__APPLE__)
+      pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+  #endif
+      pthread_cond_init(&g_gcv, &a);
+      pthread_condattr_destroy(&a);
+  }
+  static void gcv_wait_ms(int ms) {
+      struct timespec ts;
+  #if !defined(__APPLE__)
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+  #else
+      clock_gettime(CLOCK_REALTIME, &ts);
+  #endif
+      ts.tv_sec  += ms / 1000;
+      ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+      if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+      pthread_cond_timedwait(&g_gcv, &g_gmx, &ts);
+  }
+  static void gcv_broadcast(void) { pthread_cond_broadcast(&g_gcv); }
+#endif
+
+static int64_t  g_gc_written, g_gc_synced;   // posizioni nel file del log: scritto (write) / su disco (fsync)
+static uint64_t g_gc_epoch;                  // il file del log è stato riscritto (checkpoint): posizioni da capo
+static bool     g_gc_leader, g_gc_hold, g_gc_failed;
+static int      g_gc_fd = -1;
+static unsigned long long g_gc_fsyncs, g_gc_waits;
+
+void gc_init(int fd, int64_t pos) {
+#ifndef _WIN32
+    if (!g_gcv_ready) { gcv_init(); g_gcv_ready = true; }
+#else
+    gcv_init();
+#endif
+    gmx_lock();
+    g_gc_fd = fd;
+    g_gc_written = g_gc_synced = pos;
+    g_gc_epoch++;
+    g_gc_leader = g_gc_hold = g_gc_failed = false;
+    gcv_broadcast();
+    gmx_unlock();
+}
+
+uint64_t gc_note_written(int64_t pos) {
+    gmx_lock();
+    if (pos > g_gc_written) g_gc_written = pos;
+    uint64_t ep = g_gc_epoch;
+    gmx_unlock();
+    return ep;
+}
+
+void gc_note_synced(int64_t pos) {
+    gmx_lock();
+    if (pos > g_gc_written) g_gc_written = pos;
+    if (pos > g_gc_synced) g_gc_synced = pos;
+    gcv_broadcast();
+    gmx_unlock();
+}
+
+void gc_hold(void) {
+    gmx_lock();
+    g_gc_hold = true;                          // nessun leader nuovo
+    while (g_gc_leader) gcv_wait_ms(50);       // l'fsync in corso finisce prima che il file cambi
+    gmx_unlock();
+}
+
+void gc_release(int fd, int64_t pos) {
+    gmx_lock();
+    g_gc_fd = fd;
+    g_gc_written = g_gc_synced = pos;           // il file nuovo è già su disco (il checkpoint l'ha sincronizzato)
+    g_gc_epoch++;
+    g_gc_hold = false;
+    gcv_broadcast();
+    gmx_unlock();
+}
+
+bool gc_wait(int64_t target, uint64_t epoch, int (*sync_fn)(int fd)) {
+    bool ok = false;
+    gmx_lock();
+    g_gc_waits++;
+    for (;;) {
+        if (epoch != g_gc_epoch) { ok = !g_gc_failed; break; }   // il checkpoint ha sincronizzato tutto
+        if (g_gc_synced >= target) { ok = true; break; }
+        if (g_gc_failed) break;
+        if (!g_gc_leader && !g_gc_hold) {
+            g_gc_leader = true;
+            int64_t upto = g_gc_written;
+            uint64_t ep = g_gc_epoch;
+            int fd = g_gc_fd;
+            gmx_unlock();
+            int rc = sync_fn(fd);
+            gmx_lock();
+            g_gc_leader = false;
+            g_gc_fsyncs++;
+            if (ep == g_gc_epoch) {
+                if (rc == 0) { if (upto > g_gc_synced) g_gc_synced = upto; }
+                else g_gc_failed = true;               // definitivo, come wal->failed
+            }
+            gcv_broadcast();
+        } else gcv_wait_ms(50);
+    }
+    gmx_unlock();
+    return ok;
+}
+
+void gc_stats(unsigned long long* fsyncs, unsigned long long* waits) {
+    gmx_lock();
+    *fsyncs = g_gc_fsyncs;
+    *waits = g_gc_waits;
+    gmx_unlock();
 }

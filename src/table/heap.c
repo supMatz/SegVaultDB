@@ -310,10 +310,16 @@ HeapFile* heap_open(BufferPool* bp, uint32_t root_page_id, uint32_t num_pages) {
 }
 
 // prova a inserire nella pagina pid; aggiorna la stima dello spazio (idx >= 0)
+// P1.18: pagina con modifiche non confermate di un'altra transazione (righe diverse della stessa tabella): niente
+// spazio nuovo occupato lì, così il suo ROLLBACK trova sempre il posto per rimettere le sue righe
+static bool (*g_page_guard)(uint32_t pid);
+void heap_set_page_guard(bool (*guard)(uint32_t pid)) { g_page_guard = guard; }
+
 static int try_page(HeapFile* hf, uint32_t pid, int64_t idx, const uint8_t* data, uint16_t len, uint32_t* next_out) {
     Page* p = bp_fetch(hf->bp, pid);
     if (!p) return -2;
     if (next_out) *next_out = page_next(p);
+    if (g_page_guard && g_page_guard(pid)) { bp_unpin(hf->bp, pid, false); return -1; }
     int slot = page_insert(p, data, len);
     if (hf->meta && idx >= 0)
         hf->meta->freeb[idx] = slot >= 0 ? p->free_space : page_usable_space(p);
@@ -545,8 +551,10 @@ int heap_update(HeapFile* hf, RID rid, Tuple* t, TableSchema* schema, RID* out_n
         if (!old) { bp_unpin(hf->bp, rid.page_id, false); free(nd); return SV_NOT_FOUND; }
         bool big = nl > OV_INLINE_MAX || ov_is_stub(nd, nl, NULL, NULL);
         uint32_t need = big ? OV_STUB_LEN : (uint32_t)nl;
-        // spazio: quello della riga vecchia più quello recuperabile della pagina
-        if (need <= (uint32_t)olen + page_usable_space(p)) {
+        // spazio: quello della riga vecchia più quello recuperabile della pagina (P1.18: in una pagina con modifiche
+        // aperte di un'altra transazione solo quello della riga vecchia; altrimenti la riga si sposta)
+        bool guarded = g_page_guard && g_page_guard(rid.page_id);
+        if (need <= (uint32_t)olen + (guarded ? 0u : (uint32_t)page_usable_space(p))) {
             uint32_t ovtotal = 0, ovfirst = 0;
             bool was_stub = ov_is_stub(old, olen, &ovtotal, &ovfirst);
             uint8_t stubb[OV_STUB_LEN];

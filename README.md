@@ -821,6 +821,10 @@ funzioni (Sakila) si importano per intero.
 | Tabelle in una `SELECT` (JOIN) | 61, come MySQL |
 | Argomenti di una funzione / valori di una riga `(a, b, …)` | 65 535 |
 | Valori per riga di `INSERT … VALUES` / tabelle in `DROP TABLE` e `CHECK TABLE` | 1024 / 65 535 |
+| Parametri di una routine e argomenti di `CALL` / variabili di `SELECT … INTO` / di `EXECUTE … USING` | 1024 / 1024 / 65 535 |
+| Tabelle bersaglio di `DELETE` / `UPDATE` multi-tabella / database diversi in uno statement | 61 / 64 |
+| Espressioni di `ORDER BY`, `GROUP BY`, `PARTITION BY` e `ORDER BY` in `OVER` / di `RETURNING` | 4096 / 1024 |
+| Colonne in `MATCH … AGAINST` (come un indice `FULLTEXT` di MySQL) | 16 |
 | Lunghezza di un nome | 63 byte |
 | Dimensione di una riga salvata | 64 MB: le righe oltre 2 KB vanno in una catena di pagine di overflow; oltre il limite l'`INSERT` / `UPDATE` è rifiutato senza scrivere nulla |
 | Un testo | 16 MB (anche i letterali e i risultati di `CONCAT`, `REPLACE`, ...) |
@@ -1569,7 +1573,7 @@ SegVaultDB/
 | `SV_MAX_DATABASES` | `100000` | Database (liste dinamiche dalla 1.4) |
 | `SV_MAX_TABLES` | `1000000` | Tabelle per database |
 | `SV_MAX_COLUMNS` | `1024` | Colonne per tabella (chiavi e vincoli sulle prime 256) |
-| `SV_MAX_INDEXES` | `16` | Indici per tabella |
+| `SV_MAX_INDEXES` | `64` | Indici per tabella, come MySQL |
 | `SV_MAX_NAME_LEN` | `64` | Lunghezza dei nomi |
 | `SV_MAX_SQL_LEN` | `65536` | Testo nell'editor e definizione di una vista |
 | `SV_DOCS_URL` | README su GitHub | Aperto da *Help › Online documentation* |

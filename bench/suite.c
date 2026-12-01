@@ -346,8 +346,9 @@ static void* worker(void* a) {
         bool ok;
         if (lite) ok = sqlite3_exec(lite, q, NULL, NULL, NULL) == SQLITE_OK;
         else if (w->writer) {
-            while (!db_session_enter(ds)) { if (atomic_load(w->stop)) break; usleep(50); }
-            if (atomic_load(w->stop)) break;
+            bool in = false;
+            while (!(in = db_session_enter(ds)) && !atomic_load(w->stop)) usleep(50);
+            if (!in) break;                                  // (entrata: si esce sempre con db_session_leave)
             if (k == 0) db_result_free(db_execute("USE b"));   // una sessione nuova non ha un database corrente
             QueryResult* r = db_execute(q);
             ok = r && r->success;
@@ -438,20 +439,88 @@ static void pdo(const char* server, int rows) {
     else fprintf(stderr, "  (PDO scenario failed: %.200s)\n", out);
 }
 
+// P1.20: 8 sessioni confermano insieme, synchronous = FULL, una tabella ciascuna (i lock per riga sono P1.18).
+// SegVault: un fsync di gruppo per i COMMIT scritti nel frattempo; SQLite: un solo scrittore alla volta
+typedef struct { Eng* e; int tid; atomic_long* done; atomic_int* stop; bool shared; } CWorker;
+static void* commit_worker(void* a) {
+    CWorker* w = a;
+    char q[128];
+    sqlite3* lite = NULL;
+    DbSession* ds = NULL;
+    if (w->e->lite) {
+        char path[300];
+        snprintf(path, sizeof(path), "%s/b.sqlite", w->e->dir);
+        sqlite3_open(path, &lite);
+        sqlite3_busy_timeout(lite, 10000);
+        sqlite3_exec(lite, "PRAGMA synchronous = FULL", NULL, NULL, NULL);
+    } else ds = db_session_new();
+    for (long k = 0; !atomic_load(w->stop); k++) {
+        if (w->shared) snprintf(q, sizeof(q), "INSERT INTO ccs VALUES (%ld, %ld)", k * 8 + w->tid, k);   // stessa tabella, righe diverse
+        else snprintf(q, sizeof(q), "INSERT INTO cc%d VALUES (%ld, %ld)", w->tid, k, k);
+        bool ok;
+        if (lite) ok = sqlite3_exec(lite, q, NULL, NULL, NULL) == SQLITE_OK;
+        else {
+            bool in = false;
+            while (!(in = db_session_enter(ds)) && !atomic_load(w->stop)) usleep(20);
+            if (!in) break;
+            if (k == 0) db_result_free(db_execute("USE b"));
+            QueryResult* r = db_execute(q);
+            ok = r && r->success;
+            db_result_free(r);
+            db_session_leave(ds);
+        }
+        if (ok) atomic_fetch_add(w->done, 1);
+    }
+    if (lite) sqlite3_close(lite);
+    if (ds) db_session_end(ds);
+    return NULL;
+}
+
+static void commits_concurrent(Eng* e, int id) {
+    enum { NT = 8 };
+    char q[96];
+    for (int t = 0; t < NT; t++) { snprintf(q, sizeof(q), "CREATE TABLE cc%d (id INT PRIMARY KEY, v INT)", t); e->exec(e, q); }
+    e->exec(e, "CREATE TABLE ccs (id INT PRIMARY KEY, v INT)");
+    e->sync(e, "FULL");
+    double secs = g_scale < 1 ? 1.0 : 2.0;
+    for (int shared = 0; shared < 2; shared++) {
+        atomic_long done = 0;
+        atomic_int stop = 0;
+        pthread_t th[NT];
+        CWorker w[NT];
+        for (int t = 0; t < NT; t++) { w[t] = (CWorker){ e, t, &done, &stop, shared == 1 }; pthread_create(&th[t], NULL, commit_worker, &w[t]); }
+        usleep((useconds_t)(secs * 1e6));
+        atomic_store(&stop, 1);
+        for (int t = 0; t < NT; t++) pthread_join(th[t], NULL);
+        if (shared) put("commit_full_8_shared", "commits/s", "8 sessions, single-row INSERT in autocommit into one table, synchronous = FULL", id, (double)done / secs);
+        else put("commit_full_8", "commits/s", "8 sessions, single-row INSERT in autocommit each, synchronous = FULL", id, (double)done / secs);
+    }
+    e->sync(e, "NORMAL");
+}
+
+static const char* g_only;                 // --only a,b: solo gli scenari il cui gruppo è nell'elenco
+static bool want(const char* group) {
+    if (!g_only) return true;
+    const char* p = strstr(g_only, group);
+    size_t l = strlen(group);
+    return p && (p == g_only || p[-1] == ',') && (p[l] == '\0' || p[l] == ',');
+}
+
 static void run_engine(bool lite) {
     int rows = scaled(50000);
     Eng e = make_eng(lite);
     int id = lite ? 1 : 0;
     fprintf(stderr, "%s, %d rows:\n", e.name, rows);
     load(&e, id, rows);
-    point(&e, id, rows);
-    range(&e, id, rows);
-    join(&e, id);
-    updates(&e, id, rows);
-    commits(&e, id);
-    rollbacks(&e, id);
-    concurrent(&e, id, rows);
-    cold(&e, id, rows);
+    if (want("point")) point(&e, id, rows);
+    if (want("range")) range(&e, id, rows);
+    if (want("join")) join(&e, id);
+    if (want("updates")) updates(&e, id, rows);
+    if (want("commits")) commits(&e, id);
+    if (want("commits8")) commits_concurrent(&e, id);
+    if (want("rollbacks")) rollbacks(&e, id);
+    if (want("concurrent")) concurrent(&e, id, rows);
+    if (want("cold")) cold(&e, id, rows);
     e.close(&e);
     char rm[300];
     snprintf(rm, sizeof(rm), "rm -rf %s", e.dir);
@@ -464,6 +533,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--scale") && i + 1 < argc) g_scale = atof(argv[++i]);
         else if (!strcmp(argv[i], "--quick")) g_scale = 0.25;
         else if (!strcmp(argv[i], "--server") && i + 1 < argc) server = argv[++i];
+        else if (!strcmp(argv[i], "--only") && i + 1 < argc) g_only = argv[++i];
     }
     run_engine(false);
     run_engine(true);

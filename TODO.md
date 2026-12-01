@@ -215,6 +215,20 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Where:** `src/server/server.c:4427-4430` (`COM_QUERY`, `COM_STMT_PREPARE`, `COM_STMT_EXECUTE`, `COM_INIT_DB` all go through `my_enter`), `:3812-3822` (`my_enter` → `exec_begin`), `:758-764` (`exec_begin` locks `exec_mx`, declared at `:168` as "una richiesta alla volta sul motore"), `:4302-4304` (login takes `exec_mx` around `db_session_new`); `src/bridge/db_api.c:81-82` (`db_lock` = exclusive `g_db_rw` for every statement), `:2784-2795` (`db_session_enter`: one active session `g_active`, ~20 globals swapped by `session_save` / `session_load`). The only parallel read path, `db_execute_readonly` (`db_api.c:2907`), is used by the HTTP API alone (`server.c:961`).
   - **Why:** reproduced on a 16-core machine with PHP 8.5.13 `mysqli` against `segvault-server --mysql-port 13306` (probe `/tmp/sv_audit_probe/q.php`): four concurrent CPU-bound `SELECT`s of 303 ms each completed at 0.30 / 0.61 / 0.92 / 1.22 s — fully serialized, and their *connect* alone waited 303–611 ms; four concurrent `SELECT SLEEP(1)` took 4 s; a `SELECT 1` sent 0.3 s into a 0.92 s `INSERT … SELECT` waited 621 ms to log in. A PHP site served by an 8-worker php-cgi pool therefore gets single-core database throughput, and one slow report query stalls every other page, new logins and the desktop editor (same engine lock, `db_api.c:81-82`). MariaDB/MySQL serve each connection in its own thread with row-level locking ("InnoDB employs Row-Level Locking", mariadb.com/kb/en/innodb-lock-modes/). The README comparison row "Letture che non aspettano le scritture (MVCC) ✅" (`README.md:153`) does not hold over the MySQL protocol.
   - **Do:** (1) route read-only statements of a session with no open transaction — and, after P1.19, every consistent read — through the shared-lock path (`db_execute_readonly`, extended to prepared statements and cursors) without `exec_mx`; (2) replace the single swapped active session (`g_active` + `session_save/load`) with an explicit `DbSession*` carried in `ExecCtx`, so several sessions are inside the engine at once; (3) split `g_db_rw` into finer latches: catalog rwlock (DDL exclusive), per-table latch for heap / index structure changes, the existing buffer-pool partitions (P1.10), a WAL append mutex; (4) login never waits for the engine (`db_session_new` only allocates). Rejected: a process per connection (buffer pool and lock manager in shared memory, cross-process latches — much harder on Windows); one engine thread fed by a queue (still serial CPU).
+  - **Fase 1 fatta (2026-12-01):** sul protocollo MySQL una `SELECT` fuori da una transazione (testo e
+    `COM_STMT_EXECUTE`, che riusa l'albero già analizzato) non entra più nel motore in esclusiva: `db_session_read` /
+    `db_session_read_prepared` la eseguono col lock in lettura, con lo stato della sessione (database, `LAST_INSERT_ID()`,
+    `FOUND_ROWS()`) e le righe a blocchi; il resto (o una tabella in scrittura in una transazione aperta) torna alla
+    via normale. Login, `COM_INIT_DB` e l'`USE` del login non prendono più `exec_mx` (`db_session_use`). Trovati per
+    strada: `proc_begin` chiamava `db_current_database()`, che prende il motore **in esclusiva**, a ogni comando (così
+    ogni comando aspettava le letture delle altre connessioni, e la lista dei processi mostrava il database della
+    sessione attiva); un lettore che riprendeva il lock in lettura (flag delle colonne del risultato MySQL) poteva
+    bloccarsi per sempre con uno scrittore in coda (lock non rientrante con precedenza agli scrittori: ora
+    `db_rd_lock` conta per thread); `FOUND_ROWS()` dopo una SELECT mandata a blocchi era 0. Misura
+    (`tests/test_server.c`, 16 CPU): 4 SELECT da 93 ms in parallelo in 96 ms (prima 377), login + `SELECT 1` durante
+    le letture 0 ms (prima ~300). TSan pulito. **Resta:** una scrittura lunga ferma ancora tutte le letture (lock del
+    motore esclusivo per ogni scrittura: latch più fini, punto (3)), e le sessioni sono ancora scambiate in globali
+    (punto (2)).
   - **Done when:** the probe (4 parallel 300 ms `SELECT`s) finishes in < 0.45 s on ≥ 4 cores and `SELECT 1` during a long write answers in < 5 ms; a new `tests/test_server.c` case with 8 concurrent MySQL connections; `make bench` gains wire scenarios (P3.14) with `mysql_readers_8` ≥ 5× `mysql_readers_1`; `make test-tsan` clean.
 
 - [ ] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
@@ -222,6 +236,32 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Why:** probe `/tmp/sv_audit_probe/eng.c` (two in-process sessions, `db_set_lock_wait_timeout(1000)`): A `BEGIN; UPDATE t SET v = 1 WHERE id = 1`, then B `UPDATE t SET v = 2 WHERE id = 2` waited 1 000 ms and failed with "Lock wait timeout exceeded … (a table is in use by another session's open transaction)". Web workloads write different rows of the same hot table from many requests (PHP sessions in the database, carts, WooCommerce orders, Laravel's `jobs` table polled by queue workers). InnoDB "locks only the index record found" for a unique search (dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html).
   - **Do:** row locks in the lock manager: table-level intention modes (IS / IX / S / X) plus a per-table hash of row locks keyed by primary-key value (by RID for tables without a key — `UPDATE` can move a row, `LOG_UPDATE_MOVE`); `UPDATE` / `DELETE` / `SELECT … FOR UPDATE` lock the rows they touch after the `WHERE` probe; escalate to a table X lock above ~5 000 row locks per statement; deadlock detection reuses the wait-for graph (`locks.c:215`). No gap locks under READ COMMITTED (as InnoDB); a unique check against an uncommitted insert waits on that row's lock. Rejected: page locks (every insert hits the tail page); commit-time write-write conflict detection only (PHP code does not retry transactions).
   - **Done when:** `tests/test_sessions.c`: A and B update different rows of one table, both commit, B waits < 10 ms; same row → B waits until A commits; crossed rows → 1213; a duplicate key against an uncommitted insert waits for its outcome; bench `writers_4` on one table ≥ 3× `writers_1` once P1.17 lands.
+  - **Fatto, prima parte (2026-12-01):** lock per riga decisi prima di eseguire, come quelli delle tabelle
+    (`row_lock_refine` in `db_api.c`): `UPDATE` / `DELETE … WHERE pk = v [OR / IN / AND …]` e `INSERT … VALUES` prendono
+    sulla tabella un lock d'intenzione **IX** (compatibile con IX, non con S / X: `locks.c`, modi a bit) e un lock X per
+    ogni chiave toccata (voce `tabella\x1f<hash>`; chiave intera esatta o testo piegato come la collation _ci, spazi
+    finali tolti: due forme della stessa riga danno lo stesso lock, una collisione fa solo aspettare). Solo su tabelle
+    senza trigger, senza chiavi esterne (né proprie né che la riferiscono), con chiave primaria di una colonna intera o
+    di testo, senza colonne generate, e senza togliere valori UNIQUE (UPDATE di colonne UNIQUE e DELETE con UNIQUE oltre
+    la chiave restano col lock X): una riga rimessa da un ROLLBACK non si scontra mai con una confermata nel frattempo.
+    Più di 64 chiavi, scansioni, sottoquery, `INSERT … SELECT` / `IGNORE` / `ON DUPLICATE` / `RETURNING`: lock X della
+    tabella come prima. Il resto per tenere insieme più transazioni sulla stessa tabella: la versione confermata per chi
+    legge si costruisce dalle modifiche di **tutte** le transazioni aperte tranne la sua (`snapshot_build`); una pagina
+    con modifiche aperte di un'altra transazione non riceve spazio nuovo (`heap_set_page_guard`, mappa pagina →
+    transazioni ricostruita a fine transazione), così il ROLLBACK di ognuna trova sempre il posto per rimettere le sue
+    righe; `lk_release_reads` rimette IX dopo una SELECT nella stessa transazione. Trovato per strada:
+    `db_session_end` su una sessione rimasta attiva lasciava `g_active` su memoria liberata (con il group commit chi
+    rientrava nel motore aspettava per sempre; il bench lo faceva). Test (`tests/test_sessions.c`, 159 verifiche):
+    righe diverse senza attesa, stessa riga in attesa del COMMIT, righe incrociate → deadlock, chiave di un INSERT non
+    confermato → attesa dell'esito, lettori con due scrittori, ROLLBACK con le stesse pagine riempite da un'altra
+    transazione, crash con due transazioni intrecciate sulla stessa tabella (recupero), stress di 6 sessioni che
+    trasferiscono importi fra 40 conti con 2 lettori che controllano la somma confermata (≈16 000 COMMIT, ≈5 300
+    ROLLBACK, ≈10 000 letture: somma sempre giusta) e riavvio; ASan e TSan puliti. Bench `commit_full_8_shared`
+    (8 sessioni, FULL, righe diverse di **una** tabella): 4 733 commit/s (1 sessione 1 353; SQLite 1 043).
+  - **Resta:** le letture di una tabella con transazioni aperte leggono la versione confermata **senza indici**
+    (scansione intera: costosa sulle tabelle grandi; serve applicare lo snapshot ai risultati degli indici); chiavi
+    primarie di più colonne; UNIQUE secondari e FK con lock per riga (lock S sulla chiave riferita); `SELECT … FOR
+    UPDATE` per righe (oggi X sulla tabella: la coda dei job di Laravel resta in fila).
 
 - [x] **P1.19 `[ENGINE]` Isolation level is misreported (`@@transaction_isolation` = SERIALIZABLE) and `SET … ISOLATION LEVEL` is silently ignored; transactions only get READ COMMITTED** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.18` (locking reads)
   - **Where:** `src/query/executor.c:2779-2780` and `src/server/mysql_wire.c:379` (two hand-kept copies of the variable table, both `"transaction_isolation", "SERIALIZABLE"`); `src/query/parser.c:5014-5016` (every `SET` is accepted: "Si accettano tutte"); READ COMMITTED since P1.7 (plain `SELECT` releases its S locks at statement end; committed-version snapshot per statement).
@@ -235,6 +275,16 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Why:** each committing session holds the whole engine for one fsync (bench `commit_full`: 1.2 k commits/s on NVMe, `make bench` 2026-11-24); on a laptop HDD, network share or encrypted volume (5–10 ms per fsync) that is 100–200 commits/s for the *whole server*, with every reader stalled meanwhile. Group commit (several transactions' records flushed by one fsync) is the standard remedy [not-verified: no MariaDB group-commit page fetched in this review].
   - **Do:** after appending the COMMIT record, release the engine lock and wait on "flushed LSN ≥ my LSN"; the first waiter fsyncs once for everything appended so far and wakes the others (leader / follower). The transaction's locks are released only after its LSN is durable (strict 2PL kept). Rejected: weakening FULL (`synchronous = NORMAL` already offers that trade-off).
   - **Done when:** a new bench scenario `commit_full_8` (8 sessions, FULL) reaches ≥ 4× `commit_full`; the crash-point tests of `tests/test_durability.c` pass with the shared flush.
+  - **Fatto (2026-12-01):** il record COMMIT si scrive nel file col motore in esclusiva, poi la sessione esce dal
+    motore (e dal turno del server) e aspetta in `gc_wait` (`src/bridge/locks.c`): il primo che arriva fa un solo
+    fsync per tutto ciò che è già scritto, gli altri lo aspettano; i lock della transazione si liberano dopo (2PL
+    stretto). Vale per `COMMIT` e per le scritture in autocommit con `synchronous = FULL`; annidato (profondità > 1)
+    resta l'fsync sul posto. Il checkpoint che riscrive il file del log ferma i leader (`gc_hold` / `gc_release`,
+    nuova epoca: chi aspettava è già su disco); un fsync fallito è definitivo come prima, e il log si accorcia solo se
+    il file è ancora quello. Contatori in `DbEngineStats` (`log_group_fsyncs`, `log_group_waits`). Bench nuovo
+    `commit_full_8` (8 sessioni, FULL, una tabella ciascuna; `bench_suite --only commits,commits8`): **4 554
+    commit/s contro 1 298 di una sessione (3,5×; SQLite 1 055 con 8 connessioni)**. `test_durability` (557) verde.
+    Con 8 sessioni sulla **stessa** tabella non si raggruppa ancora: il lock X della tabella le mette in fila (P1.18).
 
 ---
 
@@ -576,8 +626,24 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     segreto`. Ora ogni tabella della lista serve il permesso; nello stesso punto, dentro una routine solo la prima
     tabella era verificata come TEMPORARY della routine (`DROP TABLE tmp, vera` eliminava `vera`). Test in
     `tests/test_auth.c` e `tests/test_sql.c` (verificati: falliscono senza la correzione).
-  - **Ancora aperto:** (d) `DELETE` multi-tabella 8, `SELECT … INTO` 16, `CALL` / parametri 32, `USING` 8,
-    `UPDATE OF` 8, `MATCH` 16, database per statement 8 (tutti con un messaggio d'errore, nessuno silenzioso).
+  - **Corretto (2026-12-01), (d):** parametri di routine e argomenti di `CALL` 32 → 1024 (`SV_MAX_ROUTINE_PARAMS`,
+    liste heap; `RoutineDef` non ha più 32 `RoutineParam` fissi, `exec_call` alloca i valori per il numero reale di
+    parametri); `SELECT … INTO` 16 → 1024 variabili; `JOIN … USING` e trigger `UPDATE OF` 8 → 1024 colonne (heap);
+    `DELETE` multi-tabella 8 → 61 bersagli come le JOIN (`SV_MAX_DML_TABLES`, anche per l'`UPDATE` multi-tabella);
+    nello stesso punto `from_aliases` leggeva solo 16 tabelle del FROM, e un bersaglio dopo la 16ª dava un falso
+    "Unknown table" (ora 61; `DmlTarget` / alias su heap, erano 33 KB di stack); database per statement 8 → 64
+    (`SV_MAX_STMT_DBS`; l'elenco nel nodo è heap, solo se lo statement nomina database). `MATCH` resta 16 colonne:
+    è il limite di MySQL per un indice FULLTEXT. Test in `tests/test_sql.c` (blocco "P3.12 (d)").
+  - **Corretto (2026-12-01), resto:** `PARTITION BY` / `ORDER BY` dentro `OVER` 8 → 4096 (`SV_MAX_ORDER`; liste heap
+    `win_add`, anche per `WINDOW w AS (…)`, dove un clone fallito lasciava NULL nella lista); lista di colonne delle
+    CTE `WITH x(c1, …)` 16 → 1024 (era questo il "16 colonne" delle funzioni tabella); `alias(c1, …)` di una funzione
+    tabella 8 → 1024, con il messaggio giusto (era "Expected a column name"); `RETURNING` 64 → 1024 espressioni, e
+    `RETURNING *, *` oltre 1024 colonne ora è rifiutato **prima** di scrivere (prima le colonne in più sparivano
+    senza errore); `EXECUTE … USING` 64 → 65 535 variabili (heap). Le funzioni finestra per query erano già 64.
+    Test di riavvio per le chiavi a 16 colonne fatto: `k16` / `f10` in `tests/test_sql.c` si ricontrollano dopo il
+    riavvio (PK di 12 e FK di 12 applicate; UNIQUE di 16 e KEY di 10, nell'ordine giusto, in
+    `information_schema.statistics`).
+  - **Ancora aperto:** i nomi a 63 byte (vedi sotto); le soglie dell'ottimizzatore (#7, risultati giusti).
   - **Review 2026 Update (v1.5.0) — function calls take at most 32 arguments, which breaks WordPress `post__in` ordering** — **Fixed 2026-11-28:** call arguments and row values are growable lists (`args_room` in `parser.c`, up to 65 535, named in the message), the variadic functions accept 65 535, and `eval_mysql` keeps the argument values on the heap beyond 32 (`eval_mysql_vals`): before, even the 32-argument cap of the evaluator silently ignored later arguments (`FIELD(35, 1…40)` = 0). Tests in `tests/test_mysql.c`. Original finding — `[reproduced]`: `MAX_FUNC_ARGS 32` (`src/query/parser.c:705`, checked at `:725`; argument arrays allocated at that size at `:722,753,1065,1114,1210,1288,1379`). Probe `/tmp/sv_audit_probe/fargs.c`: `SELECT ID FROM wp_posts WHERE ID IN (…40 ids…) ORDER BY FIELD(wp_posts.ID, …40 ids…)` → "Too many function arguments"; also `JSON_OBJECT` with 20 key / value pairs, `COALESCE` with 41 arguments, `GREATEST` with 40. WordPress core builds that exact clause with one argument per requested post and no batching (`WP_Query::parse_orderby`: `"FIELD({$wpdb->posts}.ID," . implode( ',', array_map( 'absint', $this->query_vars['post__in'] ) ) . ')'`, same for `post_parent__in` / `post_name__in`; github.com/WordPress/wordpress-develop, `src/wp-includes/class-wp-query.php`), so any hand-picked list of more than 31 posts or products fails. **Do:** grow the argument array by doubling (as the other lists in 1.5.0) with a limit far above MySQL practice (e.g. 65 535, the prepared-statement placeholder limit), keep `FIELD` / `ELT` / `JSON_OBJECT` / `COALESCE` / `CONCAT` / `GREATEST` / `LEAST` working at that size; **Done when:** `tests/test_mysql.c` runs the WordPress clause with 500 ids and `JSON_OBJECT` with 100 pairs. Long `IN (…)` lists (10 000 values) and `OR` chains (1 000 terms) already work (probe `inlist.c`).
   - **Review 2026 Update (v1.5.0) — identifiers stop at 63 bytes (MySQL: 64 characters; aliases 256)** — `[reproduced]`: names live in `char[SV_MAX_NAME_LEN]` with `SV_MAX_NAME_LEN 64` counting the NUL (`include/common.h:61`), checked by `copy_text` (`src/query/parser.c:128`). Probe `/tmp/sv_audit_probe/ident64.c`: a 64-character table name and a 64-character column name → "Name or value too long (max 63 characters)"; a 100-character column alias (quoted or not) → same error. MySQL counts identifier length in characters (64) and allows 256-character column aliases, so dumps with maximal names (generated index / constraint names cut to exactly 64) and ORMs emitting long aliases fail here, and non-ASCII names (`città_…`) hit the byte limit even sooner. Long names are rejected, never truncated (no aliasing — checked). **Do:** decouple the on-disk legacy layouts (`SV_V5_*` style constant for v4 / v5 structs) and raise the in-memory name buffers to 64 characters × 4 bytes + NUL (catalog v8 already length-prefixes strings); column aliases in result metadata as heap strings up to 256 characters. **Done when:** `tests/test_mysql.c` creates 64-character ASCII and 64-character accented table / column / index names and selects a 256-character alias.
 
