@@ -19,6 +19,7 @@ SCOPO: lock delle tabelle per le transazioni concorrenti (locking a due fasi str
 #define LK_S  1
 #define LK_X  2
 #define LK_IX 4
+#define LK_IS 8       // intenzione di leggere alcune righe (P1.18: padre di una chiave esterna): in conflitto solo con X
 #define LK_NAME_MAX 96    // nome di una voce: tabella (fino a 63) + separatore + hash della chiave
 
 typedef struct {
