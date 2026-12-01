@@ -2594,6 +2594,7 @@ typedef struct EvalCtx {
     struct EvalCtx* outer;      // query esterna (colonne correlate)
     struct SortKey** win;       // valori delle funzioni finestra (per funzione, per unità)
     int       win_row;          // unità corrente (combinazione o gruppo)
+    const struct GroupAggs* gaggs;   // aggregati calcolati durante la scansione (P1.14), per gruppo = win_row
 } EvalCtx;
 
 static void ctx_error(EvalCtx* c, const char* fmt, const char* a) {
@@ -5760,7 +5761,98 @@ static void distinct_key(EvalVal* v, char* key, size_t kn) {
     }
 }
 
+// ── accumulatore di un aggregato (COUNT / SUM / AVG / MIN / MAX): lo stesso per la valutazione su un gruppo di righe e
+// per l'aggregazione durante la scansione (P1.14), così i due modi danno sempre lo stesso risultato
+enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX };
+typedef struct {
+    int64_t count, isum;
+    double  sum;
+    bool    all_int, overflow, have_best, any_dec, dec_ok;
+    int     max_scale, kind;
+    Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
+    EvalVal best;
+} AggAcc;
+static int agg_kind(const char* f) {
+    return !strcmp(f, "COUNT") ? AGG_COUNT : !strcmp(f, "SUM") ? AGG_SUM : !strcmp(f, "AVG") ? AGG_AVG
+         : !strcmp(f, "MIN") ? AGG_MIN : !strcmp(f, "MAX") ? AGG_MAX : AGG_OTHER;
+}
+static void agg_acc_init(AggAcc* a, const ASTExpr* e) {
+    memset(a, 0, sizeof(*a));
+    a->all_int = true;
+    a->dec_ok = true;
+    a->kind = agg_kind(e->func);
+    dec_from_i64(0, &a->dsum);
+}
+// un valore non NULL (già filtrato per DISTINCT); false = memoria esaurita (errore già nel contesto)
+static bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
+    bool mm = a->kind == AGG_MIN || a->kind == AGG_MAX;
+    a->count++;
+    if (v->is_num || !mm) {
+        double d = ev_as_num(v);
+        a->sum += d;
+        if (a->dec_ok && !mm) {
+            Dec vd;
+            if (ev_get_dec(v, &vd)) {
+                if (v->is_dec) a->any_dec = true;
+                if (vd.scale > a->max_scale) a->max_scale = vd.scale;
+                if (!dec_add(&a->dsum, &vd, &a->dsum)) a->dec_ok = false;
+            } else a->dec_ok = false;                // un double o un testo: la somma resta double
+        }
+        if (v->is_int && !a->overflow) { if (__builtin_add_overflow(a->isum, v->inum, &a->isum)) a->overflow = true; }
+        else a->all_int = false;
+    }
+    if (mm && (!a->have_best || (a->kind == AGG_MIN ? ev_cmp(v, &a->best) < 0 : ev_cmp(v, &a->best) > 0))) {
+        ev_copy(&a->best, v);
+        // il testo (anche quello esatto di un decimale) punta alla riga: copia, perché la riga cambia (durante la
+        // scansione che aggrega è la vista della pagina, riscritta a ogni riga)
+        if (a->best.str && a->best.str != a->best.buf) {
+            EvalVal keep = a->best;
+            if (!ev_text_long(&a->best, keep.str, strlen(keep.str))) { ctx_error(c, "%s", "Out of memory"); return false; }
+            a->best.is_num = keep.is_num; a->best.is_int = keep.is_int; a->best.is_dec = keep.is_dec;
+            a->best.inum = keep.inum; a->best.num = keep.num; a->best.ci = keep.ci;
+        }
+        a->have_best = true;
+    }
+    return true;
+}
+static void agg_acc_final(const AggAcc* a, EvalVal* out) {
+    if (a->kind == AGG_COUNT) { ev_int(out, a->count); return; }
+    if (a->count == 0) { ev_null(out); return; }                 // SUM/AVG/MIN/MAX di nessun valore = NULL
+    if (a->kind == AGG_SUM) {
+        if (a->all_int && !a->overflow) ev_int(out, a->isum);
+        else if (a->any_dec && a->dec_ok) ev_dec(out, &a->dsum);   // SUM di DECIMAL: esatto, con la scala della colonna
+        else ev_num(out, a->sum);
+        return;
+    }
+    if (a->kind == AGG_AVG) {
+        Dec cnt, q, ds = a->dsum;
+        dec_from_i64(a->count, &cnt);
+        // DECIMAL e anche interi: AVG(int) = DECIMAL con scala 4 in MySQL (7.3333, non 7.33333333333333)
+        if ((a->any_dec || (a->all_int && !a->overflow)) && a->dec_ok && dec_div(&ds, &cnt, a->max_scale + DEC_DIV_INC, &q)) { ev_dec(out, &q); return; }
+        ev_num(out, a->sum / (double)a->count);
+        return;
+    }
+    ev_copy(out, &a->best);
+}
+
+// P1.14: aggregati calcolati durante la scansione (plan_load): per gruppo gli accumulatori di ogni aggregato della
+// query, a blocchi che non si spostano (l'EvalVal di MIN / MAX può puntare al suo buffer interno)
+#define GAGG_BLOCK 256
+struct GroupAggs {
+    int      nagg, ngroups, nblocks, capblocks;
+    ASTExpr* agg[64];
+    AggAcc** blocks;                      // blocchi di GAGG_BLOCK gruppi x nagg accumulatori
+};
+static AggAcc* gagg_acc(const struct GroupAggs* g, int group, int k) {
+    return &g->blocks[group / GAGG_BLOCK][(size_t)(group % GAGG_BLOCK) * (size_t)g->nagg + (size_t)k];
+}
+
 static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
+    // calcolato durante la scansione (P1.14): l'unità corrente è il gruppo
+    if (c->gaggs && e->agg_slot > 0 && e->agg_slot <= c->gaggs->nagg && c->win_row >= 0 && c->win_row < c->gaggs->ngroups) {
+        agg_acc_final(gagg_acc(c->gaggs, c->win_row, e->agg_slot - 1), out);
+        return;
+    }
     if (!c->grp) { ctx_error(c, "%s", "Aggregate used outside of a group"); ev_null(out); return; }
     if (!strcmp(e->func, "GROUP_CONCAT")) { eval_group_concat(e, c, out); return; }
     if (eval_agg_extra(e, c, out)) return;
@@ -5768,15 +5860,9 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     if (count_star) { ev_int(out, c->ngrp); return; }
 
     Tuple** saved = c->cur;
-    int64_t count = 0, isum = 0;
-    double sum = 0;
-    bool all_int = true, overflow = false, have_best = false;
-    Dec dsum;                                     // somma esatta se i valori sono decimali e interi (P1.9)
-    dec_from_i64(0, &dsum);
-    bool any_dec = false, dec_ok = true;
-    int max_scale = 0;
-    bool is_min = !strcmp(e->func, "MIN"), is_max = !strcmp(e->func, "MAX");
-    EvalVal best, v;
+    AggAcc acc;
+    agg_acc_init(&acc, e);
+    EvalVal v;
     StrMap seen = {0};
     for (int k = 0; k < c->ngrp; k++) {
         c->cur = c->grp[k];
@@ -5796,7 +5882,7 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             if (!sl) { ctx_error(c, "%s", "Out of memory"); break; }
             if (sl->val >= 0) continue;
             sl->val = 1;
-            count++;
+            acc.count++;
             continue;
         }
         eval_expr(e->args[0], c, &v);
@@ -5809,48 +5895,11 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             if (sl->val >= 0) continue;
             sl->val = 1;
         }
-        count++;
-        if (v.is_num || !(is_min || is_max)) {
-            double d = ev_as_num(&v);
-            sum += d;
-            if (dec_ok && !(is_min || is_max)) {
-                Dec vd;
-                if (ev_get_dec(&v, &vd)) {
-                    if (v.is_dec) any_dec = true;
-                    if (vd.scale > max_scale) max_scale = vd.scale;
-                    if (!dec_add(&dsum, &vd, &dsum)) dec_ok = false;
-                } else dec_ok = false;                       // un double o un testo: la somma resta double
-            }
-            if (v.is_int && !overflow) { if (__builtin_add_overflow(isum, v.inum, &isum)) overflow = true; }
-            else all_int = false;
-        }
-        if ((is_min || is_max) && (!have_best || (is_min ? ev_cmp(&v, &best) < 0 : ev_cmp(&v, &best) > 0))) {
-            ev_copy(&best, &v);
-            if (best.str && best.str != best.buf && !best.is_num) {   // il testo punta alla tupla: copia (la riga corrente cambia)
-                if (!ev_text_long(&best, best.str, strlen(best.str))) { ctx_error(c, "%s", "Out of memory"); break; }
-            }
-            have_best = true;
-        }
+        if (!agg_acc_step(&acc, &v, c)) break;
     }
     sm_free(&seen);
     c->cur = saved;
-    if (!strcmp(e->func, "COUNT")) { ev_int(out, count); return; }
-    if (count == 0) { ev_null(out); return; }                    // SUM/AVG/MIN/MAX di nessun valore = NULL
-    if (!strcmp(e->func, "SUM")) {
-        if (all_int && !overflow) ev_int(out, isum);
-        else if (any_dec && dec_ok) ev_dec(out, &dsum);          // SUM di DECIMAL: esatto, con la scala della colonna
-        else ev_num(out, sum);
-        return;
-    }
-    if (!strcmp(e->func, "AVG")) {
-        Dec cnt, q;
-        dec_from_i64(count, &cnt);
-        // DECIMAL e anche interi: AVG(int) = DECIMAL con scala 4 in MySQL (7.3333, non 7.33333333333333)
-        if ((any_dec || (all_int && !overflow)) && dec_ok && dec_div(&dsum, &cnt, max_scale + DEC_DIV_INC, &q)) { ev_dec(out, &q); return; }   // scala + 4, come MySQL
-        ev_num(out, sum / (double)count);
-        return;
-    }
-    ev_copy(out, &best);
+    agg_acc_final(&acc, out);
 }
 
 static void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
@@ -6404,6 +6453,7 @@ struct SelectPlan {
     int       nout, cap_out;
     ASTExpr** sel;               // le loro espressioni (stessa capacità di out)
     bool      grouped;
+    struct GroupAggs* gaggs;    // P1.14: aggregati calcolati durante la scansione (NULL = sui gruppi di righe)
     bool      correlated;        // usa colonne di una query esterna: rieseguita per ogni riga esterna
     bool      compound;          // primo ramo di UNION / INTERSECT / EXCEPT
     struct SelectPlan* next_arm; // ramo successivo
@@ -6533,9 +6583,18 @@ static bool plan_alloc_src(SelectPlan* p, int ns) {
     return true;
 }
 
+static void gaggs_free(struct GroupAggs* g) {
+    if (!g) return;
+    for (int b = 0; b < g->nblocks; b++) free(g->blocks[b]);
+    free(g->blocks);
+    free(g);
+}
+
 static void plan_free(SelectPlan* p) {
     while (p) {
         SelectPlan* nx = p->next_arm;
+        gaggs_free(p->gaggs);
+        p->gaggs = NULL;
         for (int s = 0; s < p->cap_src; s++) free(p->using_left[s]);
         for (int s = 0; s < p->cap_src; s++) {
             free(p->pre_static[s].v); free(p->pre_dyn[s].v); free(p->jcond[s].v);
@@ -8471,6 +8530,133 @@ static bool olim_cb(void* ctx, const char* key, const RID* rids, int n) {
     return o->ok && o->p->src[o->s].n < o->need;
 }
 
+// P1.14: gli aggregati dell'espressione, se tutti calcolabili durante la scansione (COUNT / SUM / AVG / MIN / MAX senza
+// DISTINCT, su espressioni della tabella senza subquery): posto + 1 in agg_slot. false = no (si fa sui gruppi di righe)
+static bool gagg_plain(const ASTExpr* e) {                // nessun aggregato, finestra o subquery dentro
+    if (!e) return true;
+    if (e->type == EXPR_AGG || e->type == EXPR_WINDOW || e->type == EXPR_SUBQUERY) return false;
+    if (e->type == EXPR_COLUMN && (e->outer || e->rt_const)) return false;
+    if (!gagg_plain(e->left) || !gagg_plain(e->right)) return false;
+    for (int i = 0; i < e->nargs; i++) if (!gagg_plain(e->args[i])) return false;
+    return true;
+}
+static bool gagg_collect(ASTExpr* e, struct GroupAggs* g) {
+    if (!e) return true;
+    if (e->type == EXPR_WINDOW || e->type == EXPR_SUBQUERY) return false;
+    if (e->type == EXPR_AGG) {
+        int k = agg_kind(e->func);
+        if (k == AGG_OTHER || e->agg_distinct || e->nargs > 1 || (e->nargs == 1 && !gagg_plain(e->args[0]))) return false;
+        if (e->nargs == 0 && k != AGG_COUNT) return false;
+        for (int i = 0; i < g->nagg; i++) if (g->agg[i] == e) return true;
+        if (g->nagg >= 64) return false;
+        g->agg[g->nagg++] = e;
+        return true;
+    }
+    if (!gagg_collect(e->left, g) || !gagg_collect(e->right, g)) return false;
+    for (int i = 0; i < e->nargs; i++) if (!gagg_collect(e->args[i], g)) return false;
+    return true;
+}
+
+// la scansione che aggrega: filtri sulla vista, chiave del gruppo (stessi confronti del raggruppamento di arm_exec),
+// prima riga di un gruppo nuovo copiata come le altre righe lette, poi un passo per ogni aggregato
+static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, EvalCtx* ec, Tuple** cur, int* cap) {
+    Source* S = &p->src[s];
+    const ASTNode* n = p->n;
+    ExprVec* f = &p->pre_static[s];
+    int ng = n->select_stmt.num_group;
+    uint8_t* used = used_after_read(p, s);
+    Tuple* view = tuple_create(S->ts->num_columns);
+    size_t scap = SV_PAGE_SIZE + 64;
+    char* sbuf = sv_malloc(scap);
+    EvalVal* kv = sv_malloc(sizeof(EvalVal) * (size_t)(ng ? ng : 1));
+    HeapScan* scan = heap_scan_open(hf, S->ts);
+    HMap gm = {0};
+    SortKey* gk = NULL;
+    int capg = 0, ngroups = 0;
+    ASTExpr** sel0 = ec->sel;                   // GROUP BY alias: le espressioni della SELECT
+    int nsel0 = ec->nsel;
+    ec->sel = p->sel;
+    ec->nsel = p->nout;
+    bool ok = used && view && sbuf && kv && scan;
+    RID rid;
+    size_t len;
+    const uint8_t* data;
+    while (ok && (data = heap_scan_next_raw(scan, &rid, &len)) != NULL) {
+        if (len + 64 > scap) {
+            char* nb = sv_realloc(sbuf, len + 64);
+            if (!nb) { ok = false; break; }
+            sbuf = nb;
+            scap = len + 64;
+        }
+        if (!tuple_view(view, data, len, S->ts, sbuf, scap)) continue;
+        cur[s] = view;
+        if (f->n && !xv_all_true(f, ec)) { cur[s] = NULL; continue; }
+        uint64_t h = 0x84222325cbf29ce4ULL;
+        for (int k = 0; k < ng; k++) {
+            eval_expr(n->select_stmt.group_exprs[k], ec, &kv[k]);
+            h = mix64(h ^ ev_hash(&kv[k]));
+        }
+        int found = -1;
+        for (size_t j = gm.cap ? h & (gm.cap - 1) : 0; gm.cap && gm.v[j] >= 0; j = (j + 1) & (gm.cap - 1))
+            if (gm.h[j] == h) {
+                bool eq = true;
+                for (int k = 0; k < ng && eq; k++) eq = ev_eq_key(&kv[k], &gk[(size_t)gm.v[j] * (size_t)ng + (size_t)k]);
+                if (eq) { found = gm.v[j]; break; }
+            }
+        if (found < 0) {
+            if (ngroups >= capg) {
+                int nc = capg ? capg * 2 : 64;
+                SortKey* nk = sv_realloc(gk, sizeof(SortKey) * (size_t)nc * (size_t)(ng ? ng : 1));
+                if (!nk) { ok = false; break; }
+                gk = nk;
+                capg = nc;
+            }
+            for (int k = 0; k < ng; k++) key_set(&gk[(size_t)ngroups * (size_t)ng + (size_t)k], &kv[k]);
+            if (!hmap_put(&gm, h, ngroups)) { ok = false; break; }
+            if (ngroups / GAGG_BLOCK >= g->nblocks) {                       // un blocco di accumulatori in più
+                if (g->nblocks == g->capblocks) {
+                    int nc = g->capblocks ? g->capblocks * 2 : 8;
+                    AggAcc** nb = sv_realloc(g->blocks, sizeof(AggAcc*) * (size_t)nc);
+                    if (!nb) { ok = false; break; }
+                    g->blocks = nb;
+                    g->capblocks = nc;
+                }
+                g->blocks[g->nblocks] = sv_malloc(sizeof(AggAcc) * (size_t)GAGG_BLOCK * (size_t)g->nagg);
+                if (!g->blocks[g->nblocks]) { ok = false; break; }
+                g->nblocks++;
+            }
+            for (int k = 0; k < g->nagg; k++) agg_acc_init(gagg_acc(g, ngroups, k), g->agg[k]);
+            found = ngroups++;
+            g->ngroups = ngroups;
+            cur[s] = NULL;
+            // la prima riga del gruppo, come le righe lette normalmente (colonne non aggregate e chiavi del gruppo)
+            if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) { ok = false; break; }
+            cur[s] = view;
+        }
+        for (int k = 0; k < g->nagg && ok; k++) {
+            AggAcc* a = gagg_acc(g, found, k);
+            if (g->agg[k]->nargs == 0) { a->count++; continue; }      // COUNT(*)
+            EvalVal v;
+            eval_expr(g->agg[k]->args[0], ec, &v);
+            if (!v.null && !agg_acc_step(a, &v, ec)) ok = false;
+        }
+        cur[s] = NULL;
+        if (ec->err[0]) { snprintf(p->err, sizeof(p->err), "%s", ec->err); ok = false; }
+    }
+    ec->sel = sel0;
+    ec->nsel = nsel0;
+    if (scan) heap_scan_close(scan);
+    for (size_t i = 0; gk && i < (size_t)ngroups * (size_t)ng; i++) free(gk[i].str);
+    free(gk);
+    hmap_free(&gm);
+    free(kv);
+    if (view) { for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false; tuple_free(view); }
+    free(sbuf);
+    free(used);
+    if (ok && (sv_scan_cancelled() || heap_damage(NULL, 0))) { snprintf(p->err, sizeof(p->err), "Query cancelled"); ok = false; }
+    return ok;
+}
+
 static bool plan_load(SelectPlan* p) {
     if (p->loaded) return true;
     p->loaded = true;
@@ -8541,6 +8727,24 @@ static bool plan_load(SelectPlan* p) {
             }
         }
     }
+    // P1.14: GROUP BY (o solo aggregati) su una tabella, aggregati semplici: per gruppo una riga (la prima, per le colonne
+    // non aggregate, come prima) e gli accumulatori, invece di tutte le righe (5 milioni di righe: +858 MB)
+    struct GroupAggs* gg = NULL;
+    {
+        const ASTNode* n = p->n;
+        if (olim_col < 0 && p->grouped && p->nsrc == 1 && !n->select_stmt.distinct && !p->nwins && !p->resid.n && !p->pre_dyn[0].n &&
+            !p->compound && !p->next_arm && !p->correlated && !p->src[0].lateral && p->batch <= 0 && p->probe_col[0] < 0 &&
+            p->range_col[0] < 0 && !p->src[0].is_view && p->src[0].ts && !p->src[0].loaded && !p->src[0].bscan) {
+            gg = sv_try_calloc(1, sizeof(*gg));
+            bool okg = gg != NULL;
+            for (int j = 0; okg && j < p->nout; j++) okg = gagg_collect(p->sel[j], gg);
+            okg = okg && gagg_collect(n->select_stmt.having, gg);
+            for (int j = 0; okg && j < n->select_stmt.num_order; j++) okg = gagg_collect(n->select_stmt.order_exprs[j], gg);
+            for (int j = 0; okg && j < n->select_stmt.num_group; j++) okg = gagg_plain(n->select_stmt.group_exprs[j]);
+            if (!okg || !gg->nagg) { free(gg); gg = NULL; }
+            else for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
+        }
+    }
     Database* db = catalog_current_db(p->x->catalog);
     Tuple* cur[MAX_SOURCES] = {0};
     EvalCtx ec;
@@ -8577,6 +8781,16 @@ static bool plan_load(SelectPlan* p) {
             if (!hf) { snprintf(p->err, sizeof(p->err), "Failed to read table '%.64s'", S->table); return false; }
             int cap = 0;
             bool done = false;
+            if (s == 0 && gg) {
+                free(hf);
+                hf = heap_open(p->x->bp, S->ts->root_page_id, S->ts->num_pages);
+                if (!hf) { gaggs_free(gg); snprintf(p->err, sizeof(p->err), "Failed to read table '%.64s'", S->table); return false; }
+                if (!gagg_scan(p, s, hf, gg, &ec, cur, &cap)) { gaggs_free(gg); free(hf); if (!p->err[0]) snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+                gaggs_free(p->gaggs);
+                p->gaggs = gg;
+                gg = NULL;
+                done = true;
+            }
             if (s == 0 && olim_col >= 0 && db) {
                 int ti = tree_for(S->ts, olim_col);
                 MemIndex* have = ti >= 0 ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[olim_col].name) : NULL;
@@ -9571,6 +9785,7 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
     memset(&ec, 0, sizeof(ec));
     ec.src = p->src; ec.nsrc = p->nsrc; ec.sel = p->sel; ec.nsel = p->nout;
     ec.x = p->x; ec.outer = outer;
+    ec.gaggs = p->gaggs;                                   // aggregati già calcolati durante la scansione (P1.14)
     int w = p->nsrc ? p->nsrc : 1;
     st.combos.w = w;
     Tuple* cur[MAX_SOURCES] = {0};
