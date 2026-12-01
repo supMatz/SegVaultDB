@@ -1361,6 +1361,13 @@ int main(void) {
             for (int i = 0; i < nv; i++) if (vals[i] >= -100 && vals[i] <= -90) cnt++;
             CHECK(num("SELECT COUNT(*) FROM ordn WHERE v BETWEEN -100 AND -90") == cnt, "negative range: %lld (want %d)",
                   num("SELECT COUNT(*) FROM ordn WHERE v BETWEEN -100 AND -90"), cnt);
+            // MIN / MAX dall'albero (anche con un filtro e su una colonna con NULL); nessuna riga: NULL
+            CHECK(num("SELECT MAX(id) FROM imp") == 5000 && num("SELECT MIN(k) FROM imp") == 3 &&
+                  num("SELECT MAX(k) FROM imp WHERE id % 7 = 0") == 14994, "MIN / MAX through the tree");
+            CHECK(num("SELECT MAX(v) FROM ordn") == vals[0] && num("SELECT MIN(v) FROM ordn") == vals[nv - 1], "MIN / MAX over a column with NULLs");
+            QueryResult* mx = q("SELECT MAX(id) FROM imp WHERE id > 99999");
+            CHECK(mx && mx->success && mx->num_rows == 1 && mx->rows[0].cells[0].is_null, "MAX over no rows is NULL");
+            db_result_free(mx);
             // NULL: ultimi in DESC (l'albero finisce prima: la lettura normale), primi in ASC (non dall'albero)
             QueryResult* tail = q("SELECT v FROM ordn ORDER BY v DESC LIMIT 1 OFFSET 299");
             CHECK(tail && tail->success && tail->num_rows == 1 && tail->rows[0].cells[0].is_null, "DESC: the last row is NULL");
