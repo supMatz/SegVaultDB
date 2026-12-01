@@ -87,6 +87,7 @@ fuzz_sv
 # benchmark (make bench)
 build-bench/
 bench_suite
+bench_wire
 test_decimal
 build-test-decimal.txt
 test_platform
