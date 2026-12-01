@@ -128,6 +128,9 @@ void executor_set_stream_sink(ExecRowSink* sink);
 void executor_seq_flush(void);
 // build_missing (chiusura): anche le colonne indicizzate senza indice in memoria (costruito qui e poi liberato)
 int  executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing);
+// P1.15: indici in memoria oltre over byte: alberi su disco e indici pigri (solo le modifiche in memoria). 0 = niente
+int  executor_trees_shrink(ExecCtx* ctx, uint64_t lsn, size_t over);
+size_t executor_index_bytes(void);
 int  executor_trees_garbage(uint32_t** roots);
 void executor_trees_drop_all(Catalog* c);
 void executor_trees_count(Catalog* c);

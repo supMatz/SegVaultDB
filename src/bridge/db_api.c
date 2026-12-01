@@ -58,6 +58,9 @@ SCOPO: Implementazione del bridge GUI <-> DB engine.
 #include "../query/stats.h"
 #include "../query/u8case.h"
 #include "sv_alloc.h"
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "sv_strbuf.h"
 static SvRwLock g_db_rw;
 static _Thread_local int g_lock_depth;
@@ -418,8 +421,24 @@ static void trees_write(void) { trees_write_ex(false); }
 // Checkpoint: pagine e catalogo su disco, poi il log si accorcia. Senza transazioni aperte si svuota; con
 // transazioni aperte (P1.1) resta solo ciò che serve per annullarle (i loro record), così una transazione
 // dimenticata aperta non fa più crescere il log all'infinito né blocca il checkpoint
+static long long g_index_mem;             // memoria massima degli indici in memoria (0 = metà della cache, almeno 64 MB)
+void db_set_index_memory(long long bytes) { g_index_mem = bytes > 0 ? bytes : 0; }
+static size_t index_mem_limit(void) {
+    if (g_index_mem > 0) return (size_t)g_index_mem;
+    size_t over = (size_t)(g_cache_mb > 0 ? g_cache_mb : auto_cache_mb()) << 19;
+    return over < ((size_t)64 << 20) ? (size_t)64 << 20 : over;
+}
 static bool do_checkpoint(void) {
     if (!g_db.initialized || io_failed()) return false;
+    // P1.15: indici in memoria oltre metà della cache delle pagine (almeno 64 MB): i più grandi vanno su disco come
+    // alberi e in memoria restano solo le modifiche. Senza transazioni aperte (devono descrivere le righe confermate)
+    if (g_open_tx == 0 && g_db.wal) {
+        if (executor_trees_shrink(&g_db.exec_ctx, (uint64_t)wal_size(g_db.wal), index_mem_limit()) > 0) {
+#if defined(__GLIBC__)
+            malloc_trim(0);               // la memoria liberata torna al sistema (glibc la terrebbe)
+#endif
+        }
+    }
     if (wal_flush(g_db.wal) != SV_OK || bp_flush_all(g_db.bp) != SV_OK) return false;
     if (cat_save() != SV_OK) return false;
     catalog_mark_logged(g_db.catalog);
@@ -608,7 +627,18 @@ static void maybe_checkpoint(void) {
     // anche con transazioni aperte; ma se i loro record da soli sono tanti, non a ogni statement: solo quando
     // il log è almeno il doppio di quanto era rimasto dopo l'ultimo checkpoint
     int64_t b = wal_bytes(g_db.wal);
-    if (b > g_ckpt_bytes && b > 2 * g_ckpt_kept) do_checkpoint();
+    if (b > g_ckpt_bytes && b > 2 * g_ckpt_kept) {
+        do_checkpoint();
+        return;
+    }
+    // P1.15: indici in memoria oltre il limite (un import grande in una transazione, CREATE INDEX): checkpoint, che
+    // li porta su disco, appena non ci sono transazioni aperte. Al più uno al secondo se non scendono (indici di più
+    // colonne, che non hanno albero)
+    static double last_try;
+    if (g_open_tx == 0 && executor_index_bytes() > index_mem_limit()) {
+        double now = get_time_ms();
+        if (now - last_try >= 1000) { last_try = now; do_checkpoint(); }
+    }
 }
 
 static int g_num_savepoints;
@@ -1392,6 +1422,16 @@ static void chg_drop(uint64_t tx, uint64_t after) {
     }
     g_nchg = k;
     if (g_nchg == 0) { g_nctab = 0; g_ctab_last = -1; }   // nessuna modifica in sospeso: id da capo
+    // dopo una transazione grande (un import da 5 milioni di righe: 384 MB di voci) l'elenco torna alla memoria
+    if (g_nchg == 0 && g_capchg > 4096) {
+        bool big = g_capchg > (1 << 20);
+        free(g_chg); g_chg = NULL; g_capchg = 0;
+#if defined(__GLIBC__)
+        if (big) malloc_trim(0);              // (glibc terrebbe le pagine liberate)
+#else
+        (void)big;
+#endif
+    }
     pg_rebuild();
 }
 
