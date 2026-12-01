@@ -1294,6 +1294,15 @@ int main(void) {
         for (int i = 1; i <= 5000; i++) { char q2[200]; snprintf(q2, sizeof(q2), "INSERT INTO imp VALUES (%d, %d, 'x')", i, i * 3); ok(q2); }
         ok("COMMIT");
         ok("CREATE INDEX imp_k ON imp (k)");
+        // P1.15: colonna intera con negativi e NULL, per intervalli e ORDER BY dall'albero dopo il riavvio
+        ok("CREATE TABLE ordn (id INT PRIMARY KEY, v INT)");
+        for (int i = 1; i <= 300; i++) {
+            char q2[120];
+            if (i % 10 == 0) snprintf(q2, sizeof(q2), "INSERT INTO ordn VALUES (%d, NULL)", i);
+            else snprintf(q2, sizeof(q2), "INSERT INTO ordn VALUES (%d, %d)", i, (i * 37) % 200 - 100);
+            ok(q2);
+        }
+        ok("CREATE INDEX ordn_v ON ordn (v)");
         db_shutdown();
         CHECK(db_init(TB), "reopen after import + CREATE INDEX");
         ok("USE d");
@@ -1302,6 +1311,54 @@ int main(void) {
         long long i1 = stat_num("buffer_misses");
         CHECK(i1 - i0 <= 10 && stat_num("in_memory_indexes") == 0, "both through on-disk trees: %lld pages, %lld in-memory indexes",
               i1 - i0, stat_num("in_memory_indexes"));
+        // P1.15: alberi con chiavi intere in ordine numerico: intervalli e ORDER BY ... LIMIT dall'albero
+        {
+            static char got[8192], want[256];
+            #define TXT(sql, out) do { QueryResult* r_ = q(sql); size_t o_ = 0; out[0] = 0; \
+                for (int i_ = 0; r_ && r_->success && i_ < r_->num_rows && o_ + 32 < sizeof(out); i_++) \
+                    o_ += (size_t)snprintf(out + o_, sizeof(out) - o_, "%s%s", i_ ? "," : "", \
+                                           r_->rows[i_].cells[0].is_null ? "N" : r_->rows[i_].cells[0].value); \
+                db_result_free(r_); } while (0)
+            long long t0 = stat_num("buffer_misses");
+            TXT("SELECT id FROM imp ORDER BY id DESC LIMIT 4", got);
+            CHECK(!strcmp(got, "5000,4999,4998,4997"), "ORDER BY id DESC LIMIT through the tree: %s", got);
+            TXT("SELECT id FROM imp ORDER BY id LIMIT 3 OFFSET 2", got);
+            CHECK(!strcmp(got, "3,4,5"), "ORDER BY id LIMIT OFFSET: %s", got);
+            TXT("SELECT k FROM imp WHERE id % 7 = 0 ORDER BY k DESC LIMIT 3", got);
+            CHECK(!strcmp(got, "14994,14973,14952"), "with a filter: %s", got);
+            TXT("SELECT id FROM imp WHERE id BETWEEN 998 AND 1002", got);
+            CHECK(!strcmp(got, "998,999,1000,1001,1002"), "range on the tree: %s", got);
+            TXT("SELECT id FROM imp WHERE k > 14990 AND k <= 14997", got);
+            CHECK(!strcmp(got, "4997,4998,4999"), "open and closed bounds: %s", got);
+            long long t1 = stat_num("buffer_misses");
+            CHECK(t1 - t0 < 200 && stat_num("in_memory_indexes") == 0, "read through the trees: %lld pages, %lld in-memory indexes",
+                  t1 - t0, stat_num("in_memory_indexes"));
+            // negativi in ordine numerico (DESC), intervallo sui negativi
+            QueryResult* all = q("SELECT v FROM ordn WHERE v IS NOT NULL");
+            int vals[400], nv = 0;
+            for (int i = 0; all && all->success && i < all->num_rows && nv < 400; i++) vals[nv++] = atoi(all->rows[i].cells[0].value);
+            db_result_free(all);
+            for (int x = 0; x < nv; x++) for (int y = x + 1; y < nv; y++) if (vals[y] > vals[x]) { int t = vals[x]; vals[x] = vals[y]; vals[y] = t; }
+            snprintf(want, sizeof(want), "%d,%d,%d", vals[0], vals[1], vals[2]);
+            TXT("SELECT v FROM ordn ORDER BY v DESC LIMIT 3", got);
+            CHECK(!strcmp(got, want), "negative and positive keys, DESC: %s (want %s)", got, want);
+            snprintf(want, sizeof(want), "%d,%d", vals[nv - 2], vals[nv - 1]);
+            TXT("SELECT v FROM ordn WHERE v < 0 ORDER BY v DESC LIMIT 400 OFFSET 0", got);
+            const char* tail2 = strrchr(got, ',');
+            CHECK(tail2 && atoi(tail2 + 1) == vals[nv - 1], "smallest negative last in DESC: %s", tail2 ? tail2 + 1 : got);
+            int cnt = 0;
+            for (int i = 0; i < nv; i++) if (vals[i] >= -100 && vals[i] <= -90) cnt++;
+            CHECK(num("SELECT COUNT(*) FROM ordn WHERE v BETWEEN -100 AND -90") == cnt, "negative range: %lld (want %d)",
+                  num("SELECT COUNT(*) FROM ordn WHERE v BETWEEN -100 AND -90"), cnt);
+            // NULL: ultimi in DESC (l'albero finisce prima: la lettura normale), primi in ASC (non dall'albero)
+            QueryResult* tail = q("SELECT v FROM ordn ORDER BY v DESC LIMIT 1 OFFSET 299");
+            CHECK(tail && tail->success && tail->num_rows == 1 && tail->rows[0].cells[0].is_null, "DESC: the last row is NULL");
+            db_result_free(tail);
+            QueryResult* asc = q("SELECT v FROM ordn ORDER BY v LIMIT 1");
+            CHECK(asc && asc->success && asc->num_rows == 1 && asc->rows[0].cells[0].is_null, "ASC on a nullable column: NULL first");
+            db_result_free(asc);
+            #undef TXT
+        }
         // una scrittura invalida gli alberi: i valori nuovi si trovano
         ok("UPDATE big SET email = 'changed@example.com' WHERE id = 5");
         CHECK(num("SELECT id FROM big WHERE email = 'changed@example.com'") == 5 && num("SELECT COUNT(*) FROM big WHERE email = 'user5@example.com'") == 0,
