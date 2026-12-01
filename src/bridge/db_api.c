@@ -217,7 +217,8 @@ static long auto_cache_mb(void) {
     return mb < 4 ? 4 : mb > 512 ? 512 : mb;
 }
 static int cache_frames(long mb) { long f = mb * 1024 * 1024 / SV_PAGE_SIZE; return f < 16 ? 16 : f > (1 << 20) ? (1 << 20) : (int)f; }
-static uint64_t g_engine_gen;       // aumenta a ogni db_init: le transazioni di prima sono finite
+static uint64_t g_engine_gen;
+static uint64_t g_wal_seq_open;     // record del log all'apertura (db_shutdown: niente da salvare se uguale)       // aumenta a ogni db_init: le transazioni di prima sono finite
 
 static bool io_failed(void) {
     return g_db.initialized && ((g_db.wal && g_db.wal->failed) || (g_db.bp && g_db.bp->io_error));
@@ -330,6 +331,7 @@ static bool db_init_impl(const char* data_directory) {
     g_db.exec_ctx.tx_id   = 0;
     g_engine_gen++;
     gc_init(g_db.wal->fd, g_db.wal->fsize);            // group commit (P1.20): il log aperto è già su disco
+    g_wal_seq_open = g_db.wal->sequence;              // chiusura a vuoto se non cambia
     {                                           // statistiche dell'ottimizzatore (ANALYZE): danneggiate = nessuna
         char sp[1100];
         snprintf(sp, sizeof(sp), "%s" SV_PATH_SEP "segvault.stats", data_directory);
@@ -2746,7 +2748,14 @@ static void db_shutdown_impl(void) {
     // arrivare sul file: il log resta, e il prossimo avvio le annulla con il recupero. Dopo un errore
     // di I/O non si scrive più niente (le pagine senza il loro log violerebbero la regola del WAL).
     bool clean = false;
-    if (!io_failed()) {
+    // chiusura a vuoto (nessun record nel log dall'apertura, nessuna pagina da scrivere): il file è già quello
+    // dell'ultima chiusura pulita, niente catalogo da riscrivere né fsync (prima ~4 ms di fsync a ogni chiusura
+    // anche senza modifiche: 95 aperture al secondo contro le 700 di SQLite)
+    bool idle = !io_failed() && g_db.wal && g_db.wal->sequence == g_wal_seq_open && g_open_tx == 0 && !bp_has_dirty(g_db.bp);
+    if (idle) {
+        executor_seq_flush();                            // (NEXTVAL non scrive nel log)
+        clean = true;
+    } else if (!io_failed()) {
         executor_seq_flush();                            // sequenze col valore esatto (non la riserva)
         trees_write();                                   // indici su disco per il prossimo avvio (P1.6)
         bool flushed = wal_flush(g_db.wal) == SV_OK && bp_flush_all(g_db.bp) == SV_OK;
@@ -2763,7 +2772,7 @@ static void db_shutdown_impl(void) {
     if (!io_failed()) wal_write_buffer(g_db.wal);
     else g_db.wal->blen = 0;
     // senza log (eliminato qui sotto) il prossimo avvio riparte dall'LSN scritto nell'intestazione del file
-    if (clean && (page_header_write(g_db.db_fd, (uint64_t)wal_size(g_db.wal)) != SV_OK || sv_fsync(g_db.db_fd) != 0)) clean = false;
+    if (clean && !idle && (page_header_write(g_db.db_fd, (uint64_t)wal_size(g_db.wal)) != SV_OK || sv_fsync(g_db.db_fd) != 0)) clean = false;
     wal_destroy(g_db.wal);
     // checkpoint: tutte le modifiche sono su disco, il log non serve più.
     // Al prossimo avvio il recovery lavora solo dopo un arresto anomalo.

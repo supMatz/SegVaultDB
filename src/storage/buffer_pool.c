@@ -443,6 +443,15 @@ static int flush_all_locked(BufferPool* bp) {
     return ok ? SV_OK : SV_IO_ERROR;
 }
 
+bool bp_has_dirty(BufferPool* bp) {
+    lock_all(bp);
+    bool d = false;
+    for (int k = 0; k < bp->nparts && !d; k++)
+        for (int i = 0; i < bp->parts[k].capacity && !d; i++) d = bp->parts[k].frames[i].page && bp->parts[k].frames[i].dirty;
+    unlock_all(bp);
+    return d;
+}
+
 int bp_flush_all(BufferPool* bp) {
     lock_all(bp);
     int r = flush_all_locked(bp);

@@ -99,6 +99,7 @@ Page* bp_fetch(BufferPool* bp, uint32_t page_id);
 // segnala che hai finito di usare la pagina
 // dirty=true: hai modificato la pagina (verrà scritta al prossimo flush)
 void bp_unpin(BufferPool* bp, uint32_t page_id, bool dirty);
+bool bp_has_dirty(BufferPool* bp);   // qualche pagina modificata non ancora scritta
 
 // crea una nuova pagina e la porta in cache (pinnata)
 // ritorna il page_id della nuova pagina
