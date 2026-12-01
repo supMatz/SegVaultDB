@@ -1303,6 +1303,17 @@ int main(void) {
             ok(q2);
         }
         ok("CREATE INDEX ordn_v ON ordn (v)");
+        // P1.15: colonne con molti doppioni (più di 600 righe per valore): albero con una voce per riga
+        ok("CREATE TABLE dupt (id INT PRIMARY KEY, st VARCHAR(20), g INT)");
+        ok("BEGIN");
+        for (int i = 1; i <= 3000; i++) {
+            char q2[160];
+            snprintf(q2, sizeof(q2), "INSERT INTO dupt VALUES (%d, '%s', %d)", i, i % 3 == 0 ? "Published" : i % 3 == 1 ? "draft" : "trash", i % 4);
+            ok(q2);
+        }
+        ok("COMMIT");
+        ok("CREATE INDEX dupt_st ON dupt (st)");
+        ok("CREATE INDEX dupt_g ON dupt (g)");
         db_shutdown();
         CHECK(db_init(TB), "reopen after import + CREATE INDEX");
         ok("USE d");
@@ -1354,6 +1365,20 @@ int main(void) {
             QueryResult* tail = q("SELECT v FROM ordn ORDER BY v DESC LIMIT 1 OFFSET 299");
             CHECK(tail && tail->success && tail->num_rows == 1 && tail->rows[0].cells[0].is_null, "DESC: the last row is NULL");
             db_result_free(tail);
+            // molti doppioni: ricerche e intervalli dall'albero con una voce per riga, senza indici in memoria
+            long long d0 = stat_num("buffer_misses");
+            {   // stesso risultato della lettura della tabella (CONCAT: niente indice), qualunque sia la collation
+                long long via = num("SELECT COUNT(*) FROM dupt WHERE st = 'published'"), scan = num("SELECT COUNT(*) FROM dupt WHERE CONCAT(st, '') = 'published'");
+                long long via2 = num("SELECT COUNT(*) FROM dupt WHERE st = 'Published'");
+                CHECK(via == scan && via2 == 1000 && num("SELECT COUNT(*) FROM dupt WHERE st = 'draft'") == 1000 &&
+                      num("SELECT COUNT(*) FROM dupt WHERE st = 'nope'") == 0, "text key with 1 000 rows each: %lld (scan %lld), %lld", via, scan, via2);
+            }
+            CHECK(num("SELECT COUNT(*) FROM dupt WHERE g = 2") == 750 && num("SELECT SUM(id) FROM dupt WHERE g = 0") == 1126500 &&
+                  num("SELECT COUNT(*) FROM dupt WHERE g BETWEEN 1 AND 2") == 1500, "integer key with 750 rows each, and a range");
+            TXT("SELECT g FROM dupt ORDER BY g DESC LIMIT 2", got);
+            CHECK(!strcmp(got, "3,3"), "ORDER BY over a duplicate-key tree: %s", got);
+            long long d1 = stat_num("buffer_misses");
+            CHECK(stat_num("in_memory_indexes") == 0, "no in-memory index built for them (%lld pages read)", d1 - d0);
             QueryResult* asc = q("SELECT v FROM ordn ORDER BY v LIMIT 1");
             CHECK(asc && asc->success && asc->num_rows == 1 && asc->rows[0].cells[0].is_null, "ASC on a nullable column: NULL first");
             db_result_free(asc);
