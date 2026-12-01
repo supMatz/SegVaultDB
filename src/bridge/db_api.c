@@ -1779,8 +1779,17 @@ static bool table_has_other_unique(const TableSchema* ts, int pk) {
 static int g_row_stmts;                    // statement eseguiti con i lock per riga (diagnostica, test)
 int db_row_lock_statements(void) { return g_row_stmts; }
 
+// la tabella ha chiavi esterne sue o è riferita da una chiave esterna (anche da se stessa)
+static bool table_in_fk(const Database* d, const TableSchema* ts) {
+    for (int k = 0; k < ts->num_constraints; k++) if (ts->constraints[k].kind == CONS_FOREIGN) return true;
+    for (int t = 0; t < d->num_tables; t++)
+        for (int k = 0; k < d->tables[t]->num_constraints; k++)
+            if (d->tables[t]->constraints[k].kind == CONS_FOREIGN && !strcasecmp(d->tables[t]->constraints[k].ref_table, ts->name)) return true;
+    return false;
+}
+
 static void row_lock_refine(const ASTNode* st, LockSet* ls) {
-    if (g_chg_lost || ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_X) return;
+    if (g_chg_lost || ls->overflow || ls->n < 2 || ls->r[ls->n - 1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_X) return;
     if (st->returning || st->nret) return;
     const char* tname = st->type == NODE_INSERT ? st->insert_stmt.table_name : st->type == NODE_UPDATE ? st->update_stmt.table_name
                       : st->type == NODE_DELETE ? st->delete_stmt.table_name : NULL;
@@ -1791,6 +1800,17 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
     if (!ts) return;
     for (int g = 0; g < d->num_triggers; g++) if (!strcasecmp(d->triggers[g].table_name, ts->name)) return;
     for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].flags & COLF_GENERATED) return;
+    // chiavi esterne: solo INSERT su una tabella figlia (lock S sulla chiave del padre, IS sul padre); UPDATE e DELETE
+    // su una tabella con chiavi esterne (o riferita, anche da se stessa: CASCADE / RESTRICT leggono righe di altri) no
+    bool fk = table_in_fk(d, ts);
+    if (fk && st->type != NODE_INSERT) return;
+    for (int i = 1; i < ls->n - 1; i++) {                      // le altre voci: solo i padri delle sue chiavi esterne
+        if (ls->r[i].db != ls->r[0].db || ls->r[i].mode != LK_S) return;
+        bool parent = false;
+        for (int k = 0; k < ts->num_constraints && !parent; k++)
+            parent = ts->constraints[k].kind == CONS_FOREIGN && !strcasecmp(ts->constraints[k].ref_table, ls->r[i].table);
+        if (!parent) return;
+    }
     int pk = -1, npk = 0;
     for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
     for (int k = 0; k < ts->num_constraints; k++)
@@ -1830,11 +1850,57 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
             }
         } else if (npk > 1) nk = -1;                             // chiave di più colonne: la tabella intera
     }
-    if (nk < 0 || ls->n + nk > MAX_STMT_LOCKS) { free(keys); return; }
-    LkReq tab = ls->r[0], glob = ls->r[1];
+    // padri: la chiave riferita da ogni riga inserita (valore letterale, sulla chiave primaria di una colonna del padre)
+    LkReq* par = NULL;
+    int npar = 0;
+    if (nk >= 0 && fk) {
+        par = sv_malloc(sizeof(LkReq) * MAX_STMT_LOCKS);
+        if (!par) { free(keys); return; }
+        const ASTNode* n = st;
+        for (int k = 0; k < ts->num_constraints && nk >= 0; k++) {
+            const Constraint* c = &ts->constraints[k];
+            if (c->kind != CONS_FOREIGN) continue;
+            TableSchema* pt = catalog_get_table(g_db.catalog, d->name, c->ref_table);
+            int ppk = -1, nppk = 0;
+            for (int q = 0; pt && q < pt->num_columns; q++) if (pt->columns[q].primary_key) { ppk = q; nppk++; }
+            if (!pt || c->ncols != 1 || nppk != 1 || strcasecmp(pt->columns[ppk].name, c->ref_cols[0])) { nk = -1; break; }
+            int fc = c->cols[0], at = -1;
+            if (n->insert_stmt.num_cols == 0) at = fc;
+            else for (int q = 0; q < n->insert_stmt.num_cols; q++) if (!strcasecmp(n->insert_stmt.columns[q], ts->columns[fc].name)) at = q;
+            if (at < 0) {                                        // dal DEFAULT: solo se NULL (nessun padre da controllare)
+                if (ts->columns[fc].has_default && strcasecmp(ts->columns[fc].default_val, "NULL")) nk = -1;
+                continue;
+            }
+            char low[64];
+            size_t ll = strlen(pt->name);
+            if (ll >= sizeof(low)) ll = sizeof(low) - 1;
+            for (size_t q = 0; q < ll; q++) low[q] = (char)tolower((unsigned char)pt->name[q]);
+            low[ll] = '\0';
+            bool have_tab = false;
+            for (int q = 0; q < npar && !have_tab; q++) have_tab = par[q].mode == LK_IS && !strcmp(par[q].table, low);
+            if (!have_tab) { if (npar >= MAX_STMT_LOCKS) { nk = -1; break; } par[npar].db = ls->r[0].db; par[npar].mode = LK_IS; snprintf(par[npar].table, sizeof(par[npar].table), "%s", low); npar++; }
+            for (int r = 0; r < n->insert_stmt.num_rows && nk >= 0; r++) {
+                const ASTExpr* v = at < n->insert_stmt.num_values ? n->insert_stmt.values[r * n->insert_stmt.num_values + at] : NULL;
+                if (v && v->type == EXPR_NULL) continue;         // NULL: nessun padre
+                char kt[24];
+                if (!row_key_text(&pt->columns[ppk], v, kt, sizeof(kt)) || npar >= MAX_STMT_LOCKS || npar >= ROW_LOCK_MAX) { nk = -1; break; }
+                LkReq q;
+                q.db = ls->r[0].db;
+                q.mode = LK_S;
+                snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", low, kt);
+                bool dup = false;
+                for (int j = 0; j < npar && !dup; j++) dup = !strcmp(par[j].table, q.table);
+                if (!dup) par[npar++] = q;
+            }
+        }
+    }
+    if (nk < 0 || nk + npar + 2 > MAX_STMT_LOCKS) { free(keys); free(par); return; }
+    LkReq tab = ls->r[0], glob = ls->r[ls->n - 1];
     tab.mode = LK_IX;
     ls->n = 0;
     ls->r[ls->n++] = tab;
+    for (int j = 0; j < npar; j++) ls->r[ls->n++] = par[j];
+    free(par);
     for (int k = 0; k < nk; k++) {
         LkReq q;
         q.db = tab.db;

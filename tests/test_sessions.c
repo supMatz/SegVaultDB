@@ -708,6 +708,65 @@ int main(void) {
               "all of A's rows back, B's kept: %lld rows, %lld bytes (want %lld)", num("SELECT COUNT(*) FROM a.rp"), num("SELECT SUM(LENGTH(s)) FROM a.rp"), want);
         CHECK(num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'") == 60 - 20, "A's rows have their old text: %lld", num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'"));
 
+        // chiavi esterne: INSERT in una tabella figlia per righe (IS sul padre + S sulla chiave riferita)
+        {
+            ok("CREATE TABLE fp (id INT PRIMARY KEY, n VARCHAR(10))");
+            ok("CREATE TABLE fc (id INT PRIMARY KEY, pid INT REFERENCES fp(id))");
+            ok("INSERT INTO a.fp VALUES (1, 'a'), (2, 'b')");
+            int r0 = db_row_lock_statements();
+            CHECK(db_session_enter(ra) && ok("BEGIN") && ok("INSERT INTO fc VALUES (1, 1)"), "A inserts a child");
+            db_session_leave(ra);
+            double tf = now_ms();
+            CHECK(db_session_enter(rb) && ok("BEGIN") && ok("INSERT INTO fc VALUES (2, 2)"), "B inserts another child beside A");
+            CHECK(now_ms() - tf < 100 && db_row_lock_statements() - r0 >= 2, "no wait, row locks used (%d)", db_row_lock_statements() - r0);
+            CHECK(ok("COMMIT"), "B commits");
+            db_session_leave(rb);
+            CHECK(db_session_enter(ra) && ok("COMMIT"), "A commits");
+            db_session_leave(ra);
+            // un padre non confermato: il figlio aspetta il suo esito (confermato: entra; annullato: errore di chiave esterna)
+            CHECK(db_session_enter(ra) && ok("BEGIN") && ok("INSERT INTO fp VALUES (10, 'x')"), "A inserts parent 10");
+            db_session_leave(ra);
+            DlArg wc = { rb, "INSERT INTO a.fc VALUES (3, 10)", false, "" };
+            pthread_t tc;
+            pthread_create(&tc, NULL, dl_thread, &wc);
+            usleep(150000);
+            CHECK(!wc.ok && !wc.err[0], "the child waits for the uncommitted parent");
+            CHECK(db_session_enter(ra) && ok("COMMIT"), "A commits the parent");
+            db_session_leave(ra);
+            pthread_join(tc, NULL);
+            CHECK(wc.ok, "the child goes in after the parent's COMMIT: %s", wc.err);
+            CHECK(db_session_enter(ra) && ok("BEGIN") && ok("INSERT INTO fp VALUES (11, 'y')"), "A inserts parent 11");
+            db_session_leave(ra);
+            DlArg wr = { rb, "INSERT INTO a.fc VALUES (4, 11)", false, "" };
+            pthread_create(&tc, NULL, dl_thread, &wr);
+            usleep(150000);
+            CHECK(db_session_enter(ra) && ok("ROLLBACK"), "A rolls the parent back");
+            db_session_leave(ra);
+            pthread_join(tc, NULL);
+            CHECK(!wr.ok && (strstr(wr.err, "oreign") || strstr(wr.err, "FOREIGN")), "the child is refused after the parent's ROLLBACK: %s", wr.err);
+            // un padre cancellato da una transazione aperta (lock della tabella: è riferita): il figlio aspetta
+            CHECK(db_session_enter(ra) && ok("BEGIN") && ok("DELETE FROM fc WHERE pid = 2") && ok("DELETE FROM fp WHERE id = 2"), "A deletes parent 2");
+            db_session_leave(ra);
+            DlArg wd = { rb, "INSERT INTO a.fc VALUES (5, 2)", false, "" };
+            pthread_create(&tc, NULL, dl_thread, &wd);
+            usleep(150000);
+            CHECK(!wd.ok && !wd.err[0], "the child waits while the parent is being deleted");
+            CHECK(db_session_enter(ra) && ok("ROLLBACK"), "A rolls back");
+            db_session_leave(ra);
+            pthread_join(tc, NULL);
+            CHECK(wd.ok, "the child goes in after the rollback: %s", wd.err);
+            CHECK(num("SELECT COUNT(*) FROM a.fc") == 4 && num("SELECT COUNT(*) FROM a.fp") == 3, "children and parents consistent");
+            // tabella che riferisce se stessa: DELETE resta col lock della tabella (CASCADE / RESTRICT leggono altre righe)
+            ok("CREATE TABLE se (id INT PRIMARY KEY, boss INT REFERENCES se(id))");
+            ok("INSERT INTO a.se VALUES (1, NULL), (2, 1)");
+            int r1 = db_row_lock_statements();
+            CHECK(db_session_enter(ra) && ok("BEGIN") && ok("DELETE FROM se WHERE id = 2") && db_row_lock_statements() == r1,
+                  "self-referencing DELETE takes the table lock");
+            CHECK(ok("ROLLBACK"), "rollback");
+            db_session_leave(ra);
+            ok("DROP TABLE a.se"); ok("DROP TABLE a.fc"); ok("DROP TABLE a.fp");
+        }
+
         // la versione confermata con gli indici: ricerche per chiave su una tabella grande con una transazione aperta
         // (prima: scansione intera per ogni ricerca)
         {
