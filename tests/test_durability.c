@@ -1287,6 +1287,21 @@ int main(void) {
             for (int j = 0; j < er->num_cols; j++) if (!er->rows[i].cells[j].is_null && strstr(er->rows[i].cells[j].value, "B+tree on disk")) on_disk = true;
         db_result_free(er);
         CHECK(on_disk, "EXPLAIN shows the B+tree on disk");
+        // un DDL butta gli indici in memoria: dopo un import seguito da CREATE INDEX la chiusura li costruisce lo stesso
+        // (prima nessun albero: dopo ogni riavvio la prima ricerca ricostruiva l'indice leggendo tutta la tabella)
+        ok("CREATE TABLE imp (id INT PRIMARY KEY, k INT, pad VARCHAR(100))");
+        ok("BEGIN");
+        for (int i = 1; i <= 5000; i++) { char q2[200]; snprintf(q2, sizeof(q2), "INSERT INTO imp VALUES (%d, %d, 'x')", i, i * 3); ok(q2); }
+        ok("COMMIT");
+        ok("CREATE INDEX imp_k ON imp (k)");
+        db_shutdown();
+        CHECK(db_init(TB), "reopen after import + CREATE INDEX");
+        ok("USE d");
+        long long i0 = stat_num("buffer_misses");
+        CHECK(num("SELECT k FROM imp WHERE id = 4321") == 12963 && num("SELECT id FROM imp WHERE k = 300") == 100, "lookups after the import");
+        long long i1 = stat_num("buffer_misses");
+        CHECK(i1 - i0 <= 10 && stat_num("in_memory_indexes") == 0, "both through on-disk trees: %lld pages, %lld in-memory indexes",
+              i1 - i0, stat_num("in_memory_indexes"));
         // una scrittura invalida gli alberi: i valori nuovi si trovano
         ok("UPDATE big SET email = 'changed@example.com' WHERE id = 5");
         CHECK(num("SELECT id FROM big WHERE email = 'changed@example.com'") == 5 && num("SELECT COUNT(*) FROM big WHERE email = 'user5@example.com'") == 0,

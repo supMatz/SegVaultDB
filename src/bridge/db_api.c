@@ -403,9 +403,12 @@ static void trees_free_garbage(void) {
 }
 
 // alberi degli indici in memoria (CHECKPOINT, chiusura): solo senza transazioni aperte
-static void trees_write(void) {
-    if (g_open_tx == 0 && !io_failed() && g_db.wal) executor_trees_write(&g_db.exec_ctx, (uint64_t)wal_size(g_db.wal));
+// all: alla chiusura anche gli alberi delle colonne indicizzate senza indice in memoria (il prossimo avvio non le
+// ricostruisce leggendo tutta la tabella); al CHECKPOINT solo quelli degli indici già in memoria
+static void trees_write_ex(bool all) {
+    if (g_open_tx == 0 && !io_failed() && g_db.wal) executor_trees_write(&g_db.exec_ctx, (uint64_t)wal_size(g_db.wal), all);
 }
+static void trees_write(void) { trees_write_ex(false); }
 
 // Checkpoint: pagine e catalogo su disco, poi il log si accorcia. Senza transazioni aperte si svuota; con
 // transazioni aperte (P1.1) resta solo ciò che serve per annullarle (i loro record), così una transazione
@@ -492,6 +495,10 @@ static bool do_vacuum_full(int* freed) {
             g_db.catalog->current_db = prev;
         }
     }
+    // gli alberi su disco tenuti in vita dagli indici in memoria che li usavano come base (invalidati qui sopra con le
+    // tabelle) si liberano ora: altrimenti le loro pagine restavano in fondo al file e il file non si accorciava
+    trees_free_garbage();
+    bp_free_lowest_first(g_db.bp);
     if (bp_flush_all(g_db.bp) != SV_OK) return false;
     int cut = bp_truncate_free_tail(g_db.bp);
     if (cut < 0) return false;
@@ -2757,7 +2764,7 @@ static void db_shutdown_impl(void) {
         clean = true;
     } else if (!io_failed()) {
         executor_seq_flush();                            // sequenze col valore esatto (non la riserva)
-        trees_write();                                   // indici su disco per il prossimo avvio (P1.6)
+        trees_write_ex(true);                            // indici su disco per il prossimo avvio (P1.6)
         bool flushed = wal_flush(g_db.wal) == SV_OK && bp_flush_all(g_db.bp) == SV_OK;
         bool cat = cat_save() == SV_OK;
         if (flushed && cat) trees_free_garbage();
