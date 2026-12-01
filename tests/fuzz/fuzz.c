@@ -479,6 +479,9 @@ static void run_diff(void) {
             snprintf(q, sizeof(q), "INSERT INTO dt2 VALUES (%d, %d)", i % 6 - 2, i % 4);
             db_result_free(db_execute(q)); sqlite3_exec(g_lite, q, NULL, NULL, NULL);
         }
+        // indici secondari: le ricerche per chiave e per intervallo passano dall'indice (stessi risultati di SQLite)
+        const char* ix[] = { "CREATE INDEX dt_a ON dt (a)", "CREATE INDEX dt_b ON dt (b)", "CREATE INDEX dt2_k ON dt2 (k)" };
+        for (int i = 0; i < 3; i++) { db_result_free(db_execute(ix[i])); sqlite3_exec(g_lite, ix[i], NULL, NULL, NULL); }
     }
     char cond[2000], e1[700], e2[700], sql[4200];
     gen_cond(cond, sizeof(cond), 0);
