@@ -3356,14 +3356,16 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         else if (q < 0) ok = false;                          // l'errore lo dà la via normale
         else idx = q;
     }
-    // le tabelle lette non devono essere in scrittura in una transazione aperta (niente letture sporche):
-    // lock S presi senza aspettare, altrimenti la via normale (che aspetta)
-    static _Thread_local char ro_owner;
+    // le tabelle lette non devono essere in scrittura in una transazione aperta (niente letture sporche): altrimenti
+    // la via normale (che legge la versione confermata o aspetta). Basta controllare, senza prendere lock S: col
+    // motore in lettura nessuna scrittura gira e nessun titolare nuovo compare (si aggiungono solo col motore in
+    // esclusiva). Prima lk_try + lk_release_all a ogni lettura: il mutex dei lock metteva in fila i lettori
+    // (16 lettori: 1,2 milioni di letture al secondo invece di 2,5)
     LockSet* rls = NULL;
     if (ok) {
         rls = sv_malloc(sizeof(LockSet));
         if (rls) stmt_locks(parsed->statements[0], tokens, rls, idx);   // nomi non qualificati: il database della richiesta
-        if (!rls || !lk_try(&ro_owner, rls->r, rls->n)) { ok = false; *refused = true; }
+        if (!rls || lk_conflicts(rls->r, rls->n)) { ok = false; *refused = true; }
     }
     if (ok) {
         const char* dn = idx >= 0 ? g_db.catalog->databases[idx].name : "";
@@ -3398,7 +3400,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         }
         if (r) r->exec_time_ms = get_time_ms() - t0;
     } else *refused = true;
-    if (rls) { lk_release_all(&ro_owner); free(rls); }
+    free(rls);
     return r;
 }
 

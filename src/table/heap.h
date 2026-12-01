@@ -60,6 +60,7 @@ typedef struct HeapSnapshot {
 } HeapSnapshot;
 void heap_snapshot_set(const HeapSnapshot* snaps, int n);   // NULL, 0 = nessuna
 bool heap_snapshot_active(uint32_t root);
+const HeapSnapshot* heap_snapshot_of(uint32_t root);        // NULL = nessuna versione confermata per la tabella
 
 HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema);
 Tuple* heap_scan_next(HeapScan* scan, RID* out_rid);

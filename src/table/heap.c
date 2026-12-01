@@ -448,6 +448,7 @@ static const HeapSnapshot* snap_of(uint32_t root) {
 }
 
 bool heap_snapshot_active(uint32_t root) { return snap_of(root) != NULL; }
+const HeapSnapshot* heap_snapshot_of(uint32_t root) { return snap_of(root); }
 
 static int rid_cmp(RID a, RID b) {
     if (a.page_id != b.page_id) return a.page_id < b.page_id ? -1 : 1;

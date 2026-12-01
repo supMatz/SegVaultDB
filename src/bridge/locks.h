@@ -52,6 +52,9 @@ const void* lk_blocker(const void* owner, const LkReq* req, int n);
 const void* lk_x_holder(int db, const char* table, const void* except);
 // chi (diverso da except) tiene la voce in un modo in conflitto con mode: fino a max in out, ritorna quanti sono
 int lk_holders(int db, const char* table, const void* except, uint8_t mode, const void** out, int max);
+// P1.17: qualcuno tiene una di queste voci in un modo in conflitto (solo controllo, niente preso): le letture in
+// parallelo col motore in lettura, dove nessun titolare nuovo può comparire
+bool lk_conflicts(const LkReq* req, int n);
 // il modo coperto: held copre req (X copre tutto; S+IX copre S e IX)
 bool lk_covers(uint8_t held, uint8_t req);
 // modo con cui owner tiene già ognuno dei lock req (0 = no), prima di uno statement

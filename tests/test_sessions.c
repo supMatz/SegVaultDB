@@ -708,6 +708,39 @@ int main(void) {
               "all of A's rows back, B's kept: %lld rows, %lld bytes (want %lld)", num("SELECT COUNT(*) FROM a.rp"), num("SELECT SUM(LENGTH(s)) FROM a.rp"), want);
         CHECK(num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'") == 60 - 20, "A's rows have their old text: %lld", num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'"));
 
+        // la versione confermata con gli indici: ricerche per chiave su una tabella grande con una transazione aperta
+        // (prima: scansione intera per ogni ricerca)
+        {
+            ok("CREATE TABLE big (id INT PRIMARY KEY, k INT, s VARCHAR(200))");
+            ok("INSERT INTO a.big SELECT g.n, g.n, 'x' FROM GENERATE_SERIES(1, 60000) AS g(n)");
+            ok("CREATE INDEX big_k ON a.big (k)");
+            CHECK(num("SELECT id FROM a.big WHERE k = 10") == 10 && num("SELECT k FROM a.big WHERE id = 7") == 7, "indexes built");
+            // A (lock della tabella: UPDATE con scansione) cambia la chiave di 10, sposta 11 (riga più lunga),
+            // cancella 20, inserisce 70000
+            CHECK(db_session_enter(ra) && ok("BEGIN") && ok("UPDATE big SET k = 999999 WHERE k = 10 OR s = 'nessuno'") &&
+                  ok("UPDATE big SET s = REPEAT('y', 190) WHERE k = 11 OR s = 'nessuno'") && ok("DELETE FROM big WHERE k = 20 OR s = 'nessuno'") &&
+                  ok("INSERT INTO big VALUES (70000, 70000, 'new')"), "A changes big");
+            db_session_leave(ra);
+            double tk0 = now_ms();
+            CHECK(num("SELECT id FROM a.big WHERE k = 10") == 10, "committed key found through the index");
+            CHECK(num("SELECT COUNT(*) FROM a.big WHERE k = 999999") == 0, "the uncommitted key is not seen");
+            CHECK(num("SELECT LENGTH(s) FROM a.big WHERE k = 11") == 1, "a moved row in its committed version");
+            CHECK(num("SELECT id FROM a.big WHERE k = 20") == 20 && num("SELECT id FROM a.big WHERE id = 20") == 20, "a deleted row is still there");
+            CHECK(num("SELECT COUNT(*) FROM a.big WHERE id = 70000") == 0 && num("SELECT COUNT(*) FROM a.big WHERE k = 70000") == 0, "the new row is not");
+            long long sum = 0;
+            for (int i = 0; i < 200; i++) { char q[96]; snprintf(q, sizeof q, "SELECT k FROM a.big WHERE id = %d", 100 + i * 7); sum += num(q); }
+            double tl = now_ms() - tk0;
+            long long wk = 0;
+            for (int i = 0; i < 200; i++) wk += 100 + i * 7;
+            CHECK(sum == wk, "200 key lookups beside an open transaction: %lld", sum);
+            printf("committed-version key lookups on 60 000 rows: 207 in %.0f ms\n", tl);
+            CHECK(tl < 2000, "key lookups use the index (%.0f ms for 207)", tl);
+            CHECK(db_session_enter(ra) && ok("ROLLBACK"), "A rolls back");
+            db_session_leave(ra);
+            CHECK(num("SELECT COUNT(*) FROM a.big") == 60000 && num("SELECT id FROM a.big WHERE k = 10") == 10, "big restored");
+            ok("DROP TABLE a.big");
+        }
+
         // stress: 6 sessioni trasferiscono importi fra 40 conti (COMMIT, ROLLBACK, deadlock), 2 lettori controllano
         // che la somma confermata sia sempre la stessa; poi un riavvio
         ok("CREATE TABLE acc (id INT PRIMARY KEY, bal INT)");
