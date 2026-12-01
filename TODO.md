@@ -118,6 +118,14 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 ## P1 — Core Engine Performance & ACID Architecture
 
 - [~] **P1.15 `[ENGINE]` On-disk B+tree maintained by writes (P1.6 step 2)** — [code] · **Size:** XL · **Deps:** P1.6
+  - **2026-12-01:** un DDL butta gli indici in memoria, quindi dopo un import seguito da `CREATE INDEX` la chiusura
+    non scriveva nessun albero e ogni riavvio ricostruiva ogni indice con una scansione: su 5 milioni di righe la
+    prima ricerca per chiave costava 1,6 s e +900 MB. Ora la chiusura costruisce gli alberi mancanti (indice, albero,
+    indice liberato): prima ricerca 0,1 ms, memoria a regime 270 MB invece di 1,1 GB. VACUUM FULL libera gli alberi
+    tenuti in vita dagli indici pigri dopo aver ricostruito le tabelle (prima il file non si accorciava). **Limiti
+    dell'albero che restano il cuore di questa voce:** al massimo 600 RID per chiave (una colonna con 25 000 doppioni
+    non ha albero: 600 ms la prima ricerca dopo il riavvio), chiavi in ordine di testo (gli intervalli e gli
+    `ORDER BY` sugli interi non possono usarlo), nessuna scrittura nell'albero (overlay in memoria).
   - **Where:** `src/index/bptree.c` (read-only trees), `src/query/executor.c` (`MemIndex`, `trees_on_write`).
   - **Why:** after the first write a table goes back to its in-memory index (built by a full scan, memory outside
     the buffer pool, lost on every rollback of a write to the table) until the next clean shutdown or
@@ -162,6 +170,12 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
 
 - [~] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
+  - **2026-12-01:** le letture per RID (indice, intervallo, albero) passano dalla vista della pagina come la scansione
+    (`view_push` / `rids_rows`: filtri sulla vista, copiate solo le colonne di testo usate, pagina tenuta fissata fra
+    righe vicine): intervalli di 1 000 righe 2,5 → 3,75 milioni di righe/s (SQLite ~8,6: resta la catena vista →
+    arena → proiezione → risultato, cioè gli operatori a richiesta di questa voce). Misure su 5 milioni di righe dopo
+    un riavvio: `ORDER BY id DESC LIMIT 10` 880 ms e `MAX(col indicizzata)` 600 ms (scansione intera: manca la lettura
+    in ordine di indice), `GROUP BY` su 5 M 790 ms.
   - **Where:** `src/query/executor.c` `plan_load` (~`:7024-7070`): the scan path copies every row that passes the
     `WHERE` into the source's arena (`source_push`), all of them, before joins, aggregation or `LIMIT` run;
     `query_exec` → `QueryResult` with every cell as a string (`db_api.h`), then the MySQL / HTTP layers encode it.
@@ -258,8 +272,13 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     trasferiscono importi fra 40 conti con 2 lettori che controllano la somma confermata (≈16 000 COMMIT, ≈5 300
     ROLLBACK, ≈10 000 letture: somma sempre giusta) e riavvio; ASan e TSan puliti. Bench `commit_full_8_shared`
     (8 sessioni, FULL, righe diverse di **una** tabella): 4 733 commit/s (1 sessione 1 353; SQLite 1 043).
-  - **Resta:** le letture di una tabella con transazioni aperte leggono la versione confermata **senza indici**
-    (scansione intera: costosa sulle tabelle grandi; serve applicare lo snapshot ai risultati degli indici); chiavi
+  - **Fatto dopo (2026-12-01):** la versione confermata usa gli indici per le ricerche per chiave (righe dell'indice
+    nella versione confermata + righe modificate o cancellate da altri, tutte dal filtro: 207 ricerche su 60 000 righe
+    in 1 ms invece di una scansione per ricerca). Le letture in parallelo non prendono più lock S: controllano i
+    titolari in conflitto (`lk_conflicts`) e, se nessuno scrive, nemmeno quello (contatore atomico dei titolari X / IX):
+    `readers_16` 1,17 → 2,76 milioni di letture/s (SQLite 2,75). Fuzzer differenziale con indici secondari: 700 000
+    query, 0 differenze.
+  - **Resta:** chiavi
     primarie di più colonne; UNIQUE secondari e FK con lock per riga (lock S sulla chiave riferita); `SELECT … FOR
     UPDATE` per righe (oggi X sulla tabella: la coda dei job di Laravel resta in fila).
 
@@ -285,6 +304,13 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `commit_full_8` (8 sessioni, FULL, una tabella ciascuna; `bench_suite --only commits,commits8`): **4 554
     commit/s contro 1 298 di una sessione (3,5×; SQLite 1 055 con 8 connessioni)**. `test_durability` (557) verde.
     Con 8 sessioni sulla **stessa** tabella non si raggruppa ancora: il lock X della tabella le mette in fila (P1.18).
+  - **Altre misure contro SQLite (bench, 2026-12-01) e correzioni:** `rollback` 123 → 25 000/s dopo un caricamento
+    grande (il ROLLBACK rileggeva tutta la zona di log portata da un checkpoint: ora solo se serve) e la mappa dello
+    spazio libero non si butta più a ogni ROLLBACK (20 000 rollback 1 015 → 464 ms); resta ~0,3× SQLite (il log si
+    rilegge dal file a ogni ROLLBACK). `bulk_load` 0,31× → 0,57× (il checkpoint durante un caricamento in una
+    transazione scriveva un record per `write`; chiavi intere senza `snprintf`); resta il parser sugli INSERT lunghi.
+    `cold_start` 95 → 178/s (chiusura a vuoto senza catalogo né fsync); SQLite 1 250/s, la prima query del bench è
+    un `COUNT(*)` che scansiona.
 
 ---
 
