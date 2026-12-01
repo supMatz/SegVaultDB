@@ -2747,7 +2747,11 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
                 n->insert_stmt.values = nv;
                 cap = nc;
             }
-            ASTExpr* v = parse_expr(ps);
+            // un letterale da solo (il caso dei dump: migliaia di valori per INSERT): direttamente, senza scendere per
+            // la decina di livelli di precedenza delle espressioni (stesso nodo di parse_primary)
+            TokenType t0 = peek(ps).type, t1 = ps->pos + 1 < ps->tokens->count ? ps->tokens->tokens[ps->pos + 1].type : TOK_EOF;
+            bool lit = (t0 == TOK_INTEGER || t0 == TOK_FLOAT || t0 == TOK_STRING || t0 == TOK_NULL) && (t1 == TOK_COMMA || t1 == TOK_RPAREN);
+            ASTExpr* v = lit ? parse_primary(ps) : parse_expr(ps);
             if (!v) { ok = false; break; }
             n->insert_stmt.values[total + count++] = v;
         } while (match(ps, TOK_COMMA));
