@@ -8521,6 +8521,26 @@ static bool plan_load(SelectPlan* p) {
             }
         }
     }
+    // SELECT MIN(c) / MAX(c) FROM t [WHERE ...] con c intera indicizzata: la prima riga dell'albero (crescente per MIN,
+    // decrescente per MAX) che passa i filtri basta (i NULL non contano negli aggregati; nessuna riga: la lettura normale)
+    {
+        const ASTNode* n = p->n;
+        const ASTExpr* a = p->nout == 1 ? p->sel[0] : NULL;
+        if (olim_col < 0 && a && a->type == EXPR_AGG && (!strcmp(a->func, "MAX") || !strcmp(a->func, "MIN")) && !a->agg_distinct &&
+            a->nargs >= 1 && a->args[0] && a->args[0]->type == EXPR_COLUMN && a->args[0]->bound > 0 && !a->args[0]->outer &&
+            BOUND_SRC(a->args[0]->bound) == 0 && p->nsrc == 1 && p->grouped && !n->select_stmt.num_group && !n->select_stmt.having &&
+            !n->select_stmt.distinct && !p->nwins && !p->resid.n && !p->pre_dyn[0].n && !p->compound && !p->next_arm &&
+            !p->correlated && !p->src[0].lateral && p->batch <= 0 && p->probe_col[0] < 0 && p->range_col[0] < 0 &&
+            !p->src[0].is_view && p->src[0].ts) {
+            int c = BOUND_COL(a->args[0]->bound);
+            const Column* col = &p->src[0].ts->columns[c];
+            if (col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) {
+                olim_col = c;
+                olim_desc = !strcmp(a->func, "MAX");
+                olim_need = 1;
+            }
+        }
+    }
     Database* db = catalog_current_db(p->x->catalog);
     Tuple* cur[MAX_SOURCES] = {0};
     EvalCtx ec;
