@@ -2024,6 +2024,93 @@ int main(void) {
         close(m.fd);
         if (s4) { sv_server_stop(s4); pthread_join(th4, NULL); sv_server_free(s4); }
 
+        // P4.21: password di root. Lo stesso utente del sistema entra senza (socket Unix, TCP locale su Linux); un altro
+        // utente (finto: SEGVAULT_TEST_OWNER_UID) no, salvo con la password; l'API da un altro utente la vuole come token
+        {
+            if (system("rm -rf sv_rootpw_dir && mkdir sv_rootpw_dir") != 0) { /* nulla */ }
+            char pw[64], pw2[64];
+            bool created = false, created2 = true;
+            CHECK(!sv_root_password("sv_rootpw_dir", false, pw, sizeof(pw), &created), "no password file: nothing without create");
+            CHECK(sv_root_password("sv_rootpw_dir", true, pw, sizeof(pw), &created) && created && strlen(pw) == 20, "root password generated: %s", pw);
+            struct stat pst;
+            CHECK(stat("sv_rootpw_dir/root-password", &pst) == 0 && (pst.st_mode & 077) == 0, "root-password readable only by the owner");
+            CHECK(sv_root_password("sv_rootpw_dir", true, pw2, sizeof(pw2), &created2) && !created2 && !strcmp(pw, pw2), "the same password read back");
+            SvServerConfig cfg7 = { .port = 0, .root_password = pw, .quiet = true, .mysql = true, .mysql_port = 0,
+                                    .mysql_socket = "sv_test_rootpw.sock" };
+            SvServer* s7 = sv_server_start(&cfg7, err, sizeof(err));
+            CHECK(s7 != NULL, "server with a root password: %s", err);
+            pthread_t th7;
+            if (s7) pthread_create(&th7, NULL, run_server, s7);
+            int mp7 = s7 ? sv_server_mysql_port(s7) : 0, hp7 = s7 ? sv_server_port(s7) : 0;
+            My m7;
+            char e7[300], o7[512];
+            g_my_plugin = "mysql_native_password";
+#ifdef __linux__
+            bool ok7 = my_connect(&m7, mp7, "root", "", "t", e7, sizeof(e7));
+            CHECK(ok7, "same OS user, local TCP, no password: in (%s)", e7);
+            if (ok7) { my_query(&m7, "SELECT 1", o7, sizeof(o7)); CHECK(!strcmp(o7, "1"), "and runs queries: %s", o7); }
+            close(m7.fd);
+#endif
+            {   // socket Unix: SO_PEERCRED
+                int uf = socket(AF_UNIX, SOCK_STREAM, 0);
+                struct sockaddr_un ua;
+                memset(&ua, 0, sizeof(ua));
+                ua.sun_family = AF_UNIX;
+                snprintf(ua.sun_path, sizeof(ua.sun_path), "sv_test_rootpw.sock");
+                struct timeval tvu = { 5, 0 };
+                setsockopt(uf, SOL_SOCKET, SO_RCVTIMEO, &tvu, sizeof(tvu));
+                m7.fd = connect(uf, (struct sockaddr*)&ua, sizeof(ua)) == 0 ? uf : -1;
+                CHECK(my_login_fd(&m7, "root", "", NULL, true, e7, sizeof(e7)), "same OS user, Unix socket, no password: in (%s)", e7);
+                close(uf);
+            }
+            Resp r7 = request(hp7, "GET", "/api/v1/databases", NULL, NULL);
+            CHECK(r7.status == 200, "API from the same OS user without a token: %d", r7.status);
+            resp_free(&r7);
+            setenv("SEGVAULT_TEST_OWNER_UID", "999999", 1);       // ora il client sembra un altro utente del sistema
+            CHECK(!my_connect(&m7, mp7, "root", "", "t", e7, sizeof(e7)) && strstr(e7, "1045"), "another OS user without the password: refused (%s)", e7);
+            close(m7.fd);
+            CHECK(!my_connect(&m7, mp7, "chiunque", "", "t", e7, sizeof(e7)), "another OS user, any name: refused (%s)", e7);
+            close(m7.fd);
+            bool okp = my_connect(&m7, mp7, "root", pw, "t", e7, sizeof(e7));
+            CHECK(okp, "another OS user with the root password (native): in (%s)", e7);
+            if (okp) { my_query(&m7, "SELECT 2", o7, sizeof(o7)); CHECK(!strcmp(o7, "2"), "as root: %s", o7); }
+            close(m7.fd);
+            CHECK(!my_connect(&m7, mp7, "root", "sbagliata", "t", e7, sizeof(e7)), "wrong root password: refused");
+            close(m7.fd);
+            {   // socket Unix da un altro utente: password in chiaro (canale sicuro) con caching_sha2
+                int uf = socket(AF_UNIX, SOCK_STREAM, 0);
+                struct sockaddr_un ua;
+                memset(&ua, 0, sizeof(ua));
+                ua.sun_family = AF_UNIX;
+                snprintf(ua.sun_path, sizeof(ua.sun_path), "sv_test_rootpw.sock");
+                struct timeval tvu = { 5, 0 };
+                setsockopt(uf, SOL_SOCKET, SO_RCVTIMEO, &tvu, sizeof(tvu));
+                m7.fd = connect(uf, (struct sockaddr*)&ua, sizeof(ua)) == 0 ? uf : -1;
+                CHECK(!my_login_fd(&m7, "root", "", NULL, true, e7, sizeof(e7)), "another OS user, Unix socket, no password: refused");
+                close(uf);
+                uf = socket(AF_UNIX, SOCK_STREAM, 0);
+                setsockopt(uf, SOL_SOCKET, SO_RCVTIMEO, &tvu, sizeof(tvu));
+                m7.fd = connect(uf, (struct sockaddr*)&ua, sizeof(ua)) == 0 ? uf : -1;
+                g_my_plugin = "caching_sha2_password";
+                CHECK(my_login_fd(&m7, "root", pw, NULL, true, e7, sizeof(e7)), "another OS user, Unix socket, sha2 with the password: in (%s)", e7);
+                g_my_plugin = "mysql_native_password";
+                close(uf);
+            }
+#ifdef __linux__
+            r7 = request(hp7, "GET", "/api/v1/databases", NULL, NULL);
+            CHECK(r7.status == 401 && r7.body && strstr(r7.body, "root password"), "API from another OS user without a token: %d", r7.status);
+            resp_free(&r7);
+#endif
+            char hdr[128];
+            snprintf(hdr, sizeof(hdr), "Authorization: Bearer %s\r\n", pw);
+            r7 = request(hp7, "GET", "/api/v1/databases", hdr, NULL);
+            CHECK(r7.status == 200, "API with the root password as token: %d", r7.status);
+            resp_free(&r7);
+            unsetenv("SEGVAULT_TEST_OWNER_UID");
+            if (s7) { sv_server_stop(s7); pthread_join(th7, NULL); sv_server_free(s7); }
+            if (system("rm -rf sv_rootpw_dir") != 0) { /* nulla */ }
+        }
+
         // P2.16: budget separati per HTTP e MySQL. Prima 64 posti in tutto: con 64 client MySQL inattivi anche
         // GET /api/v1/health rispondeva "too many connections". Con il budget HTTP pieno si chiude la keep-alive
         // inattiva più vecchia invece di rifiutare la richiesta nuova

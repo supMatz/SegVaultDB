@@ -13,6 +13,7 @@ SCOPO: Entry point di SegVault.
 #include "bridge/db_api.h"
 #include "widgets/settings.h"
 #include "server/mail.h"
+#include "server/server.h"
 #include <string.h>
 #include <stdio.h>
 #include <signal.h>
@@ -69,6 +70,14 @@ int main(int argc, char** argv) {
     // -- inizializza il DB engine --
     printf("[SegVault %s] DB engine initialization...\n", SV_VERSION_STR);
 
+    bool fresh_data;                        // cartella dei dati nuova: riceve la password di root (P4.21)
+    {
+        char dbf[1100];
+        snprintf(dbf, sizeof(dbf), "%s/segvault.db", data_dir);
+        FILE* t = fopen(dbf, "rb");
+        fresh_data = t == NULL;
+        if (t) fclose(t);
+    }
     if (!db_init(data_dir)) {
         char msg[700];
         snprintf(msg, sizeof(msg), "Cannot open the data directory '%.300s': %.300s", data_dir, db_init_error());
@@ -77,6 +86,13 @@ int main(int argc, char** argv) {
     }
 
     printf("[SegVault] DB engine ready.\n");
+    if (fresh_data) {                       // la mostra il pannello Server (copiabile); il server la chiede a chi non è te
+        char rpw[64];
+        bool made = false;
+        if (sv_root_password(data_dir, true, rpw, sizeof(rpw), &made) && made)
+            printf("[SegVault] new data directory: MySQL root password saved in %s/root-password\n", data_dir);
+        memset(rpw, 0, sizeof(rpw));
+    }
 
     // -- inizializza il sistema grafico dell'OS --
     if (!platform_init()) {

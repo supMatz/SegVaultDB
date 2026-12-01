@@ -154,6 +154,9 @@ static void usage(const char* argv0) {
            "                            when full, the oldest idle keep-alive connection is closed\n"
            "      --timeout S       stop a request that runs longer than S seconds (default 30, 0 = never)\n"
            "      --no-auth         allow listening on a non-local address without a token\n"
+           "      --open            no root password: any name logs in as root from this computer (a new data\n"
+           "                        directory otherwise gets one in DATA_DIR/root-password; the same OS user\n"
+           "                        still logs in without it over the Unix socket and, on Linux, local TCP)\n"
            "      --mysql-socket P  MySQL also on the Unix socket P (default: DATA_DIR/mysql.sock; PHP's\n"
            "                        mysqli('localhost') and PDO use it)\n"
            "      --mysql-port N    also speak the MySQL protocol on port N (3306 is MySQL's): PHP mysqli / PDO,\n"
@@ -201,6 +204,8 @@ int main(int argc, char** argv) {
     char auto_token[65];
     const char* data_dir = "./data";
     bool no_auth = false;
+    bool open_root = false;                 // --open: modalità aperta anche su una cartella dei dati nuova (P4.21)
+    static char root_pw[64];
     const char* sync_mode = NULL;
     const char* php_arg = NULL;
     bool trust_ca = false, renew_ca = false, background = false;
@@ -243,6 +248,7 @@ int main(int argc, char** argv) {
         else if (ARG("--max-http-connections", "--max-http-connections")) cfg.max_clients = atoi(argv[++i]);
         else if (ARG("--timeout", "--timeout")) cfg.timeout_ms = atoi(argv[++i]) * 1000;
         else if (!strcmp(a, "--no-auth")) no_auth = true;
+        else if (!strcmp(a, "--open")) open_root = true;
         else if (!strcmp(a, "--users")) cfg.require_login = true;
         else if (ARG("--synchronous", "--synchronous")) sync_mode = argv[++i];
         else if (ARG("--cache-size", "--cache-size")) db_set_cache_size(atol(argv[++i]));
@@ -365,10 +371,26 @@ int main(int argc, char** argv) {
         snprintf(mail_dir_buf, sizeof(mail_dir_buf), "%s/mail", data_dir);
         cfg.mail_dir = mail_dir_buf;
     }
+    bool fresh_data;                        // cartella dei dati nuova: riceve la password di root (P4.21)
+    {
+        char dbf[1200];
+        snprintf(dbf, sizeof(dbf), "%s/segvault.db", data_dir);
+        FILE* t = fopen(dbf, "rb");
+        fresh_data = t == NULL;
+        if (t) fclose(t);
+    }
     if (!db_init(data_dir)) {
         fprintf(stderr, "cannot open the data directory '%s': %s\n", data_dir, db_init_error());
         return 1;
     }
+    // P4.21: password di root. Cartella nuova: generata e salvata (DATA_DIR/root-password, solo il proprietario);
+    // cartella che ne ha già una: quella; cartella di prima senza file, o --open: modalità aperta come prima
+    bool root_created = false;
+    if (!open_root && !(cfg.token && cfg.token[0]) && !cfg.require_login &&
+        sv_root_password(data_dir, fresh_data, root_pw, sizeof(root_pw), &root_created))
+        cfg.root_password = root_pw;
+    else if (fresh_data && !open_root && !(cfg.token && cfg.token[0]) && !cfg.require_login)
+        fprintf(stderr, "warning: cannot create %s/root-password: the server runs in open mode\n", data_dir);
     if (sync_mode && !db_set_synchronous(sync_mode)) {
         fprintf(stderr, "--synchronous must be OFF, NORMAL or FULL\n");
         db_shutdown();
@@ -416,7 +438,20 @@ int main(int argc, char** argv) {
                sv_server_mail_port(g_server), port, sv_server_mail_count(g_server));
     if (sv_server_api_prefix(g_server)[0]) printf("  API:      http://%s:%d%s\n", host, port, sv_server_api_prefix(g_server));
     else printf("  API:      off (--api-prefix none)\n");
-    if (cfg.mysql) printf("  MySQL:    %s:%d   (e.g. mysql -h %s -P %d -u root)\n", host, sv_server_mysql_port(g_server), host, sv_server_mysql_port(g_server));
+    if (cfg.mysql) printf("  MySQL:    %s:%d   (e.g. mysql -h %s -P %d -u root%s)\n", host, sv_server_mysql_port(g_server), host,
+                          sv_server_mysql_port(g_server), cfg.root_password ? " -p" : "");
+    if (cfg.root_password && root_created)
+        printf("  root:     password %s  (new data directory; saved in %s/root-password, readable only by you)\n", root_pw, data_dir);
+    else if (cfg.root_password)
+        printf("  root:     password in %s/root-password\n", data_dir);
+    if (cfg.root_password)
+        printf("            (your own OS user logs in without it over the Unix socket%s; --open turns it off)\n",
+#ifdef __linux__
+               " and local TCP"
+#else
+               ""
+#endif
+        );
     if (g_bk_dir) {
 #ifdef _WIN32
         _mkdir(g_bk_dir);
