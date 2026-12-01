@@ -487,10 +487,23 @@ static void run_diff(void) {
     gen_cond(cond, sizeof(cond), 0);
     gen_expr(e1, sizeof(e1), 1);
     gen_expr(e2, sizeof(e2), 1);
-    int form = (int)rn(3);
+    int form = (int)rn(4);
     if (form == 0) snprintf(sql, sizeof(sql), "SELECT id, %s, %s FROM dt WHERE %s", e1, e2, cond);
     else if (form == 1) snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*), SUM(%s), MIN(%s), MAX(c) FROM dt WHERE %s GROUP BY %s", "b", e1, e2, cond, "b");
-    else snprintf(sql, sizeof(sql), "SELECT COUNT(*), SUM(CASE WHEN %s THEN 1 ELSE 0 END) FROM dt", cond);
+    else if (form == 2) snprintf(sql, sizeof(sql), "SELECT COUNT(*), SUM(CASE WHEN %s THEN 1 ELSE 0 END) FROM dt", cond);
+    else {   // indice = valore, ORDER BY intera LIMIT (lettura della sola colonna dell'ordinamento, poi le righe)
+        static const char* oc[] = { "id", "c", "a" };
+        int o = (int)rn(3);
+        bool desc = o == 2 || rn(2);                      // a ammette NULL: solo DESC (i NULL in fondo, come SQLite)
+        snprintf(sql, sizeof(sql), "SELECT %s FROM dt WHERE b = %d%s%s%s ORDER BY %s%s LIMIT %d", oc[o], (int)rn(3), rn(2) ? " AND (" : "",
+                 "", "", oc[o], desc ? " DESC" : "", 1 + (int)rn(2));
+        if (strstr(sql, " AND (")) {                      // con un filtro in più
+            char* w = strstr(sql, " AND (") + 6;
+            char tail[400];
+            snprintf(tail, sizeof(tail), "%s", w);
+            snprintf(w, sizeof(sql) - (size_t)(w - sql), "%s)%s", cond, tail);
+        }
+    }
     static char ra[65536], rb[65536];
     ra[0] = rb[0] = 0;
     QueryResult* r = db_execute(sql);
