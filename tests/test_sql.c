@@ -2378,6 +2378,47 @@ int main(void) {
         t("DROP TABLE ptk", "OK:0");
     }
 
+    // liste dell'indice in ordine di chiave primaria (RidList.pk_sorted): stessi risultati della via che ordina, dopo
+    // inserimenti in ordine, cancellazioni nel mezzo, UPDATE della chiave e di altre colonne, ROLLBACK
+    {
+        t("CREATE TABLE pso (id INT PRIMARY KEY, g INT, v INT, KEY pso_g (g))", "OK:0");
+        char q[64000];
+        size_t o = (size_t)snprintf(q, sizeof(q), "INSERT INTO pso VALUES ");
+        for (int i = 1; i <= 600; i++) o += (size_t)snprintf(q + o, sizeof(q) - o, "%s(%d,%d,%d)", i > 1 ? "," : "", i, i % 3, i % 17);
+        t(q, "OK:600");
+        const char* steps[] = {
+            "SELECT 1",
+            "DELETE FROM pso WHERE id IN (3, 6, 9, 300)",
+            "UPDATE pso SET v = v + 1 WHERE g = 0",
+            "UPDATE pso SET id = id - 1000 WHERE id = 597",           // chiave primaria più bassa: la lista perde l'ordine
+            "INSERT INTO pso VALUES (2000, 0, 1), (1500, 0, 2)",      // in coda ma non crescenti
+            "BEGIN", "DELETE FROM pso WHERE id = 12", "INSERT INTO pso VALUES (6, 0, 5)", "ROLLBACK",
+            "UPDATE pso SET g = 0 WHERE id = 1",                      // cambia la chiave dell'indice
+        };
+        for (int k = 0; k < (int)(sizeof(steps) / sizeof(steps[0])); k++) {
+            QueryResult* w = db_execute(steps[k]);
+            if (!w || !w->success) { tests++; failed++; printf("FAIL setup %s: %s\n", steps[k], w ? w->error : "null"); }
+            db_result_free(w);
+            for (int g = 0; g < 3; g++)
+                for (int d = 0; d < 2; d++) {
+                    char a[256], b[256], ra[8192], rb[8192];
+                    snprintf(a, sizeof(a), "SELECT id, v FROM pso WHERE g = %d ORDER BY id%s LIMIT 7", g, d ? " DESC" : "");
+                    snprintf(b, sizeof(b), "SELECT id, v FROM pso WHERE g = %d ORDER BY id + 0%s LIMIT 7", g, d ? " DESC" : "");
+                    QueryResult* x = db_execute(a);
+                    QueryResult* y = db_execute(b);
+                    ra[0] = rb[0] = '\0';
+                    if (x && x->success) render(x, ra, sizeof(ra));
+                    if (y && y->success) render(y, rb, sizeof(rb));
+                    tests++;
+                    if (!x || !x->success || strcmp(ra, rb)) { failed++; printf("FAIL after '%s': %s\n   got:      %s\n   expected: %s\n", steps[k], a, ra, rb); }
+                    db_result_free(x);
+                    db_result_free(y);
+                }
+        }
+        t("SELECT id FROM pso WHERE g = 0 AND v > 10 ORDER BY id LIMIT 2", "#2");
+        t("DROP TABLE pso", "OK:0");
+    }
+
     db_shutdown();
     crash_recovery_test();
     if (system("rm -rf sv_sql_test") != 0) { /* nulla */ }

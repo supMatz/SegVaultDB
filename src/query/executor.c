@@ -1454,7 +1454,15 @@ static SMSlot* sm_slot(StrMap* m, const char* key, bool create) {
 //  (dopo un arresto anomalo o un ROLLBACK viene semplicemente ricostruito).
 // ═════════════════════════════════════════════════════════════════
 
-typedef struct { RID* r; int n, cap; } RidList;
+typedef struct {
+    RID*    r;
+    int     n, cap;
+    // RID in ordine crescente della chiave primaria intera (pkcol dell'indice): vero solo se ogni RID è entrato in
+    // coda con una chiave più alta della precedente (le tabelle AUTO_INCREMENT); ogni altra modifica lo spegne.
+    // WHERE indicizzata = v ORDER BY pk LIMIT n legge allora le prime n righe invece di tutte (rids_rows_top)
+    bool    pk_sorted;
+    int64_t last_pk;
+} RidList;
 
 // ── chiavi di testo ─────────────────────────────────────────────
 // Un testo corto (fino a KEY_INLINE_MAX byte, senza i separatori \x1e e \x1f) è la chiave di
@@ -1542,6 +1550,7 @@ typedef struct MemIndex {
     uint32_t  base_root;
     uint8_t   base_fl;      // forma delle chiavi della base (TREE_ORD, TREE_DUPS del descrittore dell'albero)
     BufferPool* bp;
+    int       pkcol;        // colonna della chiave primaria intera di una colonna sola (-1: nessuna; vedi RidList)
     uint64_t  built_seq;    // sequenza delle modifiche (db_api) quando è stato costruito: un ROLLBACK che annulla
                             // modifiche più recenti lo scarta (le sue chiavi le includono senza diario)
     struct MemIndex* next;
@@ -1670,7 +1679,9 @@ static void keychecks_free(KeyChecks* kc) {
     free(kc);
 }
 
-static bool mi_add_key(MemIndex* ix, const char* key, RID rid) {
+static bool mi_add_key_pk(MemIndex* ix, const char* key, RID rid, bool has_pk, int64_t pk);
+static bool mi_add_key(MemIndex* ix, const char* key, RID rid) { return mi_add_key_pk(ix, key, rid, false, 0); }
+static bool mi_add_key_pk(MemIndex* ix, const char* key, RID rid, bool has_pk, int64_t pk) {
     if (strchr(key, '\x1e')) ix->has_long = true;
     SMSlot* s = sm_slot(&ix->map, key, true);
     if (!s) return false;
@@ -1687,7 +1698,7 @@ static bool mi_add_key(MemIndex* ix, const char* key, RID rid) {
         }
         char* kc = sv_strdup(key);
         if (!kc) return false;
-        ix->lists[ix->nlists] = (RidList){ NULL, 0, 0 };
+        ix->lists[ix->nlists] = (RidList){ NULL, 0, 0, false, 0 };
         ix->lkeys[ix->nlists] = kc;
         s->val = ix->nlists++;
         ix->ord_ok = false;
@@ -1700,8 +1711,23 @@ static bool mi_add_key(MemIndex* ix, const char* key, RID rid) {
         l->r = nr;
         l->cap = nc;
     }
+    l->pk_sorted = l->n == 0 ? has_pk : l->pk_sorted && has_pk && pk > l->last_pk;
+    l->last_pk = pk;
     l->r[l->n++] = rid;
     return true;
+}
+
+static bool row_pk(const MemIndex* ix, const TableSchema* ts, const Tuple* t, int64_t* pk) {
+    int c = ix->pkcol;
+    if (c < 0 || c >= t->num_values || t->values[c].is_null) return false;
+    *pk = ts->columns[c].type == SV_TYPE_BIGINT ? t->values[c].bigint_val : t->values[c].int_val;
+    return true;
+}
+
+// via un RID dalla lista: in ordine se la lista è ordinata per chiave primaria, altrimenti scambio con l'ultimo
+static void rl_remove_at(RidList* l, int i) {
+    if (l->pk_sorted) memmove(l->r + i, l->r + i + 1, sizeof(RID) * (size_t)(l->n - i - 1)), l->n--;
+    else l->r[i] = l->r[--l->n];
 }
 
 static bool mi_fault_in(MemIndex* ix, const char* key);
@@ -1710,7 +1736,9 @@ static bool mi_add_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t, RI
     char key[KEY_BUF];
     if (!tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key))) return true;
     if (ix->base_root && !mi_fault_in(ix, key)) return false;
-    if (!mi_add_key(ix, key, rid)) return false;
+    int64_t pk = 0;
+    bool has_pk = row_pk(ix, ts, t, &pk);
+    if (!mi_add_key_pk(ix, key, rid, has_pk, pk)) return false;
     if (ix->ncols == 1) {
         int ci = ix->cols[0];
         DataType ty = ts->columns[ci].type;
@@ -1731,7 +1759,7 @@ static void mi_remove_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t,
     if (!s || s->val < 0) return;
     RidList* l = &ix->lists[s->val];
     for (int i = 0; i < l->n; i++)
-        if (l->r[i].page_id == rid.page_id && l->r[i].slot_id == rid.slot_id) { l->r[i] = l->r[--l->n]; return; }
+        if (l->r[i].page_id == rid.page_id && l->r[i].slot_id == rid.slot_id) { rl_remove_at(l, i); return; }
 }
 
 // alberi su disco trovati illeggibili (pagina danneggiata): non si usano più fino al riavvio (P1.15)
@@ -1815,7 +1843,7 @@ static const RidList* mi_lookup(MemIndex* ix, const char* key) {
     RidList* out = &g_mi_scratch[g_mi_scratch_next];
     g_mi_scratch_next = (g_mi_scratch_next + 1) % MI_SCRATCH;
     free(out->r);
-    *out = (RidList){ r, n, n };
+    *out = (RidList){ r, n, n, false, 0 };
     return out;
 }
 
@@ -2015,6 +2043,14 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     ix->ncols = ncols;
     ix->bp = ctx->bp;
     ix->built_seq = g_ij_seq ? g_ij_seq() : 0;
+    ix->pkcol = -1;
+    {
+        int pk = -1, npk = 0;
+        for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+        for (int k = 0; k < ts->num_constraints; k++)
+            if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; pk = npk == 1 ? ts->constraints[k].cols[0] : -1; }
+        if (npk == 1 && pk >= 0 && (ts->columns[pk].type == SV_TYPE_INT || ts->columns[pk].type == SV_TYPE_BIGINT)) ix->pkcol = pk;
+    }
     int ti = ncols == 1 ? tree_for(ts, cols[0]) : -1;
     if (ti >= 0) {                                              // P1.15: l'albero su disco fa da base, niente lettura
         ix->base_root = ts->tree_root[ti];
@@ -2137,7 +2173,7 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
             if (!s || s->val < 0) continue;
             RidList* l = &ix->lists[s->val];
             for (int k = 0; k < l->n; k++)
-                if (l->r[k].page_id == e->rid.page_id && l->r[k].slot_id == e->rid.slot_id) { l->r[k] = l->r[--l->n]; break; }
+                if (l->r[k].page_id == e->rid.page_id && l->r[k].slot_id == e->rid.slot_id) { rl_remove_at(l, k); break; }
         } else if ((ix->base_root && !mi_fault_in(ix, e->key)) || !mi_add_key(ix, e->key, e->rid)) {
             executor_invalidate_table(bp, db, table, root_page_id);    // (memoria / albero illeggibile)
             return;
@@ -2154,6 +2190,35 @@ static void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID ri
             return;
         }
         ij_note(ix, ts, t, rid, true);
+    }
+}
+
+// UPDATE: negli indici la cui chiave non cambia, con la riga allo stesso posto, niente (prima via e di nuovo dentro,
+// in fondo alla lista, per ogni indice a ogni UPDATE). Se cambia la chiave primaria la lista perde l'ordine
+static void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid);
+static void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid) {
+    bool same_rid = rid.page_id == nrid.page_id && rid.slot_id == nrid.slot_id;
+    for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
+        if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
+        if (same_rid) {
+            char ko[KEY_BUF], kn[KEY_BUF];
+            bool ho = tuple_key(ts, old, ix->cols, ix->ncols, ko, sizeof(ko));
+            bool hn = tuple_key(ts, nt, ix->cols, ix->ncols, kn, sizeof(kn));
+            if (ho == hn && (!ho || !strcmp(ko, kn))) {
+                int64_t po = 0, pn = 0;
+                bool hpo = row_pk(ix, ts, old, &po), hpn = row_pk(ix, ts, nt, &pn);
+                if (ho && (hpo != hpn || po != pn)) {          // chiave primaria cambiata: l'ordine non vale più
+                    if (ix->base_root && !mi_fault_in(ix, kn)) { mi_invalidate_table(db, ts->name); return; }
+                    SMSlot* sl = sm_slot(&ix->map, kn, false);
+                    if (sl && sl->val >= 0) ix->lists[sl->val].pk_sorted = false;
+                }
+                continue;
+            }
+        }
+        mi_remove_tuple(ix, ts, old, rid);
+        ij_note(ix, ts, old, rid, false);
+        if (!mi_add_tuple(ix, ts, nt, nrid)) { mi_invalidate_table(db, ts->name); return; }
+        ij_note(ix, ts, nt, nrid, true);
     }
 }
 
@@ -8517,6 +8582,33 @@ static int ptop_desc(const void* a, const void* b) {
     if (x->k != y->k) return x->k > y->k ? -1 : 1;
     return x->i - y->i;
 }
+// la lista è già in ordine di chiave primaria (RidList.pk_sorted) e si ordina per quella: le righe in ordine (dalla fine
+// per DESC) finché need passano i filtri; nessun pari merito (chiave unica)
+static bool rids_rows_ordered(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n, EvalCtx* ec, Tuple** cur, int* cap,
+                              bool desc, long need) {
+    Source* S = &p->src[s];
+    uint8_t* used = used_after_read(p, s);
+    Tuple* view = tuple_create(S->ts->num_columns);
+    size_t scap = SV_PAGE_SIZE + 64;
+    char* sbuf = sv_malloc(scap);
+    bool ok = used && view && sbuf;
+    HeapKeep hk = {0};
+    for (int j = 0; ok && j < n && S->n < need; j++) {
+        RID rid = rids[desc ? n - 1 - j : j];
+        size_t len = 0;
+        uint8_t* own = NULL;
+        const uint8_t* data = heap_row_kept(hf, rid, &hk, &len, &own);
+        if (!data) continue;
+        if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) ok = false;
+        free(own);
+    }
+    heap_keep_release(hf, &hk);
+    if (view) { for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false; tuple_free(view); }
+    free(sbuf);
+    free(used);
+    return ok;
+}
+
 static bool rids_rows_top(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n, EvalCtx* ec, Tuple** cur, int* cap,
                           int col, bool desc, long need) {
     Source* S = &p->src[s];
@@ -9011,7 +9103,9 @@ static bool plan_load(SelectPlan* p) {
                 if (ix) {
                     done = true;
                     p->used_index[s] = true;
-                    bool rok = !l || (s == 0 && ptop_col >= 0 && l->n > 2 * ptop_need + 8
+                    bool rok = !l || (s == 0 && ptop_col >= 0 && ptop_col == ix->pkcol && l->pk_sorted
+                                      ? rids_rows_ordered(p, s, hf, l->r, l->n, &ec, cur, &cap, ptop_desc_, ptop_need)
+                                      : s == 0 && ptop_col >= 0 && l->n > 2 * ptop_need + 8
                                       ? rids_rows_top(p, s, hf, l->r, l->n, &ec, cur, &cap, ptop_col, ptop_desc_, ptop_need)
                                       : rids_rows(p, s, hf, l->r, l->n, &ec, cur, &cap));
                     if (!rok) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
@@ -11681,8 +11775,7 @@ static int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail) {
             // (undo e redo lavorano per posizione; un record solo è atomico anche dopo un crash)
             if (nrid.page_id == ch->rid.page_id && nrid.slot_id == ch->rid.slot_id) wal_log(cs->x, LOG_UPDATE, nrid, ch->nt, ch->old, T);
             else wal_log_move(cs->x, ch->rid, nrid, ch->nt, ch->old, T);
-            mi_on_delete(cs->db->name, T, ch->old, ch->rid);
-            mi_on_insert(cs->db->name, T, ch->nt, nrid);
+            mi_on_update(cs->db->name, T, ch->old, ch->nt, ch->rid, nrid);
             T->num_pages = hf->num_pages;
         }
         free(hf);

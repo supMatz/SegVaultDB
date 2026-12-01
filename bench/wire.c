@@ -236,7 +236,7 @@ int main(int argc, char** argv) {
     if (argc < 3) { fprintf(stderr, "usage: %s PORT NAME [seconds] [--json]\n", argv[0]); return 2; }
     g_port = atoi(argv[1]);
     g_name = argv[2];
-    for (int i = 3; i < argc; i++) { if (!strcmp(argv[i], "--json")) g_json = true; else if (!strcmp(argv[i], "--only") && i + 1 < argc) g_only = argv[++i]; else g_secs = atof(argv[i]); }
+    for (int i = 3; i < argc; i++) { if (!strcmp(argv[i], "--json")) g_json = true; else if (!strcmp(argv[i], "--rows") && i + 1 < argc) g_rows = atoi(argv[++i]); else if (!strcmp(argv[i], "--only") && i + 1 < argc) g_only = argv[++i]; else g_secs = atof(argv[i]); }
     My m;
     if (!connect_login(&m, g_port, NULL)) { fprintf(stderr, "%s: cannot connect to port %d\n", g_name, g_port); return 1; }
     query(&m, "DROP DATABASE IF EXISTS wb");
