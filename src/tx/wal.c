@@ -361,7 +361,13 @@ static int lf_read_pos(LogFile* lf, int64_t pos, Rec* e, bool payload, int64_t* 
 }
 
 // SV_OK, SV_NOT_FOUND (nessun log), SV_IO_ERROR, SV_ERR (log danneggiato: why)
-static int lf_open(const char* path, LogFile* lf, bool writable, char* why, size_t whyn) {
+static int lf_index_carry(LogFile* lf, char* why, size_t whyn);
+// index_carry: l'indice dei record portati da un checkpoint (fra l'intestazione e contig). read_log lo chiede solo
+// se legge da un LSN dentro quella zona: un ROLLBACK lo costruiva ogni volta, e dopo un checkpoint caduto durante
+// un caricamento grande (100 000 record portati) ogni ROLLBACK rileggeva tutta la zona (120 rollback/s invece di 25 000)
+static int lf_open_ex(const char* path, LogFile* lf, bool writable, bool index_carry, char* why, size_t whyn);
+static int lf_open(const char* path, LogFile* lf, bool writable, char* why, size_t whyn) { return lf_open_ex(path, lf, writable, true, why, whyn); }
+static int lf_open_ex(const char* path, LogFile* lf, bool writable, bool index_carry, char* why, size_t whyn) {
     memset(lf, 0, sizeof(*lf));
     lf->bad_pos = -1;
     lf->fd = sv_open(path, writable ? SV_O_RDWR : SV_O_RDONLY, 0);
@@ -383,7 +389,12 @@ static int lf_open(const char* path, LogFile* lf, bool writable, char* why, size
     lf->ver = 2;
     lf->start = WAL_HDR;
     if (lf->contig > lf->fsize) { lf_close(lf); snprintf(why, whyn, "the transaction log is shorter than its header says"); return SV_ERR; }
-    // indice dei record portati (fra l'intestazione e contig)
+    return index_carry ? lf_index_carry(lf, why, whyn) : SV_OK;
+}
+
+// indice dei record portati (fra l'intestazione e contig)
+static int lf_index_carry(LogFile* lf, char* why, size_t whyn) {
+    if (lf->ver != 2) return SV_OK;
     int cap = 0;
     for (int64_t pos = WAL_HDR; pos < lf->contig; ) {
         Rec e;
@@ -445,8 +456,12 @@ static int vec_push(RecVec* rv, const Rec* e) {
 static int read_log(const char* path, int64_t from, uint64_t only_tx, RecVec* rv, char* err, size_t errn) {
     memset(rv, 0, sizeof(*rv));
     LogFile lf;
-    int rc = lf_open(path, &lf, false, err, errn);
+    int rc = lf_open_ex(path, &lf, false, false, err, errn);
     if (rc != SV_OK) return rc;
+    if (lf.ver == 2 && from < lf.base) {                  // servono i record portati: indice
+        rc = lf_index_carry(&lf, err, errn);
+        if (rc != SV_OK) return rc;                       // (lf_index_carry chiude il log se fallisce)
+    }
     // 1. record portati (LSN < base), poi 2. quelli contigui da max(from, base)
     for (int i = 0; i < lf.ncarry && rc == SV_OK; i++) {
         if (lf.carry[i].lsn < from) continue;

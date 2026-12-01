@@ -504,6 +504,62 @@ Tuple* heap_get(HeapFile* hf, RID rid, TableSchema* schema) {
     return t;
 }
 
+Tuple* heap_get_kept(HeapFile* hf, RID rid, TableSchema* schema, HeapKeep* k) {
+    if (!hf || !schema) return NULL;
+    if (snap_of(hf->root_page_id)) return heap_get(hf, rid, schema);   // versione confermata: la via completa
+    if (!k->p || k->pid != rid.page_id) {
+        heap_keep_release(hf, k);
+        k->p = bp_fetch(hf->bp, rid.page_id);
+        if (!k->p) return NULL;
+        k->pid = rid.page_id;
+    }
+    uint16_t len;
+    const void* data = page_get_slot(k->p, rid.slot_id, &len);
+    if (!data) return NULL;
+    if (ov_is_stub(data, len, NULL, NULL)) return heap_get(hf, rid, schema);   // riga grande: la via completa
+    Tuple* t = tuple_deserialize((const uint8_t*)data, len, schema);
+    if (t) t->rid = rid;
+    return t;
+}
+
+const uint8_t* heap_row_kept(HeapFile* hf, RID rid, HeapKeep* k, size_t* len, uint8_t** own) {
+    *own = NULL;
+    if (!hf) return NULL;
+    const HeapSnapshot* sn = snap_of(hf->root_page_id);
+    if (sn) {
+        if (rid_find(sn->hide, sn->nhide, rid) >= 0) return NULL;
+        int r = rid_find(sn->repl_rid, sn->nrepl, rid);
+        if (r >= 0) { *len = sn->repl_len[r]; return sn->repl[r]; }
+    }
+    if (!k->p || k->pid != rid.page_id) {
+        heap_keep_release(hf, k);
+        k->p = bp_fetch(hf->bp, rid.page_id);
+        if (!k->p) return NULL;
+        k->pid = rid.page_id;
+    }
+    uint16_t l16;
+    const void* data = page_get_slot(k->p, rid.slot_id, &l16);
+    if (!data) return NULL;
+    if (ov_is_stub(data, l16, NULL, NULL)) {           // riga grande: ricomposta dalle pagine di overflow
+        uint8_t stub[OV_STUB_LEN];
+        memcpy(stub, data, OV_STUB_LEN);
+        size_t n = 0;
+        uint8_t* full = ov_load_bp(hf->bp, stub, OV_STUB_LEN, &n);
+        if (!full) return NULL;
+        *own = full;
+        *len = n;
+        return full;
+    }
+    *len = l16;
+    return (const uint8_t*)data;
+}
+
+void heap_keep_release(HeapFile* hf, HeapKeep* k) {
+    if (k->p) bp_unpin(hf->bp, k->pid, false);
+    k->p = NULL;
+    k->pid = 0;
+}
+
 // catena di overflow non più riferita (riga grande eliminata o sostituita): la callback del motore (db_api.c) la
 // libera quando la modifica è confermata (P1.5); senza callback conta per il VACUUM automatico come prima
 static void (*g_abandon_hook)(uint32_t first, uint32_t total);

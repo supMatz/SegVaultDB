@@ -8167,13 +8167,90 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
 
 // righe della scansione nella sorgente s (filtri di lettura applicati, testi non usati non copiati), al più
 // scan_max (< 0 = tutte); *ended = scansione finita. false = memoria esaurita
-static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended) {
+// una riga grezza nella vista, poi filtri di lettura, poi copia nell'arena della sorgente (solo le colonne di testo
+// che servono dopo): 1 aggiunta, 0 scartata, -1 memoria esaurita. Per la scansione e per le letture per RID (indice,
+// intervallo, albero: P1.14, prima deserializzate per intero con più malloc per riga)
+static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, Tuple* view, const uint8_t* used,
+                     const uint8_t* data, size_t len, RID rid, char** sbuf, size_t* scap) {
     Source* S = &p->src[s];
     ExprVec* f = &p->pre_static[s];
-                // colonne che servono dopo la lettura: tutti i riferimenti meno quelli dei filtri di lettura
-                uint8_t* used = sv_malloc(SV_MAX_COLUMNS);
-                memcpy(used, S->needc, SV_MAX_COLUMNS);
-                for (int i = 0; i < f->n; i++) need_minus(used, s, f->v[i]);
+    if (len + 64 > *scap) {                     // riga grande (pagine di overflow): buffer più grande
+        char* nb = sv_realloc(*sbuf, len + 64);
+        if (!nb) return -1;
+        *sbuf = nb;
+        *scap = len + 64;
+    }
+    if (!tuple_view(view, data, len, S->ts, *sbuf, *scap)) return 0;
+    p->st_scanned[s]++;
+    if (f->n) {
+        cur[s] = view;
+        bool keep = xv_all_true(f, ec);
+        cur[s] = NULL;
+        if (!keep) return 0;
+    }
+    Tuple* t = arena_alloc(&S->arena, sizeof(Tuple));
+    Value* vals = t ? arena_alloc(&S->arena, sizeof(Value) * (size_t)view->num_values) : NULL;
+    if (!vals) return -1;
+    S->arena_rows = true;
+    t->values = vals;
+    t->num_values = view->num_values;
+    for (int c = 0; c < view->num_values; c++) {
+        vals[c] = view->values[c];
+        vals[c].owns_str = false;
+        if (!vals[c].is_null && view->values[c].str_val && !is_num_storage(S->ts->columns[c].type) && !used[c]) {
+            vals[c].str_val = NULL;            // testo che la query non usa: non copiato (P1.14)
+            vals[c].is_null = true;
+            continue;
+        }
+        if (!vals[c].is_null && view->values[c].str_val && !is_num_storage(S->ts->columns[c].type)) {
+            size_t l = strlen(view->values[c].str_val) + 1;
+            char* cp = arena_alloc(&S->arena, l);
+            if (!cp) return -1;
+            memcpy(cp, view->values[c].str_val, l);
+            vals[c].str_val = cp;
+        }
+    }
+    t->rid = rid;
+    return source_push(S, t, rid, cap) ? 1 : -1;
+}
+
+// colonne che servono dopo la lettura: tutti i riferimenti meno quelli dei filtri di lettura
+static uint8_t* used_after_read(SelectPlan* p, int s) {
+    uint8_t* used = sv_malloc(SV_MAX_COLUMNS);
+    if (!used) return NULL;
+    memcpy(used, p->src[s].needc, SV_MAX_COLUMNS);
+    ExprVec* f = &p->pre_static[s];
+    for (int i = 0; i < f->n; i++) need_minus(used, s, f->v[i]);
+    return used;
+}
+
+// righe per RID (indice, intervallo, albero) con la vista e la pagina tenuta fissata fra righe vicine
+static bool rids_rows(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n, EvalCtx* ec, Tuple** cur, int* cap) {
+    Source* S = &p->src[s];
+    uint8_t* used = used_after_read(p, s);
+    Tuple* view = tuple_create(S->ts->num_columns);
+    size_t scap = SV_PAGE_SIZE + 64;
+    char* sbuf = sv_malloc(scap);
+    bool ok = used && view && sbuf;
+    HeapKeep hk = {0};
+    for (int i = 0; ok && i < n; i++) {
+        size_t len = 0;
+        uint8_t* own = NULL;
+        const uint8_t* data = heap_row_kept(hf, rids[i], &hk, &len, &own);
+        if (!data) continue;
+        if (view_push(p, s, ec, cur, cap, view, used, data, len, rids[i], &sbuf, &scap) < 0) ok = false;
+        free(own);
+    }
+    heap_keep_release(hf, &hk);
+    if (view) { for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false; tuple_free(view); }
+    free(sbuf);
+    free(used);
+    return ok;
+}
+
+static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended) {
+    Source* S = &p->src[s];
+                uint8_t* used = used_after_read(p, s);
                 // scansione: le righe vengono lette senza allocare e copiate solo se passano i filtri
                 Tuple* view = tuple_create(S->ts->num_columns);
                 size_t scap = SV_PAGE_SIZE + 64;
@@ -8185,46 +8262,8 @@ static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalC
                 const uint8_t* data;
                 while (ok && !(scan_max >= 0 && S->n >= scan_max)) {
                     if ((data = heap_scan_next_raw(scan, &rid, &len)) == NULL) { *ended = true; break; }
-                    if (len + 64 > scap) {              // riga grande (pagine di overflow): buffer più grande
-                        char* nb = sv_realloc(sbuf, len + 64);
-                        if (!nb) { ok = false; break; }
-                        sbuf = nb;
-                        scap = len + 64;
-                    }
-                    if (!tuple_view(view, data, len, S->ts, sbuf, scap)) continue;
-                    p->st_scanned[s]++;
-                    if (f->n) {
-                        cur[s] = view;
-                        bool keep = xv_all_true(f, ec);
-                        cur[s] = NULL;
-                        if (!keep) continue;
-                    }
                     // copia nell'arena della sorgente: nessuna malloc per riga
-                    Tuple* t = arena_alloc(&S->arena, sizeof(Tuple));
-                    Value* vals = t ? arena_alloc(&S->arena, sizeof(Value) * (size_t)view->num_values) : NULL;
-                    if (!vals) { ok = false; break; }
-                    S->arena_rows = true;
-                    t->values = vals;
-                    t->num_values = view->num_values;
-                    for (int c = 0; c < view->num_values; c++) {
-                        vals[c] = view->values[c];
-                        vals[c].owns_str = false;
-                        if (!vals[c].is_null && view->values[c].str_val && !is_num_storage(S->ts->columns[c].type) && !used[c]) {
-                            vals[c].str_val = NULL;            // testo che la query non usa: non copiato (P1.14)
-                            vals[c].is_null = true;
-                            continue;
-                        }
-                        if (!vals[c].is_null && view->values[c].str_val && !is_num_storage(S->ts->columns[c].type)) {
-                            size_t l = strlen(view->values[c].str_val) + 1;
-                            char* cp = arena_alloc(&S->arena, l);
-                            if (!cp) { ok = false; break; }
-                            memcpy(cp, view->values[c].str_val, l);
-                            vals[c].str_val = cp;
-                        }
-                    }
-                    if (!ok) break;
-                    t->rid = rid;
-                    if (!source_push(S, t, rid, cap)) ok = false;
+                    if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) ok = false;
                 }
                 if (view) { for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false; tuple_free(view); }
                 free(sbuf);
@@ -8362,15 +8401,7 @@ static bool plan_load(SelectPlan* p) {
                         done = true;
                         p->used_index[s] = true;
                         p->used_tree[s] = true;
-                        for (int i = 0; i < tn; i++) {
-                            Tuple* t = heap_get(hf, tr[i], S->ts);
-                            if (!t) continue;
-                            p->st_scanned[s]++;
-                            cur[s] = t;
-                            if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
-                            if (!source_push(S, t, tr[i], &cap)) { tuple_free(t); free(tr); free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
-                        }
-                        cur[s] = NULL;
+                        if (!rids_rows(p, s, hf, tr, tn, &ec, cur, &cap)) { free(tr); free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
                     }
                     free(tr);
                 }
@@ -8384,14 +8415,7 @@ static bool plan_load(SelectPlan* p) {
                 if (ix) {
                     done = true;
                     p->used_index[s] = true;
-                    for (int i = 0; l && i < l->n; i++) {
-                        Tuple* t = heap_get(hf, l->r[i], S->ts);
-                        if (!t) continue;
-                        p->st_scanned[s]++;
-                        cur[s] = t;
-                        if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
-                        if (!source_push(S, t, l->r[i], &cap)) { tuple_free(t); free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
-                    }
+                    if (l && !rids_rows(p, s, hf, l->r, l->n, &ec, cur, &cap)) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
                 }
             }
             if (!done) {
@@ -8408,19 +8432,11 @@ static bool plan_load(SelectPlan* p) {
                     if (range_worth(S, nr)) {
                         done = true;
                         p->used_index[s] = true;
-                        for (int i = 0; i < nr; i++) {
-                            Tuple* t = heap_get(hf, rids[i], S->ts);
-                            if (!t) continue;
-                            p->st_scanned[s]++;
-                            cur[s] = t;
-                            if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
-                            if (!source_push(S, t, rids[i], &cap)) {
-                                tuple_free(t); free(rids); free(hf);
-                                snprintf(p->err, sizeof(p->err), "Out of memory");
-                                return false;
-                            }
+                        if (!rids_rows(p, s, hf, rids, nr, &ec, cur, &cap)) {
+                            free(rids); free(hf);
+                            snprintf(p->err, sizeof(p->err), "Out of memory");
+                            return false;
                         }
-                        cur[s] = NULL;
                     }
                     free(rids);
                 }
