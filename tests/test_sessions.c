@@ -708,6 +708,46 @@ int main(void) {
               "all of A's rows back, B's kept: %lld rows, %lld bytes (want %lld)", num("SELECT COUNT(*) FROM a.rp"), num("SELECT SUM(LENGTH(s)) FROM a.rp"), want);
         CHECK(num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'") == 60 - 20, "A's rows have their old text: %lld", num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'"));
 
+        // SELECT ... FOR UPDATE per chiave primaria: lock della riga (prima S sulla tabella: due carrelli su prodotti diversi
+        // convertivano S -> X all'UPDATE e uno finiva in deadlock)
+        {
+            ok("CREATE TABLE prod (id INT PRIMARY KEY, stock INT)");
+            ok("INSERT INTO a.prod VALUES (1, 10), (2, 10), (3, 10)");
+            CHECK(db_session_enter(ra) && ok("BEGIN") && num("SELECT stock FROM prod WHERE id = 1 FOR UPDATE") == 10, "A locks product 1");
+            db_session_leave(ra);
+            double tu = now_ms();
+            CHECK(db_session_enter(rb) && ok("BEGIN") && num("SELECT stock FROM prod WHERE id = 2 FOR UPDATE") == 10 && now_ms() - tu < 100,
+                  "B locks product 2 without waiting");
+            CHECK(ok("UPDATE prod SET stock = stock - 1 WHERE id = 2") && ok("COMMIT"), "B updates and commits (no deadlock)");
+            db_session_leave(rb);
+            CHECK(db_session_enter(ra) && ok("UPDATE prod SET stock = stock - 1 WHERE id = 1") && ok("COMMIT"), "A updates and commits");
+            db_session_leave(ra);
+            CHECK(num("SELECT SUM(stock) FROM a.prod") == 28, "both decrements kept");
+            // la stessa riga: B aspetta
+            CHECK(db_session_enter(ra) && ok("BEGIN") && num("SELECT stock FROM prod WHERE id = 3 FOR UPDATE") == 10, "A locks product 3");
+            db_session_leave(ra);
+            DlArg fu = { rb, "SELECT stock FROM a.prod WHERE id = 3 FOR UPDATE", false, "" };
+            pthread_t tf2;
+            pthread_create(&tf2, NULL, dl_thread, &fu);
+            usleep(150000);
+            CHECK(!fu.ok && !fu.err[0], "B waits for the same product");
+            CHECK(db_session_enter(ra) && ok("UPDATE prod SET stock = 0 WHERE id = 3") && ok("COMMIT"), "A commits");
+            db_session_leave(ra);
+            pthread_join(tf2, NULL);
+            CHECK(fu.ok, "B continues after A: %s", fu.err);
+            // FOR SHARE da due transazioni insieme
+            CHECK(db_session_enter(ra) && ok("BEGIN") && num("SELECT stock FROM prod WHERE id = 1 FOR SHARE") == 9, "A reads product 1 FOR SHARE");
+            db_session_leave(ra);
+            tu = now_ms();
+            CHECK(db_session_enter(rb) && ok("BEGIN") && num("SELECT stock FROM prod WHERE id = 1 FOR SHARE") == 9 && now_ms() - tu < 100,
+                  "B reads it FOR SHARE too");
+            CHECK(ok("COMMIT"), "B commits");
+            db_session_leave(rb);
+            CHECK(db_session_enter(ra) && ok("COMMIT"), "A commits");
+            db_session_leave(ra);
+            ok("DROP TABLE a.prod");
+        }
+
         // chiavi esterne: INSERT in una tabella figlia per righe (IS sul padre + S sulla chiave riferita)
         {
             ok("CREATE TABLE fp (id INT PRIMARY KEY, n VARCHAR(10))");
