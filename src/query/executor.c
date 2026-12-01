@@ -1913,6 +1913,18 @@ static SvRwLock g_mi_lock = SV_RWLOCK_INIT;
 static MemIndex* mi_get_cols(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int ncols) {
     // versione confermata (MVCC): gli indici descrivono le righe attuali, si legge la tabella
     if (heap_snapshot_active(ts->root_page_id)) return NULL;
+    // già costruito (il caso di ogni ricerca dopo la prima): col lock in lettura, così le letture in parallelo non
+    // si mettono in fila qui a ogni query (prima il lock in scrittura sempre: 16 lettori andavano come uno solo)
+    if (ncols == 1 && cols[0] >= 0 && cols[0] < ts->num_columns) {
+        sv_rw_rd(&g_mi_lock);
+        MemIndex* f = NULL;
+        for (MemIndex* ix = g_mem_indexes; ix && !f; ix = ix->next)
+            if (!strcasecmp(ix->col, ts->columns[cols[0]].name) && !strcasecmp(ix->table, ts->name) && !strcasecmp(ix->db, db))
+                f = ix;
+        if (f && f->base_root && tree_is_bad(f->base_root)) f = NULL;   // da rifare: col lock in scrittura
+        sv_rw_rdunlock(&g_mi_lock);
+        if (f) return f;
+    }
     sv_rw_wr(&g_mi_lock);
     MemIndex* ix = mi_get_cols_locked(ctx, db, ts, cols, ncols);
     sv_rw_wrunlock(&g_mi_lock);
@@ -2235,6 +2247,17 @@ static int tree_for(const TableSchema* ts, int col) {
         if (ts->tree_col[i] == col && ts->tree_root[i] && ts->tree_tabroot[i] == ts->root_page_id && !tree_is_bad(ts->tree_root[i]) &&
             ts->tree_type[i] == (uint8_t)ts->columns[col].type && ts->tree_ci[i] == tree_ci_mark(ts, col)) return i;
     return -1;
+}
+
+// P1.18: un indice di una colonna già costruito, senza costruirlo (lettura della versione confermata: un indice
+// costruito da lì descriverebbe righe che non ci sono e resterebbe in memoria)
+static MemIndex* mi_peek(const char* db, const char* table, const char* col) {
+    sv_rw_rd(&g_mi_lock);
+    MemIndex* f = NULL;
+    for (MemIndex* ix = g_mem_indexes; ix && !f; ix = ix->next)
+        if (!strcasecmp(ix->db, db) && !strcasecmp(ix->table, table) && !strcasecmp(ix->col, col)) f = ix;
+    sv_rw_rdunlock(&g_mi_lock);
+    return f;
 }
 
 static bool mi_exists(const char* db, const char* table, const char* col) {
@@ -8268,8 +8291,62 @@ static bool plan_load(SelectPlan* p) {
             if (!hf) { snprintf(p->err, sizeof(p->err), "Failed to read table '%.64s'", S->table); return false; }
             int cap = 0;
             bool done = false;
+            // P1.18: versione confermata (altre transazioni hanno righe aperte nella tabella) e ricerca per chiave con un
+            // indice già in memoria: le righe dell'indice nella loro versione confermata (quelle nuove non confermate
+            // spariscono), più quelle che altri hanno modificato (la loro versione confermata può avere la chiave
+            // cercata anche se quella attuale no) e quelle che altri hanno cancellato; tutte passano dal filtro, che
+            // contiene l'uguaglianza. Prima si leggeva tutta la tabella (su una tabella grande, secondi per una riga)
+            const HeapSnapshot* snp = p->probe_col[s] >= 0 && !p->probe_dyn[s] && db ? heap_snapshot_of(S->ts->root_page_id) : NULL;
+            if (snp && col_is_indexed(S->ts, p->probe_col[s])) {
+                EvalVal kv;
+                eval_expr(p->probe_key[s], &ec, &kv);
+                char key[KEY_BUF];
+                bool keyed = probe_text_ci(&kv, S->ts->columns[p->probe_col[s]].type, key, sizeof(key), col_is_ci(S->ts, p->probe_col[s]));
+                MemIndex* ix = keyed ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[p->probe_col[s]].name) : NULL;
+                const RidList* l = ix ? mi_lookup(ix, key) : NULL;
+                int ln = l ? l->n : 0;
+                if (ix && ln <= 256 && range_worth(S, ln + snp->nrepl + snp->nextra)) {
+                    done = true;
+                    p->used_index[s] = true;
+                    p->probe_rows[s] = ln;
+                    bool oom = false;
+                    for (int i = 0; i < ln && !oom; i++) {
+                        Tuple* t = heap_get(hf, l->r[i], S->ts);           // versione confermata, NULL se nuova
+                        if (!t) continue;
+                        p->st_scanned[s]++;
+                        cur[s] = t;
+                        if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
+                        if (!source_push(S, t, l->r[i], &cap)) { tuple_free(t); oom = true; }
+                    }
+                    for (int k = 0; k < snp->nrepl && !oom; k++) {         // modificate da altri, fuori dall'elenco
+                        bool seen = false;
+                        for (int i = 0; i < ln && !seen; i++)
+                            seen = l->r[i].page_id == snp->repl_rid[k].page_id && l->r[i].slot_id == snp->repl_rid[k].slot_id;
+                        if (seen) continue;
+                        Tuple* t = tuple_deserialize(snp->repl[k], snp->repl_len[k], S->ts);
+                        if (!t) continue;
+                        t->rid = snp->repl_rid[k];
+                        p->st_scanned[s]++;
+                        cur[s] = t;
+                        if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
+                        if (!source_push(S, t, snp->repl_rid[k], &cap)) { tuple_free(t); oom = true; }
+                    }
+                    for (int k = 0; k < snp->nextra && !oom; k++) {        // cancellate da altri
+                        Tuple* t = tuple_deserialize(snp->extra[k], snp->extra_len[k], S->ts);
+                        if (!t) continue;
+                        RID xr = { 0xFFFFFFFFu, (uint16_t)k };
+                        t->rid = xr;
+                        p->st_scanned[s]++;
+                        cur[s] = t;
+                        if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
+                        if (!source_push(S, t, xr, &cap)) { tuple_free(t); oom = true; }
+                    }
+                    cur[s] = NULL;
+                    if (oom) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+                }
+            }
             // accesso con indice: colonna indicizzata = costante
-            if (p->probe_col[s] >= 0 && !p->probe_dyn[s] && db && col_is_indexed(S->ts, p->probe_col[s])) {
+            if (!done && !snp && p->probe_col[s] >= 0 && !p->probe_dyn[s] && db && col_is_indexed(S->ts, p->probe_col[s])) {
                 EvalVal kv;
                 eval_expr(p->probe_key[s], &ec, &kv);
                 char key[KEY_BUF];

@@ -117,6 +117,12 @@ static uint8_t held_mode(const LkEntry* e, const void* owner) {
 
 // P1.18: modi a bit. X è in conflitto con tutto; S con IX (chi legge tutta la tabella non deve vedere righe di una
 // transazione aperta: legge la versione confermata); IX con IX no (righe diverse: i lock delle righe lo decidono)
+// titolari con un modo di scrittura (X o IX): letto senza mutex da lk_conflicts. Sale solo col motore in esclusiva
+// (lk_acquire / lk_try degli statement), quindi chi legge col motore in lettura e vede 0 può non controllare altro
+#include <stdatomic.h>
+static atomic_int g_nwriters;
+#define LK_W (LK_X | LK_IX)
+
 static bool conflicts(uint8_t a, uint8_t b) {
     if ((a | b) & LK_X) return true;
     return ((a & LK_S) && (b & LK_IX)) || ((a & LK_IX) && (b & LK_S));
@@ -195,7 +201,11 @@ static bool all_free(const void* owner, unsigned long long my_ticket, const LkRe
 
 static bool grant(LkEntry* e, const void* owner, uint8_t mode) {
     for (int i = 0; i < e->nh; i++)
-        if (e->h[i].owner == owner) { e->h[i].mode |= mode; return true; }   // S -> X, IX + S
+        if (e->h[i].owner == owner) {
+            if (!(e->h[i].mode & LK_W) && (mode & LK_W)) atomic_fetch_add(&g_nwriters, 1);
+            e->h[i].mode |= mode;
+            return true;
+        }   // S -> X, IX + S
     if (e->nh >= e->caph) {
         int nc = e->caph ? e->caph * 2 : 4;
         LkHolder* nh = sv_realloc(e->h, sizeof(LkHolder) * (size_t)nc);
@@ -205,6 +215,7 @@ static bool grant(LkEntry* e, const void* owner, uint8_t mode) {
     }
     e->h[e->nh].owner = owner;
     e->h[e->nh].mode = mode;
+    if (mode & LK_W) atomic_fetch_add(&g_nwriters, 1);
     e->nh++;
     return true;
 }
@@ -381,6 +392,7 @@ void lk_reset(void) {
     g_nnl = 0;
     for (int i = 0; i < g_ne; i++) free(g_e[i].h);
     g_ne = 0;
+    atomic_store(&g_nwriters, 0);
     for (int i = 0; i < g_nw; i++) free(g_w[i].req);
     g_nw = 0;
     g_seq++;
@@ -394,7 +406,11 @@ void lk_release_all(const void* owner) {
     for (int i = 0; i < g_ne; ) {
         LkEntry* e = &g_e[i];
         for (int j = 0; j < e->nh; ) {
-            if (e->h[j].owner == owner) { e->h[j] = e->h[--e->nh]; changed = true; }
+            if (e->h[j].owner == owner) {
+                if (e->h[j].mode & LK_W) atomic_fetch_sub(&g_nwriters, 1);
+                e->h[j] = e->h[--e->nh];
+                changed = true;
+            }
             else j++;
         }
         if (e->nh == 0) { free(e->h); g_e[i] = g_e[--g_ne]; }
@@ -489,6 +505,18 @@ const void* lk_blocker(const void* owner, const LkReq* req, int n) {
     for (int i = 0; i < n && !b; i++) blockers_of(owner, w ? w->ticket : ~0ULL, &req[i], first_blocker, &b);
     mx_unlock();
     return b;
+}
+
+bool lk_conflicts(const LkReq* req, int n) {
+    if (atomic_load(&g_nwriters) == 0) return false;   // nessuna scrittura aperta: il caso comune, senza mutex
+    mx_lock();
+    bool c = false;
+    for (int i = 0; i < n && !c; i++) {
+        LkEntry* e = find(req[i].db, req[i].table, false);
+        for (int j = 0; e && j < e->nh && !c; j++) c = conflicts(req[i].mode, e->h[j].mode);
+    }
+    mx_unlock();
+    return c;
 }
 
 int lk_holders(int db, const char* table, const void* except, uint8_t mode, const void** out, int max) {
