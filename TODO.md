@@ -122,10 +122,17 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     non scriveva nessun albero e ogni riavvio ricostruiva ogni indice con una scansione: su 5 milioni di righe la
     prima ricerca per chiave costava 1,6 s e +900 MB. Ora la chiusura costruisce gli alberi mancanti (indice, albero,
     indice liberato): prima ricerca 0,1 ms, memoria a regime 270 MB invece di 1,1 GB. VACUUM FULL libera gli alberi
-    tenuti in vita dagli indici pigri dopo aver ricostruito le tabelle (prima il file non si accorciava). **Limiti
-    dell'albero che restano il cuore di questa voce:** al massimo 600 RID per chiave (una colonna con 25 000 doppioni
-    non ha albero: 600 ms la prima ricerca dopo il riavvio), chiavi in ordine di testo (gli intervalli e gli
-    `ORDER BY` sugli interi non possono usarlo), nessuna scrittura nell'albero (overlay in memoria).
+    tenuti in vita dagli indici pigri dopo aver ricostruito le tabelle (prima il file non si accorciava).
+  - **2026-12-01, alberi più capaci:** chiavi intere in ordine numerico (16 cifre esadecimali col bit del segno
+    invertito, `TREE_ORD` nel descrittore: un binario precedente ignora l'albero e ricostruisce l'indice), visita di un
+    intervallo in tutte e due le direzioni con arresto anticipato (`bpt_range`, provata contro la forza bruta su 3 000
+    intervalli), colonne con più di 600 righe per valore come una voce per riga (`TREE_DUPS`, chiave + `\x01` + pagina /
+    slot; la ricerca è l'intervallo del prefisso). Dopo un riavvio, su 5 milioni di righe: intervallo di 1 000 righe
+    sulla chiave primaria 340 → 0,3 ms, `ORDER BY colonna indicizzata [DESC] LIMIT 10` 870 → 0,0 ms (righe in ordine
+    d'albero fino a OFFSET + LIMIT; ASC su colonna con NULL e alberi che finiscono prima: la lettura normale), un valore
+    con 25 000 righe 630 ms / +256 MB → 84 ms / +103 MB. **Resta in questa voce:** scritture nell'albero (oggi la
+    prima scrittura lo sostituisce con l'overlay in memoria fino alla chiusura), `MIN` / `MAX` dall'albero, chiavi
+    composte. Su 5 M righe il `GROUP BY` materializza tutto (+858 MB: aggregati incrementali, P1.14).
   - **Where:** `src/index/bptree.c` (read-only trees), `src/query/executor.c` (`MemIndex`, `trees_on_write`).
   - **Why:** after the first write a table goes back to its in-memory index (built by a full scan, memory outside
     the buffer pool, lost on every rollback of a write to the table) until the next clean shutdown or
