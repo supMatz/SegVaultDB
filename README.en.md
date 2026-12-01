@@ -29,7 +29,7 @@ make                        # ./segvault (desktop app) and ./segvault-server
 | Web | static files, PHP over FastCGI (zero configuration), per-folder sites, `.htaccess` (`mod_rewrite`), CGI, reverse proxy with WebSocket, HTTPS + HTTP/2, IPv6 |
 | Database | SQL with subqueries, CTEs (recursive), window functions, `MERGE`, `RETURNING`, `LATERAL`, `JSON_TABLE`, views, constraints, triggers, stored procedures and functions, sequences, generated columns |
 | Storage | 4 KB pages with slot directory and free-space map, overflow chains for large rows, in-memory hash / ordered indexes, CLOCK buffer pool |
-| Transactions | write-ahead log with compensation records, restartable rollback and recovery, savepoints, table locks with deadlock detection, committed-version reads, configurable durability (`synchronous`) |
+| Transactions | write-ahead log with compensation records, restartable rollback and recovery, savepoints, row locks for primary-key writes (and table locks for the rest) with deadlock detection, committed-version reads, parallel reads over the MySQL protocol, group commit, configurable durability (`synchronous`) |
 | Protocols | HTTP/JSON API with bound parameters and sessions, MySQL protocol (text and prepared statements, TLS, Unix socket) usable by PHP, Python, Java and the `mysql` client |
 | Security | users and privileges checked on every table access, saved endpoints with their definer's rights, owner-only data files — see [SECURITY.md](SECURITY.md) |
 
