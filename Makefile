@@ -451,6 +451,13 @@ bench_sql: bench/bench.c $(ENGINE_SRCS)
 #    più lento di oltre il 15 % rispetto a SQLite misurato nella stessa esecuzione).
 #    make bench | make bench-readme (rigenera la sezione del README) | make bench-baseline | make bench-check (CI)
 BENCH_DIR ?= $(CURDIR)/build-bench
+# P3.14: bench sul protocollo MySQL contro MariaDB (MARIADB_DIR=archivio binario estratto, vedi bench/wire.sh)
+bench_wire: bench/wire.c
+	$(CC) -std=c11 -O2 -Wall -Wextra -o bench_wire bench/wire.c -pthread
+
+bench-wire: bench_wire segvault-server
+	BENCH_DIR=$(BENCH_DIR) bench/wire.sh
+
 bench_suite: bench/suite.c libsegvault.a
 	$(CC) $(CFLAGS) -I. $(INCLUDES) -o bench_suite bench/suite.c libsegvault.a -lsqlite3 -lm -pthread
 
