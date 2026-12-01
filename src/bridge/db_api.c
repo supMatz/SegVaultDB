@@ -61,6 +61,11 @@ SCOPO: Implementazione del bridge GUI <-> DB engine.
 #include "sv_strbuf.h"
 static SvRwLock g_db_rw;
 static _Thread_local int g_lock_depth;
+// db_session_enter_hold: il motore resta preso fino a db_session_leave_release (una query di scrittura del server in
+// un ingresso solo, invece di uno per chiamata dell'API: ognuno aspettava la fine delle letture in corso). Gli
+// statement dentro girano a profondità 2 ma contano come primo livello: attese dei lock e fsync di gruppo escono
+static _Thread_local int g_hold;
+#define TOP_DEPTH (1 + g_hold)
 static void chg_hook(uint64_t tx, const char* db, const char* table, uint8_t type, RID rid, RID nrid, const uint8_t* old, size_t ol);
 static void on_chain_abandoned(uint32_t first, uint32_t total);
 static bool page_guard(uint32_t pid);
@@ -1064,7 +1069,7 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
     {
         char lname[80];
         double secs;
-        if (g_lock_depth == 1 && get_lock_stmt(stmt, lname, sizeof(lname), &secs) && secs != 0) {
+        if (g_lock_depth == TOP_DEPTH && get_lock_stmt(stmt, lname, sizeof(lname), &secs) && secs != 0) {
             double deadline = get_time_ms() + (secs < 0 ? 365.0 * 86400e3 : secs * 1000.0);
             int r;
             for (;;) {
@@ -1253,7 +1258,8 @@ static int ctab_id(const char* db, const char* table, bool create) {
     if (g_ctab_last >= 0 && g_ctab_last < g_nctab && !strcasecmp(g_ctab[g_ctab_last].table, table) && !strcasecmp(g_ctab[g_ctab_last].db, db))
         return g_ctab_last;
     for (int i = 0; i < g_nctab; i++)
-        if (!strcasecmp(g_ctab[i].table, table) && !strcasecmp(g_ctab[i].db, db)) return g_ctab_last = i;
+        if (!strcasecmp(g_ctab[i].table, table) && !strcasecmp(g_ctab[i].db, db)) return create ? (g_ctab_last = i) : i;   // (cercare
+                                                                                     // solo non scrive: lo fanno le letture in parallelo)
     if (!create || g_nctab >= 65535) return -1;
     if (g_nctab == g_capctab) {
         int nc = g_capctab ? g_capctab * 2 : 16;
@@ -1433,8 +1439,8 @@ static int ridmap_find(const RidMap* mp, const SnapRow* m, RID r, size_t* slot) 
     return -1;
 }
 
-static HeapSnapshot g_snaps[16];
-static int g_nsnaps;
+static _Thread_local HeapSnapshot g_snaps[16];   // per thread: anche le letture in parallelo (readonly_run) ne costruiscono
+static _Thread_local int g_nsnaps;
 
 static void snapshot_clear(void) {
     heap_snapshot_set(NULL, 0);
@@ -2026,13 +2032,14 @@ static bool try_snapshot(const LockSet* ls) {
 // poi rientra. Per le attese dei lock e per l'fsync del group commit (P1.20)
 static void engine_step_out(void (*fn)(void*), void* arg) {
     DbSession* s = g_active;
+    int depth = g_lock_depth;                       // 1, o 2 dentro db_session_enter_hold
     if (s) { session_save(s); session_load(&g_default_session); g_active = NULL; }
     g_lock_depth = 0;
     if (s) lk_notify();                             // la sessione è uscita: chi aspettava di entrare entra
     sv_rw_wrunlock(&g_db_rw);
     fn(arg);
     sv_rw_wr(&g_db_rw);
-    g_lock_depth = 1;
+    g_lock_depth = depth;
     if (s) {
         while (g_active) {                          // un'altra sessione è dentro: si aspetta che esca
             unsigned long long seq2 = lk_sess_seq();
@@ -2042,7 +2049,7 @@ static void engine_step_out(void (*fn)(void*), void* arg) {
             lk_wait_sess(seq2, 200);
             if (g_wait_enter) g_wait_enter(g_wait_ud);
             sv_rw_wr(&g_db_rw);
-            g_lock_depth = 1;
+            g_lock_depth = depth;
         }
         session_save(&g_default_session);
         session_load(s);
@@ -2073,7 +2080,7 @@ static void gc_wait_fn(void* a) {
 static bool log_durable(uint64_t* epoch_out) {
     if (wal_write_buffer(g_db.wal) != SV_OK) return false;
     int64_t target = g_db.wal->fsize;
-    if (g_lock_depth != 1) {
+    if (g_lock_depth != TOP_DEPTH) {
         bool ok = wal_flush(g_db.wal) == SV_OK;
         if (ok) gc_note_synced(g_db.wal->fsize);
         if (epoch_out) *epoch_out = gc_note_written(0);
@@ -2101,7 +2108,7 @@ static int acquire_locks(const LockSet* ls, bool allow_snapshot) {
         if (r == LK_DEADLOCK) return 1;
         if (allow_snapshot && try_snapshot(ls)) return 3;     // SELECT: la versione confermata, subito
         if (sv_thread_cancelled()) { lk_cancel_wait(owner); return 4; }   // KILL QUERY / Annulla della GUI
-        if (get_time_ms() - t0 > g_lock_wait_ms || g_lock_depth != 1) { lk_cancel_wait(owner); return 2; }
+        if (get_time_ms() - t0 > g_lock_wait_ms || g_lock_depth != TOP_DEPTH) { lk_cancel_wait(owner); return 2; }
         wait_outside_engine(seq, t0 + g_lock_wait_ms);
     }
 }
@@ -3329,6 +3336,34 @@ bool db_session_enter(DbSession* s) {
     return !busy;
 }
 
+bool db_session_enter_hold(DbSession* s) {
+    if (g_lock_depth) return db_session_enter(s);   // (già dentro: come prima)
+    db_lock();
+    bool busy = g_active && g_active != s;
+    if (busy) { db_unlock(); return false; }
+    if (s && !g_active) {
+        session_save(&g_default_session);
+        session_load(s);
+        g_active = s;
+    }
+    g_hold = 1;
+    return true;
+}
+
+void db_session_leave_release(DbSession* s) {
+    if (!g_hold) { db_session_leave(s); return; }
+    bool left = false;
+    if (s && g_active == s) {
+        session_save(s);
+        session_load(&g_default_session);
+        g_active = NULL;
+        left = true;
+    }
+    g_hold = 0;
+    db_unlock();
+    if (left) lk_notify();
+}
+
 void db_session_leave(DbSession* s) {
     if (!s) return;
     db_lock();
@@ -3497,7 +3532,24 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     if (ok) {
         rls = sv_malloc(sizeof(LockSet));
         if (rls) stmt_locks(parsed->statements[0], tokens, rls, idx);   // nomi non qualificati: il database della richiesta
-        if (!rls || lk_conflicts(rls->r, rls->n)) { ok = false; *refused = true; }
+        if (!rls) { ok = false; *refused = true; }
+        // P1.17: tabelle in scrittura in transazioni aperte: la versione confermata dalle loro modifiche registrate,
+        // qui col motore in lettura (modifiche e titolari non cambiano finché lo si tiene). Prima la via normale: in
+        // esclusiva, che aspettava la fine delle letture in corso e fermava quelle nuove. Uno statement in autocommit
+        // (nessuna transazione, nessuna modifica registrata) si aspetta come prima
+        for (int i = 0; ok && i < rls->n; i++) {
+            const LkReq* q = &rls->r[i];
+            if (!lk_conflicts(q, 1)) continue;
+            const void* hs[16];
+            int nh = q->mode == LK_S && q->db >= 0 && !locking_read(tokens) ? lk_holders(q->db, q->table, NULL, LK_S, hs, 16) : 0;
+            bool snap_ok = nh > 0 && nh <= 16;
+            for (int h = 0; snap_ok && h < nh; h++) if (!owner_tx(hs[h])) snap_ok = false;   // statement senza transazione
+            if (snap_ok) snap_ok = snapshot_build(nh == 1 ? owner_tx(hs[0]) : 0, 0, q->db, q->table, &g_snaps[g_nsnaps]);
+            if (snap_ok) g_nsnaps++;
+            else { ok = false; *refused = true; }
+        }
+        if (ok && g_nsnaps) heap_snapshot_set(g_snaps, g_nsnaps);
+        else if (g_nsnaps) snapshot_clear();
     }
     if (ok) {
         const char* dn = idx >= 0 ? g_db.catalog->databases[idx].name : "";
@@ -3532,6 +3584,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         }
         if (r) r->exec_time_ms = get_time_ms() - t0;
     } else *refused = true;
+    if (g_nsnaps) snapshot_clear();
     free(rls);
     return r;
 }
