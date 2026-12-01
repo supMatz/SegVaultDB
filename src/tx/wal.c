@@ -1202,6 +1202,11 @@ int wal_checkpoint_keep(WAL* wal, const uint64_t* active, int n) {
     int64_t kept = 0;
     uint8_t* buf = NULL;
     size_t bcap = 0;
+    // uscita a blocchi: una write per record (~70 byte) faceva un milione di chiamate per un caricamento grande
+    // in una transazione aperta (un terzo del tempo del caricamento)
+    size_t ocap = 1u << 20, olen = 0;
+    uint8_t* obuf = sv_try_malloc(ocap);
+    if (!obuf) ok = false;
     // in ordine di LSN: i record portati, poi quelli contigui; si tengono solo quelli delle transazioni aperte
     for (int pass = 0; pass < 2 && ok; pass++) {
         int64_t pos = pass == 0 ? WAL_HDR : lf.contig, end = pass == 0 ? lf.contig : lf.fsize;
@@ -1218,12 +1223,17 @@ int wal_checkpoint_keep(WAL* wal, const uint64_t* active, int n) {
                     buf = nb;
                     bcap = len;
                 }
-                ok = lf_pread(&lf, buf, len, pos) == (ssize_t)len && sv_write_full(out, buf, len);
+                ok = lf_pread(&lf, buf, len, pos) == (ssize_t)len;
+                if (ok && olen + len > ocap) { ok = sv_write_full(out, obuf, olen); olen = 0; }
+                if (ok && len > ocap) ok = sv_write_full(out, buf, len);
+                else if (ok) { memcpy(obuf + olen, buf, len); olen += len; }
                 kept += (int64_t)len;
             }
             pos = nx;
         }
     }
+    if (ok && olen) ok = sv_write_full(out, obuf, olen);
+    free(obuf);
     free(buf);
     lf_close(&lf);
     if (ok) {

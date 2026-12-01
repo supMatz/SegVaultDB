@@ -241,12 +241,27 @@ Tuple* tuple_from_strings(const char** values, int count,
     return t;
 }
 
+// intero in decimale come "%lld" (troncato come snprintf): le chiavi intere degli indici passano di qui a ogni riga
+// scritta o cercata, e snprintf ne era una parte visibile del caricamento
+static void i64_dec(char* buf, size_t n, long long x) {
+    if (!n) return;
+    char t[24];
+    int k = (int)sizeof(t);
+    unsigned long long u = x < 0 ? 0ULL - (unsigned long long)x : (unsigned long long)x;
+    do { t[--k] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (x < 0) t[--k] = '-';
+    size_t l = sizeof(t) - (size_t)k;
+    if (l > n - 1) l = n - 1;
+    memcpy(buf, t + k, l);
+    buf[l] = '\0';
+}
+
 void value_to_string(Value* v, DataType type,
                       char* buf, size_t buf_len) {
     if (v->is_null) { snprintf(buf, buf_len, "NULL"); return; }
     switch (type) {
-        case SV_TYPE_INT:    snprintf(buf, buf_len, "%d",  v->int_val);   break;
-        case SV_TYPE_BIGINT: snprintf(buf, buf_len, "%lld", (long long)v->bigint_val); break;
+        case SV_TYPE_INT:    i64_dec(buf, buf_len, v->int_val);   break;
+        case SV_TYPE_BIGINT: i64_dec(buf, buf_len, (long long)v->bigint_val); break;
         case SV_TYPE_FLOAT:  snprintf(buf, buf_len, "%.15g", v->float_val); break;   // %g teneva solo 6 cifre
         case SV_TYPE_BOOL:   snprintf(buf, buf_len, "%s",  v->bool_val ? "1" : "0"); break;
         default:             snprintf(buf, buf_len, "%s", v->str_val ? v->str_val : ""); break;   // testo
