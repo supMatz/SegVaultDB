@@ -63,7 +63,7 @@ transazioni, trigger).
 | **Buffer pool** | 1/8 della RAM (4-512 MB, `--cache-size` / `SET GLOBAL cache_size`), tabella hash per la ricerca, sostituzione **CLOCK**; statistiche con `SHOW STATUS` |
 | **Ottimizzatore** | Pushdown delle selezioni, hash join (anche per `FROM a, b WHERE a.x = b.y`), accesso con indice per uguaglianza o per intervallo (scelto solo se conviene: un valore che copre più di un quarto della tabella si legge con una scansione), ordine dei join interni scelto per costo, subquery decorrelate per chiave; statistiche delle colonne con `ANALYZE TABLE` (valori distinti, NULL, istogramma); `EXPLAIN` con le stime, `EXPLAIN ANALYZE` con le righe reali, `EXPLAIN FORMAT=JSON` |
 | **Transazioni** | Write-Ahead Log con undo/redo, `BEGIN` (o `START TRANSACTION`) / `COMMIT` / `ROLLBACK`, `SAVEPOINT` (`ROLLBACK TO [SAVEPOINT]`), commit implicito prima di un DDL o di un nuovo `BEGIN` come in MySQL (le tabelle `TEMPORARY` no), recovery dopo un crash (anche con più transazioni aperte), `CHECKPOINT` (anche automatico) |
-| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): lock di tabella S / X a due fasi, deadlock riconosciuti (errore MySQL 1213), timeout (1205); **le letture non aspettano mai le scritture** (MVCC: versione confermata) |
+| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave), lock di tabella a due fasi per il resto; deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
 | **Basi di dati attive** | Trigger `BEFORE` / `AFTER`, `FOR EACH ROW` / `FOR EACH STATEMENT`, `NEW` / `OLD`, `WHEN`, `SET NEW.col`, `SIGNAL`, `IF`; stored procedure (`CREATE PROCEDURE`, `CALL`) |
 | **Testi e righe grandi** | Testi fino a 16 MB, righe fino a 64 MB: una riga oltre 2 KB va in pagine di overflow (anche dopo `ROLLBACK`, riavvio e crash) |
 | **Strumenti visuali** | Designer dello schema ER (notazione di Chen) / UML a trascinamento, export PNG; modulo della struttura con SQL live; modifica dei dati nella griglia; ricerca in tutto il database; panoramica; utenti e permessi; monitor del server |
@@ -1003,9 +1003,10 @@ Regole da ricordare, valide per tutti i linguaggi:
   transazione restano tra le richieste (`BEGIN` in una, `COMMIT` in un'altra). Mentre una sessione ha
   una transazione aperta le altre richieste aspettano (fino a 10 s, poi HTTP 409); una transazione
   ferma da 30 s viene annullata. Dettagli in [docs/API.md](docs/API.md#sessioni).
-- Le richieste di sola lettura (`SELECT`) girano in parallelo tra loro; quelle che scrivono usano il
-  motore una alla volta: è pensato per app, siti piccoli e medi, laboratori, non per migliaia di
-  scritture concorrenti al secondo.
+- Le richieste di sola lettura (`SELECT`) girano in parallelo tra loro, anche sul protocollo MySQL; uno
+  statement che scrive usa il motore da solo per la sua durata (le transazioni aperte invece non bloccano
+  nessuno: lock per riga per le scritture per chiave, group commit per i `COMMIT`). Uno statement di
+  scrittura molto lungo (un `UPDATE` di milioni di righe) ferma le letture finché finisce.
   Una richiesta che supera il limite di tempo (default 30 s) viene fermata.
 - Una pagina web di un'altra origine può chiamare il server solo se è ammessa (`--cors`, o
   *Web apps: Any origin* nel pannello); le altre ricevono 403 senza che nulla venga eseguito
