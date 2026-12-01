@@ -305,7 +305,11 @@ void db_set_lock_wait_timeout(int ms);         // attesa massima di un lock (def
 // rende attiva s (NULL = una richiesta senza sessione); false se un'altra sessione ha una transazione
 // aperta (riprovare più tardi)
 bool db_session_enter(DbSession* s);
-void db_session_leave(DbSession* s);            // salva lo stato di s e torna alla sessione predefinita
+void db_session_leave(DbSession* s);
+// come db_session_enter / db_session_leave, ma il motore resta preso fra le due (le chiamate dell'API in mezzo non
+// lo riprendono): per una query di scrittura completa. Attese dei lock e fsync di gruppo escono comunque
+bool db_session_enter_hold(DbSession* s);
+void db_session_leave_release(DbSession* s);            // salva lo stato di s e torna alla sessione predefinita
 void db_session_end(DbSession* s);              // annulla la sua transazione e la libera (non attiva)
 bool db_session_in_transaction(const DbSession* s);
 bool db_session_blocked(void);                  // una sessione ha una transazione aperta

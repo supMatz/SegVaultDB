@@ -154,6 +154,22 @@ static void* deep_reader(void* arg) {
     return NULL;
 }
 
+// letture in parallelo della versione confermata di una tabella scritta da una transazione aperta (snapshot per thread)
+static atomic_int g_snap_bad;
+static void* snap_thread(void* a) {
+    (void)a;
+    for (int k = 0; k < 150; k++) {
+        bool refused = false;
+        QueryResult* r = db_execute_readonly(k % 2 ? "SELECT COUNT(*), SUM(x >= 1000) FROM w" : "SELECT COUNT(*) FROM w WHERE id = 100000 OR id = 1 AND x >= 1000",
+                                             "p", NULL, 0, &refused);
+        bool good = !refused && r && r->success && r->num_rows == 1 &&
+                    !strcmp(r->rows[0].cells[0].value, k % 2 ? "80" : "0") && (!(k % 2) || !strcmp(r->rows[0].cells[1].value, "0"));
+        if (!good) atomic_fetch_add(&g_snap_bad, 1);
+        db_result_free(r);
+    }
+    return NULL;
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_par_test && mkdir -p sv_par_test") != 0) return 1;
@@ -227,13 +243,24 @@ int main(void) {
     CHECK(!refused && r && !r->success && strstr(r->error, "time limit"), "per-read time limit: %s", r ? r->error : "refused");
     db_result_free(r);
 
-    // con una transazione aperta: le letture parallele delle tabelle che scrive si fanno da parte
-    // (niente dati non confermati), quelle delle altre tabelle vanno avanti
+    // con una transazione aperta: le letture parallele delle tabelle che scrive leggono la versione confermata
+    // (niente dati non confermati), senza passare dal motore in esclusiva; le altre tabelle come sempre
     run("BEGIN");
     run("INSERT INTO w VALUES (100000, 1)");
-    r = db_execute_readonly("SELECT COUNT(*) FROM w", "p", NULL, 0, &refused);
-    CHECK(refused, "refused on a table written by an open transaction");
+    run("UPDATE w SET x = x + 1000 WHERE id = 1");
+    r = db_execute_readonly("SELECT COUNT(*), SUM(x >= 1000) FROM w", "p", NULL, 0, &refused);
+    CHECK(!refused && r && r->success && !strcmp(r->rows[0].cells[0].value, "80") && !strcmp(r->rows[0].cells[1].value, "0"),
+          "committed version of a table written by an open transaction: %s %s %s", refused ? "refused" : "", r && r->success ? r->rows[0].cells[0].value : r ? r->error : "", r && r->success ? r->rows[0].cells[1].value : "");
     db_result_free(r);
+    r = db_execute_readonly("SELECT COUNT(*) FROM w WHERE id = 100000", "p", NULL, 0, &refused);
+    CHECK(!refused && r && r->success && !strcmp(r->rows[0].cells[0].value, "0"), "uncommitted row not seen by key");
+    db_result_free(r);
+    {
+        pthread_t st[8];
+        for (int i = 0; i < 8; i++) pthread_create(&st[i], NULL, snap_thread, NULL);
+        for (int i = 0; i < 8; i++) pthread_join(st[i], NULL);
+        CHECK(atomic_load(&g_snap_bad) == 0, "8 parallel readers of the committed version: %d wrong or refused", atomic_load(&g_snap_bad));
+    }
     r = db_execute_readonly("SELECT COUNT(*) FROM big", "p", NULL, 0, &refused);
     CHECK(!refused && r && r->success, "allowed on another table");
     db_result_free(r);

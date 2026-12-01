@@ -3941,7 +3941,7 @@ static bool my_enter(SvServer* s, DbSession* ds) {
     exec_begin(s);
     for (double w0 = now_ms();;) {
         unsigned long long seq = db_session_seq();
-        if (db_session_enter(ds)) return true;
+        if (db_session_enter_hold(ds)) return true;     // il motore resta preso fino a my_leave
         exec_end(s);
         if (now_ms() - w0 >= SESSION_WAIT_MS || s->stop) return false;
         db_session_wait(seq, 200);
@@ -3950,7 +3950,7 @@ static bool my_enter(SvServer* s, DbSession* ds) {
 }
 
 static void my_leave(SvServer* s, DbSession* ds) {
-    db_session_leave(ds);
+    db_session_leave_release(ds);
     exec_end(s);
 }
 
