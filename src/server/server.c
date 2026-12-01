@@ -124,6 +124,7 @@ static const double LAT_LE[LAT_N] = { 1, 5, 10, 25, 50, 100, 250, 500, 1000, 250
 struct SvServer {
     SvServerConfig cfg;
     char*          token;               // copie delle stringhe della configurazione
+    char*          root_pw;             // P4.21: password di root (NULL = modalità aperta o token)
     char*          cors;
     char*          default_db;
     char*          static_dir;
@@ -238,6 +239,7 @@ typedef struct {
     bool   accept_gzip;                 // Accept-Encoding comprende gzip
     const char* client;                 // indirizzo e porta del client (REMOTE_ADDR / REMOTE_PORT)
     int    client_port;
+    int    peer_local_port;             // porta del server su cui è arrivata (TCP; 0 = non nota: ponte TLS, HTTP/2 interno)
     // sito scelto dall'Host (vedi resolve_site)
     const char* root;                   // cartella del sito (NULL = nessuna)
     char   root_buf[4096];
@@ -2855,6 +2857,9 @@ static void mail_events(SvServer* s, Request* rq, Response* rs) {
     atomic_fetch_sub(&g_mail_sse, 1);
 }
 
+static int peer_same_user(sock_t fd, bool unix_sock, const char* ip, int port, int local_port);   // (P4.21, più avanti)
+static int sock_local_port(sock_t fd);
+
 static void route(SvServer* s, Request* rq, Response* rs) {
     size_t apl = strlen(s->api);
     bool api = apl && !strncmp(rq->path, s->api, apl) && (rq->path[apl] == '\0' || rq->path[apl] == '/');
@@ -2907,7 +2912,12 @@ static void route(SvServer* s, Request* rq, Response* rs) {
     if (api && !ep_public) {
         // token = accesso completo; utente e password (Basic) = i permessi di quell'utente
         const char* a = rq->auth;
-        bool bearer = s->token && !strncasecmp(a, "Bearer ", 7) && secret_equal(a + 7, s->token);
+        const char* secret = s->token ? s->token : s->root_pw;
+        bool bearer = secret && !strncasecmp(a, "Bearer ", 7) && secret_equal(a + 7, secret);
+        // P4.21: password di root senza token: l'API da un altro utente del sistema (sicuro: la connessione è sua)
+        // vuole la password come token; lo stesso utente, o chi non si riconosce (Windows), come prima
+        bool other_user = s->root_pw && !s->token && !bearer && rq->client && rq->peer_local_port > 0 &&
+                          peer_same_user(-1, false, rq->client, rq->client_port, rq->peer_local_port) == 0;
         if (!strncasecmp(a, "Basic ", 6)) {
             double wait = 0;
             if (!basic_login(s, a + 6, rq->client, rq->user, sizeof(rq->user), &wait)) {
@@ -2923,16 +2933,18 @@ static void route(SvServer* s, Request* rq, Response* rs) {
                 free(ep_sql);
                 return;
             }
-        } else if (!bearer && (s->token || s->cfg.require_login || rq->site[0])) {
+        } else if (!bearer && (s->token || s->cfg.require_login || rq->site[0] || other_user)) {
             // sull'indirizzo di un sito l'API chiede sempre una credenziale, anche senza --token / --users (CR-A2):
             // la modalità aperta vale solo per l'indirizzo del server (localhost), non per le pagine dei siti
-            if (rq->site[0] && !s->token && !s->cfg.require_login) {
+            if (rq->site[0] && !s->token && !s->cfg.require_login && !other_user) {
                 json_error(rs, 403, "the SegVault API is not available on a site's address: use http://localhost:%d%s", s->port, s->api);
                 free(ep_sql);
                 return;
             }
             rs->extra_headers = s->cfg.require_login ? "WWW-Authenticate: Basic realm=\"SegVault\"\r\n" : "WWW-Authenticate: Bearer\r\n";
             json_error(rs, 401, s->cfg.require_login ? "log in: send \"Authorization: Basic base64(user:password)\"%s"
+                                                     : other_user ? "this server has a root password and the request comes from another "
+                                                                    "user of the computer: send \"Authorization: Bearer <root password>\"%s"
                                                      : "missing or wrong token (send \"Authorization: Bearer <token>\")%s",
                        s->token && s->cfg.require_login ? " or the token" : "");
             free(ep_sql);
@@ -3545,6 +3557,7 @@ static bool serve_one(SvServer* s, Conn* c, InBuf* in) {
     in->data[head_len - 2] = '\0';              // la testata termina con l'ultimo \r\n
     rq.client = c->client;
     rq.client_port = c->client_port;
+    rq.peer_local_port = s->root_pw && !c->tls && !c->https && !c->unix_sock ? sock_local_port(c->fd) : 0;
     rq.fd = c->fd;
     rq.https = c->https;
     rq.https_port = s->https_port;
@@ -3817,7 +3830,71 @@ static void my_error(MwOut* o, const char* msg) {
 //   RSA del server (il client la chiede col byte 0x02)
 // 1 = dentro (user = nome, "" per root), 0 = no, -1 = no con un messaggio in msg; la risposta d'errore la manda
 // chi chiama, quella di successo intermedia (0x03) questa funzione
-static bool open_mode(SvServer* s) { return !s->token && !s->cfg.require_login; }
+// porta locale di un socket TCP (0 = non nota)
+static int sock_local_port(sock_t fd) {
+    struct sockaddr_in a;
+    socklen_t l = sizeof(a);
+    memset(&a, 0, sizeof(a));
+    if (fd == BAD_SOCK || getsockname(fd, (struct sockaddr*)&a, &l) != 0 || a.sin_family != AF_INET) return 0;
+    return ntohs(a.sin_port);
+}
+static int my_local_port(const Conn* c) { return sock_local_port(c->fd); }
+
+static bool open_mode(SvServer* s) { return !s->token && !s->root_pw && !s->cfg.require_login; }
+
+// P4.21: il client è lo stesso utente del sistema operativo del server? 1 sì, 0 no, -1 non si sa (Windows, TCP fuori
+// da Linux, connessione non trovata). Socket Unix: SO_PEERCRED / getpeereid. TCP locale su Linux: la riga della
+// connessione in /proc/net/tcp (indirizzo e porta del client = suo lato locale) dà l'utente proprietario.
+// SEGVAULT_TEST_OWNER_UID (solo per i test) finge un altro proprietario del server
+#ifndef _WIN32
+static long owner_uid(void) {
+    const char* t = getenv("SEGVAULT_TEST_OWNER_UID");
+    return t && *t ? atol(t) : (long)geteuid();
+}
+#endif
+static int peer_same_user(sock_t fd, bool unix_sock, const char* ip, int port, int local_port) {
+#ifdef _WIN32
+    (void)fd; (void)unix_sock; (void)ip; (void)port; (void)local_port;
+    return -1;
+#else
+    if (unix_sock) {
+#ifdef __linux__
+        struct ucred cr;
+        socklen_t l = sizeof(cr);
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &l) != 0) return -1;
+        return (long)cr.uid == owner_uid();
+#else
+        uid_t u; gid_t g;
+        if (getpeereid(fd, &u, &g) != 0) return -1;
+        return (long)u == owner_uid();
+#endif
+    }
+#ifdef __linux__
+    struct in_addr a;
+    if (!ip || inet_pton(AF_INET, ip, &a) != 1 || (ntohl(a.s_addr) >> 24) != 127 || port <= 0 || local_port <= 0) return -1;
+    FILE* f = fopen("/proc/net/tcp", "r");
+    if (!f) return -1;
+    char want[32], line[512];
+    snprintf(want, sizeof(want), "%08X:%04X", (unsigned)a.s_addr, (unsigned)port);   // ordine dei byte della macchina
+    int r = -1;
+    while (fgets(line, sizeof(line), f)) {
+        char loc[64], rem[64];
+        unsigned st;
+        long uid;
+        if (sscanf(line, " %*d: %63s %63s %x %*s %*s %*s %ld", loc, rem, &st, &uid) != 4) continue;
+        const char* rp = strchr(rem, ':');
+        if (strcasecmp(loc, want) || !rp || strtol(rp + 1, NULL, 16) != local_port) continue;
+        r = uid == owner_uid();
+        break;
+    }
+    fclose(f);
+    return r;
+#else
+    (void)ip; (void)port; (void)local_port;
+    return -1;
+#endif
+#endif
+}
 
 static bool token_native_ok(const char* token, const uint8_t scramble[20], const uint8_t* resp, size_t rlen) {
     uint8_t a[20], b[20];
@@ -3884,7 +3961,7 @@ static int my_sha2_full(SvServer* s, Conn* c, InBuf* in, MwOut* o, const char* u
         snprintf(msg, msz, "Authentication requires a secure connection");
         return -1;
     }
-    int r = root_tok ? (const_eq(pw, s->token) ? 1 : 0) : (db_login(uname, pw) ? 1 : 0);
+    int r = root_tok ? (const_eq(pw, s->token ? s->token : s->root_pw) ? 1 : 0) : (db_login(uname, pw) ? 1 : 0);
     memset(pw, 0, sizeof(pw));
     return r;
 }
@@ -3896,8 +3973,12 @@ static int my_login(SvServer* s, Conn* c, InBuf* in, MwOut* o, const MwLogin* lg
     size_t rlen = lg->auth_len < sizeof(resp) ? lg->auth_len : sizeof(resp);
     memcpy(resp, lg->auth, rlen);
     const char* plugin = lg->plugin[0] ? lg->plugin : "mysql_native_password";
-    bool root_tok = s->token && !strcmp(lg->user, "root");
-    bool open = open_mode(s) && !root_tok;
+    const char* secret = s->token ? s->token : s->root_pw;     // token, o password di root (P4.21)
+    bool root_tok = secret && !strcmp(lg->user, "root");
+    // P4.21: con la password di root lo stesso utente del sistema entra senza, come nella modalità aperta
+    bool owner = s->root_pw && !s->cfg.require_login &&
+                 peer_same_user(c->fd, c->unix_sock, c->client, c->client_port, c->unix_sock ? 0 : my_local_port(c)) == 1;
+    bool open = (open_mode(s) || owner) && (!root_tok || owner);
     bool sha2 = !strcmp(plugin, "caching_sha2_password");
     bool native = !strcmp(plugin, "mysql_native_password");
     // verificatore da usare: native se il client lo usa e l'utente ce l'ha (o è root col token), altrimenti sha2
@@ -3914,13 +3995,13 @@ static int my_login(SvServer* s, Conn* c, InBuf* in, MwOut* o, const MwLogin* lg
     int r;
     bool full = false;
     if (open) r = 1;
-    else if (use_native) r = root_tok ? (token_native_ok(s->token, scramble, resp, rlen) ? 1 : 0)
+    else if (use_native) r = root_tok ? (token_native_ok(secret, scramble, resp, rlen) ? 1 : 0)
                                       : (db_login_native(lg->user, scramble, resp, rlen) == 1 ? 1 : 0);
     else if (rlen == 0) r = 0;                                    // password vuota: nessun utente ce l'ha
     else {
         if (root_tok) {
             uint8_t st2[32];
-            auth_sha2_stage2(s->token, st2);
+            auth_sha2_stage2(secret, st2);
             r = auth_sha2_check(st2, scramble, resp, rlen) ? 1 : 0;
         } else r = db_login_sha2(lg->user, scramble, resp, rlen);
         if (r == -2) {
@@ -5303,6 +5384,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     if (s->cfg.max_smtp > 10000) s->cfg.max_smtp = 10000;
     s->nslots = s->cfg.max_clients + s->cfg.max_mysql + s->cfg.max_smtp;
     s->token      = cfg->token && cfg->token[0] ? strdup(cfg->token) : NULL;
+    s->root_pw    = !s->token && cfg->root_password && cfg->root_password[0] ? strdup(cfg->root_password) : NULL;
     s->cors       = cfg->cors_origin && cfg->cors_origin[0] ? strdup(cfg->cors_origin) : NULL;
     s->default_db = cfg->default_db && cfg->default_db[0] ? strdup(cfg->default_db) : NULL;
     if (cfg->static_dir && cfg->static_dir[0]) {
@@ -5649,6 +5731,7 @@ void sv_server_free(SvServer* s) {
     mx_destroy(&s->svc_mx);
     free(s->conns);
     free(s->token);
+    if (s->root_pw) { memset(s->root_pw, 0, strlen(s->root_pw)); free(s->root_pw); }
     free(s->cors);
     free(s->default_db);
     free(s->static_dir);
@@ -5728,6 +5811,48 @@ bool sv_random_token(char* out, int bytes) {
     static const char hex[] = "0123456789abcdef";
     for (int i = 0; i < bytes; i++) { out[2 * i] = hex[raw[i] >> 4]; out[2 * i + 1] = hex[raw[i] & 15]; }
     out[2 * bytes] = '\0';
+    return true;
+}
+
+#ifdef _WIN32
+int sv_win_private(const char* path, int is_dir);      // src/platform/win_acl.c
+#endif
+bool sv_root_password(const char* data_dir, bool create, char* out, size_t n, bool* created) {
+    if (created) *created = false;
+    if (!data_dir || !out || n < 21) return false;
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/root-password", data_dir);
+    FILE* f = fopen(path, "rb" SV_FE);
+    if (f) {
+        char buf[256];
+        size_t l = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[l] = '\0';
+        while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r' || buf[l - 1] == ' ')) buf[--l] = '\0';
+        if (!l || l >= n) return false;
+        memcpy(out, buf, l + 1);
+        memset(buf, 0, sizeof(buf));
+        return true;
+    }
+    if (!create) return false;
+    char pw[24];
+    if (!sv_random_token(pw, 10)) return false;           // 20 cifre esadecimali: 80 bit
+#ifdef _WIN32
+    f = fopen(path, "wb");
+    if (!f) return false;
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);   // solo il proprietario, mai sovrascritto
+    f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!f) { if (fd >= 0) close(fd); return false; }
+#endif
+    bool ok = fprintf(f, "%s\n", pw) > 0;
+    ok = fclose(f) == 0 && ok;
+#ifdef _WIN32
+    if (ok) sv_win_private(path, 0);
+#endif
+    if (!ok) { remove(path); return false; }
+    snprintf(out, n, "%s", pw);
+    if (created) *created = true;
     return true;
 }
 

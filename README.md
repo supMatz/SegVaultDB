@@ -916,8 +916,13 @@ foreach ($db->query('SELECT nome, prezzo FROM prodotto') as $r) echo htmlspecial
 cambiare il codice dell'app: PHP (`mysqli`, `PDO`), Python (`PyMySQL`, `mysql-connector`), Java (JDBC),
 Node.js, il client `mysql` e gli strumenti grafici. Ogni connessione è una sessione con il suo
 database e la sua transazione; il login usa gli utenti di SegVault (`CREATE USER`, con i loro
-permessi), oppure `root` con il token come password; un server locale senza token né `--users`
-accetta qualunque nome. Le istruzioni di avvio dei driver (`SET NAMES`, `SELECT @@version`,
+permessi), oppure `root` con il token come password. **Password di root (cartelle dei dati nuove):**
+al primo avvio su una cartella nuova SegVault genera una password di root (stampata all'avvio, salvata in
+`DATI/root-password` leggibile solo da te, copiabile dal pannello Server). Il tuo utente del sistema
+entra come prima senza password dove il sistema lo può dire (socket Unix; su Linux anche TCP locale, quindi
+`new PDO('mysql:host=127.0.0.1;...', 'root', '')` funziona per te); un altro utente del computer deve darla
+(anche all'API HTTP, come `Authorization: Bearer <password>`). Una cartella di una versione precedente, o
+`--open`, resta in modalità aperta: un server locale senza token né `--users` accetta qualunque nome. Le istruzioni di avvio dei driver (`SET NAMES`, `SELECT @@version`,
 `SHOW VARIABLES`, ...) hanno una risposta. **Prepared statement lato server** (`mysqli->prepare`,
 JDBC `PreparedStatement`, `mysql-connector` con `prepared=True`, PDO senza emulazione): righe in
 formato binario con i tipi giusti (interi, decimali, date, `NULL`), anche `send_long_data`; i valori

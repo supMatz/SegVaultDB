@@ -26,6 +26,10 @@ typedef struct {
     const char* bind_addr;    // indirizzo IPv4 (default 127.0.0.1)
     int         port;         // 0 = porta libera scelta dal sistema (vedi sv_server_port)
     const char* token;        // se non NULL: le richieste /api richiedono "Authorization: Bearer <token>"
+    const char* root_password;// P4.21: se non NULL (e senza token): root col protocollo MySQL vuole questa password, salvo
+                              // lo stesso utente del sistema operativo del server (socket Unix; su Linux anche TCP
+                              // locale), che entra senza come prima; l'API da un altro utente del sistema la vuole come
+                              // "Authorization: Bearer <password>". NULL = modalità aperta (qualunque nome entra come root)
     const char* cors_origin;  // se non NULL: origine ammessa per le chiamate dal browser ("*" = tutte)
     const char* default_db;   // database usato quando la richiesta non ne indica uno
     const char* static_dir;   // se non NULL: file statici serviti fuori da /api (una web app)
@@ -77,6 +81,10 @@ typedef struct {
 } SvServerConfig;
 
 typedef struct SvServer SvServer;
+
+// P4.21: la password di root della cartella dei dati (DATA_DIR/root-password, leggibile solo dal proprietario).
+// Se il file c'è la legge; se non c'è e create è true la genera (20 caratteri casuali) e la salva. true = in out
+bool sv_root_password(const char* data_dir, bool create, char* out, size_t n, bool* created);
 
 // statistiche (per il pannello della GUI e GET /api/v1/status)
 typedef struct {

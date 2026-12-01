@@ -161,7 +161,7 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
-    HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
+    HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
     HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_COUNT
 };
 
@@ -176,6 +176,7 @@ struct ServerPanel {
     SvServer*       srv;
     PlatformThread* thread;
     char            token[65];
+    char            root_pw[64];            // P4.21: password di root della cartella dei dati ("" = modalità aperta)
     char            error[700];
     char            url[96], lan_url[96], mysql_addr[96];
     SvStats         stats;
@@ -252,6 +253,7 @@ void server_panel_set_paths(ServerPanel* p, const char* data_dir, const char* se
     snprintf(p->data_dir, sizeof(p->data_dir), "%s", data_dir ? data_dir : "");
     snprintf(p->settings_path, sizeof(p->settings_path), "%s", settings_path ? settings_path : "");
     if (token_required()) token_load(p, false);
+    if (!sv_root_password(p->data_dir[0] ? p->data_dir : ".", false, p->root_pw, sizeof(p->root_pw), NULL)) p->root_pw[0] = '\0';
     web_load(p);
     if (p->web_edit) line_edit_set_text(p->web_edit, p->web_dir);
 }
@@ -478,6 +480,7 @@ bool server_panel_start(ServerPanel* p) {
         .bind_addr   = g_settings.server_lan ? "0.0.0.0" : "127.0.0.1",
         .port        = g_settings.server_port,
         .token       = token_required() ? p->token : NULL,
+        .root_password = !token_required() && p->root_pw[0] ? p->root_pw : NULL,
         .cors_origin = g_settings.server_cors ? "*" : NULL,
         .timeout_ms  = g_settings.server_timeout * 1000,
         .quiet       = true,
@@ -788,6 +791,18 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     }
     y += 12;
 
+    if (p->root_pw[0] && !token_required() && !g_settings.server_users) {   // P4.21
+        y = section_label(win, "ROOT PASSWORD", x, y);
+        int cw = link_w(p, "Copy");
+        char shown[40];
+        snprintf(shown, sizeof(shown), "%.4s\xe2\x80\xa6", p->root_pw);
+        ui_text_clipped(win, shown, x, y + 5, w - cw - 4, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
+        link_btn(p, HIT_COPY_ROOTPW, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
+        y += 26;
+        y += text_wrap(win, "For MySQL clients and apps (user root). Your own account on this computer logs in without it "
+                            "where the system can tell (Unix socket; local TCP on Linux).", x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+        y += 12;
+    }
     y = section_label(win, "USER LOGIN", x, y);
     segmented(p, HIT_USERS_OFF, (Rect){x, y, w, 28}, "Off", "Required", g_settings.server_users ? 1 : 0, true);
     y += 28 + 4;
@@ -1525,6 +1540,7 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
             service_switch(p, &g_settings.server_php, hit == HIT_PHP_ON, SV_SVC_PHP);
             break;
         case HIT_COPY_TOKEN: copy_text(p, hit, p->token); break;
+        case HIT_COPY_ROOTPW: copy_text(p, hit, p->root_pw); break;
         case HIT_NEW_TOKEN:
             token_load(p, true);                        // le app con il token vecchio ricevono 401
             config_changed(p);

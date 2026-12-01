@@ -900,7 +900,17 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Done when:** `LICENSE` + `NOTICE` exist, `SELECT @@license` and the README agree.
   - **Fixed (2026-11-28):** MIT, matching what the engine already reported: `LICENSE` and `NOTICE` (OFL fonts embedded in the executables, OpenSSL loaded at run time and PHP downloaded by `get-php.cmd`, both not bundled) in the root; `make dist` copies `LICENSE`, `NOTICE` and the `OFL-*.txt` into both packages; README "Licenza", `README.en.md`, `packaging/README.txt`, `CONTRIBUTING.md` (inbound = outbound, no CLA) and the app's Help ("Licence") agree with `SELECT @@license`.
 
-- [ ] **P4.21 `[SECURITY]` Open by default: any local process or OS user logs in as root (MySQL protocol and HTTP API) without a password** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [x] **P4.21 `[SECURITY]` Open by default: any local process or OS user logs in as root (MySQL protocol and HTTP API) without a password** — `[code]` · **Size:** `M` · **Deps:** `none`
+  - **Fatto (2026-12-01):** una cartella dei dati nuova riceve al primo avvio (server e GUI) una password di root di
+    80 bit in `DATA_DIR/root-password` (0600 / ACL del proprietario su Windows, mai sovrascritta), stampata all'avvio
+    e copiabile dal pannello Server. Lo stesso utente del sistema entra senza password: socket Unix (`SO_PEERCRED`,
+    `getpeereid`) e su Linux anche TCP locale (proprietario della connessione in `/proc/net/tcp`), così `root` / `''`
+    resta valido per chi lavora sulla sua macchina. Un altro utente: password (native e caching_sha2, anche sul
+    socket), e per l'API `Authorization: Bearer <password>`; dove l'utente non si riconosce (Windows) l'API resta
+    com'era e il protocollo MySQL vuole la password. Cartelle di prima senza il file e `--open`: modalità aperta.
+    18 verifiche in `tests/test_server.c` (l'altro utente simulato con `SEGVAULT_TEST_OWNER_UID`), TSan pulito.
+  - **Resta:** su Windows il riconoscimento dell'utente per TCP (`GetExtendedTcpTable` + token del processo);
+    password nelle configurazioni di Quick App (P4.9).
   - **Where:** `src/server/server.c:3692` (`open_mode`: no token and no `--users` → "qualunque nome entra come root", comment above); `src/widgets/server_view.c` (`token_required`: only LAN / CORS / explicit option turn the token on).
   - **Why:** on shared machines (school labs, terminal servers, multi-user Linux) every OS user can read and change every database and call the API; competitors are similar — Laragon's default root password is empty (laragon.org docs), XAMPP points users to a security console (apachefriends.org/faq_windows.html) — so a secure default is a differentiator, not just parity.
   - **Do:** generate a strong root password at first start (0600 file in the data folder, shown and copyable in the GUI, injected into Quick App configs, P4.9); keep open mode as an explicit choice; on Linux accept the owning OS user without a password over the Unix socket via peer credentials (`SO_PEERCRED`); per-OS-user default data folder.
