@@ -190,6 +190,10 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     824 ms / +858 MB → 563 ms / +113 MB (solo la cache delle pagine); fuzzer differenziale 1 050 000 query, 0 diverse.
     `ORDER BY … LIMIT` e `MIN` / `MAX` su colonne intere indicizzate dall'albero su disco (P1.15). **Resta:** join e
     `ORDER BY` senza indice materializzano ancora; GROUP_CONCAT / DISTINCT negli aggregati.
+  - **Intervalli interi esatti:** colonna intera, estremi interi e condizioni inclusive (`>=`, `<=`, `BETWEEN`): le due
+    condizioni non si ricontrollano riga per riga (gli altri filtri sì; estremi decimali o di testo e condizioni
+    esclusive sì): intervalli di 1 000 righe 4,0 → 5,1 milioni di righe/s. Gli interi del risultato senza `snprintf`;
+    nei `VALUES` un letterale da solo si analizza direttamente (caricamento −6 %).
   - **Where:** `src/query/executor.c` `plan_load` (~`:7024-7070`): the scan path copies every row that passes the
     `WHERE` into the source's arena (`source_push`), all of them, before joins, aggregation or `LIMIT` run;
     `query_exec` → `QueryResult` with every cell as a string (`db_api.h`), then the MySQL / HTTP layers encode it.
@@ -292,9 +296,14 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     titolari in conflitto (`lk_conflicts`) e, se nessuno scrive, nemmeno quello (contatore atomico dei titolari X / IX):
     `readers_16` 1,17 → 2,76 milioni di letture/s (SQLite 2,75). Fuzzer differenziale con indici secondari: 700 000
     query, 0 differenze.
-  - **Resta:** chiavi
-    primarie di più colonne; UNIQUE secondari e FK con lock per riga (lock S sulla chiave riferita); `SELECT … FOR
-    UPDATE` per righe (oggi X sulla tabella: la coda dei job di Laravel resta in fila).
+  - **Fatto dopo, chiavi esterne:** un `INSERT … VALUES` in una tabella figlia prende IS sul padre (modo nuovo, in
+    conflitto solo con X) e S sulla chiave riferita: figli in parallelo, un figlio aspetta un padre non confermato
+    (entra dopo il COMMIT, errore di chiave esterna dopo il ROLLBACK) o un padre che si sta cancellando. UPDATE / DELETE
+    su tabelle con chiavi esterne o riferite (anche da se stesse: prima una tabella autoreferenziale non aveva voci in
+    più nella LockSet e un DELETE prendeva lock per riga mentre CASCADE / RESTRICT leggevano righe altrui) restano col
+    lock della tabella. 189 verifiche, TSan pulito.
+  - **Resta:** chiavi primarie di più colonne; UNIQUE secondari per DELETE; `SELECT … FOR UPDATE` per righe (oggi X
+    sulla tabella: la coda dei job di Laravel resta in fila).
 
 - [x] **P1.19 `[ENGINE]` Isolation level is misreported (`@@transaction_isolation` = SERIALIZABLE) and `SET … ISOLATION LEVEL` is silently ignored; transactions only get READ COMMITTED** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.18` (locking reads)
   - **Where:** `src/query/executor.c:2779-2780` and `src/server/mysql_wire.c:379` (two hand-kept copies of the variable table, both `"transaction_isolation", "SERIALIZABLE"`); `src/query/parser.c:5014-5016` (every `SET` is accepted: "Si accettano tutte"); READ COMMITTED since P1.7 (plain `SELECT` releases its S locks at statement end; committed-version snapshot per statement).
