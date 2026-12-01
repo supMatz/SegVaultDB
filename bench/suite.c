@@ -6,7 +6,9 @@
 //   ./bench_suite [--scale K] [--quick] [--server PATH]   > risultati.json
 //
 // Scale: K (default 1) moltiplica le righe; --quick divide per 4 (per la CI).
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "src/bridge/db_api.h"
 #include "include/common.h"
 #include <pthread.h>
@@ -405,8 +407,7 @@ static void pdo(const char* server, int rows) {
     if (pid == 0) {
         char ps[16];
         snprintf(ps, sizeof(ps), "%d", port);
-        freopen("/dev/null", "w", stdout);
-        freopen("/dev/null", "w", stderr);
+        if (!freopen("/dev/null", "w", stdout) || !freopen("/dev/null", "w", stderr)) _exit(127);
         execl(server, server, "-p", "0", "--mysql-port", ps, "-q", dir, (char*)NULL);
         _exit(127);
     }

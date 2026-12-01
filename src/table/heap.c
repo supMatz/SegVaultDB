@@ -104,6 +104,26 @@ void heap_cache_forget(BufferPool* bp, uint32_t root_page_id) {
         }
 }
 
+// dopo un ROLLBACK sulle pagine della cache: lo spazio libero delle pagine toccate si rilegge, la mappa resta (prima
+// si buttava e ogni INSERT seguente la ricostruiva un po' alla volta leggendo 16 pagine: con BEGIN / INSERT /
+// ROLLBACK ripetuti era metà del tempo). La catena non cambia: l'annullamento non scollega pagine
+static int64_t meta_index(const HeapMeta* m, uint32_t pid);
+void heap_meta_refresh(BufferPool* bp, const uint32_t* pids, int n) {
+    for (HeapMeta* m = g_heaps; m; m = m->next) {
+        if (m->bp != bp) continue;
+        for (int i = 0; i < n; i++) {
+            int64_t idx = meta_index(m, pids[i]);
+            if (idx < 0) continue;
+            Page* p = bp_fetch(bp, pids[i]);
+            if (!p) continue;
+            uint32_t u = page_usable_space(p);
+            m->freeb[idx] = (uint16_t)(u > 0xFFFF ? 0xFFFF : u);
+            if ((uint32_t)idx < m->hint) m->hint = (uint32_t)idx;
+            bp_unpin(bp, pids[i], false);
+        }
+    }
+}
+
 uint32_t heap_tail_of(BufferPool* bp, uint32_t root_page_id) {
     for (HeapMeta* m = g_heaps; m; m = m->next) if (m->bp == bp && m->root == root_page_id) return m->last;
     int i = tail_find(bp, root_page_id);

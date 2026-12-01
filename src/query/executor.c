@@ -2089,7 +2089,7 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
             return;
         }
     }
-    heap_cache_forget(bp, root_page_id);
+    (void)root_page_id;                                // la mappa dello spazio libero la aggiorna db_api (heap_meta_refresh)
 }
 
 static void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {

@@ -19,6 +19,8 @@ typedef struct {
 } HeapFile;
 
 HeapFile* heap_open(BufferPool* bp, uint32_t root_page_id, uint32_t num_pages);
+// dopo un annullamento sulle pagine della cache: lo spazio libero di quelle pagine si rilegge (la mappa resta)
+void heap_meta_refresh(BufferPool* bp, const uint32_t* pids, int n);
 // solo per heap_get (letture per RID, P1.6): niente mappa dello spazio libero, nessuna pagina letta all'apertura.
 // Non usarlo per inserire né per scandire la tabella
 HeapFile* heap_open_read(BufferPool* bp, uint32_t root_page_id, uint32_t num_pages);
