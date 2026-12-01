@@ -2510,6 +2510,7 @@ static bool db_rollback_impl(void) {
     if (!ok && !io_failed()) g_db.wal->failed = true;     // (annullamento non riuscito: stato non più certo)
     if (!ok) snprintf(g_tx_err, sizeof(g_tx_err), "ROLLBACK failed: %.300s", io_failed_msg());
     invalidate_after_cache_undo(g_db.exec_ctx.tx_id, 0, undone);
+    if (undone) heap_meta_refresh(g_db.bp, pages, npages);
     free(pages);
     tx_end(false);
     return ok;
@@ -2567,6 +2568,7 @@ static bool db_rollback_to_impl(const char* name) {
     bool ok = undone &&
               wal_write(g_db.wal, LOG_ROLLBACK_TO, g_db.exec_ctx.tx_id, 0, (SVRID){0,0}, (const uint8_t*)&sp64, 8, NULL, 0) == SV_OK;
     invalidate_after_cache_undo(g_db.exec_ctx.tx_id, g_savepoints[sp_idx].chg_seq, undone);
+    if (undone) heap_meta_refresh(g_db.bp, pages, npages);
     free(pages);
     if (!ok) {
         if (!io_failed()) g_db.wal->failed = true;
