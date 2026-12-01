@@ -62,6 +62,15 @@ void heap_snapshot_set(const HeapSnapshot* snaps, int n);   // NULL, 0 = nessuna
 bool heap_snapshot_active(uint32_t root);
 const HeapSnapshot* heap_snapshot_of(uint32_t root);        // NULL = nessuna versione confermata per la tabella
 
+// letture per RID in sequenza (indice, intervallo): la pagina resta fissata finché la riga seguente è sulla stessa
+// (prima un bp_fetch / bp_unpin per riga). heap_keep_release alla fine
+typedef struct { uint32_t pid; Page* p; } HeapKeep;
+Tuple* heap_get_kept(HeapFile* hf, RID rid, TableSchema* schema, HeapKeep* k);
+void   heap_keep_release(HeapFile* hf, HeapKeep* k);
+// la riga grezza per RID (stessa pagina fissata di heap_get_kept): puntatore valido fino alla prossima chiamata con
+// k (o al rilascio); una riga grande è ricomposta in *own (da liberare); con la versione confermata attiva, quella.
+// NULL = riga assente (cancellata, o nuova e non confermata per chi legge la versione confermata)
+const uint8_t* heap_row_kept(HeapFile* hf, RID rid, HeapKeep* k, size_t* len, uint8_t** own);
 HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema);
 Tuple* heap_scan_next(HeapScan* scan, RID* out_rid);
 // riga successiva senza deserializzarla: puntatore dentro la pagina, valido fino alla chiamata seguente
