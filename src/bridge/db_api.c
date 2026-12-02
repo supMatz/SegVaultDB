@@ -62,7 +62,16 @@ SCOPO: Implementazione del bridge GUI <-> DB engine.
 #include <malloc.h>
 #endif
 #include "sv_strbuf.h"
+#ifndef _WIN32
+#include <sched.h>
+#endif
 static SvRwLock g_db_rw;
+// P1.17 fase 2: chi prende il motore in esclusiva (scrittori, via normale) prima prende g_writer_mx e lo tiene anche
+// quando cede il motore ai lettori nei punti sicuri di uno statement (engine_yield): durante la cessione entrano
+// solo le letture in parallelo, mai un altro scrittore (le sessioni sono scambiate in globali)
+static SvRwLock g_writer_mx;
+static atomic_int g_rd_waiting;           // lettori fermi davanti al lock del motore
+static atomic_ullong g_writer_yields;     // cessioni fatte (diagnostica, test)
 static _Thread_local int g_lock_depth;
 // db_session_enter_hold: il motore resta preso fino a db_session_leave_release (una query di scrittura del server in
 // un ingresso solo, invece di uno per chiamata dell'API: ognuno aspettava la fine delle letture in corso). Gli
@@ -85,8 +94,10 @@ static uint64_t chg_seq_now(void);
 static uint64_t tx_now(void);
 static int cat_save(void);
 static void tails_from_catalog(void);
+static void engine_yield(void);
 static void db_mutex_init(void) {
     sv_rw_init(&g_db_rw);
+    sv_rw_init(&g_writer_mx);
     lk_init();
     executor_set_change_hook(chg_hook);
     heap_set_abandon_hook(on_chain_abandoned);     // spazio liberato subito (P1.5)
@@ -95,22 +106,47 @@ static void db_mutex_init(void) {
     executor_set_tree_hook(on_trees_dropped);
     executor_set_named_lock_hook(named_lock_hook);
     executor_set_tx_source(chg_seq_now, tx_now);
+    executor_set_yield_hook(engine_yield);
 }
-static void db_lock(void)       { if (g_lock_depth++ == 0) sv_rw_wr(&g_db_rw); }
-static void db_unlock(void)     { if (--g_lock_depth == 0) sv_rw_wrunlock(&g_db_rw); }
+static void db_lock(void)       { if (g_lock_depth++ == 0) { sv_rw_wr(&g_writer_mx); sv_rw_wr(&g_db_rw); } }
+static void db_unlock(void)     { if (--g_lock_depth == 0) { sv_rw_wrunlock(&g_db_rw); sv_rw_wrunlock(&g_writer_mx); } }
 // lock del motore in lettura su questo thread (letture in parallelo). Il lock dà la precedenza agli scrittori e
 // non è rientrante: un thread che lo ha già non lo riprende (con uno scrittore in coda resterebbe fermo per
 // sempre: le colonne del risultato MySQL chiedono i flag delle colonne mentre la lettura è in corso)
 static _Thread_local int g_rd_depth;
 static bool db_rd_lock(void) {
     if (g_lock_depth || g_rd_depth++) return false;      // già dentro (esclusivo o in lettura)
+    atomic_fetch_add(&g_rd_waiting, 1);
     sv_rw_rd(&g_db_rw);
+    atomic_fetch_sub(&g_rd_waiting, 1);
     return true;
 }
 static void db_rd_unlock(bool taken) {
     if (g_lock_depth) return;
     if (--g_rd_depth == 0 && taken) sv_rw_rdunlock(&g_db_rw);
 }
+
+// P1.17 fase 2, passo A: uno statement di scrittura lungo cede il motore alle letture in attesa nei punti sicuri
+// (fra una riga e l'altra delle sue modifiche, nelle sue scansioni: nessun altro lock interno tenuto, strutture
+// coerenti). Le letture vedono la versione confermata (le modifiche della sua transazione sono già registrate) e
+// finiscono prima che lo scrittore riprenda (deve riavere il motore in esclusiva). g_writer_mx resta suo: nessun altro
+// scrittore entra. Prima un UPDATE di un milione di righe fermava ogni lettura per tutta la sua durata
+static _Thread_local int g_yield_ok;      // > 0: statement DML al primo livello (db_execute_impl)
+static void engine_yield(void) {
+    if (g_yield_ok <= 0 || g_lock_depth != TOP_DEPTH || !atomic_load_explicit(&g_rd_waiting, memory_order_relaxed)) return;
+    sv_rw_wrunlock(&g_db_rw);
+    double t0 = sv_get_time_ms();
+    while (atomic_load(&g_rd_waiting) > 0 && sv_get_time_ms() - t0 < 2.0) {   // (che entrino)
+#ifdef _WIN32
+        sv_sleep_ms(0);
+#else
+        sched_yield();
+#endif
+    }
+    sv_rw_wr(&g_db_rw);
+    atomic_fetch_add_explicit(&g_writer_yields, 1, memory_order_relaxed);
+}
+unsigned long long db_writer_yields(void) { return atomic_load(&g_writer_yields); }
 
 static char g_init_error[400];
 const char* db_init_error(void) { return g_init_error; }
@@ -1326,7 +1362,7 @@ static int       g_nchg, g_capchg;
 static uint64_t  g_chg_seq;
 static uint64_t chg_seq_now(void) { return g_chg_seq; }
 static uint64_t g_tx_begin_seq;                  // g_chg_seq al BEGIN della transazione corrente
-static uint64_t tx_now(void) { return g_db.exec_ctx.tx_id; }
+static uint64_t tx_now(void) { return g_db.exec_ctx.tx_id ? g_db.exec_ctx.tx_id : g_db.exec_ctx.stmt_tx; }
 
 static void pg_note(const TxChange* c);
 static void chg_hook(uint64_t tx, const char* db, const char* table, uint8_t type, RID rid, RID nrid, const uint8_t* old, size_t ol) {
@@ -1404,7 +1440,7 @@ static bool g_pg_lost;                 // una pagina non registrata (memoria): o
 static bool page_guard(uint32_t pid) {
     if (g_pg_lost) return g_nchg > 0;
     if (!g_pgn) return false;
-    uint64_t me = g_db.exec_ctx.tx_id;
+    uint64_t me = g_db.exec_ctx.tx_id ? g_db.exec_ctx.tx_id : g_db.exec_ctx.stmt_tx;   // (lo statement in corso è "noi")
     for (size_t h = pg_hash(pid, g_pgcap); g_pg[h].n; h = (h + 1) & (g_pgcap - 1))
         if (g_pg[h].pid == pid && g_pg[h].tx != me) return true;
     return false;
@@ -1422,8 +1458,10 @@ static void pg_rebuild(void) {
 }
 
 // via le voci della transazione tx dopo il numero after (0 = tutte): COMMIT, ROLLBACK, ROLLBACK TO
+static void sinc_drop_tx(uint64_t tx);
 static void chg_drop(uint64_t tx, uint64_t after) {
     executor_index_journal_drop(tx, after);              // (diario degli indici: stessa vita delle modifiche)
+    sinc_drop_tx(tx);                                    // (versioni confermate incrementali che le usano)
     int k = 0;
     for (int i = 0; i < g_nchg; i++) {
         if (g_chg[i].tx == tx && g_chg[i].seq > after) { free(g_chg[i].old); continue; }
@@ -1486,6 +1524,306 @@ static int ridmap_find(const RidMap* mp, const SnapRow* m, RID r, size_t* slot) 
     }
     *slot = p;
     return -1;
+}
+
+#define KEY_BUF_DB 4096                   // (KEY_BUF dell'esecutore: chiave di indice)
+// ── versione confermata incrementale (P1.17 fase 2) ─────────────
+// La versione confermata di una tabella scritta da transazioni aperte (o da uno statement senza transazione che cede
+// il motore) si teneva come array ordinati ricostruiti da tutte le modifiche registrate a ogni lettura: con un UPDATE
+// di 300 000 righe in corso ogni lettura costava 300 000 passi (l'UPDATE da 0,5 a 100 s con letture in parallelo).
+// Qui una struttura per (transazione, tabella), condivisa dai lettori, avanzata solo con le modifiche nuove: posizioni
+// attuali (RID -> origine o "nuova"), origini (la riga confermata: immagine vecchia), righe cancellate, e per le
+// ricerche per chiave una mappa chiave -> origini costruita a richiesta per colonna. Lettori della stessa finestra la
+// condividono (le modifiche non cambiano finché tengono il motore in lettura); si libera a fine transazione (chg_drop)
+typedef struct { RID rid; int origin; bool fresh, dead; } SpPos;
+typedef struct { const uint8_t* old; uint32_t ol; int pos; bool deleted; } SpOrg;
+typedef struct { int col; uint64_t* h; int* next; int* head; size_t hcap; int done; } SpKeys;
+typedef struct SnapInc {
+    uint64_t tx, except, seq_done;
+    int dbi, tid;
+    uint32_t root;
+    bool bad;
+    SpPos* pos; int npos, cappos;
+    int* map; size_t mcap;                    // RID -> posizione viva (-1 vuoto)
+    SpOrg* org; int norg, caporg;
+    int* del; int ndel, capdel;               // origini cancellate (in fondo alle scansioni)
+    SpKeys keys[8]; int nkeys;
+    SvRwLock klock;                           // mappe delle chiavi (costruite dai lettori, anche in parallelo)
+    struct SnapInc* next;
+} SnapInc;
+static SnapInc* g_sinc;
+static SvRwLock g_sinc_lock = SV_RWLOCK_INIT;
+
+static void sinc_free(SnapInc* si) {
+    free(si->pos); free(si->map); free(si->org); free(si->del);
+    for (int k = 0; k < si->nkeys; k++) { free(si->keys[k].h); free(si->keys[k].next); free(si->keys[k].head); }
+    free(si);
+}
+// fine di una transazione (o di uno statement): via le sue strutture e quelle "di tutte le transazioni" (tx 0).
+// Col motore in esclusiva: nessun lettore le sta usando
+static void sinc_drop_tx(uint64_t tx) {
+    sv_rw_wr(&g_sinc_lock);
+    for (SnapInc** pp = &g_sinc; *pp; ) {
+        SnapInc* si = *pp;
+        if (si->tx == tx || si->tx == 0) { *pp = si->next; sinc_free(si); }
+        else pp = &si->next;
+    }
+    sv_rw_wrunlock(&g_sinc_lock);
+}
+static void sinc_drop_all(void) {
+    sv_rw_wr(&g_sinc_lock);
+    while (g_sinc) { SnapInc* n = g_sinc->next; sinc_free(g_sinc); g_sinc = n; }
+    sv_rw_wrunlock(&g_sinc_lock);
+}
+static int sinc_find_pos(const SnapInc* si, RID r, size_t* slot) {
+    if (!si->mcap) { *slot = 0; return -1; }
+    size_t p = rid_hash(r, si->mcap);
+    while (si->map[p] >= 0) {
+        const SpPos* e = &si->pos[si->map[p]];
+        if (e->rid.page_id == r.page_id && e->rid.slot_id == r.slot_id) { *slot = p; return si->map[p]; }
+        p = (p + 1) & (si->mcap - 1);
+    }
+    *slot = p;
+    return -1;
+}
+static bool sinc_map_grow(SnapInc* si) {
+    size_t nc = si->mcap ? si->mcap * 2 : 1024;
+    int* nm = sv_try_malloc(sizeof(int) * nc);
+    if (!nm) return false;
+    for (size_t i = 0; i < nc; i++) nm[i] = -1;
+    for (size_t i = 0; i < si->mcap; i++) {
+        int k = si->map[i];
+        if (k < 0) continue;
+        size_t p = rid_hash(si->pos[k].rid, nc);
+        while (nm[p] >= 0) p = (p + 1) & (nc - 1);
+        nm[p] = k;
+    }
+    free(si->map);
+    si->map = nm;
+    si->mcap = nc;
+    return true;
+}
+// rimette la mappa senza la posizione at (morta): indirizzamento aperto, si reinseriscono le seguenti del gruppo
+static void sinc_map_remove(SnapInc* si, size_t slot) {
+    si->map[slot] = -1;
+    size_t p = (slot + 1) & (si->mcap - 1);
+    while (si->map[p] >= 0) {
+        int k = si->map[p];
+        si->map[p] = -1;
+        size_t q = rid_hash(si->pos[k].rid, si->mcap);
+        while (si->map[q] >= 0) q = (q + 1) & (si->mcap - 1);
+        si->map[q] = k;
+        p = (p + 1) & (si->mcap - 1);
+    }
+}
+static int sinc_new_pos(SnapInc* si, RID r, int origin, bool fresh) {
+    if ((size_t)(si->npos + 1) * 2 > si->mcap && !sinc_map_grow(si)) return -1;
+    if (si->npos == si->cappos) {
+        int nc = si->cappos ? si->cappos * 2 : 256;
+        SpPos* np = sv_try_realloc(si->pos, sizeof(SpPos) * (size_t)nc);
+        if (!np) return -1;
+        si->pos = np;
+        si->cappos = nc;
+    }
+    size_t slot;
+    int at = sinc_find_pos(si, r, &slot);
+    if (at >= 0) { si->pos[at].dead = true; sinc_map_remove(si, slot); sinc_find_pos(si, r, &slot); }
+    int k = si->npos++;
+    si->pos[k] = (SpPos){ r, origin, fresh, false };
+    si->map[slot] = k;
+    if (origin >= 0) si->org[origin].pos = k;
+    return k;
+}
+static int sinc_new_org(SnapInc* si, const uint8_t* old, uint32_t ol) {
+    if (si->norg == si->caporg) {
+        int nc = si->caporg ? si->caporg * 2 : 256;
+        SpOrg* no = sv_try_realloc(si->org, sizeof(SpOrg) * (size_t)nc);
+        if (!no) return -1;
+        si->org = no;
+        si->caporg = nc;
+    }
+    si->org[si->norg] = (SpOrg){ old, ol, -1, false };
+    return si->norg++;
+}
+// una modifica registrata (stessa logica di snapshot_build, una alla volta)
+static void sinc_apply(SnapInc* si, const TxChange* c) {
+    if (!c->type) { si->bad = true; return; }             // modifica non registrata (memoria): niente versione confermata
+    size_t slot;
+    int at = sinc_find_pos(si, c->rid, &slot);
+    switch (c->type) {
+    case LOG_INSERT:
+        if (sinc_new_pos(si, c->rid, -1, true) < 0) si->bad = true;
+        break;
+    case LOG_UPDATE:
+        if (at < 0) {                                      // prima modifica: la versione confermata è la vecchia
+            int o = sinc_new_org(si, c->old, c->ol);
+            if (o < 0 || sinc_new_pos(si, c->rid, o, false) < 0) si->bad = true;
+        }
+        break;
+    case LOG_UPDATE_MOVE: {
+        int o = -1;
+        bool fresh = false;
+        if (at >= 0) { o = si->pos[at].origin; fresh = si->pos[at].fresh; si->pos[at].dead = true; sinc_map_remove(si, slot); }
+        else if ((o = sinc_new_org(si, c->old, c->ol)) < 0) { si->bad = true; break; }
+        if (sinc_new_pos(si, c->nrid, o, fresh) < 0) si->bad = true;
+        break;
+    }
+    case LOG_DELETE: {
+        int o = -1;
+        bool fresh = false;
+        if (at >= 0) { o = si->pos[at].origin; fresh = si->pos[at].fresh; si->pos[at].dead = true; sinc_map_remove(si, slot); }
+        else if ((o = sinc_new_org(si, c->old, c->ol)) < 0) { si->bad = true; break; }
+        if (!fresh && o >= 0 && si->org[o].old) {          // riga confermata cancellata: torna in fondo
+            si->org[o].deleted = true;
+            si->org[o].pos = -1;
+            if (si->ndel == si->capdel) {
+                int nc = si->capdel ? si->capdel * 2 : 64;
+                int* nd = sv_try_realloc(si->del, sizeof(int) * (size_t)nc);
+                if (!nd) { si->bad = true; break; }
+                si->del = nd;
+                si->capdel = nc;
+            }
+            si->del[si->ndel++] = o;
+        }
+        break;
+    }
+    default: si->bad = true;
+    }
+}
+// le modifiche arrivate dopo l'ultima volta (g_chg è in ordine di seq: la prima nuova con una ricerca binaria)
+static void sinc_advance(SnapInc* si) {
+    int lo = 0, hi = g_nchg;
+    while (lo < hi) { int m = (lo + hi) / 2; if (g_chg[m].seq <= si->seq_done) lo = m + 1; else hi = m; }
+    for (int i = lo; i < g_nchg && !si->bad; i++) {
+        const TxChange* c = &g_chg[i];
+        if (c->tid != (uint16_t)si->tid || (si->tx ? c->tx != si->tx : (!c->tx || c->tx == si->except))) continue;
+        sinc_apply(si, c);
+    }
+    si->seq_done = g_chg_seq;
+}
+static int sinc_find_cb(const void* inc, RID r, const uint8_t** data, size_t* len) {
+    const SnapInc* si = inc;
+    size_t slot;
+    int at = sinc_find_pos(si, r, &slot);
+    if (at < 0) return 0;
+    const SpPos* e = &si->pos[at];
+    if (e->fresh || e->origin < 0) return -1;
+    *data = si->org[e->origin].old;
+    *len = si->org[e->origin].ol;
+    return 1;
+}
+static const uint8_t* sinc_extra_cb(const void* inc, int k, size_t* len) {
+    const SnapInc* si = inc;
+    const SpOrg* o = &si->org[si->del[k]];
+    *len = o->ol;
+    return o->old;
+}
+static uint64_t sinc_key_hash(const char* k) {
+    uint64_t h = 1469598103934665603ULL;
+    for (; *k; k++) { h ^= (unsigned char)*k; h *= 1099511628211ULL; }
+    return h | 1;
+}
+// righe cambiate la cui versione confermata ha chiave key nella colonna col: la mappa della colonna si estende con le
+// origini nuove (una origine non cambia mai chiave: l'immagine vecchia è fissa)
+static int sinc_key_rows_cb(const void* inc, const TableSchema* ts, int col, const char* key,
+                            void (*cb)(void* ctx, RID rid, const uint8_t* data, size_t len), void* ctx) {
+    SnapInc* si = (SnapInc*)inc;
+    char kb[KEY_BUF_DB];
+    sv_rw_rd(&si->klock);
+    SpKeys* km = NULL;
+    for (int k = 0; k < si->nkeys; k++) if (si->keys[k].col == col) km = &si->keys[k];
+    bool stale = !km || km->done < si->norg;
+    sv_rw_rdunlock(&si->klock);
+    if (stale) {
+        sv_rw_wr(&si->klock);
+        km = NULL;
+        for (int k = 0; k < si->nkeys; k++) if (si->keys[k].col == col) km = &si->keys[k];
+        if (!km && si->nkeys < 8) { km = &si->keys[si->nkeys++]; memset(km, 0, sizeof(*km)); km->col = col; }
+        if (km) {
+            if ((size_t)si->norg * 2 > km->hcap) {             // tabella più grande: si ricostruisce tutta
+                size_t nc = km->hcap ? km->hcap : 256;
+                while ((size_t)si->norg * 2 > nc) nc *= 2;
+                int* nh = sv_try_malloc(sizeof(int) * nc);
+                uint64_t* hv = sv_try_realloc(km->h, sizeof(uint64_t) * (size_t)(si->caporg ? si->caporg : 1));
+                int* nx = hv ? sv_try_realloc(km->next, sizeof(int) * (size_t)(si->caporg ? si->caporg : 1)) : NULL;
+                if (hv) km->h = hv;
+                if (nx) km->next = nx;
+                if (!nh || !hv || !nx) { free(nh); km = NULL; }
+                else {
+                    for (size_t i = 0; i < nc; i++) nh[i] = -1;
+                    for (int o = 0; o < km->done; o++) {
+                        if (!km->h[o]) continue;
+                        size_t b = (size_t)km->h[o] & (nc - 1);
+                        km->next[o] = nh[b];
+                        nh[b] = o;
+                    }
+                    free(km->head);
+                    km->head = nh;
+                    km->hcap = nc;
+                }
+            } else {
+                uint64_t* hv = sv_try_realloc(km->h, sizeof(uint64_t) * (size_t)(si->caporg ? si->caporg : 1));
+                int* nx = hv ? sv_try_realloc(km->next, sizeof(int) * (size_t)(si->caporg ? si->caporg : 1)) : NULL;
+                if (hv) km->h = hv;
+                if (nx) km->next = nx;
+                if (!hv || !nx) km = NULL;
+            }
+            for (int o = km ? km->done : 0; km && o < si->norg; o++) {
+                const SpOrg* g = &si->org[o];
+                km->h[o] = g->old && executor_row_key(ts, g->old, g->ol, col, kb, sizeof(kb)) ? sinc_key_hash(kb) : 0;
+                if (!km->h[o]) continue;
+                size_t b = (size_t)km->h[o] & (km->hcap - 1);
+                km->next[o] = km->head[b];
+                km->head[b] = o;
+            }
+            if (km) km->done = si->norg;
+        }
+        sv_rw_wrunlock(&si->klock);
+        if (!km) return -1;                                    // (memoria: chi chiama legge come prima)
+    }
+    sv_rw_rd(&si->klock);
+    uint64_t h = sinc_key_hash(key);
+    int n = 0;
+    for (int o = km->head[(size_t)h & (km->hcap - 1)]; o >= 0; o = km->next[o]) {
+        if (km->h[o] != h) continue;
+        const SpOrg* g = &si->org[o];
+        if (!executor_row_key(ts, g->old, g->ol, col, kb, sizeof(kb)) || strcmp(kb, key)) continue;   // (collisione)
+        RID r = g->deleted || g->pos < 0 ? (RID){ 0xFFFFFFFFu, 0 } : si->pos[g->pos].rid;
+        cb(ctx, r, g->old, g->ol);
+        n++;
+    }
+    sv_rw_rdunlock(&si->klock);
+    return n;
+}
+// struttura incrementale per la lettura: trovata o creata, poi avanzata. Col motore in lettura (le modifiche non
+// cambiano mentre la si tiene); più lettori della stessa finestra la avanzano una volta sola
+static bool sinc_snapshot(uint64_t tx, uint64_t except, int dbi, const char* table, HeapSnapshot* out) {
+    if (dbi < 0 || dbi >= g_db.catalog->num_databases) return false;
+    Database* d = &g_db.catalog->databases[dbi];
+    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, table);
+    int tid = ctab_id(d->name, table, false);
+    if (!ts) return false;
+    memset(out, 0, sizeof(*out));
+    out->root = ts->root_page_id;
+    sv_rw_wr(&g_sinc_lock);
+    SnapInc* si = g_sinc;
+    while (si && !(si->tx == tx && si->except == except && si->dbi == dbi && si->tid == tid)) si = si->next;
+    if (!si && (si = sv_try_calloc(1, sizeof(SnapInc)))) {
+        si->tx = tx; si->except = except; si->dbi = dbi; si->tid = tid; si->root = ts->root_page_id;
+        sv_rw_init(&si->klock);
+        si->next = g_sinc;
+        g_sinc = si;
+    }
+    if (si && tid >= 0 && si->seq_done != g_chg_seq) sinc_advance(si);
+    bool ok = si && !si->bad;
+    sv_rw_wrunlock(&g_sinc_lock);
+    if (!ok) return false;
+    out->inc = si;
+    out->find = sinc_find_cb;
+    out->extra_at = sinc_extra_cb;
+    out->key_rows = sinc_key_rows_cb;
+    out->nextra = si->ndel;
+    return true;
 }
 
 static _Thread_local HeapSnapshot g_snaps[16];   // per thread: anche le letture in parallelo (readonly_run) ne costruiscono
@@ -2042,9 +2380,10 @@ static DbSession* g_active;
 
 // prende i lock; 0 = presi, 1 = deadlock, 2 = tempo scaduto. Mentre aspetta lascia il motore
 // (la sessione esce, il lock del motore si libera, l'hook del thread lascia passare gli altri)
+static uint64_t g_stmt_tx;                // statement DML senza transazione in corso (P1.17): id delle sue modifiche
 static uint64_t owner_tx(const void* owner) {
-    if (owner == (const void*)&g_default_session) return g_active ? g_default_session.tx_id : g_db.exec_ctx.tx_id;
-    if (owner == (const void*)g_active) return g_db.exec_ctx.tx_id;
+    if (owner == (const void*)&g_default_session) return g_active ? g_default_session.tx_id : g_db.exec_ctx.tx_id ? g_db.exec_ctx.tx_id : g_stmt_tx;
+    if (owner == (const void*)g_active) return g_db.exec_ctx.tx_id ? g_db.exec_ctx.tx_id : g_stmt_tx;
     return ((const DbSession*)owner)->tx_id;
 }
 
@@ -2086,7 +2425,9 @@ static void engine_step_out(void (*fn)(void*), void* arg) {
     g_lock_depth = 0;
     if (s) lk_notify();                             // la sessione è uscita: chi aspettava di entrare entra
     sv_rw_wrunlock(&g_db_rw);
+    sv_rw_wrunlock(&g_writer_mx);                   // (anche gli altri scrittori: chi tiene il lock deve poter finire)
     fn(arg);
+    sv_rw_wr(&g_writer_mx);
     sv_rw_wr(&g_db_rw);
     g_lock_depth = depth;
     if (s) {
@@ -2094,9 +2435,11 @@ static void engine_step_out(void (*fn)(void*), void* arg) {
             unsigned long long seq2 = lk_sess_seq();
             g_lock_depth = 0;
             sv_rw_wrunlock(&g_db_rw);
+            sv_rw_wrunlock(&g_writer_mx);
             if (g_wait_leave) g_wait_leave(g_wait_ud);
             lk_wait_sess(seq2, 200);
             if (g_wait_enter) g_wait_enter(g_wait_ud);
+            sv_rw_wr(&g_writer_mx);
             sv_rw_wr(&g_db_rw);
             g_lock_depth = depth;
         }
@@ -2339,7 +2682,18 @@ static QueryResult* db_execute_impl(const char* sql) {
             uint8_t prior[MAX_STMT_LOCKS];
             if (snap) lk_modes(lock_owner(), ls->r, ls->n, prior);
             int why = acquire_locks(ls, snap);
+            // statement DML al primo livello: può cedere il motore alle letture in attesa (engine_yield)
+            int ty = (int)parsed->statements[0]->type;
+            int yt = (ty == NODE_INSERT || ty == NODE_UPDATE || ty == NODE_DELETE || ty == NODE_SELECT) && g_lock_depth == TOP_DEPTH;
+            // senza transazione le modifiche di uno statement non si registrano: sotto un id di statement sì, così chi
+            // legge durante una cessione ne vede la versione confermata (tolte alla fine: lo statement è confermato)
+            static uint64_t stmt_tx_next = 1ULL << 62;
+            bool stx = yt && ty != NODE_SELECT && !g_db.exec_ctx.tx_id;
+            if (stx) { g_stmt_tx = ++stmt_tx_next; g_db.exec_ctx.stmt_tx = g_stmt_tx; }
+            g_yield_ok += yt;
             result = why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_one(parsed->statements[0]);
+            g_yield_ok -= yt;
+            if (stx) { chg_drop(g_stmt_tx, 0); g_stmt_tx = 0; g_db.exec_ctx.stmt_tx = 0; }
             if (why == 3) snapshot_clear();
             if (snap) release_plain_read(ls, prior);
             release_if_autocommit();
@@ -2992,6 +3346,7 @@ static void db_shutdown_impl(void) {
     // le transazioni delle altre sessioni finiscono qui (il recupero al prossimo avvio le annulla):
     // niente contatori, modifiche in sospeso o lock che sopravvivono al riavvio
     g_open_tx = 0;
+    sinc_drop_all();
     for (int i = 0; i < g_nchg; i++) free(g_chg[i].old);
     g_nchg = 0;
     g_nctab = 0;
@@ -3628,7 +3983,8 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
             int nh = q->mode == LK_S && q->db >= 0 && !locking_read(tokens) ? lk_holders(q->db, q->table, NULL, LK_S, hs, 16) : 0;
             bool snap_ok = nh > 0 && nh <= 16;
             for (int h = 0; snap_ok && h < nh; h++) if (!owner_tx(hs[h])) snap_ok = false;   // statement senza transazione
-            if (snap_ok) snap_ok = snapshot_build(nh == 1 ? owner_tx(hs[0]) : 0, 0, q->db, q->table, &g_snaps[g_nsnaps]);
+            if (snap_ok && g_nsnaps >= 16) snap_ok = false;
+            if (snap_ok) snap_ok = sinc_snapshot(nh == 1 ? owner_tx(hs[0]) : 0, 0, q->db, q->table, &g_snaps[g_nsnaps]);   // (incrementale)
             if (snap_ok) g_nsnaps++;
             else { ok = false; *refused = true; }
         }
@@ -3962,7 +4318,8 @@ QueryResult* db_describe(const char* sql) {
 
 void db_sync_tick(void) {
     if (g_lock_depth) return;                        // (per thread) questo thread ha già il motore
-    if (!sv_rw_trywr(&g_db_rw)) return;              // il motore è occupato: lo statement successivo farà il sync
+    if (!sv_rw_trywr(&g_writer_mx)) return;          // il motore è occupato: lo statement successivo farà il sync
+    if (!sv_rw_trywr(&g_db_rw)) { sv_rw_wrunlock(&g_writer_mx); return; }
     g_lock_depth = 1;
     // g_db.initialized si legge solo con il motore: db_shutdown lo azzera tenendolo (TSan: lettura prima del lock)
     if (g_db.initialized) {

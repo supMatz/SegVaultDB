@@ -132,6 +132,15 @@ void mi_key(const Value* v, DataType t, char* buf, size_t n, bool ci) {
 
 // chiave della tupla sulle colonne indicate; false se una colonna è NULL (non indicizzata:
 // in SQL una chiave con NULL non è mai uguale a un'altra)
+// chiave della colonna col di una riga serializzata, come la scrivono gli indici (false: NULL o riga illeggibile)
+bool executor_row_key(const TableSchema* ts, const uint8_t* data, size_t len, int col, char* buf, size_t n) {
+    Tuple* t = tuple_deserialize(data, len, (TableSchema*)ts);
+    if (!t) return false;
+    bool ok = tuple_key(ts, t, &col, 1, buf, n);
+    tuple_free(t);
+    return ok;
+}
+
 bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, int ncols, char* buf, size_t n) {
     size_t len = 0;
     buf[0] = '\0';

@@ -1552,9 +1552,10 @@ static ExecChangeHook g_change_hook;
 void executor_set_change_hook(ExecChangeHook hook) { g_change_hook = hook; }
 
 static void change_notify(ExecCtx* ctx, uint8_t type, RID rid, RID nrid, const uint8_t* old, size_t ol, TableSchema* ts) {
-    if (!g_change_hook || !ctx->tx_id) return;
+    uint64_t tx = ctx->tx_id ? ctx->tx_id : ctx->stmt_tx;
+    if (!g_change_hook || !tx) return;
     Database* db = catalog_current_db(ctx->catalog);
-    g_change_hook(ctx->tx_id, db ? db->name : "", ts->name, type, rid, nrid, old, ol);
+    g_change_hook(tx, db ? db->name : "", ts->name, type, rid, nrid, old, ol);
 }
 
 // ser / serl: la riga nuova già serializzata (heap_insert_keep), presa in carico; NULL = serializzarla qui
@@ -1968,6 +1969,7 @@ static const char* cs_validate(ChangeSet* cs, char* msg, size_t mn) {
         memset(finals, 0, sizeof(finals));
         const char* fail = NULL;
         for (int j = i; j < cs->n && !fail; j++) {
+            if (j > i && !((j - i) & 255) && g_yield_hook && !cs->x->trig_depth) g_yield_hook();   // (controlli: niente scritto)
             Change* ch = &cs->v[j];
             if (ch->ts != T || !ch->nt) continue;
             fail = row_fits(T, ch->nt, msg, mn);
@@ -2021,10 +2023,15 @@ static const char* cs_validate(ChangeSet* cs, char* msg, size_t mn) {
 }
 
 // scrive le modifiche (WAL, pagine, indici)
+// P1.17 fase 2: punto in cui uno statement di scrittura può cedere il motore alle letture in attesa (db_api)
+void (*g_yield_hook)(void);
+void executor_set_yield_hook(void (*fn)(void)) { g_yield_hook = fn; }
+
 static int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail) {
     int direct = 0;
     *fail = NULL;
     for (int i = 0; i < cs->n; i++) {
+        if (i && !(i & 63) && g_yield_hook && !cs->x->trig_depth) g_yield_hook();   // (fra una modifica e l'altra)
         Change* ch = &cs->v[i];
         TableSchema* T = ch->ts;
         HeapFile* hf = heap_open(cs->x->bp, T->root_page_id, T->num_pages);
@@ -2640,6 +2647,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
             RID rid;
             uint8_t* ser = NULL;
             size_t serl = 0;
+            if (r && !(r & 63) && g_yield_hook && !ctx->trig_depth) g_yield_hook();      // (fra una riga e l'altra)
             if (heap_insert_keep(hf, tuples[r], ts, &rid, &ser, &serl) != SV_OK) break;
             wal_log_ser(ctx, LOG_INSERT, rid, tuples[r], NULL, ts, ser, serl);   // (la stessa serializzazione)
             mi_on_insert(db->name, ts, tuples[r], rid);
@@ -2717,6 +2725,7 @@ static const char* select_matches(ExecCtx* ctx, Database* db, Source* s, ASTExpr
     ec->nsrc = 1;
     ec->cur = cur;
     for (int i = 0; i < s->n; i++) {
+        if (i && !(i & 255) && g_yield_hook && !ctx->trig_depth) g_yield_hook();
         cur[0] = s->rows[i];
         if (eval_cond(where, ec)) idx[n++] = i;
     }
@@ -2777,6 +2786,7 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
     Tuple* cur[1];
     ec.src = &s; ec.nsrc = 1; ec.cur = cur;
     for (int i = 0; i < nm && !fail; i++) {
+        if (i && !(i & 255) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (righe nuove: niente scritto ancora)
         Tuple* old = s.rows[idx[i]];
         cur[0] = old;
         nt[i] = tuple_clone(old, ts);
@@ -2822,6 +2832,7 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
         cs.x = ctx;
         cs.db = db;
         for (int i = 0; i < nm && !fail; i++) {
+            if (i && !(i & 255) && g_yield_hook && !ctx->trig_depth) g_yield_hook();
             if (cs_add(&cs, ts, s.rids[idx[i]], s.rows[idx[i]], nt[i], false, true) < 0) fail = "Out of memory";
             else nt[i] = NULL;                                   // ora appartiene all'insieme delle modifiche
         }

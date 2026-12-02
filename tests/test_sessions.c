@@ -194,6 +194,46 @@ static void* sum_thread(void* p) {
     return NULL;
 }
 
+// P1.17 fase 2: letture in parallelo durante uno statement di scrittura lungo (cessioni del motore)
+static atomic_int g_lw_on, g_lw_stop;
+static atomic_long g_lw_reads, g_lw_bad, g_lw_refused;
+static void* lw_reader(void* a) {
+    (void)a;
+    while (!atomic_load(&g_lw_stop)) {
+        if (!atomic_load(&g_lw_on)) { usleep(50); continue; }
+        bool refused = false;
+        QueryResult* r = db_execute_readonly("SELECT SUM(v), COUNT(*) FROM t", "lw", NULL, 0, &refused);
+        if (refused) atomic_fetch_add(&g_lw_refused, 1);
+        else if (r && r->success && r->num_rows == 1) {
+            long long sum = atoll(r->rows[0].cells[0].value);
+            if (atomic_load(&g_lw_on)) atomic_fetch_add(&g_lw_reads, 1);
+            if (sum != 0 && sum != 60000) atomic_fetch_add(&g_lw_bad, 1);   // mai una somma a metà dell'UPDATE
+        }
+        db_result_free(r);
+    }
+    return NULL;
+}
+unsigned long long db_writer_yields(void);
+static void long_write_test(void) {
+    CHECK(ok("CREATE DATABASE lw") && ok("USE lw") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(20))") &&
+          ok("INSERT INTO t SELECT x, 0, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 60000) AS g(x)"), "long write table");
+    pthread_t th[3];
+    for (int i = 0; i < 3; i++) pthread_create(&th[i], NULL, lw_reader, NULL);
+    unsigned long long y0 = db_writer_yields();
+    atomic_store(&g_lw_on, 1);
+    usleep(2000);
+    bool upd = ok("UPDATE t SET v = 1 WHERE s LIKE 'riga%'");
+    atomic_store(&g_lw_on, 0);
+    atomic_store(&g_lw_stop, 1);
+    for (int i = 0; i < 3; i++) pthread_join(th[i], NULL);
+    CHECK(upd && num("SELECT SUM(v) FROM t") == 60000, "long UPDATE done");
+    CHECK(atomic_load(&g_lw_bad) == 0, "readers never saw a half-done UPDATE (%ld bad sums)", atomic_load(&g_lw_bad));
+    CHECK(atomic_load(&g_lw_refused) == 0, "reads during the UPDATE were not refused (%ld)", atomic_load(&g_lw_refused));
+    CHECK(db_writer_yields() > y0 && atomic_load(&g_lw_reads) > 0, "the UPDATE let readers in (%llu yields, %ld reads)",
+          db_writer_yields() - y0, atomic_load(&g_lw_reads));
+    CHECK(ok("DELETE FROM t WHERE id > 30000") && num("SELECT COUNT(*) FROM t") == 30000, "long DELETE");
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_sess_test && mkdir -p sv_sess_test") != 0) return 1;
@@ -932,6 +972,7 @@ int main(void) {
         CHECK(num("SELECT SUM(LENGTH(v)) FROM e") == want && num("SELECT COUNT(*) FROM e WHERE v = 'x5'") == 0,
               "x5's updates undone, x4's kept: %lld bytes (want %lld)", num("SELECT SUM(LENGTH(v)) FROM e"), want);
     }
+    long_write_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

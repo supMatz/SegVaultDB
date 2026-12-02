@@ -493,14 +493,31 @@ static int rid_find(const RID* v, int n, RID r) {
     return -1;
 }
 
+int heap_snapshot_lookup(const HeapSnapshot* sn, RID r, const uint8_t** data, size_t* len) {
+    if (sn->inc) return sn->find(sn->inc, r, data, len);
+    if (rid_find(sn->hide, sn->nhide, r) >= 0) return -1;
+    int k = rid_find(sn->repl_rid, sn->nrepl, r);
+    if (k < 0) return 0;
+    *data = sn->repl[k];
+    *len = sn->repl_len[k];
+    return 1;
+}
+static const uint8_t* snap_extra(const HeapSnapshot* sn, int k, size_t* len) {
+    if (sn->inc) return sn->extra_at(sn->inc, k, len);
+    *len = sn->extra_len[k];
+    return sn->extra[k];
+}
+
 Tuple* heap_get(HeapFile* hf, RID rid, TableSchema* schema) {
     if (!hf || !schema) return NULL;
     const HeapSnapshot* sn = snap_of(hf->root_page_id);
     if (sn) {
-        if (rid_find(sn->hide, sn->nhide, rid) >= 0) return NULL;
-        int k = rid_find(sn->repl_rid, sn->nrepl, rid);
-        if (k >= 0) {
-            Tuple* t = tuple_deserialize(sn->repl[k], sn->repl_len[k], schema);
+        const uint8_t* rd = NULL;
+        size_t rl = 0;
+        int st = heap_snapshot_lookup(sn, rid, &rd, &rl);
+        if (st < 0) return NULL;
+        if (st > 0) {
+            Tuple* t = tuple_deserialize(rd, rl, schema);
             if (t) t->rid = rid;
             return t;
         }
@@ -555,9 +572,10 @@ const uint8_t* heap_row_kept(HeapFile* hf, RID rid, HeapKeep* k, size_t* len, ui
     if (!hf) return NULL;
     const HeapSnapshot* sn = snap_of(hf->root_page_id);
     if (sn) {
-        if (rid_find(sn->hide, sn->nhide, rid) >= 0) return NULL;
-        int r = rid_find(sn->repl_rid, sn->nrepl, rid);
-        if (r >= 0) { *len = sn->repl_len[r]; return sn->repl[r]; }
+        const uint8_t* rd = NULL;
+        int st = heap_snapshot_lookup(sn, rid, &rd, len);
+        if (st < 0) return NULL;
+        if (st > 0) return rd;
     }
     if (!k->p || k->pid != rid.page_id) {
         heap_keep_release(hf, k);
@@ -775,12 +793,14 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
             uint16_t slot = scan->current_slot++;
             if (data && scan->snap) {                       // versione confermata
                 RID r = { scan->current_page, slot };
-                if (rid_find(scan->snap->hide, scan->snap->nhide, r) >= 0) continue;
-                int k = rid_find(scan->snap->repl_rid, scan->snap->nrepl, r);
-                if (k >= 0) {
+                const uint8_t* rd = NULL;
+                size_t rl = 0;
+                int st = heap_snapshot_lookup(scan->snap, r, &rd, &rl);
+                if (st < 0) continue;
+                if (st > 0) {
                     if (out_rid) *out_rid = r;
-                    if (out_len) *out_len = scan->snap->repl_len[k];
-                    return scan->snap->repl[k];
+                    if (out_len) *out_len = rl;
+                    return rd;
                 }
             }
             if (data) {
@@ -806,9 +826,11 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
     // in fondo, le righe confermate che la transazione ha cancellato
     if (scan->snap && scan->extra_i < scan->snap->nextra) {
         int k = scan->extra_i++;
+        size_t el = 0;
+        const uint8_t* ed = snap_extra(scan->snap, k, &el);
         if (out_rid) *out_rid = (RID){ 0xFFFFFFFFu, (uint16_t)k };
-        if (out_len) *out_len = scan->snap->extra_len[k];
-        return scan->snap->extra[k];
+        if (out_len) *out_len = el;
+        return ed;
     }
     scan->done = true;
     return NULL;

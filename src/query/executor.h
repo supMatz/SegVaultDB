@@ -19,6 +19,8 @@ typedef struct {
     BufferPool* bp;
     WAL*        wal;
     uint64_t    tx_id;
+    uint64_t    stmt_tx;    // P1.17: statement DML senza transazione che può cedere il motore: le sue modifiche si registrano
+                            // sotto questo id (versione confermata per i lettori), tolte alla fine dello statement
     // istruzioni del corpo di un trigger: NEW e OLD sono visibili come una query esterna
     struct BindCtx* trig_bind;
     struct EvalCtx* trig_eval;
@@ -112,6 +114,10 @@ void executor_set_tree_hook(void (*hook)(void));
 // diario degli indici in memoria (ROLLBACK senza ricostruirli): sorgenti di sequenza / transazione, annullamento
 // per tabella dopo il ripristino delle pagine, voci da buttare a COMMIT / ROLLBACK [TO]
 void executor_set_tx_source(uint64_t (*seq)(void), uint64_t (*tx)(void));
+// punti sicuri di uno statement di scrittura (fra una riga e l'altra, nelle scansioni): fn può cedere il motore
+void executor_set_yield_hook(void (*fn)(void));
+// chiave di indice della colonna col di una riga serializzata (versione confermata incrementale, db_api.c)
+bool executor_row_key(const TableSchema* ts, const uint8_t* data, size_t len, int col, char* buf, size_t n);
 void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint32_t root_page_id, uint64_t tx, uint64_t after);
 void executor_index_journal_drop(uint64_t tx, uint64_t after);
 // risultati in streaming (P1.14): per la prossima SELECT di primo livello di questo thread. begin riceve il primo

@@ -62,7 +62,17 @@ typedef struct HeapSnapshot {
     RID*      repl_rid;           // righe da sostituire (ordinate) con repl[i] / repl_len[i]
     uint8_t** repl;  size_t* repl_len; int nrepl;
     uint8_t** extra; size_t* extra_len; int nextra;
+    // P1.17 fase 2: versione confermata incrementale (inc != NULL): le ricerche passano dalle funzioni, hide / repl /
+    // extra non si usano (nextra resta il numero delle righe cancellate). find: 0 = riga com'è, -1 = nascosta (nuova),
+    // 1 = sostituita da *data. key_rows: righe cambiate la cui versione confermata ha quella chiave nella colonna
+    const void* inc;
+    int  (*find)(const void* inc, RID r, const uint8_t** data, size_t* len);
+    const uint8_t* (*extra_at)(const void* inc, int k, size_t* len);
+    int  (*key_rows)(const void* inc, const TableSchema* ts, int col, const char* key,
+                     void (*cb)(void* ctx, RID rid, const uint8_t* data, size_t len), void* ctx);
 } HeapSnapshot;
+// stato di una riga nella versione confermata (0 com'è, -1 nascosta, 1 sostituita da *data / *len)
+int heap_snapshot_lookup(const HeapSnapshot* sn, RID r, const uint8_t** data, size_t* len);
 void heap_snapshot_set(const HeapSnapshot* snaps, int n);   // NULL, 0 = nessuna
 bool heap_snapshot_active(uint32_t root);
 const HeapSnapshot* heap_snapshot_of(uint32_t root);        // NULL = nessuna versione confermata per la tabella
