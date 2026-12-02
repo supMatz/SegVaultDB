@@ -25,7 +25,8 @@ static const char* utf8_at(const char* s, int ci) {
 // che vive quanto lo statement (liberata quando executor_run torna al livello più esterno).
 #define EV_TEXT_MAX SV_MAX_TEXT_BYTES
 // per-thread: preparazione all'esecuzione in parallelo (ogni thread ha la sua arena e la sua profondità)
-_Thread_local Arena g_text_arena;
+static _Thread_local Arena g_text_arena;
+Arena* text_arena(void) { return &g_text_arena; }
 _Thread_local int   g_run_depth;
 
 // copia s nell'arena (o nel buffer se ci sta); false se troppo lungo o senza memoria

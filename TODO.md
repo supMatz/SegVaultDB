@@ -341,6 +341,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     e a fine statement il log va nel file solo fuori da una transazione aperta. Resta: il parser sugli INSERT
     (11 µs per 10 righe) e l'apertura (`cold_start` 0,19×: il primo `COUNT(*)` legge e controlla ogni pagina; SQLite
     conta le celle delle pagine senza leggere le righe).
+  - **2026-12-02, intervalli 6,1 → 7,0 M righe/s nel processo (SQLite 9,1 M):** un terzo del tempo era malloc / free
+    di un testo per valore del risultato (`key_set` → `strdup`, poi `orows_free`). Le righe calcolate da `arm_exec`
+    tengono i testi in un'arena del loro `ORows` (`sarena`, `orows_set`); `rows_append` copia i testi quando sposta
+    righe fra insiemi con proprietari diversi. Resta: le celle di `QueryResult` (una malloc per riga, API), la copia
+    nell'arena della sorgente (`view_push`) e l'ordinamento dei RID dell'intervallo (`mi_range_locked`).
 
 - [~] **P1.21 `[PERF]` Memoria del server con dati più grandi della cache: 802 MB contro i 382 di MariaDB (5 milioni di righe, cache 256 MB)** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
   - **Misura (2026-12-02, `make bench-wire` con `ROWS=5000000 CACHE_MB=256`, RSS campionato ogni 0,5 s):** 1,4 GB
