@@ -21,7 +21,7 @@ typedef struct {
     bool     ref;          // bit di riferimento di CLOCK
     uint64_t last_access;  // ultimo accesso (informativo)
     int      pin_count;    // numero di pin attivi (può essere pinnata più volte)
-    int      hnext;        // catena della tabella hash (-1 = fine)
+    int      hnext;        // catena della tabella hash: indice + 1 del frame seguente (0 = fine)
     uint32_t pid;          // pagina del frame (chiave della tabella hash, valida anche durante la lettura)
     bool     loading;      // la lettura dal disco è in corso fuori dal latch: chi la vuole aspetta
     bool     fresh;        // creata dopo l'ultimo checkpoint: il log ha tutti i suoi record, nessuna immagine serve
@@ -47,6 +47,9 @@ typedef struct {
     Frame*      frames;
     int         capacity;
     int         num_used;
+    int         hwm;        // frame mai usati da qui in poi (i liberi si prendono in ordine): i giri su tutti i frame
+                            // si fermano qui (una cache da 1 GB ha 262 144 frame; chiudere un database con 700 pagine
+                            // in cache li scorreva tutti, due volte)
     int*        buckets;
     int         nbuckets;
     int         hand;

@@ -1,9 +1,47 @@
+#ifdef _WIN32
+  #include <windows.h>                   // prima di buffer_pool.h -> platform_lock.h
+#endif
 #include "buffer_pool.h"
 #include "platform_compat.h"
 #include "sv_alloc.h"
+#include <string.h>
 #ifndef _WIN32
   #include <sched.h>
+  #include <sys/mman.h>
 #endif
+
+// array grandi di una partizione (frame, tabella hash: con 512 MB di cache 6 MB per apertura) direttamente dal
+// sistema: arrivano a zero e si toccano solo le parti usate. Con calloc glibc riusava il blocco appena liberato e
+// lo azzerava tutto a ogni riapertura (70 µs per aprire un database da 700 pagine). Con ASan: calloc
+#if defined(__SANITIZE_ADDRESS__)
+  #define BP_BIG_MAP 0
+#elif defined(__has_feature)
+  #if __has_feature(address_sanitizer)
+    #define BP_BIG_MAP 0
+  #endif
+#endif
+#ifndef BP_BIG_MAP
+  #define BP_BIG_MAP 1
+#endif
+static void* big_zalloc(size_t n) {
+    if (!BP_BIG_MAP || n < (256u << 10)) return calloc(1, n);
+#ifdef _WIN32
+    return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void* p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
+static void big_free(void* p, size_t n) {
+    if (!p) return;
+    if (!BP_BIG_MAP || n < (256u << 10)) { free(p); return; }
+#ifdef _WIN32
+    (void)n;
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, n);
+#endif
+}
 
 // ── partizioni (P1.10) ──────────────────────────────────────────
 // Ogni pagina vive in una sola partizione (scelta dal page_id): ricerca, pin, CLOCK e statistiche di pagine
@@ -35,12 +73,14 @@ static bool part_init(BpPart* pt, int capacity) {
     if (capacity < 1) capacity = 1;                 // (un int negativo come dimensione: GCC 13 MinGW lo segnala)
     int nb = 1;
     while (nb < capacity * 2) nb <<= 1;
-    pt->frames = SV_ALLOC_N(Frame, capacity);
-    pt->buckets = sv_malloc(sizeof(int) * (size_t)nb);
+    // tabella hash e catene con indice + 1 (0 = vuoto / fine): la memoria a zero è già una tabella vuota
+    pt->frames = big_zalloc(sizeof(Frame) * (size_t)capacity);
+    pt->buckets = big_zalloc(sizeof(int) * (size_t)nb);
     pt->spare = sv_malloc(sizeof(Page*) * (size_t)capacity);
-    if (!pt->frames || !pt->buckets || !pt->spare) { free(pt->frames); free(pt->buckets); free(pt->spare); return false; }
-    for (int i = 0; i < nb; i++) pt->buckets[i] = -1;
-    for (int i = 0; i < capacity; i++) pt->frames[i].hnext = -1;
+    if (!pt->frames || !pt->buckets || !pt->spare) {
+        big_free(pt->frames, sizeof(Frame) * (size_t)capacity); big_free(pt->buckets, sizeof(int) * (size_t)nb); free(pt->spare);
+        return false;
+    }
     pt->nbuckets = nb;
     pt->capacity = capacity;
     sv_rw_init(&pt->latch);
@@ -48,10 +88,10 @@ static bool part_init(BpPart* pt, int capacity) {
 }
 
 static void part_free_frames(BpPart* pt) {
-    for (int i = 0; pt->frames && i < pt->capacity; i++) if (pt->frames[i].page) page_free(pt->frames[i].page);
+    for (int i = 0; pt->frames && i < pt->hwm; i++) if (pt->frames[i].page) page_free(pt->frames[i].page);
     for (int i = 0; i < pt->nspare; i++) page_free(pt->spare[i]);
-    free(pt->frames);
-    free(pt->buckets);
+    big_free(pt->frames, sizeof(Frame) * (size_t)pt->capacity);
+    big_free(pt->buckets, sizeof(int) * (size_t)pt->nbuckets);
     free(pt->spare);
     pt->frames = NULL;
     pt->buckets = NULL;
@@ -102,7 +142,7 @@ BufferPool* bp_create(int capacity, int db_fd) {
 
 // Cerca un page_id nella partizione, ritorna l'indice del frame o -1
 static int part_find(BpPart* pt, uint32_t page_id) {
-    for (int i = pt->buckets[bp_hash(pt, page_id)]; i >= 0; i = pt->frames[i].hnext)
+    for (int i = pt->buckets[bp_hash(pt, page_id)] - 1; i >= 0; i = pt->frames[i].hnext - 1)
         if (pt->frames[i].pid == page_id) return i;
     return -1;
 }
@@ -110,15 +150,15 @@ static int part_find(BpPart* pt, uint32_t page_id) {
 static void hash_insert(BpPart* pt, int idx) {
     unsigned h = bp_hash(pt, pt->frames[idx].pid);
     pt->frames[idx].hnext = pt->buckets[h];
-    pt->buckets[h] = idx;
+    pt->buckets[h] = idx + 1;
 }
 
 static void hash_remove(BpPart* pt, int idx) {
     unsigned h = bp_hash(pt, pt->frames[idx].pid);
     int* pp = &pt->buckets[h];
-    while (*pp >= 0 && *pp != idx) pp = &pt->frames[*pp].hnext;
-    if (*pp == idx) *pp = pt->frames[idx].hnext;
-    pt->frames[idx].hnext = -1;
+    while (*pp && *pp != idx + 1) pp = &pt->frames[*pp - 1].hnext;
+    if (*pp == idx + 1) *pp = pt->frames[idx].hnext;
+    pt->frames[idx].hnext = 0;
 }
 
 static bool before_write(BufferPool* bp, Page* const* pages, int n) {
@@ -197,6 +237,7 @@ static int part_evict(BufferPool* bp, BpPart* pt) {
 
 static void frame_install(BpPart* pt, int idx, Page* p, uint32_t pid, bool loading) {
     Frame* f = &pt->frames[idx];
+    if (idx >= pt->hwm) pt->hwm = idx + 1;
     f->page        = p;
     f->pid         = pid;
     f->dirty       = false;
@@ -389,12 +430,14 @@ static int cmp_dirty(const void* a, const void* b) {
 }
 
 static int flush_all_locked(BufferPool* bp) {
-    DirtyRef* dirty = sv_malloc(sizeof(DirtyRef) * (size_t)(bp->capacity > 0 ? bp->capacity : 1));
+    int used = 0;
+    for (int k = 0; k < bp->nparts; k++) used += bp->parts[k].hwm;
+    DirtyRef* dirty = sv_malloc(sizeof(DirtyRef) * (size_t)(used > 0 ? used : 1));
     int n = 0;
     bool ok = true;
     for (int k = 0; k < bp->nparts; k++) {
         BpPart* pt = &bp->parts[k];
-        for (int i = 0; i < pt->capacity; i++) {
+        for (int i = 0; i < pt->hwm; i++) {
             if (!pt->frames[i].page || !pt->frames[i].dirty || pt->frames[i].loading) continue;
             if (dirty) dirty[n++] = (DirtyRef){ pt->frames[i].pid, k, i };
             else if (!write_dirty(bp, pt, &pt->frames[i])) ok = false;   // senza memoria: in ordine di frame
@@ -439,7 +482,7 @@ static int flush_all_locked(BufferPool* bp) {
     // interrotta (anche le righe scritte senza log, come la riscrittura di ALTER TABLE)
     if (ok)
         for (int k = 0; k < bp->nparts; k++)
-            for (int i = 0; i < bp->parts[k].capacity; i++) bp->parts[k].frames[i].fresh = false;
+            for (int i = 0; i < bp->parts[k].hwm; i++) bp->parts[k].frames[i].fresh = false;
     return ok ? SV_OK : SV_IO_ERROR;
 }
 
@@ -447,7 +490,7 @@ bool bp_has_dirty(BufferPool* bp) {
     lock_all(bp);
     bool d = false;
     for (int k = 0; k < bp->nparts && !d; k++)
-        for (int i = 0; i < bp->parts[k].capacity && !d; i++) d = bp->parts[k].frames[i].page && bp->parts[k].frames[i].dirty;
+        for (int i = 0; i < bp->parts[k].hwm && !d; i++) d = bp->parts[k].frames[i].page && bp->parts[k].frames[i].dirty;
     unlock_all(bp);
     return d;
 }
@@ -463,7 +506,7 @@ void bp_remove_all(BufferPool* bp) {
     if (!bp) return;
     lock_all(bp);
     for (int k = 0; k < bp->nparts; k++)
-        for (int i = 0; i < bp->parts[k].capacity; i++) frame_release(bp, &bp->parts[k], i);
+        for (int i = 0; i < bp->parts[k].hwm; i++) frame_release(bp, &bp->parts[k], i);
     unlock_all(bp);
 }
 
@@ -473,7 +516,7 @@ bool bp_resize(BufferPool* bp, int capacity) {
     lock_all(bp);
     bool ok = true;
     for (int k = 0; k < bp->nparts && ok; k++)
-        for (int i = 0; i < bp->parts[k].capacity && ok; i++)
+        for (int i = 0; i < bp->parts[k].hwm && ok; i++)
             if (bp->parts[k].frames[i].page && (bp->parts[k].frames[i].pin_count > 0 || bp->parts[k].frames[i].loading)) ok = false;
     if (ok) ok = flush_all_locked(bp) == SV_OK;
     BufferPool tmp;
@@ -561,7 +604,7 @@ void bp_checkpoint_done(BufferPool* bp) {
     for (int k = 0; k < bp->nparts; k++) {
         BpPart* pt = &bp->parts[k];
         sv_rw_wr(&pt->latch);
-        for (int i = 0; i < pt->capacity; i++) pt->frames[i].fresh = false;
+        for (int i = 0; i < pt->hwm; i++) pt->frames[i].fresh = false;
         sv_rw_wrunlock(&pt->latch);
     }
 }

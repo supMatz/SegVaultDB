@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Opening and closing a database no longer walks every frame of the page cache (sized from RAM: 131 072 frames at 512 MB) to look for dirty pages, nor zeroes the cache arrays at every open: frames are used in order and only those used are visited, and the arrays come from the OS already zeroed. Close + reopen + first query of a 50 000-row database: ~390 → ~440 per second.
 - Scans with simple integer filters (`WHERE anno = 2001`, `a < 0 AND b <= 10`: an INT / BIGINT column against an integer) test the row bytes directly instead of decoding the whole row and evaluating the expression: a filtered `COUNT(*)` on 100 000 rows 4.4 → 1.5 ms. Over the MySQL protocol (8 connections, 100 000 rows): filtered scans 1 572 → 4 197 queries/s (MariaDB 10.11: 984), the 12-query page with an `UPDATE` 785 → 1 376 pages/s (MariaDB: 823).
 - Result rows of a `SELECT` keep their texts in one arena per result instead of one allocation per value: 1 000-row primary-key ranges 6.1 → 7.0 million rows/s in-process.
 - Test builds with GCC 16: UBSan reported a null pointer when a thread-local structure was used from another file (a false positive, reproduced in 10 lines); the statement text arena is now reached through a function.
