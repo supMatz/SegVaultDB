@@ -16,9 +16,10 @@ for HTTPS. The build must stay free of warnings (`-Wall -Wextra`, `-D_FORTIFY_SO
 ```bash
 make test                  # every suite (about 2 minutes on 16 cores with -j16)
 make test-asan             # the suites under AddressSanitizer + UndefinedBehaviorSanitizer
-make test-tsan             # parallel reads, PHP, sessions, HTTP server and web under ThreadSanitizer
+make test-tsan             # parallel reads, long reads and writes yielding to each other, PHP, sessions, HTTP server and web under ThreadSanitizer
 make test-win              # Windows-only code: MinGW build run under wine
-make bench                 # bench/bench.c: inserts, scans, joins, rollback cost
+make bench                 # bench/suite.c against SQLite (median of 3 runs), fails on a >15 % regression vs bench/baseline.json
+make bench-wire            # the same client over the MySQL protocol against MariaDB (MARIADB_DIR=<extracted binary tarball>)
 ```
 
 * `tests/test_durability.c` is built with `-DSV_FAULT_INJECTION`: every `write` / `pwrite` / `fsync` /

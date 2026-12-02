@@ -235,8 +235,11 @@ resta una stringa.
 
 Le connessioni sono servite da thread separati. Una richiesta **di sola lettura** (solo `SELECT` /
 `WITH ... SELECT`, senza sessione e senza `"transaction": true`) viene eseguita **in parallelo** con
-le altre letture; tutte le altre richieste usano il motore una alla volta, e mentre una scrive le
-letture aspettano (le scritture hanno la precedenza, così un flusso continuo di letture non le blocca).
+le altre letture; tutte le altre richieste usano il motore una alla volta (le scritture hanno la precedenza,
+così un flusso continuo di letture non le blocca). Le attese restano brevi anche con statement lunghi: un
+`INSERT` / `UPDATE` / `DELETE` lungo lascia il motore alle letture in attesa fra una riga e l'altra (vedono la
+versione confermata), e una `SELECT` che legge un'intera tabella lo lascia agli scrittori fra una pagina e
+l'altra, poi continua leggendo la versione del suo inizio.
 Senza sessione ogni richiesta è un'unità chiusa:
 
 - con `"transaction": true` lo script è atomico (commit alla fine, rollback al primo errore);
@@ -281,7 +284,8 @@ curl -X DELETE http://127.0.0.1:8484/api/v1/sessions/3f9a...   # chiusa: una tra
   (`Lock wait timeout exceeded`, errore MySQL 1205). Un ciclo di attese viene riconosciuto subito:
   una delle transazioni riceve `Deadlock found when trying to get lock; try restarting transaction`
   (1213, come MySQL: Laravel, Doctrine e gli altri ORM la ripetono da soli) e viene annullata.
-  `CREATE` / `ALTER` / `DROP` aspettano che non ci siano transazioni aperte. Le richieste senza
+  `CREATE` / `ALTER` / `DROP` aspettano che non ci siano transazioni aperte (e che finiscano le letture lunghe
+  in corso, che leggono la versione del loro inizio). Le richieste senza
   sessione hanno una sessione propria per la durata della richiesta. Tieni le transazioni brevi.
 - Una transazione ferma da **30 s** viene annullata e una sessione inattiva da **5 minuti** viene
   chiusa: un client che si blocca o sparisce non ferma gli altri.

@@ -63,7 +63,7 @@ transazioni, trigger).
 | **Buffer pool** | 1/8 della RAM (4-512 MB, `--cache-size` / `SET GLOBAL cache_size`), tabella hash per la ricerca, sostituzione **CLOCK**; statistiche con `SHOW STATUS` |
 | **Ottimizzatore** | Pushdown delle selezioni, hash join (anche per `FROM a, b WHERE a.x = b.y`), accesso con indice per uguaglianza o per intervallo (scelto solo se conviene: un valore che copre più di un quarto della tabella si legge con una scansione), ordine dei join interni scelto per costo, subquery decorrelate per chiave; statistiche delle colonne con `ANALYZE TABLE` (valori distinti, NULL, istogramma); `EXPLAIN` con le stime, `EXPLAIN ANALYZE` con le righe reali, `EXPLAIN FORMAT=JSON` |
 | **Transazioni** | Write-Ahead Log con undo/redo, `BEGIN` (o `START TRANSACTION`) / `COMMIT` / `ROLLBACK`, `SAVEPOINT` (`ROLLBACK TO [SAVEPOINT]`), commit implicito prima di un DDL o di un nuovo `BEGIN` come in MySQL (le tabelle `TEMPORARY` no), recovery dopo un crash (anche con più transazioni aperte), `CHECKPOINT` (anche automatico) |
-| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave), lock di tabella a due fasi per il resto; deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
+| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave), lock di tabella a due fasi per il resto; deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; una scrittura lunga lascia passare le letture e una lettura lunga lascia passare le scritture (ognuna vede la versione del suo inizio); **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
 | **Basi di dati attive** | Trigger `BEFORE` / `AFTER`, `FOR EACH ROW` / `FOR EACH STATEMENT`, `NEW` / `OLD`, `WHEN`, `SET NEW.col`, `SIGNAL`, `IF`; stored procedure (`CREATE PROCEDURE`, `CALL`) |
 | **Testi e righe grandi** | Testi fino a 16 MB, righe fino a 64 MB: una riga oltre 2 KB va in pagine di overflow (anche dopo `ROLLBACK`, riavvio e crash) |
 | **Strumenti visuali** | Designer dello schema ER (notazione di Chen) / UML a trascinamento, export PNG; modulo della struttura con SQL live; modifica dei dati nella griglia; ricerca in tutto il database; panoramica; utenti e permessi; monitor del server |
@@ -1018,9 +1018,11 @@ Regole da ricordare, valide per tutti i linguaggi:
   una transazione aperta le altre richieste aspettano (fino a 10 s, poi HTTP 409); una transazione
   ferma da 30 s viene annullata. Dettagli in [docs/API.md](docs/API.md#sessioni).
 - Le richieste di sola lettura (`SELECT`) girano in parallelo tra loro, anche sul protocollo MySQL; uno
-  statement che scrive usa il motore da solo per la sua durata (le transazioni aperte invece non bloccano
-  nessuno: lock per riga per le scritture per chiave, group commit per i `COMMIT`). Uno statement di
-  scrittura molto lungo (un `UPDATE` di milioni di righe) ferma le letture finché finisce.
+  statement che scrive usa il motore da solo, ma uno lungo (un `UPDATE` di milioni di righe) lo lascia alle
+  letture in attesa fra una riga e l'altra, e una `SELECT` che legge un'intera tabella lo lascia agli scrittori
+  fra una pagina e l'altra, continuando sulla versione del suo inizio (le transazioni aperte invece non
+  bloccano nessuno: lock per riga per le scritture per chiave, group commit per i `COMMIT`). `CREATE` /
+  `ALTER` / `DROP` aspettano che finiscano le letture lunghe in corso.
   Una richiesta che supera il limite di tempo (default 30 s) viene fermata.
 - Una pagina web di un'altra origine può chiamare il server solo se è ammessa (`--cors`, o
   *Web apps: Any origin* nel pannello); le altre ricevono 403 senza che nulla venga eseguito
@@ -1465,7 +1467,7 @@ La CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) compila su Ubuntu
 ## Prestazioni
 
 **Confronto con SQLite** (`make bench`: gli stessi scenari con lo stesso SQL, sullo stesso disco, la migliore
-di 3 esecuzioni; valori più alti = meglio; MariaDB non era installato sulla macchina di prova). La tabella è
+di 3 esecuzioni; valori più alti = meglio; MariaDB, sul protocollo MySQL, è nella tabella successiva). La tabella è
 generata da `make bench-readme`; `make bench` la confronta con `bench/baseline.json` e segnala uno scenario
 che peggiora di oltre il 15 % rispetto a SQLite misurato nella stessa esecuzione.
 
@@ -1474,28 +1476,60 @@ SegVault 1.8.0 · SQLite 3.54.1 (in-process, WAL) · MariaDB: not run · 16 CPUs
 
 | Scenario | What is measured | Unit | SegVault | SQLite | SegVault / SQLite |
 |---|---|---|---:|---:|---:|
-| `bulk_load` | INSERT in blocks of 500 rows, one transaction | rows/s | 815 k | 1,321 k | 0.62× |
-| `point_lookup` | SELECT by primary key, SQL text each time | queries/s | 296 k | 217 k | 1.37× |
-| `point_lookup_prepared` | the same, prepared once (bound integer) | queries/s | 505 k | 370 k | 1.37× |
-| `range_scan` | 1000-row ranges on the primary key | rows/s | 8,583 k | 9,572 k | 0.90× |
-| `join_group` | JOIN of both tables + filter + GROUP BY | queries/s | 45.5 | 17.7 | 2.57× |
-| `scan_aggregate` | full scan + GROUP BY | queries/s | 80.6 | 29.3 | 2.75× |
-| `update_heavy` | UPDATE by primary key, 100 per transaction | updates/s | 66.1 k | 32.5 k | 2.03× |
-| `commit_full` | single-row INSERT in autocommit, synchronous = FULL | commits/s | 1.2 k | 1.1 k | 1.14× |
-| `commit_normal` | single-row INSERT in autocommit, synchronous = NORMAL | commits/s | 185 k | 32.1 k | 5.76× |
-| `commit_off` | single-row INSERT in autocommit, synchronous = OFF | commits/s | 196 k | 44.0 k | 4.46× |
-| `commit_full_8` | 8 sessions, single-row INSERT in autocommit each, synchronous = FULL | commits/s | 4.6 k | 1.1 k | 4.39× |
-| `commit_full_8_shared` | 8 sessions, single-row INSERT in autocommit into one table, synchronous = FULL | commits/s | 4.6 k | 1.0 k | 4.46× |
-| `rollback` | BEGIN; INSERT 10 rows; ROLLBACK on the loaded database | rollbacks/s | 48.5 k | 83.5 k | 0.58× |
-| `readers_1` | 1 concurrent readers (point SELECT), own connection each | ops/s | 336 k | 227 k | 1.48× |
-| `readers_4` | 4 concurrent readers (point SELECT), own connection each | ops/s | 1,242 k | 703 k | 1.77× |
-| `readers_16` | 16 concurrent readers (point SELECT), own connection each | ops/s | 2,664 k | 2,614 k | 1.02× |
-| `writers_1` | 1 concurrent writers (point UPDATE, autocommit), own connection each | ops/s | 117 k | 27.8 k | 4.21× |
-| `writers_4` | 4 concurrent writers (point UPDATE, autocommit), own connection each | ops/s | 99.4 k | 24.6 k | 4.05× |
-| `cold_start` | close and reopen the loaded database, first query | starts/s | 2.7 k | 2.6 k | 1.07× |
-| `cold_lookup` | first primary-key lookup after reopening the database | lookups/s | 75.3 k | 92.2 k | 0.82× |
-| `pdo_point_lookup` | PHP PDO over the MySQL protocol, prepared point lookups | queries/s | 38.3 k | n/a | — |
+| `bulk_load` | INSERT in blocks of 500 rows, one transaction | rows/s | 800 k | 1,302 k | 0.61× |
+| `point_lookup` | SELECT by primary key, SQL text each time | queries/s | 286 k | 217 k | 1.32× |
+| `point_lookup_prepared` | the same, prepared once (bound integer) | queries/s | 498 k | 367 k | 1.36× |
+| `range_scan` | 1000-row ranges on the primary key | rows/s | 8,619 k | 9,612 k | 0.90× |
+| `join_group` | JOIN of both tables + filter + GROUP BY | queries/s | 45.0 | 17.6 | 2.56× |
+| `scan_aggregate` | full scan + GROUP BY | queries/s | 79.2 | 29.3 | 2.70× |
+| `update_heavy` | UPDATE by primary key, 100 per transaction | updates/s | 53.9 k | 31.2 k | 1.73× |
+| `commit_full` | single-row INSERT in autocommit, synchronous = FULL | commits/s | 926.4 | 890.6 | 1.04× |
+| `commit_normal` | single-row INSERT in autocommit, synchronous = NORMAL | commits/s | 176 k | 29.9 k | 5.87× |
+| `commit_off` | single-row INSERT in autocommit, synchronous = OFF | commits/s | 190 k | 44.6 k | 4.26× |
+| `commit_full_8` | 8 sessions, single-row INSERT in autocommit each, synchronous = FULL | commits/s | 3.7 k | 770.5 | 4.84× |
+| `commit_full_8_shared` | 8 sessions, single-row INSERT in autocommit into one table, synchronous = FULL | commits/s | 3.6 k | 769.5 | 4.66× |
+| `rollback` | BEGIN; INSERT 10 rows; ROLLBACK on the loaded database | rollbacks/s | 48.3 k | 84.3 k | 0.57× |
+| `readers_1` | 1 concurrent readers (point SELECT), own connection each | ops/s | 330 k | 224 k | 1.47× |
+| `readers_4` | 4 concurrent readers (point SELECT), own connection each | ops/s | 1,219 k | 696 k | 1.75× |
+| `readers_16` | 16 concurrent readers (point SELECT), own connection each | ops/s | 2,548 k | 2,597 k | 0.98× |
+| `writers_1` | 1 concurrent writers (point UPDATE, autocommit), own connection each | ops/s | 115 k | 27.0 k | 4.24× |
+| `writers_4` | 4 concurrent writers (point UPDATE, autocommit), own connection each | ops/s | 99.7 k | 25.7 k | 3.89× |
+| `cold_start` | close and reopen the loaded database, first query | starts/s | 2.7 k | 2.5 k | 1.05× |
+| `cold_lookup` | first primary-key lookup after reopening the database | lookups/s | 74.5 k | 91.4 k | 0.81× |
+| `pdo_point_lookup` | PHP PDO over the MySQL protocol, prepared point lookups | queries/s | 38.0 k | n/a | — |
 <!-- bench:end -->
+
+**Confronto con MariaDB 10.11** (la versione di XAMPP; `make bench-wire` con `MARIADB_DIR` = un MariaDB estratto
+dall'archivio binario): lo stesso client C sul protocollo MySQL, una connessione per thread, stessa durabilità
+(`synchronous = FULL` / `innodb_flush_log_at_trx_commit = 1`), 2 dicembre 2026, 16 CPU, NVMe. 100 000 righe
+(tutto in memoria, la migliore di 2 esecuzioni) e 5 milioni con 256 MB di cache a testa. Rapporto = SegVault /
+MariaDB (latenze e memoria: MariaDB / SegVault).
+
+| scenario | 100 000 righe: SegVault | MariaDB | rapporto | 5 milioni: SegVault | MariaDB | rapporto |
+|---|---:|---:|---:|---:|---:|---:|
+| caricamento (`INSERT` da 500 righe) | 574 544 righe/s | 234 249 | **×2,45** | 430 607 | 263 774 | **×1,63** |
+| ricerca per chiave, 1 connessione | 29 593 q/s | 17 056 | **×1,74** | 26 832 | 8 155 | **×3,29** |
+| ↳ latenza p99 | 0,044 ms | 0,073 ms | **×1,66** | 0,048 ms | 0,751 ms | **×15,6** |
+| ricerca per chiave, 8 connessioni | 182 814 q/s | 113 669 | **×1,61** | 168 319 | 72 663 | **×2,32** |
+| ricerca per chiave, 32 connessioni | 225 492 q/s | 184 928 | **×1,22** | 200 677 | 156 072 | **×1,29** |
+| indice secondario `= v ORDER BY id LIMIT 5` | 151 471 q/s | 71 530 | **×2,12** | 118 715 | 66 309 | **×1,79** |
+| scansione completa con filtro | 4 420 q/s | 980 | **×4,51** | 76,7 | 8,0 | **×9,59** |
+| pagina "WordPress" (12 query, un `UPDATE`) | 1 144 pagine/s | 850 | **×1,35** | 69,3 | 8,0 | **×8,66** |
+| ↳ latenza p99 della pagina | 9,3 ms | 16,3 ms | **×1,74** | 150 ms | 1 227 ms | **×8,20** |
+| intervallo di 1 000 righe, 8 connessioni | 5,60 M righe/s | 5,43 M | ×1,03 | 5,28 M | 5,26 M | ×1,00 |
+| `INSERT` in autocommit, 1 connessione | 803 commit/s | 827 | ×0,97 | 832 | 785 | **×1,06** |
+| `INSERT` in autocommit, 8 connessioni | 3 186 commit/s | 3 158 | ×1,01 | 3 197 | 3 023 | **×1,06** |
+| `UPDATE` di righe diverse, 8 connessioni | 3 284 /s | 3 230 | ×1,02 | 3 094 | 3 211 | ×0,96 |
+| memoria del server (RSS) | 47 MB | 268 MB | **×5,7 meno** | 362 MB | 382 MB | ×1,05 meno |
+| spazio su disco | 13 MB | 154 MB | **×11,4 meno** | 350 MB | 661 MB | **×1,9 meno** |
+
+I commit con fsync sono limitati dal disco per entrambi: differenze di pochi punti sono rumore.
+
+**Letture e scritture insieme** (sonda con 1 milione di righe, 2 lettori che scansionano la tabella di continuo e
+uno scrittore a transazioni brevi; prima = la 1.8.0 senza le cessioni del motore): 19 197 scritture in 2 s con
+attesa media 0,10 ms invece di 9 con attesa media 226 ms (**×2 133**), ogni lettura con lo stato di un commit; con
+un `UPDATE` di 300 000 righe in corso la lettura per chiave peggiore aspetta 7,5 ms invece di tutto l'`UPDATE`
+(~500 ms). Dettagli in [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md).
 
 **Query tipiche** (`make bench_sql && ./bench_sql 100000`): uno schema universitario con 10.000 studenti, 50 corsi e 100.000 esami (Linux, un core):
 
