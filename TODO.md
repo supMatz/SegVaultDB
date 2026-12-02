@@ -2,14 +2,22 @@
 
 ## Stato attuale — versione 1.8.0, aggiornato al 2026-12-02
 
-Versione nel codice: **1.8.0** (`include/common.h`). Nella 1.8.0: **P1.21** (memoria con dati più grandi della cache:
-5 M righe 802 → 365 MB, MariaDB 382), **P4.6** (import / dump in streaming, `--import` / `--dump`), apertura e
-chiusura del database, filtri interi sui byte delle righe, ROLLBACK dal log in memoria, alberi degli indici costruiti
-con memoria limitata, e la divisione di `executor.c` (**CR-M6**, sette file). Confronto completo in
-`docs/release-notes-v1.8.0.md`: contro MariaDB 10.11 avanti o pari in ogni scenario; contro SQLite nel processo
-restano sotto caricamento (×0,62), ROLLBACK (×0,58), intervalli (×0,90), prima ricerca dopo la riapertura (×0,82).
+Versione nel codice: **1.8.0** (`include/common.h`). Nella 1.8.0: **P1.17 fase 2** (passo A: una scrittura lunga
+lascia passare le letture; passo B: una lettura lunga lascia passare le scritture, 19 197 scritture in 2 s invece di
+9 con due scansioni continue), **P1.21** (memoria con dati più grandi della cache: 5 M righe 802 → 362 MB, MariaDB
+382), **P4.6** (import / dump in streaming, `--import` / `--dump`), apertura e chiusura del database, filtri interi
+sui byte delle righe, ROLLBACK dal log in memoria, alberi degli indici costruiti con memoria limitata, e la divisione
+di `executor.c` (**CR-M6**, sette file). Confronto completo in `docs/release-notes-v1.8.0.md`: contro MariaDB 10.11
+avanti in ogni scenario tranne i commit limitati dall'fsync, pari entro il rumore (×0,96-×1,06); contro SQLite nel
+processo restano sotto caricamento (×0,61), ROLLBACK (×0,57), intervalli (×0,90), prima ricerca dopo la riapertura
+(×0,81).
 
-Aperte, in ordine di gravità: P1.14, P1.15, P1.17 (fase 2: una scrittura lunga ferma le letture lunghe), P1.18
+Per la produzione con dati grandi e molti utenti restano (dopo P1.17 fase 2): P1.18 (lock di riga in tutti i casi,
+`REPEATABLE READ` con snapshot), P1.15 (alberi degli indici mantenuti su disco), P4.4 (binlog, replica, ripristino a
+un istante), prove di scala (100 M righe, ore di carico, centinaia di connessioni), P3.13 (client oltre a PHP).
+
+Aperte, in ordine di gravità: P1.14, P1.15, P1.17 (dopo la fase 2: più scrittori insieme, letture lunghe con join che
+cedono), P1.18
 (chiavi composte, FOR UPDATE per righe), P2.16 (ciclo di eventi), P3.9 / P3.12 / P3.13 / P3.14, P4.x (parità di
 prodotto: P4.6 resta per `LOAD DATA` e `.sql.gz`), CR-M2 / M5 / M6 (`select.c`, `server.c`, `window.c` sopra le
 3 000 righe) / M11, CR-B10.

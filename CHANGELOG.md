@@ -1,18 +1,18 @@
 # Changelog
 
-## Unreleased
-
-- **A long read no longer blocks writes (P1.17 phase 2, step B):** a single-table SELECT that scans the whole table lends the engine to a waiting writer between pages and then keeps reading the version of its start (a private incremental committed version, advanced with every change made since, kept while such a read is in progress; ROLLBACK leaves undo entries the read follows exactly). Scans of the committed version now return changed committed rows at their original place instead of at the end, so a read that yields never loses or repeats a moved or deleted row. Statements that change more than recorded rows (DDL, VACUUM, CALL, MERGE, account statements, user functions, tables with triggers) wait for those reads first. One million rows, two readers scanning continuously, one writer with short transactions: 19 000 writes in 2 s averaging 0.10 ms, instead of 9 averaging 226 ms.
-- **Fixes:** a parallel read looking up a key through an in-memory index on a table with rows deleted, or only inserted, by another session's open transaction crashed, and missed rows whose key the open transaction had changed.
-
-- **A long write no longer blocks reads (P1.17 phase 2, step A):** a DML statement lends the engine to waiting parallel reads at safe points (every 64 applied changes, every 256 rows read or prepared, during the checks before writing); another writer cannot enter meanwhile. Statements without a transaction record their changes under a statement id so readers see the committed version, and the committed version used by parallel reads is now incremental and shared (RID map, original row images, key maps per column) instead of being rebuilt from every recorded change on each read. A 300 000-row `UPDATE` with a reader in parallel: worst read 7.5 ms instead of waiting for the whole `UPDATE`; the `UPDATE` itself +4 % without readers.
-
 ## 1.8.0 — 2026-12-02
 
 Release notes with the comparison against MariaDB 10.11 and SQLite 3.54: [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md).
-Over the MySQL protocol SegVault is ahead of or level with MariaDB in every scenario, including memory with 5 million
-rows (365 vs 382 MB); in-process it beats SQLite in 15 of 19 scenarios, behind on bulk load (×0.62), `ROLLBACK`
-(×0.58), ranges (×0.90) and the first lookup after reopening (×0.82).
+Reads and writes no longer stop each other: a long write lends the engine to waiting reads, a long read lends it to
+waiting writers (two readers scanning a million rows and one writer: 19 197 writes in 2 s instead of 9). Over the
+MySQL protocol SegVault is ahead of MariaDB in every scenario except a few fsync-bound commit cases that are level
+within noise (×0.96-×1.06), with 5 million rows on 256 MB of cache too (memory 362 vs 382 MB); in-process it beats
+SQLite in 15 of 20 scenarios, level with 16 readers (×0.98), behind on bulk load (×0.61), `ROLLBACK` (×0.57), ranges
+(×0.90) and the first lookup after reopening (×0.81).
+
+- **A long write no longer blocks reads (P1.17 phase 2, step A):** a DML statement lends the engine to waiting parallel reads at safe points (every 64 applied changes, every 256 rows read or prepared, during the checks before writing); another writer cannot enter meanwhile. Statements without a transaction record their changes under a statement id so readers see the committed version, and the committed version used by parallel reads is now incremental and shared (RID map, original row images, key maps per column) instead of being rebuilt from every recorded change on each read. A 300 000-row `UPDATE` with a reader in parallel: worst read 7.5 ms instead of waiting for the whole `UPDATE`; the `UPDATE` itself +4 % without readers.
+- **A long read no longer blocks writes (P1.17 phase 2, step B):** a single-table SELECT that scans the whole table lends the engine to a waiting writer between pages and then keeps reading the version of its start (a private incremental committed version, advanced with every change made since, kept while such a read is in progress; ROLLBACK leaves undo entries the read follows exactly). Scans of the committed version now return changed committed rows at their original place instead of at the end, so a read that yields never loses or repeats a moved or deleted row. Statements that change more than recorded rows (DDL, VACUUM, CALL, MERGE, account statements, user functions, tables with triggers) wait for those reads first. One million rows, two readers scanning continuously, one writer with short transactions: 19 000 writes in 2 s averaging 0.10 ms, instead of 9 averaging 226 ms.
+- **Fixes:** a parallel read looking up a key through an in-memory index on a table with rows deleted, or only inserted, by another session's open transaction crashed, and missed rows whose key the open transaction had changed.
 
 - Opening, closing and the first query of a database: closing no longer calls fsync on the data file when nothing was written since the last one (0.76 → 0.04 ms), cold scans read 32 pages per system call directly into the cache, page checksums run on three parallel CRC streams, and `COUNT(*)` without a filter counts the live slots of each page. Close + reopen + first `COUNT(*)` of a 50 000-row database: 470 → 2 800 per second (SQLite 3.54: 2 450); first primary-key lookup after reopening 14 → 10.6 µs.
 - SELECT results keep all their rows in two allocations (the GUI converts them with `db_result_own_rows` before editing a row), ranges whose rows are already in page order skip the sort, identifiers skip the special-form keyword chain, and 298 `snprintf("%s")` copies became an inline copy: in-process 1 000-row ranges 6.5 → 8.6 million rows/s, 16 parallel readers 2.38 → 2.67 million/s (SQLite: 2.53).

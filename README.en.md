@@ -9,6 +9,16 @@ and as a lab for database courses (plans, indexes, buffer pool, log, transaction
 
 The main documentation is the Italian [README.md](README.md); this page is a summary.
 
+**Performance (1.8.0, measured 2026-12-02, 16 CPUs, NVMe, same durability):** over the MySQL protocol against
+MariaDB 10.11 (the XAMPP line) with 100 000 rows: bulk load ×2.45, primary-key lookups ×1.74 (1 connection) /
+×1.61 (8), secondary-index `ORDER BY … LIMIT` ×2.12, filtered full scan ×4.51, a 12-query "WordPress" page ×1.35,
+memory 47 vs 268 MB; with 5 million rows on 256 MB of cache: lookups ×3.29 (p99 ×15.6), the page ×8.66, memory 362
+vs 382 MB; fsync-bound commits level (×0.96-×1.06). In-process against SQLite 3.54: ahead in 15 of 20 scenarios
+(commits ×4.3-×5.9, concurrent writers ×3.9-×4.2, scans and joins ×2.6-×2.7), behind on bulk load (×0.61) and
+`ROLLBACK` (×0.57). Long writes let reads through and long reads let writes through: with two readers scanning
+a million rows, one writer completes 19 197 short transactions in 2 s instead of 9. Full tables in
+[docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md) (Italian).
+
 ## Download and start
 
 Packages for Windows and Linux are attached to every [release](https://github.com/supMatz/SegVaultDB/releases).
