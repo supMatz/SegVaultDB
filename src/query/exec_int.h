@@ -31,6 +31,7 @@
 #ifdef _WIN32
 __declspec(dllimport) void __stdcall Sleep(unsigned long ms);
 static inline void sv_win_sleep(unsigned long ms) { Sleep(ms); }
+
 #endif
 
 #define SUBK_UDF 100      // EXPR_FUNC con subkind SUBK_UDF: funzione definita dall'utente (CREATE FUNCTION)
@@ -677,5 +678,15 @@ void tree_mark_bad(uint32_t root);
 int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, const char* key, RID** r, int* n);
 void trees_on_write(ExecCtx* ctx, TableSchema* ts);
 bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, int ncols, char* buf, size_t n);
+
+bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn);
+bool source_push(Source* s, Tuple* t, RID rid, int* cap);
+extern _Thread_local bool g_infoschema;
+extern _Thread_local bool g_mysql_mode;
+
+bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn);
+bool source_push(Source* s, Tuple* t, RID rid, int* cap);
+extern _Thread_local bool g_infoschema;
+extern _Thread_local bool g_mysql_mode;
 
 #endif

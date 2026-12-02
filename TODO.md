@@ -1076,7 +1076,7 @@ di CR-B10.
     (bench A/B: punto, intervallo, join, aggregati identici entro il rumore). Poi, nello stesso modo:
     `src/query/routine.c` (trigger, procedure e funzioni dell'utente, 930 righe), `src/query/show.c` (testo DDL,
     SHOW, DESCRIBE, 450), `src/query/memindex.c` (indici in memoria, indici pigri, diario degli indici, alberi ai
-    checkpoint, 1 100). `executor.c` 15 300 → 9 200 righe. Controllo fatto a ogni taglio: nessuna variabile `static`
+    checkpoint, 1 100), `src/query/infoschema.c` (560). `executor.c` 15 300 → 8 600 righe. Controllo fatto a ogni taglio: nessuna variabile `static`
     rimasta dichiarata in due file (sarebbero diventate due variabili diverse senza errori: `nm` sugli oggetti).
     **Resta:** il piano e l'esecuzione delle SELECT (~4 000 righe, la sezione "information_schema" contiene in realtà
     tutto il planner: `plan.c` + `infoschema.c`), DML e vincoli (`dml.c`), i `-Wredundant-decls` rimasti, e
