@@ -1399,7 +1399,8 @@ static void ev_from_value(EvalVal* out, const Value* v, DataType type) {
 // ═════════════════════════════════════════════════════════════════
 
 typedef struct { char* key; int val; } SMSlot;
-typedef struct { SMSlot* s; size_t cap, n; } StrMap;
+// borrowed: le chiavi appartengono a chi usa la mappa (indici in memoria: il testo nell'arena dell'indice)
+typedef struct { SMSlot* s; size_t cap, n; bool borrowed; } StrMap;
 
 static uint64_t hash_bytes(const char* k) {
     uint64_t h = 1469598103934665603ULL;          // FNV-1a
@@ -1408,7 +1409,7 @@ static uint64_t hash_bytes(const char* k) {
 }
 
 static void sm_free(StrMap* m) {
-    for (size_t i = 0; i < m->cap; i++) free(m->s[i].key);
+    for (size_t i = 0; !m->borrowed && i < m->cap; i++) free(m->s[i].key);
     free(m->s);
     m->s = NULL; m->cap = m->n = 0;
 }
@@ -1439,7 +1440,7 @@ static SMSlot* sm_slot(StrMap* m, const char* key, bool create) {
         j = (j + 1) & (m->cap - 1);
     }
     if (!create) return NULL;
-    m->s[j].key = sv_strdup(key);
+    m->s[j].key = m->borrowed ? (char*)key : sv_strdup(key);    // borrowed: chi chiama mette il testo suo
     if (!m->s[j].key) return NULL;
     m->s[j].val = -1;
     m->n++;
@@ -1461,8 +1462,33 @@ typedef struct {
     // coda con una chiave più alta della precedente (le tabelle AUTO_INCREMENT); ogni altra modifica lo spegne.
     // WHERE indicizzata = v ORDER BY pk LIMIT n legge allora le prime n righe invece di tutte (rids_rows_top)
     bool    pk_sorted;
+    bool    inl;            // r sta nell'arena dell'indice (un RID solo): non si libera né si rialloca
     int64_t last_pk;
 } RidList;
+
+// arena di un indice in memoria: testi delle chiavi e liste di un RID, liberati tutti insieme. Una chiave di 8 byte
+// con strdup costava 32 byte, e un RID con malloc altri 32: 5 milioni di chiavi uniche, ~320 MB solo per quelli
+typedef struct KBlk { struct KBlk* next; size_t used, cap; } KBlk;
+typedef struct { KBlk* head; size_t bytes; } KArena;
+static void* karena_alloc(KArena* a, size_t n, size_t align) {
+    size_t off = a->head ? (a->head->used + align - 1) & ~(align - 1) : 0;
+    if (!a->head || off + n > a->head->cap) {
+        size_t cap = n > 65536 - sizeof(KBlk) ? n : 65536 - sizeof(KBlk);
+        KBlk* b = sv_try_malloc(sizeof(KBlk) + cap);
+        if (!b) return NULL;
+        b->next = a->head; b->used = 0; b->cap = cap;
+        a->head = b;
+        a->bytes += sizeof(KBlk) + cap;
+        off = 0;
+    }
+    void* p = (char*)(a->head + 1) + off;
+    a->head->used = off + n;
+    return p;
+}
+static void karena_free(KArena* a) {
+    while (a->head) { KBlk* n = a->head->next; free(a->head); a->head = n; }
+    a->bytes = 0;
+}
 
 // ── chiavi di testo ─────────────────────────────────────────────
 // Un testo corto (fino a KEY_INLINE_MAX byte, senza i separatori \x1e e \x1f) è la chiave di
@@ -1531,7 +1557,8 @@ typedef struct MemIndex {
     char      col[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];   // nome della colonna, o "a,b" per una chiave composta
     int       cols[SV_MAX_KEY_COLS];      // posizioni delle colonne della chiave
     int       ncols;
-    StrMap    map;          // chiave -> posizione in lists
+    StrMap    map;          // chiave -> posizione in lists (testi in arena, come lkeys)
+    KArena    arena;
     RidList*  lists;
     int       nlists, caplists;
     bool      has_max;      // massimo intero (AUTO_INCREMENT)
@@ -1568,7 +1595,8 @@ static uint64_t (*g_ij_seq)(void);       // (diario degli indici, più sotto)
 static void mi_free(MemIndex* ix) {
     ij_forget_index(ix);
     sm_free(&ix->map);
-    for (int i = 0; i < ix->nlists; i++) { free(ix->lists[i].r); free(ix->lkeys[i]); }
+    for (int i = 0; i < ix->nlists; i++) if (!ix->lists[i].inl) free(ix->lists[i].r);
+    karena_free(&ix->arena);
     free(ix->lists);
     free(ix->lkeys);
     free(ix->ord);
@@ -1687,6 +1715,11 @@ static bool mi_add_key_pk(MemIndex* ix, const char* key, RID rid, bool has_pk, i
     SMSlot* s = sm_slot(&ix->map, key, true);
     if (!s) return false;
     if (s->val < 0) {
+        size_t kl = strlen(key) + 1;
+        char* kc = karena_alloc(&ix->arena, kl, 1);           // la chiave una volta sola: mappa e lkeys
+        if (!kc) { s->key = NULL; ix->map.n--; return false; }
+        memcpy(kc, key, kl);
+        s->key = kc;
         if (ix->nlists >= ix->caplists) {
             int nc = ix->caplists ? ix->caplists * 2 : 64;
             RidList* nl = sv_realloc(ix->lists, sizeof(RidList) * (size_t)nc);
@@ -1697,20 +1730,28 @@ static bool mi_add_key_pk(MemIndex* ix, const char* key, RID rid, bool has_pk, i
             ix->lkeys = nk;
             ix->caplists = nc;
         }
-        char* kc = sv_strdup(key);
-        if (!kc) return false;
-        ix->lists[ix->nlists] = (RidList){ NULL, 0, 0, false, 0 };
+        ix->lists[ix->nlists] = (RidList){ NULL, 0, 0, false, false, 0 };
         ix->lkeys[ix->nlists] = kc;
         s->val = ix->nlists++;
         ix->ord_ok = false;
     }
     RidList* l = &ix->lists[s->val];
     if (l->n >= l->cap) {
-        int nc = l->cap ? l->cap * 2 : 1;
-        RID* nr = sv_realloc(l->r, sizeof(RID) * (size_t)nc);
-        if (!nr) return false;
-        l->r = nr;
-        l->cap = nc;
+        if (!l->cap) {                                         // il primo RID nell'arena (le chiavi uniche: tutte)
+            RID* one = karena_alloc(&ix->arena, sizeof(RID), _Alignof(RID));
+            if (!one) return false;
+            l->r = one;
+            l->cap = 1;
+            l->inl = true;
+        } else {
+            int nc = l->cap * 2;
+            RID* nr = l->inl ? sv_try_malloc(sizeof(RID) * (size_t)nc) : sv_try_realloc(l->r, sizeof(RID) * (size_t)nc);
+            if (!nr) return false;
+            if (l->inl) memcpy(nr, l->r, sizeof(RID) * (size_t)l->n);
+            l->r = nr;
+            l->cap = nc;
+            l->inl = false;
+        }
     }
     ix->nrids++;
     l->pk_sorted = l->n == 0 ? has_pk : l->pk_sorted && has_pk && pk > l->last_pk;
@@ -1845,7 +1886,7 @@ static const RidList* mi_lookup(MemIndex* ix, const char* key) {
     RidList* out = &g_mi_scratch[g_mi_scratch_next];
     g_mi_scratch_next = (g_mi_scratch_next + 1) % MI_SCRATCH;
     free(out->r);
-    *out = (RidList){ r, n, n, false, 0 };
+    *out = (RidList){ r, n, n, false, false, 0 };
     return out;
 }
 
@@ -2038,6 +2079,7 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
         return ix;
     }
     MemIndex* ix = sv_calloc(1, sizeof(MemIndex));
+    if (ix) ix->map.borrowed = true;               // testi delle chiavi nell'arena dell'indice
     if (!ix) return NULL;
     snprintf(ix->db, sizeof(ix->db), "%s", db);
     snprintf(ix->table, sizeof(ix->table), "%s", ts->name);
@@ -2456,12 +2498,12 @@ static int tree_build_dups(BufferPool* bp, const TreeKey* tk, int n, MemIndex* i
 }
 static int treekey_cmp(const void* a, const void* b) { return strcmp(((const TreeKey*)a)->key, ((const TreeKey*)b)->key); }
 
-// stima veloce (O(indici)): tabella hash, liste con due copie delle chiavi (~24 byte l'una), RID
+// stima veloce (O(indici)): tabella hash, liste, arena delle chiavi, RID
 size_t executor_index_bytes(void) {
     size_t b = 0;
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next)
-        b += sizeof(MemIndex) + ix->map.cap * sizeof(SMSlot) + (size_t)ix->caplists * (sizeof(RidList) + sizeof(char*) + 2 * 40) +
-             (size_t)(ix->nrids > 0 ? ix->nrids : 0) * sizeof(RID) + (size_t)ix->nlists * 16 + (size_t)ix->nord * 12;
+        b += sizeof(MemIndex) + ix->map.cap * sizeof(SMSlot) + (size_t)ix->caplists * (sizeof(RidList) + sizeof(char*)) + ix->arena.bytes +
+             (size_t)(ix->nrids > 0 ? ix->nrids : 0) * sizeof(RID) + (size_t)ix->nord * 12;
     return b;
 }
 
@@ -2470,7 +2512,9 @@ size_t executor_index_bytes(void) {
 // memoria fino alla chiusura: 5 milioni di righe, 1,6 GB). Col motore in esclusiva, senza transazioni aperte
 static void mi_to_lazy(MemIndex* ix, uint32_t root, uint8_t fl) {
     sm_free(&ix->map);
-    for (int i = 0; i < ix->nlists; i++) { free(ix->lists[i].r); free(ix->lkeys[i]); }
+    ix->map.borrowed = true;
+    for (int i = 0; i < ix->nlists; i++) if (!ix->lists[i].inl) free(ix->lists[i].r);
+    karena_free(&ix->arena);
     free(ix->lists);
     free(ix->lkeys);
     free(ix->ord);
@@ -7724,6 +7768,10 @@ static void find_probe(SelectPlan* p, int s, ExprVec* conds, bool dyn) {
             int ci = BOUND_COL(col->bound);
             DataType t = p->src[s].ts->columns[ci].type;
             if (!is_int_type(t) && !is_text_type(t)) continue;
+            // costante: solo una colonna indicizzata (senza indice la lettura è comunque completa, e una colonna
+            // senza indice scelta per prima nascondeva l'indice di "a = 1 AND b = 2" e l'aggregazione durante la
+            // scansione). Correlata (dyn): la tabella hash si costruisce per ogni colonna
+            if (!dyn && !col_is_indexed(p->src[s].ts, ci)) continue;
             p->probe_col[s] = ci;
             p->probe_key[s] = key;
             p->probe_dyn[s] = dyn;

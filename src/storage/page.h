@@ -69,6 +69,8 @@ static inline void page_set_next(Page* p, uint32_t id) {
 // ── API ──────────────────────────────────────────────────────────
 
 Page* page_create(uint32_t id);
+Page*   page_alloc(void);          // buffer di una pagina senza inizializzarlo (lastre fuori dall'heap); page_free
+size_t  page_alloc_bytes(void);    // memoria tenuta dalle lastre di pagine
 void    page_free(Page* p);
 
 // I/O su file descriptor (usa pread/pwrite per accesso posizionale)
