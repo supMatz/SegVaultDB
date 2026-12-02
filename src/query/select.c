@@ -1707,6 +1707,82 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
 // una riga grezza nella vista, poi filtri di lettura, poi copia nell'arena della sorgente (solo le colonne di testo
 // che servono dopo): 1 aggiunta, 0 scartata, -1 memoria esaurita. Per la scansione e per le letture per RID (indice,
 // intervallo, albero: P1.14, prima deserializzate per intero con più malloc per riga)
+// ── filtri veloci: "colonna intera <op> costante intera" valutati sui byte della riga ──
+// Un filtro come WHERE anno = 2001 decodificava ogni riga intera (anche i testi) e passava per eval_expr: 43 ns a
+// riga, metà del costo di una scansione. Se TUTTI i filtri di lettura di una sorgente hanno questa forma (colonna
+// INT o BIGINT con segno di questa sorgente, intero letterale, = <> < <= > >=) si confrontano gli interi letti al
+// loro posto nella riga serializzata; NULL non passa (come in SQL). Altrimenti la strada solita
+#define FAST_MAX 8
+typedef struct { int col; OpType op; int64_t v; } FastPred;
+typedef struct { int n; FastPred p[FAST_MAX]; } FastPreds;
+
+static bool fast_preds(const SelectPlan* p, int s, const ExprVec* f, FastPreds* out) {
+    out->n = 0;
+    const TableSchema* ts = p->src[s].ts;
+    if (!ts || !f->n || f->n > FAST_MAX) return false;
+    for (int i = 0; i < f->n; i++) {
+        const ASTExpr* w = f->v[i];
+        if (w->type != EXPR_BINARY || w->op < OP_EQ || w->op > OP_GE) return false;
+        const ASTExpr* c = w->left, *k = w->right;
+        OpType op = w->op;
+        if (c->type != EXPR_COLUMN) {                     // 2001 = anno: girato
+            const ASTExpr* t = c; c = k; k = t;
+            op = op == OP_LT ? OP_GT : op == OP_GT ? OP_LT : op == OP_LE ? OP_GE : op == OP_GE ? OP_LE : op;
+        }
+        if (c->type != EXPR_COLUMN || c->bound <= 0 || c->outer || c->rt_const || BOUND_SRC(c->bound) != s) return false;
+        if (k->type != EXPR_INT || k->param) return false;
+        int col = BOUND_COL(c->bound);
+        if (col < 0 || col >= ts->num_columns) return false;
+        DataType t = ts->columns[col].type;
+        if ((t != SV_TYPE_INT && t != SV_TYPE_BIGINT) || (ts->columns[col].flags & COLF_UNSIGNED)) return false;
+        out->p[out->n++] = (FastPred){ col, op, k->int_val };
+    }
+    return true;
+}
+
+// la riga passa i filtri veloci? -1 = riga non leggibile così (la strada solita decide)
+static int fast_pass(const FastPreds* fp, const TableSchema* ts, const uint8_t* d, size_t len) {
+    int nb = (ts->num_columns + 7) / 8;
+    if ((size_t)nb > len) return -1;
+    for (int k = 0; k < fp->n; k++) {
+        int col = fp->p[k].col;
+        if (d[col / 8] & (1 << (col % 8))) return 0;     // NULL: falso
+        size_t pos = (size_t)nb;
+        for (int i = 0; i < col; i++) {
+            if (d[i / 8] & (1 << (i % 8))) continue;
+            switch (ts->columns[i].type) {
+                case SV_TYPE_INT:    pos += 4; break;
+                case SV_TYPE_BIGINT: case SV_TYPE_FLOAT: pos += 8; break;
+                case SV_TYPE_BOOL:   pos += 1; break;
+                default: {
+                    if (pos + 2 > len) return -1;
+                    uint16_t s16;
+                    memcpy(&s16, d + pos, 2);
+                    pos += 2;
+                    uint32_t sl = s16;
+                    if (s16 == 0xFFFF) { if (pos + 4 > len) return -1; memcpy(&sl, d + pos, 4); pos += 4; }
+                    pos += sl;
+                }
+            }
+        }
+        int64_t x;
+        if (ts->columns[col].type == SV_TYPE_INT) { int32_t v32; if (pos + 4 > len) return -1; memcpy(&v32, d + pos, 4); x = v32; }
+        else { if (pos + 8 > len) return -1; memcpy(&x, d + pos, 8); }
+        int64_t v = fp->p[k].v;
+        bool ok;
+        switch (fp->p[k].op) {
+            case OP_EQ: ok = x == v; break;
+            case OP_NEQ: ok = x != v; break;
+            case OP_LT: ok = x < v; break;
+            case OP_GT: ok = x > v; break;
+            case OP_LE: ok = x <= v; break;
+            default:    ok = x >= v; break;
+        }
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, Tuple* view, const uint8_t* used,
                      const uint8_t* data, size_t len, RID rid, char** sbuf, size_t* scap) {
     Source* S = &p->src[s];
@@ -1717,9 +1793,11 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
         *sbuf = nb;
         *scap = len + 64;
     }
+    int fast = S->fast && f == &p->pre_static[s] ? fast_pass((const FastPreds*)S->fast, S->ts, data, len) : -1;
+    if (fast == 0) { p->st_scanned[s]++; return 0; }       // scartata senza decodificarla
     if (!tuple_view(view, data, len, S->ts, *sbuf, *scap)) return 0;
     p->st_scanned[s]++;
-    if (f->n) {
+    if (f->n && fast != 1) {
         cur[s] = view;
         bool keep = xv_all_true(f, ec);
         cur[s] = NULL;
@@ -1902,11 +1980,14 @@ static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalC
                 RID rid;
                 size_t len;
                 const uint8_t* data;
+                FastPreds fp;
+                if (fast_preds(p, s, &p->pre_static[s], &fp)) S->fast = &fp;
                 while (ok && !(scan_max >= 0 && S->n >= scan_max)) {
                     if ((data = heap_scan_next_raw(scan, &rid, &len)) == NULL) { *ended = true; break; }
                     // copia nell'arena della sorgente: nessuna malloc per riga
                     if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) ok = false;
                 }
+                S->fast = NULL;
                 if (view) { for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false; tuple_free(view); }
                 free(sbuf);
                 free(used);
@@ -1980,7 +2061,11 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
     RID rid;
     size_t len;
     const uint8_t* data;
+    FastPreds fp;
+    bool fast = fast_preds(p, s, f, &fp);
     while (ok && (data = heap_scan_next_raw(scan, &rid, &len)) != NULL) {
+        int fr = fast ? fast_pass(&fp, S->ts, data, len) : -1;
+        if (fr == 0) continue;                                 // scartata senza decodificarla
         if (len + 64 > scap) {
             char* nb = sv_realloc(sbuf, len + 64);
             if (!nb) { ok = false; break; }
@@ -1989,7 +2074,7 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
         }
         if (!tuple_view(view, data, len, S->ts, sbuf, scap)) continue;
         cur[s] = view;
-        if (f->n && !xv_all_true(f, ec)) { cur[s] = NULL; continue; }
+        if (f->n && fr != 1 && !xv_all_true(f, ec)) { cur[s] = NULL; continue; }
         uint64_t h = 0x84222325cbf29ce4ULL;
         for (int k = 0; k < ng; k++) {
             eval_expr(n->select_stmt.group_exprs[k], ec, &kv[k]);
@@ -4307,9 +4392,13 @@ static bool count_scan(SelectPlan* p, long long* out) {
     RID rid;
     size_t len;
     const uint8_t* data;
+    FastPreds fp;
+    bool fast = fast_preds(p, 0, f, &fp);
     while (ok && (data = heap_scan_next_raw(scan, &rid, &len)) != NULL) {
         p->st_scanned[0]++;
-        if (f->n) {
+        int fr = fast ? fast_pass(&fp, S->ts, data, len) : -1;
+        if (fr == 0) continue;
+        if (f->n && fr != 1) {
             if (len + 64 > scap) {
                 char* nb = sv_realloc(sbuf, len + 64);
                 if (!nb) { ok = false; break; }

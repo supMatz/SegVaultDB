@@ -367,6 +367,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
       Picco del caricamento di 5 M righe in una transazione 1,67 → 1,20 GB di `malloc` vive.
     - Risultato sul protocollo, 5 M righe: **RSS a fine bench 800 → 435 MB** (MariaDB 382), 372 MB subito dopo il
       caricamento (545), picco del caricamento 1,4 → 1,1 GB; nessun picco durante le scansioni.
+  - **2026-12-02, filtri veloci:** `WHERE intero <op> intero` sui byte della riga (`fast_preds` / `fast_pass` in
+    `select.c`, usati da `scan_rows`, `gagg_scan`, `count_scan`): `COUNT(*) … WHERE anno = 2001` su 100 000 righe
+    4,4 → 1,5 ms; sul protocollo la scansione filtrata 1 572 → 4 197 q/s (MariaDB 984) e la pagina mista da 12 query
+    785 → 1 376 pagine/s (MariaDB 823: era l'ultimo scenario sotto MariaDB, 0,91×). Con 5 M righe: RSS 440 MB
+    (MariaDB 382).
   - **Resta:** la chiusura del server materializza ogni indice pigro per scriverne l'albero (picco di 1,2 GB a
     5 M righe: serve una fusione albero base + modifiche in streaming); durante un caricamento in una sola
     transazione gli indici e l'elenco delle modifiche (`g_chg`, 48 byte per riga, raddoppi con copia) crescono senza

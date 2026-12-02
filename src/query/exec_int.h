@@ -365,6 +365,7 @@ typedef struct {
     bool         bmore;                    // la scansione non è finita: c'è un altro blocco
     ASTExpr*  rcond[2];         // condizioni inclusive (>=, <=) che hanno dato gli estremi dell'intervallo (find_range)
     void*     fview;            // ExprVec*: filtri di lettura da usare al posto di pre_static (NULL = quelli)
+    const void* fast;           // FastPreds* (select.c) durante una scansione completa: filtri sui byte della riga
 } Source;
 
 static inline void src_need(Source* S, int c) { if (S && c >= 0 && c < SV_MAX_COLUMNS && S->needc[c] < 255) S->needc[c]++; }
