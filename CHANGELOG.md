@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ROLLBACK` of a small transaction reads its log records from an in-memory copy of the end of the log instead of reopening and re-reading the file, and statements inside an open transaction no longer write the log to the file at their end (the write-ahead rule is enforced before any page is written, and an uncommitted transaction does not need to survive a crash): `BEGIN; INSERT 10 rows; ROLLBACK` 26 k → 53 k/s on NVMe (SQLite 3.54: 91 k).
+- Code structure: `src/query/executor.c` (15 300 lines) split into `executor.c`, `eval.c` (expression evaluation and SQL functions), `routine.c` (triggers and stored routines), `show.c` (DDL text, SHOW, DESCRIBE) and `memindex.c` (in-memory and on-disk indexes), sharing the private header `exec_int.h`.
 - Memory with data larger than the cache (5 million rows, 256 MB cache, MySQL protocol): 800 → 435 MB resident at the end of `make bench-wire` (MariaDB 10.11: 382 MB), 372 MB right after the load instead of 545, and no more peaks of 1.5 GB during parallel scans. Cache pages now live in 1 MiB blocks outside the heap (freed memory goes back to the system instead of staying trapped between cache pages), in-memory indexes keep each key once and the single row of a unique key without a separate allocation (loading 5 million rows in one transaction: 1.67 → 1.20 GB at the peak).
 - The planner treated `column = constant` on a column without an index as a key lookup: it read the whole table anyway, but skipped the streaming aggregation (`SELECT COUNT(*) … WHERE anno = 2001` copied every matching row) and, in `WHERE a = 1 AND b = 2` with only `b` indexed, never used the index of `b`.
 

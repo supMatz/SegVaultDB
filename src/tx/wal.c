@@ -132,6 +132,8 @@ int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
             return SV_IO_ERROR;
         }
         wal->fsize += (int64_t)need;
+        wal->tlen = 0;                             // (la copia non è più contigua: da capo)
+        wal->tpos = wal->fsize;
     } else {
         memcpy(wal->buf + wal->blen, hdr, hl);
         if (data_len) memcpy(wal->buf + wal->blen + hl, data, data_len);
@@ -145,6 +147,22 @@ int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
 
 // Un errore di scrittura o di fsync del log è definitivo (wal->failed): dopo un fsync fallito il
 // kernel può aver già scartato le pagine sporche, ritentare direbbe "riuscito" senza esserlo.
+static void tail_reset(WAL* wal) { wal->tlen = 0; wal->tpos = wal->fsize; }
+// i byte appena scritti in fondo al file: in coda alla copia (fino a TAIL_MAX, poi si riparte da questi)
+#define TAIL_MAX (4u << 20)
+static void tail_add(WAL* wal, const uint8_t* b, size_t n) {
+    if (wal->tpos + (int64_t)wal->tlen != wal->fsize) tail_reset(wal);
+    if (n > TAIL_MAX) { wal->tlen = 0; wal->tpos = wal->fsize + (int64_t)n; return; }   // (il chiamante aggiunge n a fsize)
+    if (wal->tlen + n > TAIL_MAX) tail_reset(wal);
+    if (!wal->tail) {
+        wal->tail = sv_try_malloc(TAIL_MAX);
+        if (!wal->tail) return;
+        wal->tcap = TAIL_MAX;
+    }
+    memcpy(wal->tail + wal->tlen, b, n);
+    wal->tlen += n;
+}
+
 int wal_write_buffer(WAL* wal) {
     if (!wal) return SV_ERR;
     if (wal->failed) return SV_IO_ERROR;
@@ -154,6 +172,7 @@ int wal_write_buffer(WAL* wal) {
         wal->failed = true;
         return SV_IO_ERROR;
     }
+    tail_add(wal, wal->buf, wal->blen);
     wal->fsize += (int64_t)wal->blen;
     wal->blen = 0;
     return SV_OK;
@@ -453,11 +472,34 @@ static int vec_push(RecVec* rv, const Rec* e) {
 
 // legge le voci dall'LSN from (only_tx != 0: solo quella transazione), in ordine di LSN. Una scrittura
 // interrotta in fondo è la fine del log; un errore di lettura, di memoria o un log danneggiato è un errore
-static int read_log(const char* path, int64_t from, uint64_t only_tx, RecVec* rv, char* err, size_t errn) {
+// mem: il log aperto in scrittura; se la sua copia in memoria contiene tutti i record da from (contigui, formato 2)
+// si leggono da lì, senza aprire il file (ROLLBACK di una transazione piccola: prima open + pread + close ogni volta)
+static int read_log_ex(const char* path, const WAL* mem, int64_t from, uint64_t only_tx, RecVec* rv, char* err, size_t errn) {
     memset(rv, 0, sizeof(*rv));
     LogFile lf;
-    int rc = lf_open_ex(path, &lf, false, false, err, errn);
-    if (rc != SV_OK) return rc;
+    int rc;
+    // la copia del file + il buffer non ancora scritto, uno dopo l'altro nell'area della copia (che non li conta)
+    bool inmem = mem && mem->ver == 2 && mem->tail && from >= mem->base && mem->tlen + mem->blen <= mem->tcap &&
+                 mem->tpos + (int64_t)mem->tlen == mem->fsize && mem->contig + (from - mem->base) >= mem->tpos;
+    if (inmem) {
+        memset(&lf, 0, sizeof(lf));
+        lf.fd = -1;
+        lf.bad_pos = -1;
+        lf.ver = 2;
+        lf.base = mem->base;
+        lf.contig = mem->contig;
+        lf.start = WAL_HDR;
+        if (mem->blen) memcpy(mem->tail + mem->tlen, mem->buf, mem->blen);
+        lf.fsize = mem->fsize + (int64_t)mem->blen;
+        lf.win = mem->tail;                              // in prestito: tolto prima di lf_close
+        lf.win_pos = mem->tpos;
+        lf.win_len = mem->tlen + mem->blen;
+        rc = SV_OK;
+    } else {
+        if (mem && wal_write_buffer((WAL*)mem) != SV_OK) return SV_IO_ERROR;   // i record da leggere: nel file
+        rc = lf_open_ex(path, &lf, false, false, err, errn);
+        if (rc != SV_OK) return rc;
+    }
     if (lf.ver == 2 && from < lf.base) {                  // servono i record portati: indice
         rc = lf_index_carry(&lf, err, errn);
         if (rc != SV_OK) return rc;                       // (lf_index_carry chiude il log se fallisce)
@@ -488,9 +530,17 @@ static int read_log(const char* path, int64_t from, uint64_t only_tx, RecVec* rv
         if (only_tx && e.tx != only_tx) { rec_clear(&e); continue; }
         if (vec_push(rv, &e) != SV_OK) { rec_clear(&e); rc = SV_ERR; snprintf(err, errn, "out of memory while reading the transaction log"); }
     }
+    if (inmem) lf.win = NULL;
     lf_close(&lf);
     if (rc != SV_OK) recs_free(rv);
+    if (rc != SV_OK && inmem) {                          // (dal file, per sicurezza)
+        if (wal_write_buffer((WAL*)mem) != SV_OK) return SV_IO_ERROR;
+        return read_log_ex(path, NULL, from, only_tx, rv, err, errn);
+    }
     return rc;
+}
+static int read_log(const char* path, int64_t from, uint64_t only_tx, RecVec* rv, char* err, size_t errn) {
+    return read_log_ex(path, NULL, from, only_tx, rv, err, errn);
 }
 
 static int rec_at(const RecVec* rv, int64_t off) {        // le voci sono in ordine di LSN
@@ -738,10 +788,10 @@ int wal_undo_tx_from(WAL* wal, const char* db_path, uint64_t tx_id, int64_t from
 int wal_undo_tx_cache(WAL* wal, BufferPool* bp, uint64_t tx_id, int64_t from, uint32_t** pages, int* npages) {
     if (pages) { *pages = NULL; *npages = 0; }
     if (!wal || wal->failed || !bp) return SV_IO_ERROR;
-    if (wal_write_buffer(wal) != SV_OK) return SV_IO_ERROR;   // i record da leggere: nel file (senza fsync)
     char err[200];
     RecVec rv;
-    int rc = read_log(wal->path, from, tx_id, &rv, err, sizeof(err));
+    // i record da leggere: dalla copia in memoria (anche quelli ancora nel buffer), altrimenti dal file
+    int rc = read_log_ex(wal->path, wal, from, tx_id, &rv, err, sizeof(err));
     if (rc == SV_NOT_FOUND) return SV_OK;
     if (rc != SV_OK) { fprintf(stderr, "[SegVault] %s\n", err); return rc; }
     mark_done(&rv);
@@ -1174,6 +1224,7 @@ int wal_truncate(WAL* wal) {
     wal->base = next;
     wal->contig = WAL_HDR;
     wal->fsize = WAL_HDR;
+    tail_reset(wal);
     wal->unsynced = false;
     wal->checkpoints++;
     return SV_OK;
@@ -1251,6 +1302,7 @@ int wal_checkpoint_keep(WAL* wal, const uint64_t* active, int n) {
     if (wal->fd < 0) { wal->failed = true; return SV_IO_ERROR; }
     if (rr != 0) { remove(tmp); sv_lseek(wal->fd, 0, SEEK_END); return SV_IO_ERROR; }   // resta il log di prima
     wal->fsize = sv_lseek(wal->fd, 0, SEEK_END);
+    tail_reset(wal);
     wal->base = next;
     wal->contig = WAL_HDR + kept;
     wal->unsynced = false;
@@ -1262,6 +1314,7 @@ void wal_destroy(WAL* wal) {
     if (!wal) return;
     wal_write_buffer(wal);
     free(wal->buf);
+    free(wal->tail);
     if (wal->fd >= 0) sv_close(wal->fd);
     free(wal);
 }

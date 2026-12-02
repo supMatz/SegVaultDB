@@ -73,6 +73,11 @@ typedef struct {
     size_t   blen, bcap;
     bool     failed;        // una scrittura o un fsync del log non è riuscito: niente più scritture
     bool     unsynced;      // voci scritte (nel file o nel buffer) dopo l'ultimo fsync
+    // copia in memoria degli ultimi byte scritti nel file ([tpos, tpos + tlen), valida se finisce a fsize): il
+    // ROLLBACK di una transazione piccola legge i suoi record da qui invece di riaprire e rileggere il file
+    uint8_t* tail;
+    size_t   tlen, tcap;
+    int64_t  tpos;
 } WAL;
 
 WAL* wal_create(const char* path);

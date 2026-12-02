@@ -2342,7 +2342,10 @@ static QueryResult* db_execute_impl(const char* sql) {
 
     parse_result_free(parsed);
     lexer_free(tokens);
-    wal_write_buffer(g_db.wal);       // a fine statement il log è nel file (sopravvive a un crash del processo)
+    // a fine statement il log è nel file (sopravvive a un crash del processo). Dentro una transazione aperta no: i
+    // suoi record non servono dopo un crash (non è confermata) e la regola del WAL vale già prima di scrivere le
+    // pagine (wal_before_page_write); COMMIT e ROLLBACK lo scrivono (una write per statement in meno)
+    if (!g_db.exec_ctx.tx_id) wal_write_buffer(g_db.wal);
     pf_stmt_end();
     pf_process();
     maybe_checkpoint();
@@ -2396,7 +2399,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     }
     free(ls);
     *out_count = parsed->count;
-    wal_write_buffer(g_db.wal);
+    if (!g_db.exec_ctx.tx_id) wal_write_buffer(g_db.wal);   // (vedi db_execute_impl)
     pf_stmt_end();
     pf_process();
     maybe_checkpoint();
