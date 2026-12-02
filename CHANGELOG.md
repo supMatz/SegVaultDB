@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A long read no longer blocks writes (P1.17 phase 2, step B):** a single-table SELECT that scans the whole table lends the engine to a waiting writer between pages and then keeps reading the version of its start (a private incremental committed version, advanced with every change made since, kept while such a read is in progress; ROLLBACK leaves undo entries the read follows exactly). Scans of the committed version now return changed committed rows at their original place instead of at the end, so a read that yields never loses or repeats a moved or deleted row. Statements that change more than recorded rows (DDL, VACUUM, CALL, MERGE, account statements, user functions, tables with triggers) wait for those reads first. One million rows, two readers scanning continuously, one writer with short transactions: 19 000 writes in 2 s averaging 0.10 ms, instead of 9 averaging 226 ms.
+- **Fixes:** a parallel read looking up a key through an in-memory index on a table with rows deleted, or only inserted, by another session's open transaction crashed, and missed rows whose key the open transaction had changed.
+
 - **A long write no longer blocks reads (P1.17 phase 2, step A):** a DML statement lends the engine to waiting parallel reads at safe points (every 64 applied changes, every 256 rows read or prepared, during the checks before writing); another writer cannot enter meanwhile. Statements without a transaction record their changes under a statement id so readers see the committed version, and the committed version used by parallel reads is now incremental and shared (RID map, original row images, key maps per column) instead of being rebuilt from every recorded change on each read. A 300 000-row `UPDATE` with a reader in parallel: worst read 7.5 ms instead of waiting for the whole `UPDATE`; the `UPDATE` itself +4 % without readers.
 
 ## 1.8.0 — 2026-12-02

@@ -710,6 +710,34 @@ HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema) {
     return scan;
 }
 
+static void damage(uint32_t page, const char* what);
+static _Thread_local void (*t_page_hook)(HeapScan*);
+void heap_set_page_hook(void (*fn)(HeapScan* scan)) { t_page_hook = fn; }
+
+static int org_cmp(const void* a, const void* b) {
+    const HeapOrg* x = a;
+    const HeapOrg* y = b;
+    return (int)x->slot - (int)y->slot;
+}
+// righe confermate cambiate con origine nella pagina pid (versione confermata per posizione), ordinate per slot
+static void scan_load_orgs(HeapScan* scan, uint32_t pid) {
+    scan->norgs = scan->org_i = 0;
+    const HeapSnapshot* sn = scan->snap;
+    if (!sn || !sn->page_orgs) return;
+    int n = sn->page_orgs(sn->inc, pid, scan->orgs, scan->caporgs);
+    if (n > scan->caporgs) {
+        int nc = scan->caporgs ? scan->caporgs : 16;
+        while (nc < n) nc *= 2;
+        HeapOrg* no = sv_try_realloc(scan->orgs, sizeof(HeapOrg) * (size_t)nc);
+        if (!no) { damage(pid, "unreadable (out of memory for the committed version)"); return; }
+        scan->orgs = no;
+        scan->caporgs = nc;
+        n = sn->page_orgs(sn->inc, pid, scan->orgs, scan->caporgs);
+    }
+    if (n > 1) qsort(scan->orgs, (size_t)n, sizeof(HeapOrg), org_cmp);
+    scan->norgs = n;
+}
+
 atomic_int g_sv_scan_cancel = 0;
 atomic_int g_sv_abandoned_pages = 0;
 static _Thread_local double g_scan_deadline;
@@ -778,6 +806,10 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
         // la pagina resta pinnata finché la scansione non passa alla successiva
         if (!scan->page || scan->page->page_id != scan->current_page) {
             scan_release(scan);
+            if (t_page_hook && scan->pages_seen) {          // fra due pagine: la lettura può cedere il motore
+                t_page_hook(scan);
+                if (sv_scan_cancelled()) { scan->done = true; return NULL; }
+            }
             // a freddo: le pagine seguenti del file con una sola lettura (le catene dei caricamenti sono contigue)
             if (scan->current_page >= scan->ra_end || scan->current_page + 64 < scan->ra_end) {
                 bp_prefetch(scan->hf->bp, scan->current_page, 32);
@@ -785,9 +817,19 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
             }
             scan->page = bp_fetch(scan->hf->bp, scan->current_page);
             if (!scan->page) { damage(scan->current_page, "damaged or unreadable"); break; }
+            if (scan->current_slot == 0) scan_load_orgs(scan, scan->current_page);
         }
         Page* p = scan->page;
-        while (scan->current_slot < p->num_slots) {
+        while (scan->current_slot < p->num_slots || scan->org_i < scan->norgs) {
+            if (scan->org_i < scan->norgs && scan->orgs[scan->org_i].slot <= scan->current_slot) {
+                // riga confermata cambiata, al suo posto: quello che c'è ora in questo slot è nuovo o cambiato
+                const HeapOrg* o = &scan->orgs[scan->org_i++];
+                if (o->slot == scan->current_slot) scan->current_slot++;
+                if (out_rid) *out_rid = (RID){ scan->current_page, o->slot };
+                if (out_len) *out_len = o->len;
+                return o->data;
+            }
+            if (scan->current_slot >= p->num_slots) { scan->current_slot = scan->orgs[scan->org_i].slot; continue; }
             uint16_t len;
             const void* data = page_get_slot(p, scan->current_slot, &len);
             uint16_t slot = scan->current_slot++;
@@ -796,7 +838,7 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
                 const uint8_t* rd = NULL;
                 size_t rl = 0;
                 int st = heap_snapshot_lookup(scan->snap, r, &rd, &rl);
-                if (st < 0) continue;
+                if (st < 0 || (st > 0 && scan->snap->page_orgs)) continue;   // (per posizione: l'origine ha il suo posto)
                 if (st > 0) {
                     if (out_rid) *out_rid = r;
                     if (out_len) *out_len = rl;
@@ -824,7 +866,7 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
     }
     scan_release(scan);
     // in fondo, le righe confermate che la transazione ha cancellato
-    if (scan->snap && scan->extra_i < scan->snap->nextra) {
+    if (scan->snap && !scan->snap->page_orgs && scan->extra_i < scan->snap->nextra) {
         int k = scan->extra_i++;
         size_t el = 0;
         const uint8_t* ed = snap_extra(scan->snap, k, &el);
@@ -845,6 +887,15 @@ long long heap_scan_count(HeapScan* scan) {
     while (scan->current_page != 0) {
         if (sv_scan_cancelled()) { scan_release(scan); scan->done = true; return -1; }
         scan_release(scan);
+        if (t_page_hook && scan->pages_seen) {
+            t_page_hook(scan);                               // la lettura ha ceduto il motore: da qui riga per riga
+            if (sv_scan_cancelled()) { scan->done = true; return -1; }
+            if (scan->snap) {                                // (le pagine già contate restano contate)
+                scan->current_slot = 0;
+                while (heap_scan_next_raw(scan, NULL, NULL)) n++;
+                return sv_scan_cancelled() ? -1 : n;
+            }
+        }
         if (scan->current_page >= scan->ra_end || scan->current_page + 64 < scan->ra_end) {
             bp_prefetch(scan->hf->bp, scan->current_page, 32);
             scan->ra_end = scan->current_page + 32;
@@ -894,6 +945,7 @@ void heap_scan_close(HeapScan* scan) {
     if (!scan) return;
     scan_release(scan);
     free(scan->ovbuf);
+    free(scan->orgs);
     free(scan);
 }
 

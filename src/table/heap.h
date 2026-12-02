@@ -50,7 +50,13 @@ typedef struct {
     uint8_t* ovbuf;        // riga grande ricomposta dalle pagine di overflow (fino alla riga seguente)
     const struct HeapSnapshot* snap;   // versione confermata da leggere (MVCC), NULL = le righe come sono
     int extra_i;           // righe cancellate dalla transazione già restituite in fondo alla scansione
+    // versione confermata per posizione (snap->page_orgs): le righe confermate cambiate della pagina corrente, al loro posto
+    struct HeapOrg* orgs;
+    int norgs, caporgs, org_i;
 } HeapScan;
+
+// riga confermata cambiata, al suo posto d'origine (versione confermata per posizione)
+typedef struct HeapOrg { uint16_t slot; uint32_t len; const uint8_t* data; } HeapOrg;
 
 // Versione confermata di una tabella per chi legge mentre un'altra transazione la sta modificando
 // (letture che non aspettano le scritture): le righe nuove non confermate si nascondono, quelle
@@ -70,12 +76,20 @@ typedef struct HeapSnapshot {
     const uint8_t* (*extra_at)(const void* inc, int k, size_t* len);
     int  (*key_rows)(const void* inc, const TableSchema* ts, int col, const char* key,
                      void (*cb)(void* ctx, RID rid, const uint8_t* data, size_t len), void* ctx);
+    // P1.17 fase 2, passo B: le scansioni mettono le righe confermate cambiate al loro posto d'origine (pagina, slot)
+    // invece che in fondo, e nascondono ogni posizione cambiata (find != 0). Così una scansione che cede il motore a
+    // metà (le pagine già lette restano lette) non perde né ripete righe spostate o cancellate dopo. page_orgs: le
+    // righe confermate cambiate con origine nella pagina, fino a max in out; ritorna quante sono (anche oltre max)
+    int  (*page_orgs)(const void* inc, uint32_t page, HeapOrg* out, int max);
 } HeapSnapshot;
 // stato di una riga nella versione confermata (0 com'è, -1 nascosta, 1 sostituita da *data / *len)
 int heap_snapshot_lookup(const HeapSnapshot* sn, RID r, const uint8_t** data, size_t* len);
 void heap_snapshot_set(const HeapSnapshot* snaps, int n);   // NULL, 0 = nessuna
 bool heap_snapshot_active(uint32_t root);
 const HeapSnapshot* heap_snapshot_of(uint32_t root);        // NULL = nessuna versione confermata per la tabella
+// P1.17 fase 2, passo B: chiamata da una scansione prima di passare alla pagina successiva (nessuna pagina tenuta):
+// la lettura può cedere il motore agli scrittori e aggiornare scan->snap. Per thread, NULL = nessuna
+void heap_set_page_hook(void (*fn)(HeapScan* scan));
 
 // letture per RID in sequenza (indice, intervallo): la pagina resta fissata finché la riga seguente è sulla stessa
 // (prima un bp_fetch / bp_unpin per riga). heap_keep_release alla fine

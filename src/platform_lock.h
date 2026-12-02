@@ -15,6 +15,7 @@ SCOPO: lock lettori/scrittori portabile per il motore (SRWLOCK su Windows, pthre
     __declspec(dllimport) void __stdcall AcquireSRWLockShared(void** lock);
     __declspec(dllimport) void __stdcall ReleaseSRWLockShared(void** lock);
     __declspec(dllimport) unsigned char __stdcall TryAcquireSRWLockExclusive(void** lock);
+    __declspec(dllimport) unsigned char __stdcall TryAcquireSRWLockShared(void** lock);
     typedef struct { void* srw; } SvRwLock;           // SRWLOCK: un puntatore, inizializzato a zero
     #define SV_RW_LOCKP(l) (&(l)->srw)
   #else
@@ -28,6 +29,7 @@ SCOPO: lock lettori/scrittori portabile per il motore (SRWLOCK su Windows, pthre
   static inline void sv_rw_wr(SvRwLock* l)       { AcquireSRWLockExclusive(SV_RW_LOCKP(l)); }
   static inline void sv_rw_wrunlock(SvRwLock* l) { ReleaseSRWLockExclusive(SV_RW_LOCKP(l)); }
   static inline bool sv_rw_trywr(SvRwLock* l)     { return TryAcquireSRWLockExclusive(SV_RW_LOCKP(l)) != 0; }
+  static inline bool sv_rw_tryrd(SvRwLock* l)     { return TryAcquireSRWLockShared(SV_RW_LOCKP(l)) != 0; }
 #else
   #include <pthread.h>
   typedef struct { pthread_rwlock_t rw; } SvRwLock;
@@ -47,6 +49,7 @@ SCOPO: lock lettori/scrittori portabile per il motore (SRWLOCK su Windows, pthre
   static inline void sv_rw_wr(SvRwLock* l)       { pthread_rwlock_wrlock(&l->rw); }
   static inline void sv_rw_wrunlock(SvRwLock* l) { pthread_rwlock_unlock(&l->rw); }
   static inline bool sv_rw_trywr(SvRwLock* l)     { return pthread_rwlock_trywrlock(&l->rw) == 0; }
+  static inline bool sv_rw_tryrd(SvRwLock* l)     { return pthread_rwlock_tryrdlock(&l->rw) == 0; }
 #endif
 
 #endif

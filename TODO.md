@@ -266,13 +266,27 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     (prima: ferma per tutto l'UPDATE), 10 500 letture servite durante l'UPDATE, UPDATE +26 % con le letture (+4 %
     senza lettori, per le immagini registrate). Test in `tests/test_sessions.c` (3 lettori durante un UPDATE di 60 000
     righe: mai una somma a metà, nessun rifiuto, cessioni avvenute).
-  - **Passo B (da fare): una lettura lunga non ferma le scritture.** Il lettore cede allo scrittore fra una pagina e
-    l'altra; per restare coerente con l'inizio dello statement servono: (1) modifiche confermate conservate finché un
-    lettore iniziato prima è in corso (seq di conferma per transazione, `SnapInc` "dalla seq S": transazioni aperte o
-    confermate dopo S), (2) righe cancellate restituite al loro posto (per pagina) invece che in fondo, (3) DDL /
-    VACUUM che aspettano i lettori in corso (contatore degli statement di lettura vivi), (4) puntatori del piano
-    (indici in memoria, schemi) validi dopo la cessione (zombie liberati solo senza statement vivi). Poi: più
-    scrittori insieme su tabelle diverse (latch per pagina) per il throughput.
+  - **Passo B fatto (2026-12-02): una lettura lunga non ferma più le scritture.** Una SELECT su una tabella sola
+    (via parallela; niente join, subquery, viste, UNION, CTE) che la legge per intero cede il motore fra una pagina e
+    l'altra se uno scrittore aspetta (`reader_yield`, `heap_set_page_hook`), poi continua leggendo la versione del suo
+    inizio: una `SnapInc` privata, costruita alla prima cessione dalle modifiche aperte e avanzata con tutte quelle
+    arrivate dopo, di chiunque. Le modifiche finite restano in `g_chg` (marcate `ended`) finché c'è una lettura che può
+    cedere (`g_ry_live`); un ROLLBACK aggiunge una voce di annullamento per ogni modifica annullata (`CHG_UNDO`) e la
+    versione privata disfa esattamente quello che quella modifica aveva fatto (diario `SpJ`; i CLR rimettono le righe
+    negli stessi slot). Le scansioni con versione confermata incrementale mettono le righe confermate cambiate al loro
+    posto d'origine (`page_orgs`) invece che in fondo: le pagine già lette restano lette, nessuna riga spostata o
+    cancellata dopo si perde o si ripete. Gli statement che cambiano altro che righe registrate (DDL, VACUUM, CALL,
+    MERGE, utenti, funzioni dell'utente, tabelle con trigger, ROLLBACK di una DDL) prendono `g_stmt_rw` in esclusiva
+    prima di cominciare, cioè aspettano la fine delle letture sospese (`stmt_gate`; le letture lo tengono in lettura per
+    tutto lo statement); righe, COMMIT, ROLLBACK, SET, SHOW no. Anche i prepared statement registrano le modifiche
+    sotto un id di statement (`exec_tracked`). Misura (1 milione di righe, 2 lettori che fanno scansioni con
+    aggregato di continuo, uno scrittore con transazioni brevi): **19 000 scritture in 2 s, media 0,10 ms** (prima: 9,
+    media 226 ms: ognuna aspettava la fine delle scansioni), ogni lettura con COUNT / SUM del suo inizio. Test in
+    `tests/test_sessions.c` (scansioni durante spostamenti, DELETE + INSERT, ROLLBACK, `COUNT(*)`, e una DDL che
+    aspetta). Limiti: le modifiche finite si accumulano in memoria finché la lettura più lunga non finisce; una
+    lettura lunga cede pagina per pagina, quindi con scritture continue rallenta (le scritture hanno il motore per la
+    maggior parte del tempo: un solo scrittore alla volta). Dopo: più scrittori insieme su tabelle diverse (latch per
+    pagina) per il throughput; letture lunghe con join / indici che cedono.
   - **Done when:** the probe (4 parallel 300 ms `SELECT`s) finishes in < 0.45 s on ≥ 4 cores and `SELECT 1` during a long write answers in < 5 ms; a new `tests/test_server.c` case with 8 concurrent MySQL connections; `make bench` gains wire scenarios (P3.14) with `mysql_readers_8` ≥ 5× `mysql_readers_1`; `make test-tsan` clean.
 
 - [ ] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`

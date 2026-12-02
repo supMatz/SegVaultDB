@@ -1551,11 +1551,12 @@ bool executor_fk_checks(void) { return g_fk_checks; }
 static ExecChangeHook g_change_hook;
 void executor_set_change_hook(ExecChangeHook hook) { g_change_hook = hook; }
 
-static void change_notify(ExecCtx* ctx, uint8_t type, RID rid, RID nrid, const uint8_t* old, size_t ol, TableSchema* ts) {
+// true: la riga di prima (old) è passata al registro delle modifiche, che la libererà
+static bool change_notify(ExecCtx* ctx, uint8_t type, RID rid, RID nrid, uint8_t* old, size_t ol, TableSchema* ts) {
     uint64_t tx = ctx->tx_id ? ctx->tx_id : ctx->stmt_tx;
-    if (!g_change_hook || !tx) return;
+    if (!g_change_hook || !tx) return false;
     Database* db = catalog_current_db(ctx->catalog);
-    g_change_hook(tx, db ? db->name : "", ts->name, type, rid, nrid, old, ol);
+    return g_change_hook(tx, db ? db->name : "", ts->name, type, rid, nrid, old, ol);
 }
 
 // ser / serl: la riga nuova già serializzata (heap_insert_keep), presa in carico; NULL = serializzarla qui
@@ -1566,12 +1567,11 @@ static void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, 
     size_t nl = serl, ol = 0;
     uint8_t* ns = ser ? ser : newt ? tuple_serialize((Tuple*)newt, ts, &nl) : NULL;
     uint8_t* os = oldt ? tuple_serialize((Tuple*)oldt, ts, &ol) : NULL;
-    change_notify(ctx, type, rid, rid, os, ol, ts);
     if (wal_write(ctx->wal, type, ctx->tx_id, rid.page_id, (SVRID){rid.page_id, rid.slot_id},
                   ns, (uint32_t)nl, os, (uint32_t)ol) == SV_OK)
         bp_note_lsn(ctx->bp, rid.page_id, ctx->wal->last_lsn);      // LSN della pagina (redo, doppia scrittura)
     free(ns);
-    free(os);
+    if (!change_notify(ctx, type, rid, rid, os, ol, ts)) free(os);   // (la riga di prima passa al registro, senza copia)
 }
 static void wal_log(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts) {
     wal_log_ser(ctx, type, rid, newt, oldt, ts, NULL, 0);
@@ -1583,7 +1583,6 @@ static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* ne
     size_t nl = 0, ol = 0;
     uint8_t* ns = tuple_serialize((Tuple*)newt, ts, &nl);
     uint8_t* os = tuple_serialize((Tuple*)oldt, ts, &ol);
-    change_notify(ctx, LOG_UPDATE_MOVE, old_rid, new_rid, os, ol, ts);
     uint8_t* data = ns ? sv_malloc(nl + 6) : NULL;
     if (data) {
         memcpy(data, &new_rid.page_id, 4);
@@ -1597,7 +1596,7 @@ static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* ne
     }
     free(data);
     free(ns);
-    free(os);
+    if (!change_notify(ctx, LOG_UPDATE_MOVE, old_rid, new_rid, os, ol, ts)) free(os);
 }
 
 // ═════════════════════════════════════════════════════════════════

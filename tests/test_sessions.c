@@ -230,6 +230,86 @@ static void snap_index_test(void) {
     db_session_end(w);
     CHECK(!strcmp(ro_text("SELECT COUNT(*) FROM t WHERE k = 7", "sk"), "40") && num("SELECT COUNT(*) FROM t WHERE k = 99") == 1,
           "after commit: the new version");
+    // solo INSERT nella transazione aperta: nessuna riga confermata cambiata (prima: crash nella mappa delle chiavi vuota)
+    DbSession* w2 = db_session_new();
+    CHECK(db_session_enter(w2) && ok("USE sk") && ok("BEGIN") && ok("INSERT INTO t VALUES (6000, 7, 'solo')"), "insert-only transaction");
+    db_session_leave(w2);
+    CHECK(!strcmp(ro_text("SELECT COUNT(*) FROM t WHERE k = 7", "sk"), "40"), "key lookup with insert-only changes: %s",
+          ro_text("SELECT COUNT(*) FROM t WHERE k = 7", "sk"));
+    CHECK(db_session_enter(w2) && ok("ROLLBACK"), "rollback");
+    db_session_leave(w2);
+    db_session_end(w2);
+}
+
+// P1.17 fase 2, passo B: letture lunghe (scansioni) mentre uno scrittore cambia righe: ogni lettura vede lo stato di un
+// commit (COUNT e SUM invarianti per transazione), le scritture non aspettano la fine delle scansioni, una DDL aspetta
+static atomic_int g_lr_stop;
+static atomic_long g_lr_reads, g_lr_bad, g_lr_err;
+static void* lr_reader(void* a) {
+    int kind = (int)(intptr_t)a;
+    while (!atomic_load(&g_lr_stop)) {
+        bool refused = false;
+        QueryResult* r = db_execute_readonly(kind ? "SELECT COUNT(*) FROM lr" : "SELECT COUNT(*), SUM(v) FROM lr WHERE s LIKE 'r%'",
+                                             "lrd", NULL, 0, &refused);
+        if (refused || !r || !r->success) atomic_fetch_add(&g_lr_err, 1);
+        else {
+            long long c = atoll(r->rows[0].cells[0].value), sum = kind ? 400000 : atoll(r->rows[0].cells[1].value);
+            if ((c != 40000 || sum != 400000) && atomic_fetch_add(&g_lr_bad, 1) < 3)
+                fprintf(stderr, "long read %s: %lld rows, sum %lld\n", kind ? "COUNT(*)" : "SUM", c, sum);
+            atomic_fetch_add(&g_lr_reads, 1);
+        }
+        db_result_free(r);
+    }
+    return NULL;
+}
+unsigned long long db_reader_yields(void);
+static void long_read_test(void) {
+    CHECK(ok("CREATE DATABASE lrd") && ok("USE lrd") && ok("CREATE TABLE lr (id INT PRIMARY KEY, v INT, s VARCHAR(400))") &&
+          ok("INSERT INTO lr SELECT x, 10, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 40000) AS g(x)"), "long read table");
+    pthread_t th[3];
+    int nrd = 3;
+    for (int i = 0; i < nrd; i++) pthread_create(&th[i], NULL, lr_reader, (void*)(intptr_t)(i == 2));
+    unsigned long long y0 = db_reader_yields();
+    int nw = 0, failed = 0;
+    unsigned seed = 7;
+    double t0 = now_ms();
+    char q[600];
+    while (now_ms() - t0 < 1500) {
+        int a = 1 + (int)(rand_r(&seed) % 40000), b = 1 + (int)(rand_r(&seed) % 40000), k = (int)(rand_r(&seed) % 4);
+        if (a == b) continue;
+        bool g = true;
+        if (k == 0) {                                    // valore da una riga all'altra (SUM invariata al commit)
+            snprintf(q, sizeof(q), "UPDATE lr SET v = v + 3 WHERE id = %d", a);
+            char q2[100];
+            snprintf(q2, sizeof(q2), "UPDATE lr SET v = v - 3 WHERE id = %d", b);
+            g = ok("BEGIN") && ok(q) && ok(q2) && ok("COMMIT");
+        } else if (k == 1) {                              // riga che cresce: si sposta di pagina
+            snprintf(q, sizeof(q), "UPDATE lr SET s = CONCAT(s, REPEAT('r', 120)) WHERE id = %d AND LENGTH(s) < 300", a);
+            g = ok(q);
+        } else if (k == 2) {                              // cancellata e rinata in un altro posto, nella stessa transazione
+            snprintf(q, sizeof(q), "INSERT INTO lr SELECT id + 100000, v, 'rinata' FROM lr WHERE id = %d", a);
+            char q2[100], q3[100];
+            snprintf(q2, sizeof(q2), "DELETE FROM lr WHERE id = %d", a);
+            snprintf(q3, sizeof(q3), "UPDATE lr SET id = %d WHERE id = %d", a, a + 100000);
+            g = ok("BEGIN") && ok(q) && ok(q2) && ok(q3) && ok("COMMIT");
+        } else {                                          // annullata
+            snprintf(q, sizeof(q), "DELETE FROM lr WHERE id = %d", a);
+            g = ok("BEGIN") && ok(q) && ok("INSERT INTO lr VALUES (999999, 77, 'r')") && ok("ROLLBACK");
+        }
+        if (!g) { failed++; ok("ROLLBACK"); }
+        nw++;
+    }
+    // una DDL durante le letture: aspetta le scansioni in corso, poi le letture riprendono
+    bool ddl = ok("CREATE INDEX iv ON lr (v)") && ok("CREATE TABLE lr2 (x INT)") && ok("DROP TABLE lr2");
+    usleep(30000);
+    atomic_store(&g_lr_stop, 1);
+    for (int i = 0; i < nrd; i++) pthread_join(th[i], NULL);
+    CHECK(failed == 0 && nw > 100, "writes during long reads (%d, %d failed)", nw, failed);
+    CHECK(atomic_load(&g_lr_bad) == 0 && atomic_load(&g_lr_err) == 0, "long reads always saw a committed state (%ld of %ld bad, %ld errors)",
+          atomic_load(&g_lr_bad), atomic_load(&g_lr_reads), atomic_load(&g_lr_err));
+    CHECK(db_reader_yields() > y0, "long reads gave the engine to writers (%llu times)", db_reader_yields() - y0);
+    CHECK(ddl, "DDL waited for the long reads");
+    CHECK(num("SELECT COUNT(*) FROM lr") == 40000 && num("SELECT SUM(v) FROM lr") == 400000, "final state: %lld rows, sum %lld", num("SELECT COUNT(*) FROM lr"), num("SELECT SUM(v) FROM lr"));
 }
 
 // P1.17 fase 2: letture in parallelo durante uno statement di scrittura lungo (cessioni del motore)
@@ -1012,6 +1092,7 @@ int main(void) {
     }
     snap_index_test();
     long_write_test();
+    long_read_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
