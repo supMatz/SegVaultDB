@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Scans with simple integer filters (`WHERE anno = 2001`, `a < 0 AND b <= 10`: an INT / BIGINT column against an integer) test the row bytes directly instead of decoding the whole row and evaluating the expression: a filtered `COUNT(*)` on 100 000 rows 4.4 → 1.5 ms. Over the MySQL protocol (8 connections, 100 000 rows): filtered scans 1 572 → 4 197 queries/s (MariaDB 10.11: 984), the 12-query page with an `UPDATE` 785 → 1 376 pages/s (MariaDB: 823).
 - Result rows of a `SELECT` keep their texts in one arena per result instead of one allocation per value: 1 000-row primary-key ranges 6.1 → 7.0 million rows/s in-process.
 - Test builds with GCC 16: UBSan reported a null pointer when a thread-local structure was used from another file (a false positive, reproduced in 10 lines); the statement text arena is now reached through a function.
 - `ROLLBACK` of a small transaction reads its log records from an in-memory copy of the end of the log instead of reopening and re-reading the file, and statements inside an open transaction no longer write the log to the file at their end (the write-ahead rule is enforced before any page is written, and an uncommitted transaction does not need to survive a crash): `BEGIN; INSERT 10 rows; ROLLBACK` 26 k → 53 k/s on NVMe (SQLite 3.54: 91 k).

@@ -806,6 +806,20 @@ int main(void) {
         t("SELECT COUNT(*) FROM sk WHERE v = 1 AND k = 9500", "1");
         t("SELECT COUNT(*) FROM sk WHERE v = 3 AND k = 1", "1286");
         t("SELECT COUNT(*), SUM(id) FROM sk WHERE v = 3", "1429|7146429");
+        // filtri veloci sui byte della riga (colonna intera <op> intero): NULL, negativi, BIGINT, operandi girati, colonne
+        // dopo testi di lunghezza variabile e NULL, e un OR che torna alla strada solita
+        t("CREATE TABLE fp (id INT PRIMARY KEY, t VARCHAR(20), a INT, c TEXT, b BIGINT, d INT)", "OK:0");
+        t("INSERT INTO fp SELECT x, CONCAT('x', x), CASE WHEN x % 10 = 0 THEN NULL ELSE x % 7 - 3 END, "
+          "CASE WHEN x % 3 = 0 THEN NULL ELSE REPEAT('z', x % 50) END, x * 10000000000, x % 5 FROM GENERATE_SERIES(1, 1000) AS g(x)", "OK:1000");
+        t("SELECT COUNT(*), SUM(id) FROM fp WHERE a = -3", "128|63721");
+        t("SELECT COUNT(*), SUM(id) FROM fp WHERE -3 = a AND d <> 0", "114|56861");
+        t("SELECT COUNT(*), SUM(id) FROM fp WHERE b > 5000000000000", "500|375250");
+        t("SELECT COUNT(*), SUM(id) FROM fp WHERE a < 0 AND b <= 2000000000000", "78|7743");
+        t("SELECT COUNT(*), SUM(id) FROM fp WHERE a <> 1", "771|385567");
+        t("SELECT COUNT(*) FROM fp WHERE a <> 1", "771");
+        t("SELECT id FROM fp WHERE d = 4 AND a < 0 ORDER BY id LIMIT 3", "9;14;29");
+        t("SELECT d, COUNT(*) FROM fp WHERE a >= 2 GROUP BY d ORDER BY d", "0|29;1|57;2|57;3|57;4|57");
+        t("SELECT COUNT(*), SUM(id) FROM fp WHERE a = 1 OR d = 2", "301|150207");
         // tre tabelle: lo stesso ordine (la più selettiva prima) comunque scritto il join; stime entro 2x
         t("CREATE TABLE jb (id INT PRIMARY KEY, m INT, a INT)", "OK:0");
         t("CREATE TABLE jm (id INT PRIMARY KEY, s INT, b INT)", "OK:0");
