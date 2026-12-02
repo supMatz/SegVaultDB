@@ -483,7 +483,9 @@ extern _Thread_local int64_t g_last_insert_id;
 extern _Thread_local long long g_row_count;
 extern _Thread_local int   g_run_depth;
 extern _Thread_local long long g_select_total;
-extern _Thread_local Arena g_text_arena;
+// arena dei testi lunghi dello statement (eval.c). Per funzione e non extern _Thread_local: UBSan di GCC 16 vede
+// l'indirizzo di una struttura thread-local di un altro file come nullo (falso positivo riprodotto in 10 righe)
+Arena* text_arena(void);
 
 void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out);
 void ev_from_oval(EvalVal* v, const SortKey* o);

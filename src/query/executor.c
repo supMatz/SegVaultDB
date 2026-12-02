@@ -1771,10 +1771,13 @@ static size_t oval_key(const OVal* o, char* buf, size_t cap) {
     return n < 0 ? 0 : (size_t)n >= cap ? cap - 1 : (size_t)n;
 }
 
-typedef struct { OVal* v; int nrows, ncols, cap; } ORows;
+// sarena: i testi delle righe stanno tutti in sa (righe del risultato di una SELECT, orows_set): niente free per
+// valore. Chi sposta righe in un altro ORows ne copia i testi (rows_append)
+typedef struct { OVal* v; int nrows, ncols, cap; Arena sa; bool sarena; } ORows;
 
 static void orows_free(ORows* r) {
-    for (long i = 0; i < (long)r->nrows * r->ncols; i++) free(r->v[i].str);
+    for (long i = 0; !r->sarena && i < (long)r->nrows * r->ncols; i++) free(r->v[i].str);
+    arena_free(&r->sa);
     free(r->v);
     int nc = r->ncols;
     memset(r, 0, sizeof(*r));
@@ -1797,6 +1800,22 @@ static OVal* orows_add(ORows* r) {
 }
 
 static OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (size_t)(r->ncols > 0 ? r->ncols : 1); }
+
+// key_set per una riga di r: il testo nell'arena di r se r usa l'arena (una malloc e una free in meno per valore:
+// un intervallo di 1 000 righe passava un terzo del tempo in malloc / free)
+static void orows_set(ORows* r, SortKey* k, const EvalVal* v) {
+    if (!r->sarena) { key_set(k, v); return; }
+    k->null = v->null; k->is_num = v->is_num; k->is_int = v->is_int; k->inum = v->inum; k->num = v->num; k->ci = v->ci && !v->is_num;
+    k->is_dec = !v->null && v->is_dec;
+    k->str = NULL;
+    if (v->null || (v->is_num && !v->str)) return;
+    const char* t = ev_s(v);
+    size_t n = strlen(t) + 1;
+    char* d = arena_alloc(&r->sa, n);
+    if (!d) { k->null = true; return; }               // (memoria esaurita: come sv_strdup fallita)
+    memcpy(d, t, n);
+    k->str = d;
+}
 
 static size_t row_sig(const OVal* row, int ncols, char* buf, size_t cap) {
     size_t len = 0;
@@ -5669,7 +5688,8 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
     }
     if (stop_after > 0 && count > stop_after) count = stop_after;
 
-    // 5. risultato
+    // 5. risultato (testi nell'arena del risultato se è vuoto e le righe si calcolano qui; con DISTINCT passano già fatte)
+    if (!distinct && res->nrows == 0 && !res->sarena) res->sarena = true;
     for (int i = 0; i < count && !ec.err[0]; i++) {
         int k = order[first + i];
         OVal* row = orows_add(res);
@@ -5679,7 +5699,7 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
             memset(orow(&all, k), 0, sizeof(OVal) * (size_t)p->nout);   // passati al risultato
         } else {
             SET_UNIT(st.units[k]);
-            for (int j = 0; j < p->nout; j++) { EvalVal v; eval_expr(p->out[j].e, &ec, &v); key_set(&row[j], &v); }
+            for (int j = 0; j < p->nout; j++) { EvalVal v; eval_expr(p->out[j].e, &ec, &v); orows_set(res, &row[j], &v); }
         }
     }
     free(order);
@@ -5702,6 +5722,19 @@ static bool rows_append(ORows* dst, ORows* src, int i) {
     if (!row) return false;
     memcpy(row, orow(src, i), sizeof(OVal) * (size_t)dst->ncols);
     memset(orow(src, i), 0, sizeof(OVal) * (size_t)dst->ncols);
+    if (src->sarena != dst->sarena || (src->sarena && src != dst))   // testi dell'arena di src: copie di dst
+        for (int j = 0; j < dst->ncols; j++) {
+            if (!row[j].str) continue;
+            const char* t = row[j].str;
+            if (dst->sarena) {
+                size_t n = strlen(t) + 1;
+                char* d = arena_alloc(&dst->sa, n);
+                if (!d) return false;
+                memcpy(d, t, n);
+                row[j].str = d;
+            } else row[j].str = sv_strdup(t);
+            if (!src->sarena) free((char*)t);
+        }
     return true;
 }
 
@@ -9023,7 +9056,7 @@ QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt) {
     g_select_total = -1;
     QueryResult* r = stmt->nret > 0 ? exec_returning(ctx, stmt) : executor_run_impl(ctx, stmt);
     if (--g_run_depth == 0) {
-        arena_free(&g_text_arena);
+        arena_free(text_arena());
         char dm[200];
         if (heap_damage(dm, sizeof(dm)) && (!r || r->success)) {   // pagina danneggiata: mai un risultato parziale
             if (r) db_result_free(r);
