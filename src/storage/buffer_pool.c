@@ -101,9 +101,12 @@ static void part_free_frames(BpPart* pt) {
 
 // buffer di una pagina che lascia la cache: tenuto per la prossima lettura (sotto il latch della partizione).
 // Frame e buffer tenuti insieme non superano mai la capacità della partizione
+// (frame usati + scorte entro la capacità: prima le scorte arrivavano a un'altra cache intera, perché le pagine
+// nuove di un caricamento si creano da zero mentre le sfrattate finivano qui: 5 milioni di righe con 256 MB di
+// cache tenevano 340 MB di pagine)
 static void spare_put(BpPart* pt, Page* p) {
     if (!p) return;
-    if (pt->spare && pt->nspare < pt->capacity) pt->spare[pt->nspare++] = p;
+    if (pt->spare && pt->nspare + pt->num_used <= pt->capacity) pt->spare[pt->nspare++] = p;
     else page_free(p);
 }
 
