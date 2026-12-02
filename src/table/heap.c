@@ -347,12 +347,19 @@ static int try_page(HeapFile* hf, uint32_t pid, int64_t idx, const uint8_t* data
     return slot;
 }
 
-int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid) {
+int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid) { return heap_insert_keep(hf, t, schema, out_rid, NULL, NULL); }
+
+#define HEAP_DONE_OK() do { if (keep && inline_row) { *keep = data; *keeplen = tuple_len; } else free(data); return SV_OK; } while (0)
+// keep != NULL: la riga serializzata passa a chi chiama (*keep, *keeplen; da liberare) quando è proprio quella scritta
+// nella pagina (non una riga grande, che nella pagina ha lo stub): il record del log la riusa invece di rifarla
+int heap_insert_keep(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid, uint8_t** keep, size_t* keeplen) {
+    if (keep) { *keep = NULL; *keeplen = 0; }
     if (!hf || !t || !schema) return SV_ERR;
 
     size_t tuple_len;
     uint8_t* data = tuple_serialize(t, schema, &tuple_len);
     if (!data) return SV_ERR;
+    bool inline_row = true;
     // riga grande: in pagine di overflow, nello slot lo stub. Anche una riga che per caso (o ad arte) ha la
     // forma di uno stub va in overflow: così uno slot con la forma di uno stub è sempre uno stub vero, e
     // una riga costruita non può puntare alla catena di un'altra tabella (P1.12)
@@ -360,6 +367,7 @@ int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid) {
         uint8_t* stub = sv_malloc(OV_STUB_LEN);
         int rc = stub ? ov_store_bp(hf->bp, data, tuple_len, stub) : SV_ERR;
         free(data);
+        inline_row = false;
         if (rc != SV_OK) { free(stub); return rc; }
         data = stub;
         tuple_len = OV_STUB_LEN;
@@ -375,13 +383,13 @@ int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid) {
         int64_t li = meta_index(m, m->last);           // (non sempre in fondo all'elenco: vedi meta_walk)
         if (li >= 0 && m->freeb[li] >= need) {
             int slot = try_page(hf, m->pages[li], li, data, data_len, NULL);
-            if (slot >= 0) { if (out_rid) *out_rid = (RID){m->pages[li], (uint16_t)slot}; free(data); return SV_OK; }
+            if (slot >= 0) { if (out_rid) *out_rid = (RID){m->pages[li], (uint16_t)slot}; HEAP_DONE_OK(); }
         }
         while (m->hint < m->npages && ((int64_t)m->hint == li || m->freeb[m->hint] < FSM_MIN_USEFUL)) m->hint++;
         for (uint32_t i = m->hint; i < m->npages; i++) {
             if ((int64_t)i == li || m->freeb[i] < need) continue;
             int slot = try_page(hf, m->pages[i], i, data, data_len, NULL);
-            if (slot >= 0) { if (out_rid) *out_rid = (RID){m->pages[i], (uint16_t)slot}; free(data); return SV_OK; }
+            if (slot >= 0) { if (out_rid) *out_rid = (RID){m->pages[i], (uint16_t)slot}; HEAP_DONE_OK(); }
         }
         hf->last_page_id = m->last;
     } else {
@@ -391,7 +399,7 @@ int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid) {
             uint32_t next = 0;
             int slot = try_page(hf, pid, -1, data, data_len, &next);
             if (slot == -2) break;
-            if (slot >= 0) { if (out_rid) *out_rid = (RID){pid, (uint16_t)slot}; free(data); return SV_OK; }
+            if (slot >= 0) { if (out_rid) *out_rid = (RID){pid, (uint16_t)slot}; HEAP_DONE_OK(); }
             if (!next) hf->last_page_id = pid;
             pid = next;
         }
@@ -449,11 +457,11 @@ int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid) {
     }
     bp_unpin(hf->bp, new_pid, true);
     bp_unpin(hf->bp, new_pid, false);   // pin di bp_new_page
-    free(data);
-    if (slot < 0) return SV_FULL;
+    if (slot < 0) { free(data); return SV_FULL; }
     if (out_rid) *out_rid = (RID){new_pid, (uint16_t)slot};
-    return SV_OK;
+    HEAP_DONE_OK();
 }
+#undef HEAP_DONE_OK
 
 // ── versione confermata (MVCC) ──
 
@@ -752,6 +760,11 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
         // la pagina resta pinnata finché la scansione non passa alla successiva
         if (!scan->page || scan->page->page_id != scan->current_page) {
             scan_release(scan);
+            // a freddo: le pagine seguenti del file con una sola lettura (le catene dei caricamenti sono contigue)
+            if (scan->current_page >= scan->ra_end || scan->current_page + 64 < scan->ra_end) {
+                bp_prefetch(scan->hf->bp, scan->current_page, 32);
+                scan->ra_end = scan->current_page + 32;
+            }
             scan->page = bp_fetch(scan->hf->bp, scan->current_page);
             if (!scan->page) { damage(scan->current_page, "damaged or unreadable"); break; }
         }
@@ -799,6 +812,46 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
     }
     scan->done = true;
     return NULL;
+}
+
+// righe della tabella contate pagina per pagina (COUNT(*) senza filtri né versione confermata): gli slot vivi di ogni
+// pagina senza passare riga per riga; le righe grandi si ricompongono comunque (una catena di overflow danneggiata si
+// vede come con la scansione normale). -1 = annullata o scansione con versione confermata (la via normale)
+long long heap_scan_count(HeapScan* scan) {
+    if (!scan || scan->snap) return -1;
+    long long n = 0;
+    while (scan->current_page != 0) {
+        if (sv_scan_cancelled()) { scan_release(scan); scan->done = true; return -1; }
+        scan_release(scan);
+        if (scan->current_page >= scan->ra_end || scan->current_page + 64 < scan->ra_end) {
+            bp_prefetch(scan->hf->bp, scan->current_page, 32);
+            scan->ra_end = scan->current_page + 32;
+        }
+        Page* p = bp_fetch(scan->hf->bp, scan->current_page);
+        if (!p) { damage(scan->current_page, "damaged or unreadable"); break; }
+        scan->page = p;
+        uint16_t ns = p->num_slots < SV_MAX_SLOTS ? p->num_slots : (uint16_t)SV_MAX_SLOTS;
+        for (uint16_t sl = 0; sl < ns; sl++) {
+            uint16_t off, len;                                 // directory degli slot letta direttamente
+            memcpy(&off, p->data + (size_t)sl * SV_SLOT_ENTRY_SIZE, 2);
+            memcpy(&len, p->data + (size_t)sl * SV_SLOT_ENTRY_SIZE + 2, 2);
+            if (!len || (uint32_t)off + len > sizeof(p->data)) continue;   // cancellato / danneggiato (come page_get_slot)
+            const uint8_t* data = p->data + off;
+            if (len == OV_STUB_LEN && ov_is_stub(data, len, NULL, NULL)) {   // riga grande: la catena deve leggersi
+                size_t m = 0;
+                uint8_t* full = ov_load_bp(scan->hf->bp, data, len, &m);
+                if (!full) { damage(scan->current_page, "pointing to a damaged overflow chain"); continue; }
+                free(full);
+            }
+            n++;
+        }
+        uint32_t next = page_next(p);
+        if (++scan->pages_seen >= HEAP_MAX_CHAIN) break;
+        scan->current_page = next;
+    }
+    scan_release(scan);
+    scan->done = true;
+    return n;
 }
 
 Tuple* heap_scan_next(HeapScan* scan, RID* out_rid) {

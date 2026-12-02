@@ -4425,6 +4425,12 @@ static bool count_scan(SelectPlan* p, long long* out) {
     const uint8_t* data;
     FastPreds fp;
     bool fast = fast_preds(p, 0, f, &fp);
+    if (ok && !f->n) {                                   // senza filtri: gli slot vivi pagina per pagina
+        long long c = heap_scan_count(scan);
+        if (c >= 0) { n = c; p->st_scanned[0] += c; ok = false; }   // (ok = false: salta il ciclo sotto)
+        else if (scan->done) ok = false;                 // annullata
+    }
+    bool counted = !ok && scan && !f->n;
     while (ok && (data = heap_scan_next_raw(scan, &rid, &len)) != NULL) {
         p->st_scanned[0]++;
         int fr = fast ? fast_pass(&fp, S->ts, data, len) : -1;
@@ -4448,6 +4454,7 @@ static bool count_scan(SelectPlan* p, long long* out) {
     free(sbuf);
     if (scan) heap_scan_close(scan);
     free(hf);
+    if (counted) ok = true;
     if (ec.err[0]) { sv_strlcpy(p->err, sizeof(p->err), ec.err); return false; }
     if (sv_scan_cancelled()) { snprintf(p->err, sizeof(p->err), "Query cancelled"); return false; }
     if (!ok) { snprintf(p->err, sizeof(p->err), "Out of memory while reading '%.64s'", S->table); return false; }
