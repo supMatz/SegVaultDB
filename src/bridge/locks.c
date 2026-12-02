@@ -1,3 +1,4 @@
+#include "../../include/common.h"
 /*
 SCOPO: gestore dei lock delle tabelle (vedi locks.h).
        Tabella dei lock: (database, tabella) -> proprietari con il loro modo. Un mutex proprio la
@@ -106,7 +107,7 @@ static LkEntry* find(int db, const char* table, bool create) {
     LkEntry* e = &g_e[g_ne++];
     memset(e, 0, sizeof(*e));
     e->db = db;
-    snprintf(e->table, sizeof(e->table), "%s", table);
+    sv_strlcpy(e->table, sizeof(e->table), table);
     return e;
 }
 
@@ -342,7 +343,7 @@ int lk_named_get(const void* owner, const char* name) {
             g_nl = nv;
             g_capnl = nc;
         }
-        snprintf(g_nl[g_nnl].name, sizeof(g_nl[g_nnl].name), "%s", name);
+        sv_strlcpy(g_nl[g_nnl].name, sizeof(g_nl[g_nnl].name), name);
         g_nl[g_nnl].owner = owner;
         g_nl[g_nnl].count = 1;
         g_nnl++;

@@ -30,7 +30,7 @@ static int new_root_page(ExecCtx* ctx, uint32_t* pid);     // radice nuova regis
 QueryResult* result_error_msg(const char* msg) {
     QueryResult* r = sv_calloc(1, sizeof(QueryResult));
     r->success = false;
-    snprintf(r->error, sizeof(r->error), "%s", msg);
+    sv_strlcpy(r->error, sizeof(r->error), msg);
     return r;
 }
 
@@ -220,7 +220,7 @@ static QueryResult* exec_create_table(ExecCtx* ctx, ASTNode* n) {
         ASTNode* dn = sv_calloc(1, sizeof(ASTNode));
         if (!dn) return result_error_msg("Out of memory");
         dn->type = NODE_DROP_TABLE;
-        snprintf(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), "%s", n->create_table.table_name);
+        sv_strlcpy(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), n->create_table.table_name);
         db_result_free(exec_drop_table(ctx, dn));
         free(dn);
     }
@@ -246,18 +246,18 @@ static QueryResult* exec_create_table_as(ExecCtx* ctx, ASTNode* n) {
     ASTNode* cn = sv_calloc(1, sizeof(ASTNode));
     if (!cn) { db_result_free(r); return result_error_msg("Out of memory"); }
     cn->type = NODE_CREATE_TABLE;
-    snprintf(cn->create_table.table_name, sizeof(cn->create_table.table_name), "%s", n->create_table.table_name);
+    sv_strlcpy(cn->create_table.table_name, sizeof(cn->create_table.table_name), n->create_table.table_name);
     for (int i = 0; i < r->num_cols && i < SV_MAX_COLUMNS; i++) {
         ColumnDef* d = ast_create_new_col(cn);
         if (!d) break;
         cn->create_table.num_columns++;
         const char* nm = r->col_names[i] ? r->col_names[i] : "";
         const char* dot = strrchr(nm, '.');                      // "t.col" -> "col"
-        snprintf(d->name, sizeof(d->name), "%s", dot && dot[1] ? dot + 1 : nm[0] ? nm : "col");
+        sv_strlcpy(d->name, sizeof(d->name), dot && dot[1] ? dot + 1 : nm[0] ? nm : "col");
         const char* ty = r->col_types && r->col_types[i] && r->col_types[i][0] ? r->col_types[i] : "TEXT";
         // testi senza lunghezza nota: TEXT; tipi sconosciuti (JSON, ...): TEXT
         if (!strcasecmp(ty, "VARCHAR") || !strcasecmp(ty, "CHAR") || !known_type(ty)) ty = "TEXT";
-        snprintf(d->type, sizeof(d->type), "%s", ty);
+        sv_strlcpy(d->type, sizeof(d->type), ty);
         d->nullable = true;
     }
     db_result_free(r);
@@ -269,7 +269,7 @@ static QueryResult* exec_create_table_as(ExecCtx* ctx, ASTNode* n) {
     ASTNode* ins = sv_calloc(1, sizeof(ASTNode));
     if (!ins) return result_error_msg("Out of memory");
     ins->type = NODE_INSERT;
-    snprintf(ins->insert_stmt.table_name, sizeof(ins->insert_stmt.table_name), "%s", n->create_table.table_name);
+    sv_strlcpy(ins->insert_stmt.table_name, sizeof(ins->insert_stmt.table_name), n->create_table.table_name);
     ins->insert_stmt.select = q;
     QueryResult* ir = exec_insert(ctx, ins);
     ins->insert_stmt.select = NULL;
@@ -278,7 +278,7 @@ static QueryResult* exec_create_table_as(ExecCtx* ctx, ASTNode* n) {
         ASTNode* dn = sv_calloc(1, sizeof(ASTNode));
         if (dn) {
             dn->type = NODE_DROP_TABLE;
-            snprintf(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), "%s", n->create_table.table_name);
+            sv_strlcpy(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), n->create_table.table_name);
             db_result_free(exec_drop_table(ctx, dn));
             free(dn);
         }
@@ -356,24 +356,24 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
 
     TableSchema* ts = schema_new_aux(n->create_table.num_columns, 0, SV_MAX_CONSTRAINTS);   // i vincoli si aggiungono qui
     if (!ts) return result_error_msg("Out of memory");
-    snprintf(ts->name, sizeof(ts->name), "%s", n->create_table.table_name);
+    sv_strlcpy(ts->name, sizeof(ts->name), n->create_table.table_name);
 
     for (int i = 0; i < n->create_table.num_columns && i < SV_MAX_COLUMNS; i++) {
         ColumnDef* cd = &n->create_table.columns[i];
         Column* col = &ts->columns[ts->num_columns++];
         memset(col, 0, sizeof(Column));
-        snprintf(col->name, sizeof(col->name), "%s", cd->name);
+        sv_strlcpy(col->name, sizeof(col->name), cd->name);
         col->type = parse_type(cd->type);
         col->size = cd->size;
         col->nullable = cd->nullable;
         col->auto_increment = cd->auto_increment;
-        snprintf(col->sqltype, sizeof(col->sqltype), "%s", cd->sqltype);
+        sv_strlcpy(col->sqltype, sizeof(col->sqltype), cd->sqltype);
         col->flags = cd->flags;
-        if (cd->comment[0] && cd->comment[0] != '\x01') snprintf(col->comment, sizeof(col->comment), "%s", cd->comment);
+        if (cd->comment[0] && cd->comment[0] != '\x01') sv_strlcpy(col->comment, sizeof(col->comment), cd->comment);
         // DECIMAL(p, s): s decimali (decimal_prec = s + 1; 0 = come scritto, tabelle di prima)
         if (col->type == SV_TYPE_DECIMAL) col->decimal_prec = cd->has_scale ? cd->scale + 1 : cd->size > 0 ? 1 : 0;
         if (cd->default_val[0])
-            snprintf(col->default_val, sizeof(col->default_val), "%s", cd->default_val);
+            sv_strlcpy(col->default_val, sizeof(col->default_val), cd->default_val);
         col->has_default = cd->has_default && strcasecmp(cd->default_val, "NULL");       // anche DEFAULT ''
         if (col->has_default && !default_is_now(cd->default_val) &&
             check_value(col, cd->default_val, msg, sizeof(msg))) {
@@ -389,8 +389,8 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             snprintf(d->check, sizeof(d->check), "`%.64s` IN %.420s", cd->name, cd->comment + 1);
         }
     }
-    if (n->create_table.collation[0]) snprintf(ts->collation, sizeof(ts->collation), "%s", n->create_table.collation);
-    if (n->create_table.comment[0]) snprintf(ts->comment, sizeof(ts->comment), "%s", n->create_table.comment);
+    if (n->create_table.collation[0]) sv_strlcpy(ts->collation, sizeof(ts->collation), n->create_table.collation);
+    if (n->create_table.comment[0]) sv_strlcpy(ts->comment, sizeof(ts->comment), n->create_table.comment);
     if (n->create_table.auto_increment > 0) ts->auto_increment = (uint64_t)n->create_table.auto_increment;
 
     // vincoli: prima la chiave primaria (le chiavi esterne verso la tabella stessa la usano)
@@ -400,7 +400,7 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
         memset(&d, 0, sizeof(d));
         d.kind = CONS_PRIMARY;
         d.ncols = 1;
-        snprintf(d.cols[0], sizeof(d.cols[0]), "%s", n->create_table.columns[pk_col].name);
+        sv_strlcpy(d.cols[0], sizeof(d.cols[0]), n->create_table.columns[pk_col].name);
         snprintf(d.name, sizeof(d.name), "pk_%.58s", ts->name);
         fail = add_constraint(ctx, db, ts, &d, msg, sizeof(msg));
     }
@@ -412,7 +412,7 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             fail = add_constraint(ctx, db, ts, d, msg, sizeof(msg));
         }
     if (fail) {
-        if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail);
+        if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail);
         free(ts);
         return result_error_msg(msg);
     }
@@ -423,7 +423,7 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
         const char* gf = probe ? gen_compute(ctx, ts, probe, msg, sizeof(msg)) : "Out of memory";
         if (probe) tuple_free(probe);
         if (gf && strstr(gf, "cannot be NULL")) gf = NULL;    // su una riga vuota il valore può mancare
-        if (gf) { if (gf != msg) snprintf(msg, sizeof(msg), "%s", gf); free(ts); return result_error_msg(msg); }
+        if (gf) { if (gf != msg) sv_strlcpy(msg, sizeof(msg), gf); free(ts); return result_error_msg(msg); }
     }
     for (int k = 0; k < n->create_table.num_keys; k++)
         if (!sv_name_ok_opt(n->create_table.keys[k].name)) { free(ts); return bad_name_error("index"); }
@@ -451,15 +451,15 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             }
             Index* ix = schema_add_index(saved);
             if (!ix) { catalog_drop_table(ctx->catalog, db->name, saved->name); return result_error_msg("Out of memory"); }
-            if (kd->name[0]) snprintf(ix->name, sizeof(ix->name), "%s", kd->name);
+            if (kd->name[0]) sv_strlcpy(ix->name, sizeof(ix->name), kd->name);
             else snprintf(ix->name, sizeof(ix->name), "%.63s", kd->cols[0]);
             for (int j = 0; j < saved->num_indexes - 1; j++)             // nomi automatici distinti (col, col_2, ...)
                 if (!strcasecmp(saved->indexes[j].name, ix->name)) { snprintf(ix->name, sizeof(ix->name), "%.57s_%d", kd->cols[0], (k + 2) % 100000); break; }
-            snprintf(ix->col_name, sizeof(ix->col_name), "%s", kd->cols[0]);
+            sv_strlcpy(ix->col_name, sizeof(ix->col_name), kd->cols[0]);
             snprintf(ix->type, sizeof(ix->type), "BTREE");
             ix->ncols = (uint8_t)kd->ncols;
             ix->fulltext = kd->fulltext;
-            for (int c = 0; c < kd->ncols; c++) snprintf(ix->cols[c], sizeof(ix->cols[c]), "%s", kd->cols[c]);
+            for (int c = 0; c < kd->ncols; c++) sv_strlcpy(ix->cols[c], sizeof(ix->cols[c]), kd->cols[c]);
         }
     }
     return result_ok_msg(0);
@@ -533,9 +533,9 @@ static bool rename_ident_in_text(const char* text, const char* from, const char*
             piece[k++] = '\'';
             piece[k] = '\0';
         } else if (t->type == TOK_IDENTIFIER && !strcasecmp(t->text, from)) {
-            snprintf(piece, sizeof(piece), "%s", to);
+            sv_strlcpy(piece, sizeof(piece), to);
         } else {
-            snprintf(piece, sizeof(piece), "%s", t->text);
+            sv_strlcpy(piece, sizeof(piece), t->text);
         }
         bool tight = t->type == TOK_DOT || t->type == TOK_RPAREN || t->type == TOK_COMMA || t->type == TOK_SEMICOLON ||
                      (i > 0 && (tk->tokens[i - 1].type == TOK_DOT || tk->tokens[i - 1].type == TOK_LPAREN));
@@ -672,7 +672,7 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
                 return result_error_msg(msg);
             }
             if (!v[0] && !col->nullable) {}                       // DEFAULT '' va bene anche per NOT NULL
-            snprintf(col->default_val, sizeof(col->default_val), "%s", strcasecmp(v, "NULL") ? v : "");
+            sv_strlcpy(col->default_val, sizeof(col->default_val), strcasecmp(v, "NULL") ? v : "");
             col->has_default = strcasecmp(v, "NULL") != 0;
             return result_ok_msg(0);
         }
@@ -717,14 +717,14 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
     // tutto il tipo nuovo, come in CREATE TABLE (AUD-2): prima restavano sqltype, UNSIGNED e scala della colonna
     // vecchia (DECIMAL(10,2) -> (10,4) teneva 2 decimali, TINYINT restava un INT senza limiti, INT(11) -> BIGINT
     // veniva scritto INT(11) da SHOW CREATE TABLE e dal dump)
-    snprintf(nc.sqltype, sizeof(nc.sqltype), "%s", d->sqltype);
+    sv_strlcpy(nc.sqltype, sizeof(nc.sqltype), d->sqltype);
     nc.flags = (uint8_t)((col->flags & ~COLF_UNSIGNED) | (d->flags & COLF_UNSIGNED));
     nc.decimal_prec = nc.type == SV_TYPE_DECIMAL ? (d->has_scale ? d->scale + 1 : d->size > 0 ? 1 : 0) : 0;
     // NOT NULL / NULL / DEFAULT di MODIFY / CHANGE nello stesso passo (AUD-9): tutto o niente
     if (n->alter_table.modify_nn == 1) nc.nullable = false;
     else if (n->alter_table.modify_nn == -1 && !nc.primary_key) nc.nullable = true;
     if (n->alter_table.modify_def) {
-        snprintf(nc.default_val, sizeof(nc.default_val), "%s", d->default_val);
+        sv_strlcpy(nc.default_val, sizeof(nc.default_val), d->default_val);
         nc.has_default = strcasecmp(d->default_val, "NULL") != 0;
     }
     if (col->auto_increment && nc.type != SV_TYPE_INT && nc.type != SV_TYPE_BIGINT) {
@@ -753,7 +753,7 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
     }
     free(ns);
     free(map);
-    if (fail) { if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail); return result_error_msg(msg); }
+    if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     return result_ok_msg(0);
 }
 
@@ -773,23 +773,23 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
         if (!buf) return result_error_msg("Out of memory");
         for (int k = 0; k < ts->num_constraints; k++)
             if (ts->constraints[k].kind == CONS_CHECK && rename_ident_in_text(ts->constraints[k].check, from, to, buf, SV_CHECK_LEN))
-                snprintf(ts->constraints[k].check, sizeof(ts->constraints[k].check), "%s", buf);
+                sv_strlcpy(ts->constraints[k].check, sizeof(ts->constraints[k].check), buf);
         for (int i = 0; i < db->num_tables; i++)
             for (int k = 0; k < db->tables[i]->num_constraints; k++) {
                 Constraint* c = &db->tables[i]->constraints[k];
                 if (c->kind != CONS_FOREIGN || strcasecmp(c->ref_table, ts->name)) continue;
-                for (int q = 0; q < c->ncols; q++) if (!strcasecmp(c->ref_cols[q], from)) snprintf(c->ref_cols[q], sizeof(c->ref_cols[q]), "%s", to);
+                for (int q = 0; q < c->ncols; q++) if (!strcasecmp(c->ref_cols[q], from)) sv_strlcpy(c->ref_cols[q], sizeof(c->ref_cols[q]), to);
             }
         for (int i = 0; i < db->num_triggers; i++)
             if (!strcasecmp(db->triggers[i].table_name, ts->name) && rename_ident_in_text(db->triggers[i].body, from, to, buf, SV_MAX_SQL_LEN))
-                snprintf(db->triggers[i].body, sizeof(db->triggers[i].body), "%s", buf);
+                sv_strlcpy(db->triggers[i].body, sizeof(db->triggers[i].body), buf);
         for (int i = 0; i < ts->num_columns; i++)                // espressioni delle colonne calcolate
             if ((ts->columns[i].flags & COLF_GENERATED) && rename_ident_in_text(ts->columns[i].comment, from, to, buf, SV_MAX_SQL_LEN))
-                snprintf(ts->columns[i].comment, sizeof(ts->columns[i].comment), "%s", buf);
+                sv_strlcpy(ts->columns[i].comment, sizeof(ts->columns[i].comment), buf);
         free(buf);
         for (int i = 0; i < ts->num_indexes; i++)
-            if (!strcasecmp(ts->indexes[i].col_name, from)) snprintf(ts->indexes[i].col_name, sizeof(ts->indexes[i].col_name), "%s", to);
-        snprintf(ts->columns[ci].name, sizeof(ts->columns[ci].name), "%s", to);
+            if (!strcasecmp(ts->indexes[i].col_name, from)) sv_strlcpy(ts->indexes[i].col_name, sizeof(ts->indexes[i].col_name), to);
+        sv_strlcpy(ts->columns[ci].name, sizeof(ts->columns[ci].name), to);
         mi_invalidate_table(db->name, ts->name);
         return result_ok_msg(0);
     }
@@ -813,16 +813,16 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
         if (!fail) {
             Column* col = &ns->columns[ns->num_columns];
             memset(col, 0, sizeof(*col));
-            snprintf(col->name, sizeof(col->name), "%s", cd->name);
+            sv_strlcpy(col->name, sizeof(col->name), cd->name);
             col->type = parse_type(cd->type);
             col->size = cd->size;
             col->nullable = cd->nullable;
-            snprintf(col->default_val, sizeof(col->default_val), "%s", cd->default_val);
+            sv_strlcpy(col->default_val, sizeof(col->default_val), cd->default_val);
             col->has_default = cd->has_default && strcasecmp(cd->default_val, "NULL");
             col->sqltype[0] = '\0';
-            snprintf(col->sqltype, sizeof(col->sqltype), "%s", cd->sqltype);
+            sv_strlcpy(col->sqltype, sizeof(col->sqltype), cd->sqltype);
             col->flags = cd->flags;
-            if (cd->comment[0] && cd->comment[0] != '\x01') snprintf(col->comment, sizeof(col->comment), "%s", cd->comment);
+            if (cd->comment[0] && cd->comment[0] != '\x01') sv_strlcpy(col->comment, sizeof(col->comment), cd->comment);
             if (col->type == SV_TYPE_DECIMAL) col->decimal_prec = cd->has_scale ? cd->scale + 1 : cd->size > 0 ? 1 : 0;
             if (col->has_default && !default_is_now(cd->default_val)) {
                 def = col->default_val;
@@ -924,7 +924,7 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
     free(ns);
     free(backup);
     free(map);
-    if (fail) { if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail); return result_error_msg(msg); }
+    if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     return result_ok_msg(0);
 }
 
@@ -947,13 +947,13 @@ static QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
         for (int i = 0; i < db->num_tables; i++)                 // le chiavi esterne seguono il nuovo nome
             for (int k = 0; k < db->tables[i]->num_constraints; k++)
                 if (db->tables[i]->constraints[k].kind == CONS_FOREIGN && !strcasecmp(db->tables[i]->constraints[k].ref_table, ts->name))
-                    snprintf(db->tables[i]->constraints[k].ref_table, sizeof(db->tables[i]->constraints[k].ref_table), "%s", nn);
-        snprintf(ts->name, sizeof(ts->name), "%s", nn);
+                    sv_strlcpy(db->tables[i]->constraints[k].ref_table, sizeof(db->tables[i]->constraints[k].ref_table), nn);
+        sv_strlcpy(ts->name, sizeof(ts->name), nn);
     }
     char msg[300];
     if (n->alter_table.has_add) {
         const char* fail = add_constraint(ctx, db, ts, &n->alter_table.add, msg, sizeof(msg));
-        if (fail) { if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail); return result_error_msg(msg); }
+        if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     }
     if (n->alter_table.drop_constraint[0]) {
         int k;
@@ -1219,7 +1219,7 @@ bool source_push(Source* s, Tuple* t, RID rid, int* cap) {
 
 
 void bind_error(BindCtx* b, const char* msg) {
-    if (!b->err[0]) snprintf(b->err, sizeof(b->err), "%s", msg);
+    if (!b->err[0]) sv_strlcpy(b->err, sizeof(b->err), msg);
 }
 
 typedef struct { const char* name; int min_args, max_args; } FuncDef;
@@ -1339,10 +1339,10 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
                 ASTExpr** args = sv_calloc(2, sizeof(ASTExpr*));
                 if (!l || !rr || !args) { free(l); free(rr); free(args); bind_error(b, "Out of memory"); return; }
                 l->type = rr->type = EXPR_COLUMN;
-                snprintf(l->col_name, sizeof(l->col_name), "%s", e->col_name);
-                snprintf(rr->col_name, sizeof(rr->col_name), "%s", e->col_name);
-                snprintf(l->table_name, sizeof(l->table_name), "%s", b->src[s].name);
-                snprintf(rr->table_name, sizeof(rr->table_name), "%s", b->src[rk].name);
+                sv_strlcpy(l->col_name, sizeof(l->col_name), e->col_name);
+                sv_strlcpy(rr->col_name, sizeof(rr->col_name), e->col_name);
+                sv_strlcpy(l->table_name, sizeof(l->table_name), b->src[s].name);
+                sv_strlcpy(rr->table_name, sizeof(rr->table_name), b->src[rk].name);
                 l->bound = BOUND_MAKE(s, c);
                 rr->bound = BOUND_MAKE(rk, rc);
                 src_need(&b->src[s], c);
@@ -1690,8 +1690,8 @@ static ASTExpr* compile_check(const char* text, Source* src, char* msg, size_t n
 static const char* checks_prepare(Checks* ck, TableSchema* ts, char* msg, size_t n) {
     memset(ck, 0, sizeof(*ck));
     ck->ts = ts;
-    snprintf(ck->src.name, sizeof(ck->src.name), "%s", ts->name);
-    snprintf(ck->src.table, sizeof(ck->src.table), "%s", ts->name);
+    sv_strlcpy(ck->src.name, sizeof(ck->src.name), ts->name);
+    sv_strlcpy(ck->src.table, sizeof(ck->src.table), ts->name);
     ck->src.ts = ts;
     for (int i = 0; i < ts->num_constraints; i++) {
         const Constraint* c = &ts->constraints[i];
@@ -2182,7 +2182,7 @@ static const char* add_constraint(ExecCtx* ctx, Database* db, TableSchema* ts, C
     memset(&c, 0, sizeof(c));
     c.kind = (uint8_t)d->kind;
     const char* prefix = d->kind == CONS_PRIMARY ? "pk" : d->kind == CONS_UNIQUE ? "uq" : d->kind == CONS_FOREIGN ? "fk" : "chk";
-    if (d->name[0]) snprintf(c.name, sizeof(c.name), "%s", d->name);
+    if (d->name[0]) sv_strlcpy(c.name, sizeof(c.name), d->name);
     else for (int k = 1; ; k++) {
         snprintf(c.name, sizeof(c.name), "%s_%.40s_%d", prefix, ts->name, k);
         if (!cons_name_used(ts, c.name)) break;
@@ -2192,15 +2192,15 @@ static const char* add_constraint(ExecCtx* ctx, Database* db, TableSchema* ts, C
     if (d->kind == CONS_CHECK) {
         Source src;
         memset(&src, 0, sizeof(src));
-        snprintf(src.name, sizeof(src.name), "%s", ts->name);
-        snprintf(src.table, sizeof(src.table), "%s", ts->name);
+        sv_strlcpy(src.name, sizeof(src.name), ts->name);
+        sv_strlcpy(src.table, sizeof(src.table), ts->name);
         src.ts = ts;
         ASTExpr* e = compile_check(d->check, &src, msg, mn);
         if (!e) return msg;
         bool agg = expr_has_agg(e);
         ast_expr_free(e);
         if (agg) return "Aggregate functions are not allowed in CHECK";
-        snprintf(c.check, sizeof(c.check), "%s", d->check);
+        sv_strlcpy(c.check, sizeof(c.check), d->check);
     } else {
         if (resolve_cols(ts, d->cols, d->ncols, c.cols, msg, mn)) return msg;
         c.ncols = (uint8_t)d->ncols;
@@ -2217,12 +2217,12 @@ static const char* add_constraint(ExecCtx* ctx, Database* db, TableSchema* ts, C
         if (!P) {
             // SET FOREIGN_KEY_CHECKS = 0 (dump di MySQL): la tabella riferita viene creata più avanti; il
             // vincolo resta per nome e vale quando c'è (come in MySQL)
-            snprintf(c.ref_table, sizeof(c.ref_table), "%s", d->ref_table);
-            for (int k = 0; k < d->ncols; k++) snprintf(c.ref_cols[k], sizeof(c.ref_cols[k]), "%s", d->ref_cols[k]);
+            sv_strlcpy(c.ref_table, sizeof(c.ref_table), d->ref_table);
+            for (int k = 0; k < d->ncols; k++) sv_strlcpy(c.ref_cols[k], sizeof(c.ref_cols[k]), d->ref_cols[k]);
             c.on_delete = (uint8_t)d->on_delete;
             c.on_update = (uint8_t)d->on_update;
         } else {
-        snprintf(c.ref_table, sizeof(c.ref_table), "%s", P->name);
+        sv_strlcpy(c.ref_table, sizeof(c.ref_table), P->name);
         int pc[SV_MAX_KEY_COLS];
         int np = d->nref;
         if (np == 0) {                                          // REFERENCES t: la chiave primaria di t
@@ -2253,7 +2253,7 @@ static const char* add_constraint(ExecCtx* ctx, Database* db, TableSchema* ts, C
         }
         if (!is_key) { snprintf(msg, mn, "The columns referenced by '%.64s' must be the PRIMARY KEY or a UNIQUE key of '%.64s'", c.name, P->name); return msg; }
         for (int k = 0; k < np; k++) {
-            snprintf(c.ref_cols[k], sizeof(c.ref_cols[k]), "%s", P->columns[pc[k]].name);
+            sv_strlcpy(c.ref_cols[k], sizeof(c.ref_cols[k]), P->columns[pc[k]].name);
             if (!types_compatible(ts->columns[c.cols[k]].type, P->columns[pc[k]].type)) {
                 snprintf(msg, mn, "Column '%.64s' (%s) cannot reference '%.64s.%.64s' (%s): different types", ts->columns[c.cols[k]].name,
                          datatype_name(ts->columns[c.cols[k]].type), P->name, P->columns[pc[k]].name, datatype_name(P->columns[pc[k]].type));
@@ -2286,8 +2286,8 @@ static const char* add_constraint(ExecCtx* ctx, Database* db, TableSchema* ts, C
         if (P && fk_ref_cols(&c, P, pcols)) pix = mi_get_cols(ctx, db->name, P, pcols, c.ncols);
         if (d->kind == CONS_CHECK) {
             ck.ts = ts;
-            snprintf(ck.src.name, sizeof(ck.src.name), "%s", ts->name);
-            snprintf(ck.src.table, sizeof(ck.src.table), "%s", ts->name);
+            sv_strlcpy(ck.src.name, sizeof(ck.src.name), ts->name);
+            sv_strlcpy(ck.src.table, sizeof(ck.src.table), ts->name);
             ck.src.ts = ts;
             ck.e[0] = compile_check(c.check, &ck.src, msg, mn);
             ck.c[0] = &c;
@@ -2364,8 +2364,8 @@ static bool has_generated(const TableSchema* ts) {
 static const char* gen_compute(ExecCtx* ctx, TableSchema* ts, Tuple* t, char* msg, size_t mn) {
     Source s;
     memset(&s, 0, sizeof(s));
-    snprintf(s.name, sizeof(s.name), "%s", ts->name);
-    snprintf(s.table, sizeof(s.table), "%s", ts->name);
+    sv_strlcpy(s.name, sizeof(s.name), ts->name);
+    sv_strlcpy(s.table, sizeof(s.table), ts->name);
     s.ts = ts;
     for (int i = 0; i < ts->num_columns; i++) {
         Column* c = &ts->columns[i];
@@ -2469,7 +2469,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
             return result_error_msg(msg);
         }
         if (!query_exec(sp, ctx->trig_eval, 0, &srows)) {
-            snprintf(msg, sizeof(msg), "%s", sp->err);
+            sv_strlcpy(msg, sizeof(msg), sp->err);
             plan_free(sp);
             orows_free(&srows);
             return result_error_msg(msg);
@@ -2743,8 +2743,8 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
     }
     Source s;
     memset(&s, 0, sizeof(s));
-    snprintf(s.name, sizeof(s.name), "%s", ts->name);
-    snprintf(s.table, sizeof(s.table), "%s", ts->name);
+    sv_strlcpy(s.name, sizeof(s.name), ts->name);
+    sv_strlcpy(s.table, sizeof(s.table), ts->name);
     s.ts = ts;
     BindCtx b;
     memset(&b, 0, sizeof(b));
@@ -2762,7 +2762,7 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
     int* idx = NULL;
     int nm = 0;
     const char* fail = select_matches(ctx, db, &s, n->update_stmt.where, &ec, &idx, &nm);
-    if (fail) { snprintf(msg, sizeof(msg), "%s", fail); source_free(&s); return result_error_msg(msg); }
+    if (fail) { sv_strlcpy(msg, sizeof(msg), fail); source_free(&s); return result_error_msg(msg); }
 
     // nuove righe: tutte le espressioni usano i valori precedenti della riga
     Tuple** nt = sv_calloc((size_t)(nm ? nm : 1), sizeof(Tuple*));
@@ -2836,7 +2836,7 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
     free(nt);
     free(idx);
     source_free(&s);
-    if (fail) { if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail); return result_error_msg(msg); }
+    if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     return result_ok_msg(affected);
 }
 
@@ -2862,8 +2862,8 @@ static QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n) {
     }
     Source s;
     memset(&s, 0, sizeof(s));
-    snprintf(s.name, sizeof(s.name), "%s", ts->name);
-    snprintf(s.table, sizeof(s.table), "%s", ts->name);
+    sv_strlcpy(s.name, sizeof(s.name), ts->name);
+    sv_strlcpy(s.table, sizeof(s.table), ts->name);
     s.ts = ts;
     BindCtx b;
     memset(&b, 0, sizeof(b));
@@ -2879,7 +2879,7 @@ static QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n) {
     int nm = 0;
     char msg[300];
     const char* fail = select_matches(ctx, db, &s, n->delete_stmt.where, &ec, &idx, &nm);
-    if (fail) { snprintf(msg, sizeof(msg), "%s", fail); source_free(&s); return result_error_msg(msg); }
+    if (fail) { sv_strlcpy(msg, sizeof(msg), fail); source_free(&s); return result_error_msg(msg); }
 
     int affected = 0;
     ChangeSet cs;
@@ -2903,7 +2903,7 @@ static QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n) {
     cs_free(&cs);
     free(idx);
     source_free(&s);
-    if (fail) { if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail); return result_error_msg(msg); }
+    if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     return result_ok_msg(affected);
 }
 
@@ -2932,12 +2932,12 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
 
     Index idx;
     memset(&idx, 0, sizeof(idx));
-    snprintf(idx.name, sizeof(idx.name), "%s", n->create_index.index_name);
-    snprintf(idx.col_name, sizeof(idx.col_name), "%s", n->create_index.col_name);
+    sv_strlcpy(idx.name, sizeof(idx.name), n->create_index.index_name);
+    sv_strlcpy(idx.col_name, sizeof(idx.col_name), n->create_index.col_name);
     snprintf(idx.type, sizeof(idx.type), "BTREE");
     if (n->create_index.ncols > 1) {                               // tutte le colonne, come KEY in CREATE TABLE
         idx.ncols = (uint8_t)n->create_index.ncols;
-        for (int k = 0; k < n->create_index.ncols; k++) snprintf(idx.cols[k], sizeof(idx.cols[k]), "%s", n->create_index.cols[k]);
+        for (int k = 0; k < n->create_index.ncols; k++) sv_strlcpy(idx.cols[k], sizeof(idx.cols[k]), n->create_index.cols[k]);
     }
 
     if (catalog_add_index(ctx->catalog, db->name, n->create_index.table_name, &idx) != SV_OK)
@@ -2968,8 +2968,8 @@ static QueryResult* exec_drop_index(ExecCtx* ctx, ASTNode* n) {
             ASTNode alt;
             memset(&alt, 0, sizeof(alt));
             alt.type = NODE_ALTER_TABLE;
-            snprintf(alt.alter_table.table_name, sizeof(alt.alter_table.table_name), "%s", ts->name);
-            snprintf(alt.alter_table.drop_constraint, sizeof(alt.alter_table.drop_constraint), "%s", n->drop_index.index_name);
+            sv_strlcpy(alt.alter_table.table_name, sizeof(alt.alter_table.table_name), ts->name);
+            sv_strlcpy(alt.alter_table.drop_constraint, sizeof(alt.alter_table.drop_constraint), n->drop_index.index_name);
             return exec_alter_table(ctx, &alt);
         }
     return result_error_msg("Index not found");
@@ -3018,13 +3018,13 @@ static QueryResult* exec_create_view(ExecCtx* ctx, ASTNode* n) {
     if (old) memcpy(old->name, saved, sizeof(saved));
     if (fail) return result_error_msg(fail);
     if (old) {
-        snprintf(old->definition, sizeof(old->definition), "%s", n->create_view.definition);
+        sv_strlcpy(old->definition, sizeof(old->definition), n->create_view.definition);
         return result_ok_msg(0);
     }
     ViewSchema* vs = sv_calloc(1, sizeof(ViewSchema));
     if (!vs) return result_error_msg("Out of memory");
-    snprintf(vs->name, sizeof(vs->name), "%s", name);
-    snprintf(vs->definition, sizeof(vs->definition), "%s", n->create_view.definition);
+    sv_strlcpy(vs->name, sizeof(vs->name), name);
+    sv_strlcpy(vs->definition, sizeof(vs->definition), n->create_view.definition);
     int rc = catalog_add_view(ctx->catalog, db->name, vs);
     free(vs);
     if (rc != SV_OK) return result_error_msg("Failed to create view (too many views?)");
@@ -3225,12 +3225,12 @@ static int from_aliases(const char* from, char out[][2][SV_MAX_NAME_LEN], int ma
         expect_table = false;
         int j = i;
         if (j + 2 < tk->count && tk->tokens[j + 1].type == TOK_DOT && tk->tokens[j + 2].type == TOK_IDENTIFIER) j += 2;   // db.tabella
-        snprintf(out[n][1], SV_MAX_NAME_LEN, "%s", tk->tokens[j].text);
-        snprintf(out[n][0], SV_MAX_NAME_LEN, "%s", tk->tokens[j].text);
+        sv_strlcpy(out[n][1], SV_MAX_NAME_LEN, tk->tokens[j].text);
+        sv_strlcpy(out[n][0], SV_MAX_NAME_LEN, tk->tokens[j].text);
         int k = j + 1;
         if (k < tk->count && tk->tokens[k].type == TOK_AS) k++;
         if (k < tk->count && tk->tokens[k].type == TOK_IDENTIFIER && !is_from_keyword(tk->tokens[k].text)) {
-            snprintf(out[n][0], SV_MAX_NAME_LEN, "%s", tk->tokens[k].text);
+            sv_strlcpy(out[n][0], SV_MAX_NAME_LEN, tk->tokens[k].text);
             j = k;
         }
         n++;
@@ -3299,7 +3299,7 @@ static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf, c
         }
         for (int i = 0; i < n->delete_stmt.num_targets; i++) {
             memset(&tg[ntg], 0, sizeof(tg[ntg]));
-            snprintf(tg[ntg].alias, sizeof(tg[ntg].alias), "%s", n->delete_stmt.targets[i]);
+            sv_strlcpy(tg[ntg].alias, sizeof(tg[ntg].alias), n->delete_stmt.targets[i]);
             ntg++;
         }
     } else {
@@ -3314,7 +3314,7 @@ static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf, c
                     return result_error_msg(msg);
                 }
                 memset(&tg[ntg], 0, sizeof(tg[ntg]));
-                snprintf(tg[ntg].alias, sizeof(tg[ntg].alias), "%s", q);
+                sv_strlcpy(tg[ntg].alias, sizeof(tg[ntg].alias), q);
                 tg[ntg].sets = setbuf + (size_t)ntg * (size_t)n->update_stmt.num_sets;
                 f = ntg++;
             }
@@ -3326,8 +3326,8 @@ static QueryResult* exec_dml_multi_impl(ExecCtx* ctx, ASTNode* n, int* setbuf, c
         for (int k = 0; k < nal; k++) if (!strcasecmp(al[k][0], tg[i].alias)) a = k;
         if (a < 0) for (int k = 0; k < nal; k++) if (!strcasecmp(al[k][1], tg[i].alias)) a = k;
         if (a < 0) { snprintf(msg, sizeof(msg), "Unknown table '%.64s' in %s", tg[i].alias, del ? "DELETE" : "UPDATE"); return result_error_msg(msg); }
-        snprintf(tg[i].alias, sizeof(tg[i].alias), "%s", al[a][0]);
-        snprintf(tg[i].table, sizeof(tg[i].table), "%s", al[a][1]);
+        sv_strlcpy(tg[i].alias, sizeof(tg[i].alias), al[a][0]);
+        sv_strlcpy(tg[i].table, sizeof(tg[i].table), al[a][1]);
         TableSchema* ts = catalog_get_table(ctx->catalog, db->name, tg[i].table);
         if (!ts) { snprintf(msg, sizeof(msg), "Table '%.64s' not found", tg[i].table); return result_error_msg(msg); }
         if (!executor_priv_ok(ctx, db->name, ts->name, del ? AUTH_DELETE : AUTH_UPDATE, msg, sizeof(msg))) return result_error_msg(msg);
@@ -3530,7 +3530,7 @@ static QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n) {
             return result_error_msg(pm);
     }
     char tsname[SV_MAX_NAME_LEN];
-    snprintf(tsname, sizeof(tsname), "%s", ts->name);
+    sv_strlcpy(tsname, sizeof(tsname), ts->name);
     // righe: i VALUES, o il risultato della SELECT trasformato in letterali
     ASTExpr** vals = n->insert_stmt.values;
     int nrows = n->insert_stmt.num_rows, nv = n->insert_stmt.num_values;
@@ -3580,7 +3580,7 @@ static QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n) {
             memset(&op, 0, sizeof(op));
             if (n->insert_stmt.mode == INS_REPLACE) {            // via le righe in conflitto, poi di nuovo l'INSERT
                 op.type = NODE_DELETE;
-                snprintf(op.delete_stmt.table_name, sizeof(op.delete_stmt.table_name), "%s", tsname);
+                sv_strlcpy(op.delete_stmt.table_name, sizeof(op.delete_stmt.table_name), tsname);
                 op.delete_stmt.where = where;
                 QueryResult* d = exec_delete(ctx, &op);
                 ast_expr_free(where);
@@ -3590,7 +3590,7 @@ static QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n) {
                 continue;
             }
             op.type = NODE_UPDATE;                               // ON DUPLICATE KEY UPDATE
-            snprintf(op.update_stmt.table_name, sizeof(op.update_stmt.table_name), "%s", tsname);
+            sv_strlcpy(op.update_stmt.table_name, sizeof(op.update_stmt.table_name), tsname);
             op.update_stmt.where = where;
             op.update_stmt.set_cols = n->insert_stmt.dup_cols;  // gli stessi nomi (non si liberano qui)
             op.update_stmt.set_exprs = sv_calloc((size_t)n->insert_stmt.num_dup + 1, sizeof(ASTExpr*));
@@ -3834,7 +3834,7 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
     memset(&g_cap, 0, sizeof(g_cap));
     g_cap.on = true;
     g_cap.depth = ctx->trig_depth;
-    snprintf(g_cap.table, sizeof(g_cap.table), "%s", ts->name);
+    sv_strlcpy(g_cap.table, sizeof(g_cap.table), ts->name);
     int nret = stmt->nret;
     stmt->nret = 0;                                             // lo statement normale
     QueryResult* r = executor_run_impl(ctx, stmt);
@@ -3846,8 +3846,8 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
         ts = catalog_get_table(ctx->catalog, db->name, tname);
         Source s;
         memset(&s, 0, sizeof(s));
-        snprintf(s.name, sizeof(s.name), "%s", ts->name);
-        snprintf(s.table, sizeof(s.table), "%s", ts->name);
+        sv_strlcpy(s.name, sizeof(s.name), ts->name);
+        sv_strlcpy(s.table, sizeof(s.table), ts->name);
         s.ts = ts;
         BindCtx b;
         memset(&b, 0, sizeof(b));
@@ -3874,15 +3874,15 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
                     ASTExpr* c = sv_calloc(1, sizeof(ASTExpr));
                     if (!c) break;
                     c->type = EXPR_COLUMN;
-                    snprintf(c->col_name, sizeof(c->col_name), "%s", ts->columns[ci].name);
+                    sv_strlcpy(c->col_name, sizeof(c->col_name), ts->columns[ci].name);
                     owned[nown++] = c;
-                    snprintf(names[nc], sizeof(names[nc]), "%s", ts->columns[ci].name);
+                    sv_strlcpy(names[nc], sizeof(names[nc]), ts->columns[ci].name);
                     cols[nc++] = c;
                 }
                 continue;
             }
-            if (e->alias[0]) snprintf(names[nc], sizeof(names[nc]), "%s", e->alias);
-            else if (e->type == EXPR_COLUMN) snprintf(names[nc], sizeof(names[nc]), "%s", e->col_name);
+            if (e->alias[0]) sv_strlcpy(names[nc], sizeof(names[nc]), e->alias);
+            else if (e->type == EXPR_COLUMN) sv_strlcpy(names[nc], sizeof(names[nc]), e->col_name);
             else ast_expr_format(e, names[nc], sizeof(names[nc]));
             cols[nc++] = e;
         }
@@ -3948,7 +3948,7 @@ QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt) {
             r = result_error_msg(dm);
         }
         const char* why = sv_scan_abort_why();          // scansione fermata da un errore certo: il suo messaggio
-        if (why && r && !r->success && !strncmp(r->error, "Query cancelled", 15)) snprintf(r->error, sizeof(r->error), "%s", why);
+        if (why && r && !r->success && !strncmp(r->error, "Query cancelled", 15)) sv_strlcpy(r->error, sizeof(r->error), why);
         sv_scan_abort(NULL);                            // finito lo statement: le altre scansioni del thread ripartono
         // FOUND_ROWS() e ROW_COUNT() riguardano lo statement di primo livello (come in MySQL)
         if (r && r->success && stmt->type == NODE_SELECT)
@@ -3992,7 +3992,7 @@ static QueryResult* executor_run_impl(ExecCtx* ctx, ASTNode* stmt) {
                 if (!dn) return result_error_msg("Out of memory");
                 dn->type = NODE_DROP_TABLE;
                 dn->if_exists = stmt->if_exists;
-                snprintf(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), "%s", stmt->drop_table.more[k]);
+                sv_strlcpy(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), stmt->drop_table.more[k]);
                 if (stmt->if_exists && cdb && !catalog_get_table(ctx->catalog, cdb->name, dn->drop_table.table_name)) r = result_ok_msg(0);
                 else r = exec_drop_table(ctx, dn);
                 free(dn);

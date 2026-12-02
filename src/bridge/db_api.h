@@ -95,11 +95,15 @@ typedef struct {
     // righe già consegnate a blocchi (db_execute_stream, P1.14): num_rows = 0, streamed_rows = quante
     bool streamed;
     long long streamed_rows;
-    // interno (blocchi in streaming del motore): celle e testi di tutte le righe in due sole allocazioni;
-    // db_result_free le libera. Mai impostato nei risultati che arrivano a chi chiama db_execute
+    // celle e testi di tutte le righe in due sole allocazioni (risultati delle SELECT): db_result_free le libera;
+    // prima di cambiare una riga, db_result_own_rows
     void* block_cells;
     char* block_text;
 } QueryResult;
+
+// righe del risultato tutte in due allocazioni (block_cells): da chiamare prima di sostituire o liberare una riga
+// (rows[i].cells): ogni riga torna un blocco a sé, come descritto sopra. false se manca memoria
+bool db_result_own_rows(QueryResult* r);
 
 // lista di nomi generica (per sidebar)
 typedef struct {

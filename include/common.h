@@ -52,6 +52,28 @@ static inline int sv_name_ok(const char* s) {
     return 1;
 }
 // nome facoltativo: vuoto = scelto dal motore
+// copia limitata di un testo come snprintf(dst, n, "%s", src) (stesso troncamento, sempre terminato) ma senza il
+// costo di snprintf: nomi di tabelle e colonne copiati più volte in ogni query
+static inline void sv_strlcpy(char* dst, size_t n, const char* src) {
+    if (!n) return;
+    size_t l = strlen(src);
+    if (l >= n) l = n - 1;
+    memmove(dst, src, l);
+    dst[l] = '\0';
+}
+// intero in decimale come "%lld"
+static inline void sv_i64_dec(char* buf, size_t n, long long x) {
+    if (!n) return;
+    char t[24];
+    int k = (int)sizeof(t);
+    unsigned long long u = x < 0 ? 0ULL - (unsigned long long)x : (unsigned long long)x;
+    do { t[--k] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (x < 0) t[--k] = '-';
+    size_t l = sizeof(t) - (size_t)k;
+    if (l > n - 1) l = n - 1;
+    for (size_t i = 0; i < l; i++) buf[i] = t[k + (int)i];
+    buf[l] = '\0';
+}
 static inline int sv_name_ok_opt(const char* s) { return !s || !*s || sv_name_ok(s); }
 
 // nome come una sola parola nei file di testo del motore (utenti, statistiche): i byte <= ' ', '%' e 0x7F diventano

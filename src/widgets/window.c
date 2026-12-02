@@ -2014,12 +2014,14 @@ static void result_set_row(QueryResult* r, int src, const char* const* vals) {
     for (int c = 0; c < r->num_cols && c < GE_MAX_COLS; c++)
         types[c] = c < row->num_cells && row->cells[c].type != CELL_TYPE_NULL ? row->cells[c].type : CELL_TYPE_STRING;
     Row nr = {0};
-    if (!db_row_set(&nr, r->num_cols, vals, types)) return;
+    if (!db_row_set(&nr, r->num_cols, vals, types)) return;      // (prima: vals può puntare ai testi della riga)
+    if (!db_result_own_rows(r)) { free(nr.cells); return; }
     free(row->cells);
     *row = nr;
 }
 
 static void result_remove_row(AppWindow* app, QueryResult* r, int src) {
+    if (!db_result_own_rows(r)) return;
     free(r->rows[src].cells);
     memmove(&r->rows[src], &r->rows[src + 1], sizeof(Row) * (size_t)(r->num_rows - src - 1));
     r->num_rows--;

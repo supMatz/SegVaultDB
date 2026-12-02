@@ -343,7 +343,7 @@ bool auth_init(const char* data_dir) {
             User* u = find_user(a) ? NULL : add_user(a);
             if (!u) continue;
             snprintf(u->salt, sizeof(u->salt), "%.32s", b);
-            snprintf(u->hash, sizeof(u->hash), "%s", c);
+            sv_strlcpy(u->hash, sizeof(u->hash), c);
             if (nf == 5 && strlen(d) == 40) snprintf(u->native, sizeof(u->native), "%.40s", d);
             u->admin = adm != 0;
         } else if (!strncmp(line, "grant", 5)) {
@@ -362,8 +362,8 @@ bool auth_init(const char* data_dir) {
                 fprintf(stderr, "[SegVault] users file: ignoring an unreadable permission line for '%.63s'\n", a);
                 continue;
             }
-            snprintf(b, sizeof(b), "%s", gb);
-            snprintf(c, sizeof(c), "%s", gc);
+            sv_strlcpy(b, sizeof(b), gb);
+            sv_strlcpy(c, sizeof(c), gc);
             User* u = find_user(a);
             Grant* ng = u ? sv_realloc(u->g, sizeof(Grant) * (size_t)(u->ng + 1)) : NULL;
             if (!ng) continue;
@@ -516,8 +516,8 @@ int auth_grant_count(const char* user) { User* u = find_user(user); return u ? u
 bool auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs) {
     User* u = find_user(user);
     if (!u || i < 0 || i >= u->ng) return false;
-    snprintf(db, 64, "%s", u->g[i].db);
-    snprintf(table, 64, "%s", u->g[i].table);
+    sv_strlcpy(db, 64, u->g[i].db);
+    sv_strlcpy(table, 64, u->g[i].table);
     *privs = u->g[i].privs;
     return true;
 }
@@ -634,18 +634,18 @@ static bool target(Cur* c, const char* cur_db, char* db, char* table) {
         t = tk(c);
         if (t && t->type == TOK_STAR) { snprintf(table, 64, "*"); c->i++; }
         else if (!name(c, table, 64)) return false;
-        snprintf(db, 64, "%s", first);
+        sv_strlcpy(db, 64, first);
         return !(db[0] == '*' && table[0] != '*');
     }
     if (!strcmp(first, "*")) {            // * = tutte le tabelle del database corrente
         if (!cur_db || !cur_db[0]) return false;
-        snprintf(db, 64, "%s", cur_db);
+        sv_strlcpy(db, 64, cur_db);
         snprintf(table, 64, "*");
         return true;
     }
     if (!cur_db || !cur_db[0]) return false;
-    snprintf(db, 64, "%s", cur_db);
-    snprintf(table, 64, "%s", first);
+    sv_strlcpy(db, 64, cur_db);
+    sv_strlcpy(table, 64, first);
     return true;
 }
 
@@ -660,8 +660,8 @@ static void set_grant(User* u, const char* db, const char* table, unsigned add, 
     Grant* ng = sv_realloc(u->g, sizeof(Grant) * (size_t)(u->ng + 1));
     if (!ng) return;
     u->g = ng;
-    snprintf(ng[u->ng].db, 64, "%s", db);
-    snprintf(ng[u->ng].table, 64, "%s", table);
+    sv_strlcpy(ng[u->ng].db, 64, db);
+    sv_strlcpy(ng[u->ng].table, 64, table);
     ng[u->ng].privs = add;
     u->ng++;
 }
@@ -773,7 +773,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         if (!word(&c, "BY") || !tk(&c) || tk(&c)->type != TOK_STRING) {
             *out = res_err("Expected IDENTIFIED BY 'password'%s", ""); return true;
         }
-        snprintf(pw, sizeof(pw), "%s", tk(&c)->text);
+        sv_strlcpy(pw, sizeof(pw), tk(&c)->text);
         c.i++;
         if (!at_end(&c)) { *out = res_err("Unexpected text after the password%s", ""); return true; }
         if (strlen(pw) < 4) { *out = res_err("The password needs at least 4 characters%s", ""); return true; }

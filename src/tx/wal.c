@@ -48,7 +48,7 @@ static int parse_header(const uint8_t* h, size_t n, int64_t* base, int64_t* cont
 WAL* wal_create(const char* path) {
     WAL* wal = sv_calloc(1, sizeof(WAL));
     if (!wal) return NULL;
-    snprintf(wal->path, sizeof(wal->path), "%s", path);
+    sv_strlcpy(wal->path, sizeof(wal->path), path);
     wal->fd = sv_open(path, SV_O_RDWR | SV_O_CREAT, 0600);
     if (wal->fd < 0) { free(wal); return NULL; }
     int64_t size = sv_lseek(wal->fd, 0, SEEK_END);
@@ -989,7 +989,7 @@ static int replay_entry(int db_fd, const Rec* e) {
 static void fsync_dir_of(const char* path) {
 #ifndef _WIN32
     char dir[600];
-    snprintf(dir, sizeof(dir), "%s", path);
+    sv_strlcpy(dir, sizeof(dir), path);
     char* sl = strrchr(dir, '/');
     if (sl) *sl = '\0'; else snprintf(dir, sizeof(dir), ".");
     int fd = open(dir, O_RDONLY);

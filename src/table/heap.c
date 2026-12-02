@@ -701,7 +701,7 @@ static _Thread_local bool t_abort;
 static _Thread_local char t_abort_why[200];
 void sv_scan_abort(const char* why) {
     t_abort = why != NULL;
-    snprintf(t_abort_why, sizeof(t_abort_why), "%s", why ? why : "");
+    sv_strlcpy(t_abort_why, sizeof(t_abort_why), why ? why : "");
 }
 const char* sv_scan_abort_why(void) { return t_abort ? t_abort_why : NULL; }
 

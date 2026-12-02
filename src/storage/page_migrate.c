@@ -223,7 +223,7 @@ int page_migrate(int fd, const char* path, bool log_present, char* err, size_t e
     // le pagine delle catene vecchie: libere (riusabili)
     if (nfreed) {
         char fl[1100];
-        snprintf(fl, sizeof(fl), "%s", path);
+        sv_strlcpy(fl, sizeof(fl), path);
         char* sl = strrchr(fl, '/');
 #ifdef _WIN32
         char* bs = strrchr(fl, '\\');

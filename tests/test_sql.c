@@ -2543,6 +2543,23 @@ int main(void) {
         t("DROP TABLE ext", "OK:0");
     }
 
+    {   // risultati in due allocazioni: db_result_own_rows riporta ogni riga a un blocco a sé (la GUI le cambia)
+        QueryResult* r = db_execute("SELECT x, CONCAT('v', x) FROM GENERATE_SERIES(1, 300) AS g(x)");
+        tests++;
+        if (!r || !r->success || !r->block_cells || r->num_rows != 300) { failed++; printf("FAIL block result\n"); }
+        else {
+            bool ok = db_result_own_rows(r) && !r->block_cells;
+            for (int i = 0; ok && i < r->num_rows; i++) {
+                char want[16];
+                snprintf(want, sizeof(want), "v%d", i + 1);
+                ok = !strcmp(r->rows[i].cells[1].value, want);
+            }
+            if (ok) { free(r->rows[7].cells); r->rows[7] = r->rows[--r->num_rows]; }   // come result_remove_row
+            if (!ok) { failed++; printf("FAIL db_result_own_rows\n"); }
+        }
+        db_result_free(r);
+    }
+
     db_shutdown();
     crash_recovery_test();
     if (system("rm -rf sv_sql_test") != 0) { /* nulla */ }

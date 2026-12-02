@@ -71,7 +71,7 @@ char* executor_create_statement(Catalog* cat, const char* db, const char* table,
         else if (c->type == SV_TYPE_DECIMAL && c->size > 0)
             snprintf(type, sizeof(type), "DECIMAL(%d)", c->size);
         else
-            snprintf(type, sizeof(type), "%s", datatype_name(c->type));
+            sv_strlcpy(type, sizeof(type), datatype_name(c->type));
         // tipi numerici come sono stati dichiarati: TINYINT, INT UNSIGNED, DECIMAL(5,2) UNSIGNED (prima diventavano
         // INT / BIGINT e un dump o CREATE TABLE ... LIKE perdeva limiti e UNSIGNED)
         bool numeric = c->type == SV_TYPE_INT || c->type == SV_TYPE_BIGINT || c->type == SV_TYPE_FLOAT || c->type == SV_TYPE_DECIMAL;
@@ -260,7 +260,7 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
             const Constraint* c = &ts->constraints[i];
             TBuf cb = {0};
             tb_cols(&cb, ts, c->cols, c->ncols);
-            snprintf(a, sizeof(a), "%s", cb.p ? cb.p : "");
+            sv_strlcpy(a, sizeof(a), cb.p ? cb.p : "");
             free(cb.p);
             b2[0] = '\0';
             if (c->kind == CONS_FOREIGN) {
@@ -268,7 +268,7 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
                 for (int k = 0; k < c->ncols && len < sizeof(b2); k++) len += (size_t)snprintf(b2 + len, sizeof(b2) - len, "%s%.64s", k ? ", " : "", c->ref_cols[k]);
                 if (len < sizeof(b2)) snprintf(b2 + len, sizeof(b2) - len, ")");
             }
-            snprintf(c3, sizeof(c3), "%s", c->check);
+            sv_strlcpy(c3, sizeof(c3), c->check);
             const char* type = c->kind == CONS_PRIMARY ? "PRIMARY KEY" : c->kind == CONS_UNIQUE ? "UNIQUE" :
                                c->kind == CONS_FOREIGN ? "FOREIGN KEY" : "CHECK";
             bool fk = c->kind == CONS_FOREIGN;
@@ -288,7 +288,7 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
     KeyDef keys[SV_MAX_CONSTRAINTS + 1];
     int nk = table_keys(ts, keys, SV_MAX_CONSTRAINTS + 1);
     for (int k = 0; k < nk; k++) {
-        snprintf(ix[nix].name, sizeof(ix[nix].name), "%s", keys[k].name);
+        sv_strlcpy(ix[nix].name, sizeof(ix[nix].name), keys[k].name);
         memcpy(ix[nix].cols, keys[k].cols, sizeof(int) * (size_t)keys[k].n);
         ix[nix].n = keys[k].n;
         ix[nix].kind = keys[k].primary ? "PRIMARY KEY (hash)" : "UNIQUE (hash)";
@@ -297,14 +297,14 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
     for (int i = 0; i < ts->num_indexes; i++) {
         int ci = catalog_get_col_index(ts, ts->indexes[i].col_name);
         if (ci < 0) continue;
-        snprintf(ix[nix].name, sizeof(ix[nix].name), "%s", ts->indexes[i].name);
+        sv_strlcpy(ix[nix].name, sizeof(ix[nix].name), ts->indexes[i].name);
         ix[nix].cols[0] = ci; ix[nix].n = 1; ix[nix].kind = "INDEX (hash)";
         nix++;
     }
     for (int i = 0; i < ts->num_constraints; i++) {
         const Constraint* c = &ts->constraints[i];
         if (c->kind != CONS_FOREIGN) continue;
-        snprintf(ix[nix].name, sizeof(ix[nix].name), "%s", c->name);
+        sv_strlcpy(ix[nix].name, sizeof(ix[nix].name), c->name);
         for (int k = 0; k < c->ncols; k++) ix[nix].cols[k] = c->cols[k];
         ix[nix].n = c->ncols; ix[nix].kind = "FOREIGN KEY checks (hash)";
         nix++;
