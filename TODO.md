@@ -1,28 +1,18 @@
 # SegVaultDB — Engineering Roadmap
 
-## Stato attuale — versione 1.6.0, aggiornato al 2026-11-28
+## Stato attuale — versione 1.8.0, aggiornato al 2026-12-02
 
-Versione nel codice: **1.6.0** (`include/common.h`), ultima release pubblicata **v1.6.0**. Le voci completate (tutta
-la P0, la maggior parte di P1–P3, le voci corrette della code review del 2026-11-26 e la roadmap di parità XAMPP)
-sono state tolte da questo file il 2026-11-27; il testo completo di prima è `git show e29d95a:TODO.md`, quello
-della 1.2.0 `git show v1.2.0:TODO.md`. `[ ]` da fare · `[~]` in corso · `[x]` fatto (in attesa di pulizia).
+Versione nel codice: **1.8.0** (`include/common.h`). Nella 1.8.0: **P1.21** (memoria con dati più grandi della cache:
+5 M righe 802 → 365 MB, MariaDB 382), **P4.6** (import / dump in streaming, `--import` / `--dump`), apertura e
+chiusura del database, filtri interi sui byte delle righe, ROLLBACK dal log in memoria, alberi degli indici costruiti
+con memoria limitata, e la divisione di `executor.c` (**CR-M6**, sette file). Confronto completo in
+`docs/release-notes-v1.8.0.md`: contro MariaDB 10.11 avanti o pari in ogni scenario; contro SQLite nel processo
+restano sotto caricamento (×0,62), ROLLBACK (×0,58), intervalli (×0,90), prima ricerca dopo la riapertura (×0,82).
 
-Nella 1.6.0: i 9 difetti dell'**audit del motore** (AUD-1 … AUD-9), **P1.19** (livello di isolamento), **P4.20**
-(licenza MIT), parte di **P2.16** (budget di connessioni separati; resta il ciclo di eventi), **P4.5**
-(`information_schema`, `SHOW STATUS`, `@@sql_mode`), **P4.14** (posta in tempo reale), **P4.23**
-(`make test-offline`), **P3.12** (funzioni con più di 32 argomenti, `INSERT` fino a 1024 valori per riga, liste di
-`DROP` / `CHECK TABLE` senza limite e la falla di permessi di `DROP TABLE a, b`), **CR-B10** (overflow dei DOUBLE,
-date contro espressioni calcolate) e il Designer fluido sui database grandi (rasterizzazione delle linee).
-
-CI (2026-11-28): `bench` blocca solo sugli scenari CPU-bound stabili (`make bench-ci`, `bench/baseline-ci.json`);
-il job macOS ha un limite di 45 minuti e stampa gli stack se una suite si blocca. **Da verificare:** la causa del
-blocco di `test_durability` su macOS (corretto il diario della caduta di corrente, che usava `/proc`; se resta,
-lo stack è nel log del job) e `point_lookup` −36 % rispetto a SQLite fra `d228391` e la 1.5.2 sui runner (forse
-rumore: rifare `make bench` in locale contro `bench/baseline.json`).
-
-Aperte, in ordine di gravità: P1.14, P1.15, P1.17, P1.18, P1.20 (motore), P2.16 (ciclo di eventi), P3.9 / P3.11 /
-P3.12 (audit e limiti rimasti), P3.13–P3.14, P4.1–P4.23 tranne P4.20 (parità di prodotto), CR-M2 / M5 / M6 / M11
-(refactoring) e CR-B10 (differenze minori da MySQL).
+Aperte, in ordine di gravità: P1.14, P1.15, P1.17 (fase 2: una scrittura lunga ferma le letture lunghe), P1.18
+(chiavi composte, FOR UPDATE per righe), P2.16 (ciclo di eventi), P3.9 / P3.12 / P3.13 / P3.14, P4.x (parità di
+prodotto: P4.6 resta per `LOAD DATA` e `.sql.gz`), CR-M2 / M5 / M6 (`select.c`, `server.c`, `window.c` sopra le
+3 000 righe) / M11, CR-B10.
 
 ## Audit del motore 2026-11-27 (v1.5.2 + Unreleased, `e29d95a`)
 
