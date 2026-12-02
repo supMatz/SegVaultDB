@@ -8,6 +8,8 @@ SCOPO: segvault-server — il motore SegVault come servizio HTTP/JSON, senza GUI
 #include "tls.h"
 #include "service.h"
 #include "../bridge/db_api.h"
+#include "../app/sql_import.h"
+#include "../app/sql_dump.h"
 #include "../../include/common.h"
 #include <signal.h>
 #include <stdio.h>
@@ -124,6 +126,32 @@ static void on_signal(int sig) {
     if (g_server) sv_server_stop(g_server);   // solo un flag: sicuro in un gestore di segnale
 }
 
+// --import FILE (P4.6): script o dump eseguito in streaming, avanzamento su stderr, poi chiusura
+static void import_progress(void* ud, const SqlImportProgress* p) {
+    double* last = ud;
+    double mb = (double)p->bytes_done / 1048576.0, tot = (double)p->bytes_total / 1048576.0;
+    if (p->seconds - *last < 1.0 && p->bytes_done < p->bytes_total) return;
+    *last = p->seconds;
+    fprintf(stderr, "import: %.0f / %.0f MB (%.0f%%), %lld statements, %.1f MB/s\n", mb, tot,
+            tot > 0 ? mb * 100.0 / tot : 100.0, p->statements, p->seconds > 0 ? mb / p->seconds : 0.0);
+}
+static int run_import(const char* path, const char* db, bool force) {
+    double last = -10;
+    SqlImportOptions o;
+    memset(&o, 0, sizeof(o));
+    o.database = db;
+    o.force = force;
+    o.progress = import_progress;
+    o.ud = &last;
+    SqlImportProgress p;
+    bool ok = sql_import_file(path, &o, &p);
+    if (p.error[0]) fprintf(stderr, "import: %s\n", p.error);
+    fprintf(stderr, "import %s: %lld statements%s, %lld rows, %lld errors, %lld skipped, %.1f s\n", ok ? "done" : "stopped",
+            p.statements, p.mysql_dump ? " (MySQL dump)" : "", p.rows, p.errors, p.skipped, p.seconds);
+    db_shutdown();
+    return ok ? 0 : 1;
+}
+
 static void usage(const char* argv0) {
     printf("SegVault %s - HTTP/JSON server\n\n"
            "Usage: %s [options] [data-directory]   (default data directory: ./data)\n\n"
@@ -190,6 +218,11 @@ static void usage(const char* argv0) {
            "      --cgi             run CGI programs of the site (.cgi, .pl, .py, .rb: Perl, Python, Ruby), as mod_cgi\n"
            "      --no-htaccess     ignore .htaccess files (by default their mod_rewrite rules, Require all denied\n"
            "                        and Options -Indexes apply, as in Apache)\n"
+           "      --import FILE     run an SQL script or a MySQL / MariaDB / phpMyAdmin dump into the data directory\n"
+           "                        and exit (streamed: any size, constant memory; -d DB = target database,\n"
+           "                        --force = continue after errors). The server must not be running on it\n"
+           "      --dump DB FILE    write an SQL dump of database DB (structure, data, foreign keys, views, triggers,\n"
+           "                        routines) to FILE and exit; streamed, constant memory\n"
            "  -q, --quiet           do not log requests\n"
            "  -h, --help            this help\n\n"
            "API: GET /api/v1/health, GET /api/v1/status, POST /api/v1/query,\n"
@@ -227,6 +260,9 @@ int main(int argc, char** argv) {
     }
     char php_path[1024];
     cfg.token = getenv("SEGVAULT_TOKEN");
+    const char* import_path = NULL;
+    const char* dump_db = NULL, *dump_path = NULL;
+    bool import_force = false;
 
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
@@ -288,6 +324,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(a, "--no-dir-listing")) cfg.dir_listing = false;
         else if (!strcmp(a, "--no-htaccess")) cfg.no_htaccess = true;
         else if (!strcmp(a, "--cgi")) cfg.cgi = true;
+        else if (ARG("--import", "--import")) import_path = argv[++i];
+        else if (!strcmp(a, "--dump") && i + 2 < argc) { dump_db = argv[++i]; dump_path = argv[++i]; }
+        else if (!strcmp(a, "--force")) import_force = true;
         else if (a[0] == '-') { fprintf(stderr, "unknown or incomplete option: %s (see --help)\n", a); return 2; }
         else data_dir = a;
         #undef ARG
@@ -398,6 +437,16 @@ int main(int argc, char** argv) {
         fprintf(stderr, "--synchronous must be OFF, NORMAL or FULL\n");
         db_shutdown();
         return 1;
+    }
+    if (import_path) return run_import(import_path, cfg.default_db, import_force);
+    if (dump_db) {
+        SqlDumpStats st;
+        char err[400];
+        bool ok = sql_dump_database(dump_db, dump_path, &st, err, sizeof(err));
+        if (ok) fprintf(stderr, "dump of %s: %d tables, %lld rows written to %s\n", dump_db, st.tables, st.rows, dump_path);
+        else fprintf(stderr, "dump not written: %s\n", err);
+        db_shutdown();
+        return ok ? 0 : 1;
     }
 
     // --users senza utenti né token: nessuno potrebbe entrare per creare il primo utente
