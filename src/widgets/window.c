@@ -12,6 +12,8 @@
 #include "db_tools.h"
 #include "users_view.h"
 #include "mysql_import.h"
+#include "sql_import.h"
+#include "sql_dump.h"
 #include <stdio.h>
 #include <strings.h>
 #include <string.h>
@@ -896,6 +898,10 @@ static Rect ui_wait_box(int win_w, int win_h, Rect* cancel_btn) {
     return box;
 }
 
+// avanzamento di un lavoro lungo di ui_call (import in streaming, P4.6): byte fatti / totali, scritti dal thread del
+// lavoro e letti dal ridisegno del riquadro; s_ui_cancel = Annulla / Esc del lavoro in corso
+static atomic_llong s_prog_done, s_prog_total;
+static atomic_int*  s_ui_cancel;
 static void ui_wait_draw(AppWindow* app, int win_w, int win_h, uint64_t since, bool cancelling) {
     PlatformWindow* win = app->win;
     Rect cb;
@@ -904,7 +910,11 @@ static void ui_wait_draw(AppWindow* app, int win_w, int win_h, uint64_t since, b
     ui_round_box(win, box, TH_ELEVATED, TH_BORDER, 8);
     char msg[96];
     unsigned secs = (unsigned)((platform_time_ms() - since) / 1000);
-    snprintf(msg, sizeof(msg), cancelling ? "Cancelling\xe2\x80\xa6" : "Waiting for the database\xe2\x80\xa6 %us", secs);
+    long long pd = atomic_load(&s_prog_done), pt = atomic_load(&s_prog_total);
+    if (cancelling) snprintf(msg, sizeof(msg), "Cancelling\xe2\x80\xa6");
+    else if (pt > 0) snprintf(msg, sizeof(msg), "Importing\xe2\x80\xa6 %lld / %lld MB (%d%%) %us", pd >> 20, pt >> 20,
+                              (int)(pd * 100 / pt), secs);
+    else snprintf(msg, sizeof(msg), "Waiting for the database\xe2\x80\xa6 %us", secs);
     int fs = TH_FONT_UI;
     platform_draw_text_ex(win, msg, -1, (Point){box.x + 18, box.y + 14}, TH_TEXT, fs, FONT_UI_BOLD);
     platform_draw_text_ex(win, "Another session may hold a lock \xc2\xb7 Esc cancels", -1,
@@ -939,7 +949,9 @@ static void ui_call(void (*fn)(void* arg), void* arg) {
     if (!u) { fn(arg); return; }
     u->fn = fn;
     u->arg = arg;
+    s_ui_cancel = &u->cancel;
     ui_wait_for(u);
+    s_ui_cancel = NULL;
     free(u);
 }
 
@@ -4402,7 +4414,60 @@ static bool import_csv(AppWindow* app, const char* path) {
 
 static bool g_next_run_import;          // il prossimo run_text viene da un file (dump / script)
 
+// file grandi (dump da centinaia di MB): eseguiti a blocchi, senza caricarli (P4.6). Avanzamento nel riquadro
+// d'attesa, Esc annulla; le righe importate fino a un errore restano (come mysql < dump.sql)
+#define STREAM_IMPORT_BYTES (16LL << 20)
+typedef struct { const char* path; SqlImportProgress p; bool ok; } ImpJob;
+static void imp_progress(void* ud, const SqlImportProgress* p) {
+    (void)ud;
+    atomic_store(&s_prog_done, p->bytes_done);
+}
+static void import_job(void* a) {
+    ImpJob* j = a;
+    SqlImportOptions o;
+    memset(&o, 0, sizeof(o));
+    o.cancel = s_ui_cancel;
+    o.progress = imp_progress;
+    j->ok = sql_import_file(j->path, &o, &j->p);
+}
+static bool import_streamed(AppWindow* app, const char* path, long long size) {
+    ImpJob* j = calloc(1, sizeof(ImpJob));
+    if (!j) { set_status(app, STATUS_ERROR, "Out of memory", ""); return false; }
+    j->path = path;
+    atomic_store(&s_prog_done, 0);
+    atomic_store(&s_prog_total, size);
+    ui_call(import_job, j);
+    atomic_store(&s_prog_total, 0);
+    char msg[1200];
+    const SqlImportProgress* p = &j->p;
+    if (j->ok)
+        snprintf(msg, sizeof(msg), "Import of %.200s: %lld statements%s, %lld rows in %.1f s", base_name(path), p->statements,
+                 p->mysql_dump ? " (MySQL dump)" : "", p->rows, p->seconds);
+    else if (p->cancelled)
+        snprintf(msg, sizeof(msg), "Import of %.200s cancelled after %lld statements (%lld MB): the rows imported so far stay",
+                 base_name(path), p->statements, p->bytes_done >> 20);
+    else snprintf(msg, sizeof(msg), "Import of %.200s stopped: %.900s", base_name(path), p->error);
+    set_status(app, j->ok ? STATUS_OK : STATUS_ERROR, msg, "");
+    bool ok = j->ok;
+    free(j);
+    refresh_tree(app);                                   // tabelle e database nuovi
+    return ok;
+}
+
 static bool run_file(AppWindow* app, const char* path) {
+    {
+        FILE* f = fopen(path, "rb");
+        long long size = -1;
+        if (f) {
+#ifdef _WIN32
+            if (_fseeki64(f, 0, SEEK_END) == 0) size = _ftelli64(f);
+#else
+            if (fseeko(f, 0, SEEK_END) == 0) size = (long long)ftello(f);
+#endif
+            fclose(f);
+        }
+        if (size >= STREAM_IMPORT_BYTES) return import_streamed(app, path, size);
+    }
     char* sql = ui_read_file(path, NULL);
     if (!sql) {
         char msg[1200];
@@ -4434,74 +4499,18 @@ static bool run_file(AppWindow* app, const char* path) {
 typedef struct {
     const char* path;
     char        dbname[128], qdb[SQL_IDENT_MAX];
-    char        failed[128];                         // tabella che non si è potuta leggere: niente dump a metà
-    bool        oom, written;
-    int         tables, rows, werr;
+    char        err[300];                            // perché il file non è stato scritto (sql_dump_database)
+    bool        written;
+    int         tables;
+    long long   rows;
 } DumpJob;
 
 static void dump_job(void* arg) {
     DumpJob* j = arg;
-    SBuf b = {0};
-    char when[32], line[512];
-    const char* dbname = j->dbname;
-    const char* qdb = j->qdb;
-    now_str(when, sizeof(when));
-    snprintf(line, sizeof(line), "-- SegVault dump of database %s, %s\n\nCREATE DATABASE %s;\nUSE %s;\n\n", qdb, when, qdb, qdb);
-    sb_add(&b, line);
-    NameList* nl = db_list_tables(dbname);
-    for (int i = 0; nl && i < nl->count && !j->failed[0]; i++) {
-        const char* t = nl->names[i];
-        char qt[SQL_IDENT_MAX];
-        if (!sql_ident(qt, sizeof(qt), t)) { snprintf(j->failed, sizeof(j->failed), "%s", t); break; }
-        char* create = db_get_create_statement_nofk(dbname, t);   // le FOREIGN KEY alla fine
-        if (create) {
-            sb_add(&b, create);
-            size_t cl = strlen(create);
-            sb_add(&b, cl && create[cl - 1] == ';' ? "\n" : ";\n");
-            db_free_string(create);
-        }
-        snprintf(line, sizeof(line), "SELECT * FROM %s", qt);
-        QueryResult* r = db_execute(line);            // già nel thread del lavoro (annullabile con Esc)
-        if (!r || !r->success) snprintf(j->failed, sizeof(j->failed), "%s", t);
-        if (r && r->success) {
-            for (int k = 0; k < r->num_rows; k++) {
-                snprintf(line, sizeof(line), "INSERT INTO %s VALUES (", qt);
-                sb_add(&b, line);
-                for (int c = 0; c < r->rows[k].num_cells; c++) {
-                    char* lit = export_sql_literal(&r->rows[k].cells[c]);
-                    if (c) sb_add(&b, ", ");
-                    sb_add(&b, lit ? lit : "NULL");
-                    free(lit);
-                }
-                sb_add(&b, ");\n");
-                j->rows++;
-            }
-        }
-        db_result_free(r);
-        sb_add(&b, "\n");
-        j->tables++;
-    }
-    // chiavi esterne dopo i dati di tutte le tabelle: lo script si ricarica in qualunque ordine
-    for (int i = 0; nl && i < nl->count; i++) {
-        char* fk = db_get_foreign_keys(dbname, nl->names[i]);
-        if (fk && fk[0]) sb_add(&b, fk);
-        db_free_string(fk);
-    }
-    // viste dopo le tabelle; trigger dopo i dati (non devono scattare durante il ripristino); procedure
-    for (int w = 0; w < 3 && !j->failed[0]; w++) {
-        char* objs = db_get_objects_sql(dbname, w);
-        if (!objs) b.oom = true;
-        if (objs && objs[0]) { sb_add(&b, "\n"); sb_add(&b, objs); }
-        db_free_string(objs);
-    }
-    db_namelist_free(nl);
-    j->oom = b.oom;
-    if (!j->failed[0] && !b.oom) {                    // un dump incompleto scritto come riuscito è peggio di nessun dump
-        errno = 0;
-        j->written = b.p && write_text_file(j->path, b.p);
-        j->werr = errno;
-    }
-    free(b.p);
+    SqlDumpStats st;
+    j->written = sql_dump_database(j->dbname, j->path, &st, j->err, sizeof(j->err));
+    j->tables = st.tables;
+    j->rows = st.rows;
 }
 
 // script SQL con struttura e dati di tutte le tabelle del database corrente
@@ -4521,13 +4530,9 @@ static bool dump_database(AppWindow* app, const char* path) {
     }
     ui_call(dump_job, j);
     char msg[1300];
-    bool ok = !j->failed[0] && !j->oom && j->written;
-    if (j->failed[0] || j->oom)
-        snprintf(msg, sizeof(msg), "Dump not written: %s%.200s", j->failed[0] ? "cannot read table " : "out of memory", j->failed);
-    else if (ok)
-        snprintf(msg, sizeof(msg), "Dump of %s: %d table%s, %d rows written to %s", j->dbname, j->tables, j->tables == 1 ? "" : "s", j->rows, path);
-    else
-        snprintf(msg, sizeof(msg), "Cannot write %s: %s", path, strerror(j->werr ? j->werr : EIO));
+    bool ok = j->written;
+    if (ok) snprintf(msg, sizeof(msg), "Dump of %s: %d table%s, %lld rows written to %s", j->dbname, j->tables, j->tables == 1 ? "" : "s", j->rows, path);
+    else snprintf(msg, sizeof(msg), "Dump not written: %.300s", j->err);
     free(j);
     set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
     return ok;

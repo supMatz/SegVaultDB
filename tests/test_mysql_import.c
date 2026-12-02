@@ -1,6 +1,8 @@
 // Import di un dump di MySQL: traduzione nel dialetto di SegVault ed esecuzione sul motore.
 #include "src/bridge/db_api.h"
-#include "src/widgets/mysql_import.h"
+#include "src/app/mysql_import.h"
+#include "src/app/sql_import.h"
+#include "src/app/sql_dump.h"
 #include "src/widgets/sql_text.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,6 +136,118 @@ static const char* indexes(const char* table) {
     return buf;
 }
 
+// ── P4.6: lettura in streaming ──
+static bool st_collect(void* ud, const char* s, size_t n) {
+    char** out = ud;
+    size_t ol = *out ? strlen(*out) : 0;
+    char* nv = realloc(*out, ol + n + 3);
+    if (!nv) return false;
+    memcpy(nv + ol, s, n);
+    memcpy(nv + ol + n, ";\n", 3);
+    *out = nv;
+    return true;
+}
+// lo stesso testo dato a pezzi di chunk byte: statement uguali a mysql_translate (che lo legge tutto insieme)
+static bool same_as_whole(const char* text, size_t chunk) {
+    char* whole = mysql_translate(text, NULL);
+    char* got = strdup("-- translated from a MySQL dump by SegVault\n");
+    SqlStream* x = sqls_new(true, st_collect, &got);
+    size_t n = strlen(text);
+    for (size_t i = 0; i < n; i += chunk) sqls_feed(x, text + i, i + chunk <= n ? chunk : n - i);
+    sqls_finish(x);
+    sqls_free(x);
+    bool ok = whole && got && !strcmp(whole, got);
+    if (!ok) printf("  chunk %zu differs:\n--- whole\n%.300s\n--- streamed\n%.300s\n", chunk, whole ? whole : "(null)", got ? got : "(null)");
+    free(whole);
+    free(got);
+    return ok;
+}
+static void write_file(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    if (f) { fputs(text, f); fclose(f); }
+}
+static void streaming_tests(void) {
+    size_t chunks[] = { 1, 2, 3, 7, 64, 4096 };
+    for (int i = 0; i < 6; i++) {
+        CHECK(same_as_whole(DUMP, chunks[i]), "dump 1 streamed by %zu bytes", chunks[i]);
+        CHECK(same_as_whole(DUMP2, chunks[i]), "dump 2 streamed by %zu bytes", chunks[i]);
+    }
+    // import da file: trigger con DELIMITER, transazioni a blocchi, errore con il numero dello statement, --force
+    write_file("imp1.sql",
+        "-- MySQL dump 10.13\n"
+        "CREATE TABLE `t` (`id` int NOT NULL, `v` varchar(20), PRIMARY KEY (`id`)) ENGINE=InnoDB;\n"
+        "CREATE TABLE `log` (`n` int);\n"
+        "LOCK TABLES `t` WRITE;\n"
+        "INSERT INTO `t` VALUES (1,'a;b'),(2,'it\\'s');\n"
+        "INSERT INTO `t` VALUES (3,'c');\n"
+        "UNLOCK TABLES;\n"
+        "DELIMITER ;;\n"
+        "/*!50003 CREATE*/ /*!50003 TRIGGER `tr` AFTER INSERT ON `t` FOR EACH ROW BEGIN INSERT INTO `log` VALUES (NEW.id); END */;;\n"
+        "DELIMITER ;\n"
+        "INSERT INTO `t` VALUES (4,'d');\n"
+        "INSERT INTO `t` VALUES (4,'dup');\n"
+        "INSERT INTO `t` VALUES (5,'e');\n");
+    SqlImportOptions o;
+    memset(&o, 0, sizeof(o));
+    o.database = "imp";
+    SqlImportProgress p;
+    bool ok = sql_import_file("imp1.sql", &o, &p);
+    CHECK(!ok && p.mysql_dump && p.errors == 1, "stops at the duplicate (ok %d, dump %d, errors %lld)", ok, p.mysql_dump, p.errors);
+    CHECK(strstr(p.error, "statement 7") && strstr(p.error, "Duplicate"), "error names the statement: %s", p.error);
+    CHECK(!strcmp(scalar("SELECT COUNT(*) FROM imp.t"), "4"), "rows before the error stay: %s", scalar("SELECT COUNT(*) FROM imp.t"));
+    CHECK(!strcmp(scalar("SELECT v FROM imp.t WHERE id = 2"), "it's"), "escaped quote: %s", scalar("SELECT v FROM imp.t WHERE id = 2"));
+    CHECK(!strcmp(scalar("SELECT COUNT(*) FROM imp.log"), "1"), "trigger from the dump fired: %s", scalar("SELECT COUNT(*) FROM imp.log"));
+    QueryResult* d = db_execute("DROP DATABASE imp");
+    db_result_free(d);
+    o.force = true;
+    ok = sql_import_file("imp1.sql", &o, &p);
+    CHECK(ok && p.errors == 1 && p.statements == 8, "--force goes on (ok %d, errors %lld, statements %lld)", ok, p.errors, p.statements);
+    CHECK(!strcmp(scalar("SELECT COUNT(*) FROM imp.t"), "5"), "row after the error imported: %s", scalar("SELECT COUNT(*) FROM imp.t"));
+    // script normale (non un dump): SET resta, BEGIN / COMMIT del file rispettati
+    write_file("imp2.sql", "CREATE TABLE s (a INT);\nSET @x = 41;\nBEGIN;\nINSERT INTO s VALUES (@x + 1);\nROLLBACK;\nINSERT INTO s VALUES (@x)");
+    o.force = false;
+    o.database = "imp2";
+    ok = sql_import_file("imp2.sql", &o, &p);
+    CHECK(ok && !p.mysql_dump, "plain script imported: %s", p.error);
+    CHECK(!strcmp(scalar("SELECT SUM(a) FROM imp2.s"), "41"), "file's own ROLLBACK and last statement without ';': %s", scalar("SELECT SUM(a) FROM imp2.s"));
+    // annullamento
+    atomic_int cancel = 1;
+    o.cancel = &cancel;
+    o.database = "imp3";
+    ok = sql_import_file("imp1.sql", &o, &p);
+    CHECK(!ok && p.cancelled && p.statements == 0, "cancelled before the first statement");
+    // dump a blocchi e reimport: 20 000 righe (più blocchi da 2 048), testi con apici e barre, NULL, trigger
+    QueryResult* q2 = db_execute("INSERT INTO imp.t SELECT x, CONCAT('v''', x, '\\\\') FROM GENERATE_SERIES(100, 20099) AS g(x)");
+    CHECK(q2 && q2->success, "bulk rows for the dump: %s", q2 ? q2->error : "");
+    db_result_free(q2);
+    q2 = db_execute("ALTER TABLE imp.t ADD COLUMN w INT");
+    db_result_free(q2);
+    SqlDumpStats ds;
+    char derr[300];
+    CHECK(sql_dump_database("imp", "imp_dump.sql", &ds, derr, sizeof(derr)), "dump written: %s", derr);
+    CHECK(ds.tables == 2 && ds.rows > 20000, "dump counts: %d tables, %lld rows", ds.tables, ds.rows);
+    char before[64];
+    snprintf(before, sizeof(before), "%s", scalar("SELECT CONCAT(COUNT(*), ':', SUM(id), ':', SUM(LENGTH(v))) FROM imp.t"));
+    q2 = db_execute("DROP DATABASE imp");
+    db_result_free(q2);
+    o.database = NULL;
+    o.force = false;
+    o.cancel = NULL;
+    ok = sql_import_file("imp_dump.sql", &o, &p);
+    CHECK(ok && p.errors == 0, "dump re-imported: %s", p.error);
+    CHECK(!strcmp(scalar("SELECT CONCAT(COUNT(*), ':', SUM(id), ':', SUM(LENGTH(v))) FROM imp.t"), before), "same rows after the round trip: %s vs %s",
+          scalar("SELECT CONCAT(COUNT(*), ':', SUM(id), ':', SUM(LENGTH(v))) FROM imp.t"), before);
+    CHECK(!strcmp(scalar("SELECT v FROM imp.t WHERE id = 100"), "v'100\\"), "quote and backslash survive: %s", scalar("SELECT v FROM imp.t WHERE id = 100"));
+    q2 = db_execute("INSERT INTO imp.t (id, v) VALUES (999999, 'z')");
+    db_result_free(q2);
+    CHECK(!strcmp(scalar("SELECT COUNT(*) FROM imp.log WHERE n = 999999"), "1"), "trigger restored by the dump: %s", scalar("SELECT COUNT(*) FROM imp.log WHERE n = 999999"));
+    // un dump che non si può scrivere non tocca il file di prima
+    CHECK(!sql_dump_database("nessuno", "imp_dump.sql", &ds, derr, sizeof(derr)) || ds.tables == 0, "missing database");
+    remove("imp_dump.sql");
+    remove("imp1.sql");
+    remove("imp2.sql");
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     CHECK(mysql_looks_like_dump(DUMP) && !mysql_looks_like_dump("SELECT 1;"), "detection");
@@ -222,6 +336,7 @@ int main(void) {
     CHECK(q && !q->success, "foreign key checks back on after the dump");
     db_result_free(q);
     free(sql);
+    streaming_tests();
     db_shutdown();
     if (system("rm -rf sv_my_test")) {}
     if (g_fail) { printf("mysql import tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

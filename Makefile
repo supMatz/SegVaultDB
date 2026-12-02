@@ -26,8 +26,8 @@ ifeq ($(shell uname -s 2>/dev/null), Darwin)
     HARDEN_LDFLAGS =                 # il linker di macOS non ha -z relro / now (PIE è già il default)
 endif
 DEPFLAGS = -MMD -MP   # file .d: un header modificato ricompila chi lo include
-BASE_INCLUDES = -Iinclude -Isrc -Isrc/platform -Isrc/widgets -Isrc/catalog -Isrc/storage -Isrc/table -Isrc/index -Isrc/query -Isrc/tx -Isrc/bridge
-INCLUDES = $(XFT_CFLAGS) -Iinclude -Isrc -Isrc/platform -Isrc/widgets -Isrc/catalog -Isrc/storage -Isrc/table -Isrc/index -Isrc/query -Isrc/tx -Isrc/bridge
+BASE_INCLUDES = -Iinclude -Isrc -Isrc/app -Isrc/platform -Isrc/widgets -Isrc/catalog -Isrc/storage -Isrc/table -Isrc/index -Isrc/query -Isrc/tx -Isrc/bridge
+INCLUDES = $(XFT_CFLAGS) -Iinclude -Isrc -Isrc/app -Isrc/platform -Isrc/widgets -Isrc/catalog -Isrc/storage -Isrc/table -Isrc/index -Isrc/query -Isrc/tx -Isrc/bridge
 
 # ── Widget / GUI source files ──
 WIDGET_SRCS = \
@@ -56,7 +56,9 @@ WIDGET_SRCS = \
 	src/widgets/schema_view.c \
 	src/widgets/db_tools.c \
 	src/widgets/users_view.c \
-	src/widgets/mysql_import.c \
+	src/app/mysql_import.c \
+	src/app/sql_import.c \
+	src/app/sql_dump.c \
 	src/widgets/window.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
@@ -104,7 +106,7 @@ FULL_OBJS = $(FULL_SRCS:.c=.o)
 all: full server
 
 # ── server HTTP/JSON (nessuna GUI, nessuna libreria X11): segvault-server ──
-SERVER_SRCS = src/server/main.c src/server/service.c $(NET_SRCS) src/widgets/sql_text.c $(ENGINE_SRCS)
+SERVER_SRCS = src/server/main.c src/server/service.c $(NET_SRCS) src/widgets/sql_text.c src/app/mysql_import.c src/app/sql_import.c src/app/sql_dump.c src/widgets/grid_edit.c $(ENGINE_SRCS)
 SERVER_OBJS = $(patsubst %.c,build-server/%.o,$(SERVER_SRCS))
 
 server: segvault-server
@@ -229,10 +231,10 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 test-offline: test_server test_web test_mail test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
 	sh tests/check_offline.sh
 
-TEST_MY_SRCS = tests/test_mysql_import.c src/widgets/mysql_import.c src/widgets/sql_text.c $(ENGINE_SRCS)
+TEST_MY_SRCS = tests/test_mysql_import.c src/app/mysql_import.c src/app/sql_import.c src/app/sql_dump.c src/widgets/grid_edit.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
 # import dei dump di MySQL
-test_mysql_import: $(TEST_MY_SRCS) src/widgets/mysql_import.h libsegvault.a
+test_mysql_import: $(TEST_MY_SRCS) src/app/mysql_import.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_mysql_import $(filter-out $(ENGINE_SRCS),$(TEST_MY_SRCS)) libsegvault.a -lm -pthread
 
 TEST_OVF_SRCS = tests/test_overflow.c $(ENGINE_SRCS)

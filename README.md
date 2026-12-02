@@ -448,6 +448,15 @@ mostra le righe che la riferiscono.
 **Export** (menu *Export*): **Excel (`.xlsx`)** con numeri veri, intestazione in grassetto e prima riga bloccata, **PDF** (tabella su pagine A4 orizzontali), CSV, TSV, JSON, Markdown, HTML o `INSERT` SQL, su file o negli appunti (`Ctrl+Shift+C` copia tutto come TSV, da incollare in un foglio di calcolo; `Ctrl+E` esporta in CSV). *Database dump* scrive in un file `.sql` le istruzioni che ricreano il database corrente (tabelle, dati, chiavi esterne, viste, trigger e procedure).
 **Import** (menu *Import*): un file CSV diventa una tabella (tipi delle colonne riconosciuti dai dati); *Run SQL file / MySQL dump* esegue uno script senza aprirlo. Un **dump di MySQL / MariaDB / phpMyAdmin** o uno script con `DELIMITER` viene riconosciuto e preparato: `LOCK TABLES` e i `SET` di sessione saltati, `DELIMITER` e i commenti `/*!50001 ... */` di viste, trigger e procedure risolti; il resto arriva al motore così com'è, perché SegVault capisce il dialetto di MySQL: `UNSIGNED`, `KEY` / `UNIQUE KEY` / `FULLTEXT KEY`, `ON UPDATE CURRENT_TIMESTAMP`, `ENGINE=InnoDB DEFAULT CHARSET=...`, `CHARACTER SET` / `COLLATE` sulle colonne, `CREATE SCHEMA`, `SET FOREIGN_KEY_CHECKS = 0` (tabelle e dati in qualunque ordine, controlli di nuovo attivi alla fine), tipi `SET(...)` e spaziali, letterali `0x...`, `X'...'`, `N'...'`, `_utf8mb4'...'`, `.5`, commenti `#` e `/*! ... */`. Provati per intero i database d'esempio **classicmodels**, **Northwind**, **world** e **Sakila** (tabelle, viste, trigger e tutti i dati). Stored procedure e funzioni si importano con il loro corpo (in Sakila tutte e 6, con `DECLARE`, cicli, cursori e handler); una routine che usasse un'istruzione non supportata verrebbe saltata con un avviso che la elenca, senza fermare l'import.
 
+**File grandi** (dump da centinaia di MB o GB, WordPress / WooCommerce / Magento): oltre i 16 MB il file non si carica, si legge a blocchi da 1 MB ed ogni statement si esegue appena completo, con l'avanzamento in MB nel riquadro d'attesa (Esc annulla; le righe importate fino a lì restano, come con `mysql < dump.sql`). Gli `INSERT` senza transazioni del file vanno in transazioni da 1 000 statement (o 16 MB): niente fsync per riga. Dalla riga di comando, anche con il server spento:
+
+```bash
+segvault-server --import dump.sql -d wordpress data/      # crea il database se manca; --force continua dopo un errore
+segvault-server --dump wordpress backup.sql data/         # struttura, dati, chiavi esterne, viste, trigger, routine
+```
+
+Misura (1,8 milioni di righe, 741 MB): import in 10,8 s con meno di 270 MB di memoria (cache delle pagine 64 MB); il dump dello stesso database (724 MB, `INSERT` estesi come mysqldump) con 71 MB.
+
 ### Menu e impostazioni
 
 | Menu | Contenuto |
@@ -1375,7 +1384,8 @@ Ogni widget estende `Widget` mettendolo come **primo campo** della propria struc
 | *(schermate)* | `server_view.h` / `server_view.c` | Scelta iniziale e pannello del server |
 | *(utenti)* | `users_view.*`; `src/bridge/auth.*` | Pannello Users & permissions; utenti, password, `GRANT` e controllo dei permessi nel motore |
 | *(immagini)* | `png_write.h` / `png_write.c` | Encoder PNG senza librerie (deflate con LZ77 e Huffman fisso) |
-| *(import MySQL)* | `mysql_import.h` / `mysql_import.c` | Preparazione dei dump di MySQL / MariaDB (`DELIMITER`, commenti versionati, `SET` di sessione) |
+| *(import MySQL)* | `src/app/mysql_import.*` | Lettura in streaming degli script e dei dump di MySQL / MariaDB (`DELIMITER`, commenti versionati, `SET` di sessione) |
+| *(import / dump)* | `src/app/sql_import.*`, `src/app/sql_dump.*` | Import di un file SQL di qualunque dimensione a blocchi da 1 MB; dump di un database scritto a blocchi (GUI e `segvault-server --import` / `--dump`) |
 | *(strumenti)* | `db_tools.h` / `db_tools.c` | Ricerca in tutto il database e panoramica delle tabelle |
 | *(designer)* | `table_design.*`, `table_designer.*` | Struttura di una tabella e SQL che la realizza (`CREATE` / `ALTER`); il modulo del designer |
 | *(griglia)* | `grid_edit.h` / `grid_edit.c` | SQL per modificare i dati nella griglia dei risultati |
@@ -1412,7 +1422,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_auth` | 119 | Utenti e permessi: istruzioni di gestione, controllo degli statement, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |
 | `test_sessions` | 117 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, livelli di isolamento, recupero dopo un crash |
 | `test_parallel` | 31 | Letture parallele: correttezza, scalabilità, lettori a freddo dopo un riavvio, sottoquery annidate con 512 KB di stack |
-| `test_mysql_import` | 29 | Import di un dump di MySQL: traduzione nel dialetto di SegVault ed esecuzione sul motore |
+| `test_mysql_import` | 59 | Import di un dump di MySQL: traduzione, lettura in streaming (a pezzi da 1 byte = tutto insieme), import da file con errori, `--force` e annullamento, dump e reimport |
 | `test_overflow` | 58 | Righe grandi: pagine di overflow (fino a 64 MB per riga, 16 MB per testo), transazioni, riavvio, crash |
 | `test_backup` | 39 | `BACKUP TO`, apertura della copia, ripristino sui dati in uso (con i dati precedenti conservati), righe grandi, viste, procedure e utenti |
 | `test_export` | 9 | Export XLSX (zip con CRC giusti, parti XML complete, numeri, testo con caratteri speciali, NULL) e PDF (xref, pagine, testo WinAnsi) |
