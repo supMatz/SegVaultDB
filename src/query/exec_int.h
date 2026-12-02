@@ -684,9 +684,120 @@ bool source_push(Source* s, Tuple* t, RID rid, int* cap);
 extern _Thread_local bool g_infoschema;
 extern _Thread_local bool g_mysql_mode;
 
-bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn);
-bool source_push(Source* s, Tuple* t, RID rid, int* cap);
 extern _Thread_local bool g_infoschema;
 extern _Thread_local bool g_mysql_mode;
+
+
+// ── piano ed esecuzione di una SELECT (select.c) ──
+typedef SortKey OVal;
+// sarena: i testi delle righe stanno tutti in sa (righe del risultato di una SELECT, orows_set): niente free per
+// valore. Chi sposta righe in un altro ORows ne copia i testi (rows_append)
+typedef struct { OVal* v; int nrows, ncols, cap; Arena sa; bool sarena; } ORows;
+typedef struct {
+    ASTExpr* e;
+    bool     owned;          // creata per espandere *
+    char     name[160];
+    int      src_type;       // tipo della colonna se è un riferimento diretto, altrimenti -1
+} OutCol;
+typedef struct { ASTExpr** v; int n, cap; } ExprVec;
+struct SelectPlan {
+    ExecCtx*  x;
+    ASTNode*  n;
+    int       depth;
+    CteScope  scope;
+    // array per sorgente (P3.12): cap_src elementi in un solo blocco (srcblk), quanti le tabelle della query
+    void*     srcblk;
+    int       cap_src;
+    Source* src;
+    int       nsrc;
+    OutCol*   out;               // nout colonne di output (lista dinamica: fino a SV_MAX_COLUMNS, P1.11)
+    int       nout, cap_out;
+    ASTExpr** sel;               // le loro espressioni (stessa capacità di out)
+    bool      grouped;
+    struct GroupAggs* gaggs;    // P1.14: aggregati calcolati durante la scansione (NULL = sui gruppi di righe)
+    bool      correlated;        // usa colonne di una query esterna: rieseguita per ogni riga esterna
+    bool      compound;          // primo ramo di UNION / INTERSECT / EXCEPT
+    struct SelectPlan* next_arm; // ramo successivo
+    int*      corder;                 // ORDER BY dell'operazione insiemistica: colonna di output (num_order)
+    // dove si applica ogni condizione
+    ExprVec* pre_static;  // filtri della sorgente valutati durante la lettura
+    ExprVec* pre_dyn;     // filtri della sorgente che usano la query esterna
+    ExprVec* jcond;       // condizioni del join con la sorgente k
+    ExprVec   resid;                    // resto della WHERE (dopo i join)
+    // ricerca per chiave nella sorgente: colonna = espressione senza colonne della sorgente
+    int* probe_col;
+    ASTExpr** probe_key;
+    bool* probe_dyn;
+    bool* used_index;
+    bool* used_tree;     // la ricerca per chiave ha usato l'albero su disco (P1.6)
+    int       batch;                      // righe per blocco della lettura (0 = tutte insieme)
+    // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti
+    int* range_col;
+    ASTExpr** range_lo;
+    ASTExpr** range_hi;
+    long* range_rows;   // righe trovate con l'indice (-1 = indice non usato)
+    long* probe_rows;   // righe trovate dalla ricerca per chiave nell'indice (-1 = non fatta)
+    StrMap* pmap;
+    int** pnext;
+    bool      loaded;
+    // risultato di una subquery non correlata
+    ORows     cache;
+    bool      cache_ok;
+    int       cache_stop;
+    StrMap    inset;                    // IN (SELECT ...): valori del risultato
+    int       inset_class;              // 1 numeri, 2 testi, 3 misto
+    bool      inset_null;
+    bool      inset_ci;                // i valori della subquery vengono da una colonna _ci
+    bool      inset_built;
+    long      execs;                    // esecuzioni (EXPLAIN delle subquery)
+    // NATURAL / USING: copia di destra di una colonna unita -> colonna di sinistra (BOUND_MAKE(s, c))
+    int** using_left;   // per sorgente, colonne della sorgente (NULL = nessuna colonna unita)
+    int* using_n;
+    // funzioni finestra della query
+    ASTExpr*  wins[64];           // funzioni finestra della query (P3.12: erano 16)
+    int       nwins;
+    // righe reali per EXPLAIN ANALYZE (sommate su tutte le esecuzioni)
+    long* st_scanned;  // righe lette dalla tabella
+    long* st_loaded;   // righe dopo i filtri della lettura
+    long* st_dyn;      // righe dopo i filtri correlati
+    long* st_join;     // combinazioni dopo il join con la sorgente k
+    long      st_resid, st_groups, st_having, st_out;
+    double    st_ms;
+    char      err[300];
+};
+
+
+void bind_error(BindCtx* b, const char* msg);
+static inline CellType cell_type_of(DataType t) {
+    switch (t) {
+        case SV_TYPE_INT: case SV_TYPE_BIGINT:     return CELL_TYPE_INT;
+        case SV_TYPE_FLOAT: case SV_TYPE_DECIMAL:  return CELL_TYPE_FLOAT;
+        case SV_TYPE_BOOL:                         return CELL_TYPE_BOOL;
+        case SV_TYPE_DATE: case SV_TYPE_DATETIME:  return CELL_TYPE_DATE;
+        case SV_TYPE_BLOB:                         return CELL_TYPE_BLOB;
+        default:                                   return CELL_TYPE_STRING;
+    }
+}
+void collect_conj(ASTExpr* e, ExprVec* out);
+bool expr_has_agg(const ASTExpr* e);
+void expr_refs(const ASTExpr* e, uint64_t* mask, bool* outer, bool* opaque);
+static inline bool is_int_type(DataType t) { return t == SV_TYPE_INT || t == SV_TYPE_BIGINT; }
+void need_minus(uint8_t* need, int s, const struct ASTExpr* e);
+static inline OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (size_t)(r->ncols > 0 ? r->ncols : 1); }
+void orows_free(ORows* r);
+bool plan_add_window(SelectPlan* p, ASTExpr* w);
+void plan_free(SelectPlan* p);
+void plan_free_void(void* p);
+int plan_join_type(const SelectPlan* p, int s);
+int plan_joined_copy(const SelectPlan* p, int s, int c, int* rk, int* rc);
+void plan_mark_correlated(SelectPlan* p);
+SelectPlan* plan_prepare(ExecCtx* x, ASTNode* n, int depth, BindCtx* outer, const CteScope* ctes, char* err, size_t errn);
+int plan_using_left(const SelectPlan* p, int s, int c);
+int plan_width(const SelectPlan* p);
+bool probe_text_ci(const EvalVal* v, DataType col, char* buf, size_t n, bool ci);
+bool query_exec(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res);
+QueryResult* run_select(ExecCtx* ctx, ASTNode* n, int depth, bool explain);
+void source_free(Source* s);
+bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_index, char* plan, size_t plann);
 
 #endif

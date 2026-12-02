@@ -80,6 +80,7 @@ ENGINE_SRCS = \
 	src/query/show.c \
 	src/query/memindex.c \
 	src/query/infoschema.c \
+	src/query/select.c \
 	src/query/sqljson.c \
 	src/query/regex.c \
 	src/query/stats.c \
