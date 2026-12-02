@@ -3,6 +3,7 @@
 #include "crc32c.h"
 #include "platform_compat.h"
 #include <string.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #if defined(_WIN32)
   #include <windows.h>                  // prima di platform_lock.h (che altrimenti dichiara le SRWLOCK da sé)
@@ -147,7 +148,7 @@ void page_free(Page* p) {
     g_slab_free_pages++;
     if (!s->listed) slab_link(s);
     if (s->nfree == SLAB_PAGES) {
-        if (g_empty >= 2) {                       // abbastanza scorta: la lastra torna al sistema
+        if (g_empty >= 8) {                       // abbastanza scorta (8 MB): la lastra torna al sistema
             g_slab_free_pages -= SLAB_PAGES;
             slab_unlink(s);
             memmove(g_slabs + i, g_slabs + i + 1, sizeof(Slab*) * (size_t)(g_nslabs - i - 1));
@@ -177,6 +178,10 @@ size_t page_alloc_bytes(void) {
     return b;
 }
 
+// scritture nel file dei dati (page_write, intestazione): bp_flush_all fa l'fsync solo se ce ne sono state dall'ultimo
+static atomic_ulong g_data_writes;
+unsigned long page_data_writes(void) { return atomic_load_explicit(&g_data_writes, memory_order_relaxed); }
+
 Page* page_create(uint32_t id) {
     Page* p = page_alloc();
     if (!p) return NULL;
@@ -190,10 +195,61 @@ Page* page_create(uint32_t id) {
 }
 
 
+// CRC dei dati di una pagina su 3 flussi in parallelo (x86-64 con SSE 4.2): l'istruzione crc32 ha latenza 3 e
+// throughput 1, una catena sola ne usa un terzo. I 3 stati si combinano con l'operatore "aggiungi L byte a zero"
+// (lineare sullo stato grezzo del CRC), in tabelle calcolate una volta all'avvio. Stesso risultato di sv_crc32c
+#define PCRC_L ((sizeof(((Page*)0)->data) / 24) * 8)          // 1 352 byte per flusso (multiplo di 8)
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+static uint32_t g_pcrc_shift[4][256];
+static bool g_pcrc_ready;
+static uint32_t gf2_times(const uint32_t* mat, uint32_t vec) {
+    uint32_t sum = 0;
+    for (int i = 0; vec; i++, vec >>= 1) if (vec & 1) sum ^= mat[i];
+    return sum;
+}
+static void gf2_square(uint32_t* sq, const uint32_t* mat) { for (int i = 0; i < 32; i++) sq[i] = gf2_times(mat, mat[i]); }
+__attribute__((constructor)) static void pcrc_init(void) {
+    // operatore di un bit a zero (polinomio riflesso di CRC-32C), poi quadrati fino a 8 * PCRC_L bit
+    uint32_t op[32], tmp[32], acc[32];
+    op[0] = 0x82F63B78u;
+    for (int i = 1; i < 32; i++) op[i] = 1u << (i - 1);
+    for (int i = 0; i < 32; i++) acc[i] = 1u << i;              // identità
+    size_t bits = (size_t)PCRC_L * 8;
+    while (bits) {
+        if (bits & 1) { for (int i = 0; i < 32; i++) tmp[i] = gf2_times(op, acc[i]); memcpy(acc, tmp, sizeof(acc)); }
+        bits >>= 1;
+        if (bits) { gf2_square(tmp, op); memcpy(op, tmp, sizeof(op)); }
+    }
+    for (int k = 0; k < 4; k++)
+        for (int v = 0; v < 256; v++) g_pcrc_shift[k][v] = gf2_times(acc, (uint32_t)v << (8 * k));
+    g_pcrc_ready = __builtin_cpu_supports("sse4.2");
+}
+static uint32_t pcrc_shift(uint32_t c) {
+    return g_pcrc_shift[0][c & 0xff] ^ g_pcrc_shift[1][(c >> 8) & 0xff] ^ g_pcrc_shift[2][(c >> 16) & 0xff] ^ g_pcrc_shift[3][c >> 24];
+}
+__attribute__((target("sse4.2"))) static uint32_t pcrc_data3(uint32_t crc, const uint8_t* p, size_t n) {
+    uint64_t a = (uint32_t)~crc, b = 0, c = 0;              // stati grezzi (b e c partono da zero)
+    const uint8_t* pb = p + PCRC_L;
+    const uint8_t* pc = p + 2 * PCRC_L;
+    for (size_t i = 0; i < PCRC_L; i += 8) {
+        uint64_t va, vb, vc;
+        __builtin_memcpy(&va, p + i, 8); __builtin_memcpy(&vb, pb + i, 8); __builtin_memcpy(&vc, pc + i, 8);
+        a = __builtin_ia32_crc32di(a, va);
+        b = __builtin_ia32_crc32di(b, vb);
+        c = __builtin_ia32_crc32di(c, vc);
+    }
+    uint32_t s = pcrc_shift(pcrc_shift((uint32_t)a) ^ (uint32_t)b) ^ (uint32_t)c;
+    return sv_crc32c_hw(~s, p + 3 * PCRC_L, n - 3 * PCRC_L);   // il resto (16 byte)
+}
+#endif
+
 static uint32_t page_crc(const Page* p) {
     uint32_t c = sv_crc32c(0, p, offsetof(Page, crc));
     static const uint8_t zero[4] = { 0, 0, 0, 0 };
     c = sv_crc32c(c, zero, 4);
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+    if (g_pcrc_ready) return pcrc_data3(c, p->data, sizeof(p->data));
+#endif
     return sv_crc32c(c, p->data, sizeof(p->data));
 }
 
@@ -202,6 +258,7 @@ bool page_crc_ok(const Page* p) { return p->crc == page_crc(p); }
 int page_write(Page* p, int fd) {
     p->crc = page_crc(p);                            // ogni pagina su disco ha il suo CRC
     int64_t offset = (int64_t)p->page_id * SV_PAGE_SIZE;
+    atomic_fetch_add_explicit(&g_data_writes, 1, memory_order_relaxed);   // (prima della scrittura: mai contata dopo l'fsync)
     ssize_t written = sv_pwrite(fd, p, SV_PAGE_SIZE, offset);
     return (written == SV_PAGE_SIZE) ? SV_OK : SV_IO_ERROR;
 }
@@ -229,6 +286,7 @@ int page_header_write(int fd, uint64_t next_lsn) {
     memcpy(pg + 16, &next_lsn, 8);
     uint32_t crc = sv_crc32c(0, pg, 24);
     memcpy(pg + 24, &crc, 4);
+    atomic_fetch_add_explicit(&g_data_writes, 1, memory_order_relaxed);
     return sv_pwrite(fd, pg, SV_PAGE_SIZE, 0) == SV_PAGE_SIZE ? SV_OK : SV_IO_ERROR;
 }
 

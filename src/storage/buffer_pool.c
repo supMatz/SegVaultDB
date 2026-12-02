@@ -8,6 +8,7 @@
 #ifndef _WIN32
   #include <sched.h>
   #include <sys/mman.h>
+  #include <sys/uio.h>
 #endif
 
 // array grandi di una partizione (frame, tabella hash: con 512 MB di cache 6 MB per apertura) direttamente dal
@@ -23,8 +24,18 @@
 #ifndef BP_BIG_MAP
   #define BP_BIG_MAP 1
 #endif
+// regioni già a zero restituite da una cache chiusa: la prossima apertura le riprende (chiudere e riaprire un
+// database costava 32 munmap / mmap e i page fault delle pagine toccate)
+#define BIG_KEEP 64
+static struct { void* p; size_t n; } g_big[BIG_KEEP];
+static int g_nbig;
+static SvRwLock g_big_lock = SV_RWLOCK_INIT;
 static void* big_zalloc(size_t n) {
     if (!BP_BIG_MAP || n < (256u << 10)) return calloc(1, n);
+    sv_rw_wr(&g_big_lock);
+    for (int i = 0; i < g_nbig; i++)
+        if (g_big[i].n == n) { void* p = g_big[i].p; g_big[i] = g_big[--g_nbig]; sv_rw_wrunlock(&g_big_lock); return p; }
+    sv_rw_wrunlock(&g_big_lock);
 #ifdef _WIN32
     return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
@@ -32,9 +43,15 @@ static void* big_zalloc(size_t n) {
     return p == MAP_FAILED ? NULL : p;
 #endif
 }
-static void big_free(void* p, size_t n) {
+// zeroed: la regione è di nuovo tutta a zero (chi chiama ha azzerato ciò che ha scritto): si tiene per riusarla
+static void big_free_ex(void* p, size_t n, bool zeroed) {
     if (!p) return;
     if (!BP_BIG_MAP || n < (256u << 10)) { free(p); return; }
+    if (zeroed) {
+        sv_rw_wr(&g_big_lock);
+        if (g_nbig < BIG_KEEP) { g_big[g_nbig].p = p; g_big[g_nbig].n = n; g_nbig++; sv_rw_wrunlock(&g_big_lock); return; }
+        sv_rw_wrunlock(&g_big_lock);
+    }
 #ifdef _WIN32
     (void)n;
     VirtualFree(p, 0, MEM_RELEASE);
@@ -42,6 +59,7 @@ static void big_free(void* p, size_t n) {
     munmap(p, n);
 #endif
 }
+static void big_free(void* p, size_t n) { big_free_ex(p, n, false); }
 
 // ── partizioni (P1.10) ──────────────────────────────────────────
 // Ogni pagina vive in una sola partizione (scelta dal page_id): ricerca, pin, CLOCK e statistiche di pagine
@@ -88,10 +106,15 @@ static bool part_init(BpPart* pt, int capacity) {
 }
 
 static void part_free_frames(BpPart* pt) {
-    for (int i = 0; pt->frames && i < pt->hwm; i++) if (pt->frames[i].page) page_free(pt->frames[i].page);
+    for (int i = 0; pt->frames && i < pt->hwm; i++)
+        if (pt->frames[i].page) {
+            if (pt->buckets) pt->buckets[bp_hash(pt, pt->frames[i].pid)] = 0;   // (solo frame con pagina nelle catene)
+            page_free(pt->frames[i].page);
+        }
     for (int i = 0; i < pt->nspare; i++) page_free(pt->spare[i]);
-    big_free(pt->frames, sizeof(Frame) * (size_t)pt->capacity);
-    big_free(pt->buckets, sizeof(int) * (size_t)pt->nbuckets);
+    if (pt->frames) memset(pt->frames, 0, sizeof(Frame) * (size_t)pt->hwm);   // oltre hwm mai toccati: di nuovo tutto a zero
+    big_free_ex(pt->frames, sizeof(Frame) * (size_t)pt->capacity, true);
+    big_free_ex(pt->buckets, sizeof(int) * (size_t)pt->nbuckets, true);
     free(pt->spare);
     pt->frames = NULL;
     pt->buckets = NULL;
@@ -310,6 +333,61 @@ Page* bp_fetch(BufferPool* bp, uint32_t page_id) {
     }
 }
 
+// lettura anticipata (scansioni a freddo): se start non è in cache, una sola pread per le pagine [start, start + n)
+// del file e quelle assenti e valide entrano in cache senza pin. Prima una scansione dopo l'apertura faceva una pread
+// per pagina (700 chiamate di sistema per 50 000 righe). Il contenuto del file è quello giusto: una pagina assente
+// dalla cache non ha versioni più nuove altrove, e chi la cambia lo fa col motore in esclusiva (chi scandisce lo
+// tiene almeno in lettura). Ritorna le pagine aggiunte
+int bp_prefetch(BufferPool* bp, uint32_t start, int n) {
+    if (n <= 1 || !start) return 0;
+    {
+        BpPart* pt = part_of(bp, start);
+        sv_rw_wr(&pt->latch);
+        bool have = part_find(pt, start) >= 0;
+        sv_rw_wrunlock(&pt->latch);
+        if (have) return 0;                             // in cache: niente da anticipare
+    }
+    if (n > 64) n = 64;
+    // direttamente nei buffer delle pagine (preadv): niente copia da un buffer intermedio
+    Page* pg[64];
+    int np = 0;
+    for (; np < n; np++) if (!(pg[np] = page_alloc())) break;
+    ssize_t r = -1;
+#ifdef _WIN32
+    static _Thread_local uint8_t* buf;                  // (Windows: una lettura in un buffer, poi le copie)
+    if (np && (buf || (buf = sv_try_malloc((size_t)64 * SV_PAGE_SIZE)))) {
+        r = sv_pread(bp->db_fd, buf, (size_t)np * SV_PAGE_SIZE, (int64_t)start * SV_PAGE_SIZE);
+        for (int i = 0; r > 0 && i < (int)(r / SV_PAGE_SIZE); i++) memcpy(pg[i], buf + (size_t)i * SV_PAGE_SIZE, SV_PAGE_SIZE);
+    }
+#else
+    struct iovec iov[64];
+    for (int i = 0; i < np; i++) { iov[i].iov_base = pg[i]; iov[i].iov_len = SV_PAGE_SIZE; }
+    if (np) r = preadv(bp->db_fd, iov, np, (off_t)start * SV_PAGE_SIZE);
+#endif
+    int got = r >= (ssize_t)SV_PAGE_SIZE ? (int)(r / SV_PAGE_SIZE) : 0, added = 0;
+    for (int i = 0; i < got; i++) {
+        uint32_t id = start + (uint32_t)i;
+        Page* src = pg[i];
+        if (!page_validate(src, id)) continue;          // mai scritta, danneggiata: la lettura normale decide
+        BpPart* pt = part_of(bp, id);
+        sv_rw_wr(&pt->latch);
+        if (part_find(pt, id) < 0 && pt->num_used < pt->capacity) {   // solo frame liberi: niente sfratti per anticipare
+            int idx = part_evict(bp, pt);
+            if (idx >= 0) {
+                frame_install(pt, idx, src, id, false);
+                pg[i] = NULL;                           // (ora del frame)
+                pt->frames[idx].pin_count = 0;
+                pt->frames[idx].ref = false;          // (non ancora usata: la prima a uscire se non serve)
+                pt->stats.misses++;
+                added++;
+            }
+        }
+        sv_rw_wrunlock(&pt->latch);
+    }
+    for (int i = 0; i < np; i++) if (pg[i]) page_free(pg[i]);
+    return added;
+}
+
 void bp_unpin(BufferPool* bp, uint32_t page_id, bool dirty) {
     BpPart* pt = part_of(bp, page_id);
     sv_rw_wr(&pt->latch);
@@ -432,6 +510,9 @@ static int cmp_dirty(const void* a, const void* b) {
     return x < y ? -1 : x > y;
 }
 
+// (per processo, non per cache: dopo chiudi + riapri il file è lo stesso e l'ultimo fsync vale ancora)
+static unsigned long g_synced_writes;
+static bool g_synced_once;
 static int flush_all_locked(BufferPool* bp) {
     int used = 0;
     for (int k = 0; k < bp->nparts; k++) used += bp->parts[k].hwm;
@@ -474,13 +555,16 @@ static int flush_all_locked(BufferPool* bp) {
         if (!before_write(bp, NULL, 0)) ok = false;
         sv_rw_wrunlock(&bp->wmx);
     }
-    // un fsync fallito non si ritenta: il kernel può aver già scartato le pagine che non ha scritto
+    // un fsync fallito non si ritenta: il kernel può aver già scartato le pagine che non ha scritto. Senza nessuna
+    // scrittura di pagine dall'ultimo fsync riuscito non serve (prima ~0,5 ms a ogni chiusura a vuoto su btrfs)
+    unsigned long w = page_data_writes();
     if (bp->io_error) ok = false;
+    else if (w == g_synced_writes && g_synced_once) { }
     else if (sv_fsync(bp->db_fd) != 0) {
         fprintf(stderr, "[SegVault] cannot sync the data file to disk\n");
         bp->io_error = true;
         ok = false;
-    } else bp->ov_unsynced = false;
+    } else { bp->ov_unsynced = false; g_synced_writes = w; g_synced_once = true; }
     // tutto su disco: da qui ogni pagina ha un contenuto che solo un'immagine protegge da una scrittura
     // interrotta (anche le righe scritte senza log, come la riscrittura di ALTER TABLE)
     if (ok)

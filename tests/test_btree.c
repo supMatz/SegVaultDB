@@ -4,6 +4,8 @@
 #include "src/index/bptree.h"
 #include "src/storage/buffer_pool.h"
 #include "src/storage/page.h"
+#include "src/storage/crc32c.h"
+#include <stddef.h>
 #include "src/platform_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,7 +34,28 @@ static bool range_acc(void* ctx, const char* key, const RID* r, int n) {
 static int g_pages;
 static void count_page(void* ctx, uint32_t pid) { (void)ctx; (void)pid; g_pages++; }
 
+// CRC di pagina su 3 flussi in parallelo (page.c) = CRC-32C byte per byte del software di riferimento
+static int crc_check(void) {
+    static Page pg;
+    int bad = 0;
+    srand(7);
+    for (int t = 0; t < 2000; t++) {
+        unsigned char* b = (unsigned char*)&pg;
+        for (size_t i = 0; i < sizeof(pg); i++) b[i] = (unsigned char)rand();
+        pg.crc = 0;
+        uint32_t c = sv_crc32c_sw(0, &pg, offsetof(Page, crc));
+        static const unsigned char z[4] = { 0, 0, 0, 0 };
+        c = sv_crc32c_sw(c, z, 4);
+        pg.crc = sv_crc32c_sw(c, pg.data, sizeof(pg.data));
+        if (!page_crc_ok(&pg)) bad++;
+        pg.data[t % sizeof(pg.data)] ^= 1;                    // un bit cambiato: il controllo lo vede
+        if (page_crc_ok(&pg)) bad++;
+    }
+    return bad;
+}
+
 int main(void) {
+    if (crc_check()) { printf("FAIL: page CRC differs from the reference CRC-32C\n"); return 1; }
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     const char* path = "sv_bptree_test.db";
     remove(path);

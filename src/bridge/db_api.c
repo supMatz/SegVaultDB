@@ -210,7 +210,16 @@ static long g_cache_mb;                     // 0 = automatica
 typedef struct { unsigned long len, load; unsigned long long total, avail, tpf, apf, tv, av, aev; } SvMemStatus;
 __declspec(dllimport) int __stdcall GlobalMemoryStatusEx(SvMemStatus*);
 #endif
+static long auto_cache_mb_now(void);
+// la RAM non cambia mentre il processo gira: calcolata una volta (prima due sysconf a ogni statement, da
+// maybe_checkpoint -> index_mem_limit)
 static long auto_cache_mb(void) {
+    static atomic_long cached;
+    long v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (!v) { v = auto_cache_mb_now(); atomic_store_explicit(&cached, v, memory_order_relaxed); }
+    return v;
+}
+static long auto_cache_mb_now(void) {
     unsigned long long ram = 0;
 #ifdef _WIN32
     SvMemStatus ms;
@@ -2340,12 +2349,15 @@ static QueryResult* db_execute_impl(const char* sql) {
     } else result = result_ok(0);
     if (result) result->exec_time_ms = get_time_ms() - t_start;
 
+    // ROLLBACK: i record della transazione annullata e le compensazioni non devono sopravvivere a un crash (dopo un
+    // crash la transazione è annullata comunque, e una pagina non va su disco prima dei suoi record)
+    bool rolled_back = parsed && parsed->count == 1 && parsed->statements[0] && parsed->statements[0]->type == NODE_ROLLBACK;
     parse_result_free(parsed);
     lexer_free(tokens);
     // a fine statement il log è nel file (sopravvive a un crash del processo). Dentro una transazione aperta no: i
     // suoi record non servono dopo un crash (non è confermata) e la regola del WAL vale già prima di scrivere le
-    // pagine (wal_before_page_write); COMMIT e ROLLBACK lo scrivono (una write per statement in meno)
-    if (!g_db.exec_ctx.tx_id) wal_write_buffer(g_db.wal);
+    // pagine (wal_before_page_write); COMMIT lo scrive (una write per statement in meno)
+    if (!g_db.exec_ctx.tx_id && !rolled_back) wal_write_buffer(g_db.wal);
     pf_stmt_end();
     pf_process();
     maybe_checkpoint();

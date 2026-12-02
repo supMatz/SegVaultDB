@@ -1557,11 +1557,13 @@ static void change_notify(ExecCtx* ctx, uint8_t type, RID rid, RID nrid, const u
     g_change_hook(ctx->tx_id, db ? db->name : "", ts->name, type, rid, nrid, old, ol);
 }
 
-static void wal_log(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts) {
+// ser / serl: la riga nuova già serializzata (heap_insert_keep), presa in carico; NULL = serializzarla qui
+static void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts,
+                        uint8_t* ser, size_t serl) {
     trees_on_write(ctx, ts);                       // gli alberi su disco della tabella non valgono più (P1.6)
-    if (!ctx->wal) return;
-    size_t nl = 0, ol = 0;
-    uint8_t* ns = newt ? tuple_serialize((Tuple*)newt, ts, &nl) : NULL;
+    if (!ctx->wal) { free(ser); return; }
+    size_t nl = serl, ol = 0;
+    uint8_t* ns = ser ? ser : newt ? tuple_serialize((Tuple*)newt, ts, &nl) : NULL;
     uint8_t* os = oldt ? tuple_serialize((Tuple*)oldt, ts, &ol) : NULL;
     change_notify(ctx, type, rid, rid, os, ol, ts);
     if (wal_write(ctx->wal, type, ctx->tx_id, rid.page_id, (SVRID){rid.page_id, rid.slot_id},
@@ -1569,6 +1571,9 @@ static void wal_log(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, cons
         bp_note_lsn(ctx->bp, rid.page_id, ctx->wal->last_lsn);      // LSN della pagina (redo, doppia scrittura)
     free(ns);
     free(os);
+}
+static void wal_log(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts) {
+    wal_log_ser(ctx, type, rid, newt, oldt, ts, NULL, 0);
 }
 
 static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts) {
@@ -2633,8 +2638,10 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
     if (hf) {
         for (int r = 0; r < nrows; r++) {
             RID rid;
-            if (heap_insert(hf, tuples[r], ts, &rid) != SV_OK) break;
-            wal_log(ctx, LOG_INSERT, rid, tuples[r], NULL, ts);
+            uint8_t* ser = NULL;
+            size_t serl = 0;
+            if (heap_insert_keep(hf, tuples[r], ts, &rid, &ser, &serl) != SV_OK) break;
+            wal_log_ser(ctx, LOG_INSERT, rid, tuples[r], NULL, ts, ser, serl);   // (la stessa serializzazione)
             mi_on_insert(db->name, ts, tuples[r], rid);
             ts->num_rows++;
             done++;

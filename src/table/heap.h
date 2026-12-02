@@ -32,6 +32,8 @@ void     heap_tail_forget(BufferPool* bp, uint32_t root);
 uint32_t heap_tail_of(BufferPool* bp, uint32_t root);
 void     heap_tail_reset(void);
 int heap_insert(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid);
+// come heap_insert; *keep = la riga serializzata scritta nella pagina (da liberare), NULL per le righe grandi
+int heap_insert_keep(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid, uint8_t** keep, size_t* keeplen);
 Tuple* heap_get(HeapFile* hf, RID rid, TableSchema* schema);
 int heap_delete(HeapFile* hf, RID rid);
 int heap_update(HeapFile* hf, RID rid, Tuple* t, TableSchema* schema, RID* out_new_rid);  // la riga può cambiare posizione
@@ -42,6 +44,7 @@ typedef struct {
     uint32_t current_page;
     uint16_t current_slot;
     uint32_t pages_seen;
+    uint32_t ra_end;       // lettura anticipata: pagine fino a qui già chieste (bp_prefetch)
     Page* page;            // pagina corrente, pinnata finché la scansione è su di essa
     bool done;
     uint8_t* ovbuf;        // riga grande ricomposta dalle pagine di overflow (fino alla riga seguente)
@@ -77,6 +80,7 @@ HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema);
 Tuple* heap_scan_next(HeapScan* scan, RID* out_rid);
 // riga successiva senza deserializzarla: puntatore dentro la pagina, valido fino alla chiamata seguente
 // (le righe grandi sono ricomposte dalle pagine di overflow: vedi overflow.h)
+long long heap_scan_count(HeapScan* scan);   // COUNT(*) per pagina; -1 = usare la scansione normale
 const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len);
 
 // scarta le free-space map (da chiamare quando le pagine cambiano fuori da heap.c: ROLLBACK)
