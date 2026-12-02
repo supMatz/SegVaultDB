@@ -372,8 +372,17 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     4,4 → 1,5 ms; sul protocollo la scansione filtrata 1 572 → 4 197 q/s (MariaDB 984) e la pagina mista da 12 query
     785 → 1 376 pagine/s (MariaDB 823: era l'ultimo scenario sotto MariaDB, 0,91×). Con 5 M righe: RSS 440 MB
     (MariaDB 382).
-  - **Resta:** la chiusura del server materializza ogni indice pigro per scriverne l'albero (picco di 1,2 GB a
-    5 M righe: serve una fusione albero base + modifiche in streaming); durante un caricamento in una sola
+  - **Fatto dopo (2026-12-02), chiusura con memoria limitata:** costruttore degli alberi in streaming
+    (`bpt_builder_*` in `bptree.c`, `bpt_build` ne è un involucro); gli alberi delle colonne indicizzate senza indice
+    in memoria si costruiscono dalla tabella con un ordinamento esterno (`tree_from_table`: blocchi da 32 MB ordinati,
+    file temporanei quando non basta, fusione; se una chiave supera `BPT_MAX_RIDS` si rifà la fusione con una voce per
+    riga) e quelli degli indici pigri fondendo l'albero base con le modifiche in memoria (`tree_from_lazy`), invece di
+    materializzare l'indice intero. Import di 741 MB / 1,8 M righe: picco 413 → 235 MB (chiusura 308 → 80 MB di
+    `malloc`). Test: `test_sql` con blocco da 4 KB (decine di run, forma con una voce per riga, albero usato dopo il
+    riavvio). Nota: `test_durability` conta 507 controlli invece di 613 dal commit del ROLLBACK in memoria: i punti
+    di "power cut" sono le `write` del log, e dentro una transazione non se ne fanno più a ogni statement (61 → 25,
+    51 → 15); ogni scrittura rimasta è verificata come prima.
+  - **Resta:** durante un caricamento in una sola
     transazione gli indici e l'elenco delle modifiche (`g_chg`, 48 byte per riga, raddoppi con copia) crescono senza
     limite; la prima `WHERE citta = v ORDER BY id LIMIT n` dopo un caricamento costruisce l'indice leggendo tutta la
     tabella (gli indici secondari non si scrivono durante il caricamento); alberi `TREE_DUPS` in ordine di RID e non

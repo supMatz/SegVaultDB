@@ -75,58 +75,96 @@ static void put32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(
 static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | p[1] << 8); }
 static uint32_t get32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
+// costruzione in streaming (P1.21): le voci arrivano una alla volta in ordine di chiave; in memoria solo la pagina
+// corrente e la prima chiave di ogni pagina (non tutte le voci, come serviva prima a bpt_build)
+struct BptBuilder {
+    Builder  b;
+    uint8_t* rec;
+    int      rc;
+};
+
+BptBuilder* bpt_builder_new(BufferPool* bp, uint64_t lsn) {
+    BptBuilder* x = sv_try_calloc(1, sizeof(BptBuilder));
+    if (!x) return NULL;
+    x->rec = sv_try_malloc(4 + BPT_MAX_KEY + 6 * BPT_MAX_RIDS + 8);
+    if (!x->rec) { free(x); return NULL; }
+    x->b.bp = bp;
+    x->b.lsn = lsn;
+    x->rc = SV_OK;
+    return x;
+}
+
+int bpt_builder_add(BptBuilder* x, const char* key, const RID* rids, int n) {
+    if (x->rc != SV_OK) return x->rc;
+    if (n <= 0) return SV_OK;                                    // chiave senza righe (cancellate)
+    size_t kl = strlen(key);
+    if (kl > BPT_MAX_KEY || n > BPT_MAX_RIDS) return x->rc = SV_FULL;
+    uint8_t* rec = x->rec;
+    size_t len = 0;
+    put16(rec, (uint16_t)kl); len = 2;
+    memcpy(rec + len, key, kl); len += kl;
+    put16(rec + len, (uint16_t)n); len += 2;
+    for (int k = 0; k < n; k++) { put32(rec + len, rids[k].page_id); put16(rec + len + 4, rids[k].slot_id); len += 6; }
+    if (!put(&x->b, rec, (uint16_t)len, key, (uint16_t)kl)) x->rc = SV_ERR;
+    return x->rc;
+}
+
+static void builder_drop(BptBuilder* x) {
+    close_page(&x->b);
+    for (int i = 0; i < x->b.nall; i++) bp_free_page_now(x->b.bp, x->b.all[i], x->b.lsn);
+}
+
+int bpt_builder_finish(BptBuilder* x, uint32_t* root, int* pages) {
+    *root = 0;
+    if (pages) *pages = 0;
+    Builder* b = &x->b;
+    int rc = x->rc;
+    if (rc == SV_OK && b->nlvl == 0 && !open_page(b, "", 0)) rc = SV_ERR;   // nessuna chiave: una foglia vuota
+    close_page(b);
+    // livelli interni, finché ne resta una pagina sola
+    while (rc == SV_OK && b->nlvl > 1) {
+        FirstKey* below = b->lvl;
+        int nbelow = b->nlvl;
+        b->lvl = NULL;
+        b->nlvl = b->caplvl = 0;
+        b->inner = true;
+        for (int i = 0; i < nbelow && rc == SV_OK; i++) {
+            size_t len = 0;
+            put16(x->rec, below[i].klen); len = 2;
+            memcpy(x->rec + len, below[i].key, below[i].klen); len += below[i].klen;
+            put32(x->rec + len, below[i].page); len += 4;
+            if (!put(b, x->rec, (uint16_t)len, below[i].key, below[i].klen)) rc = SV_ERR;
+        }
+        close_page(b);
+        free(below);
+    }
+    if (rc == SV_OK) {
+        *root = b->lvl[0].page;
+        if (pages) *pages = b->nall;
+    } else builder_drop(x);
+    free(b->all);
+    free(b->lvl);
+    free(x->rec);
+    free(x);
+    return rc;
+}
+
+void bpt_builder_abort(BptBuilder* x) {
+    if (!x) return;
+    builder_drop(x);
+    free(x->b.all);
+    free(x->b.lvl);
+    free(x->rec);
+    free(x);
+}
+
 int bpt_build(BufferPool* bp, const BptEntry* e, int n, uint64_t lsn, uint32_t* root, int* pages) {
     *root = 0;
     if (pages) *pages = 0;
-    Builder b;
-    memset(&b, 0, sizeof(b));
-    b.bp = bp;
-    b.lsn = lsn;
-    int rc = SV_OK;
-    uint8_t* rec = sv_try_malloc(4 + BPT_MAX_KEY + 6 * BPT_MAX_RIDS + 8);
-    if (!rec) return SV_ERR;
-    // foglie
-    for (int i = 0; i < n && rc == SV_OK; i++) {
-        size_t kl = strlen(e[i].key);
-        if (e[i].n <= 0) continue;                               // chiave senza righe (cancellate)
-        if (kl > BPT_MAX_KEY || e[i].n > BPT_MAX_RIDS) { rc = SV_FULL; break; }
-        size_t len = 0;
-        put16(rec, (uint16_t)kl); len = 2;
-        memcpy(rec + len, e[i].key, kl); len += kl;
-        put16(rec + len, (uint16_t)e[i].n); len += 2;
-        for (int k = 0; k < e[i].n; k++) { put32(rec + len, e[i].rids[k].page_id); put16(rec + len + 4, e[i].rids[k].slot_id); len += 6; }
-        if (!put(&b, rec, (uint16_t)len, e[i].key, (uint16_t)kl)) rc = SV_ERR;
-    }
-    if (rc == SV_OK && b.nlvl == 0 && !open_page(&b, "", 0)) rc = SV_ERR;   // nessuna chiave: una foglia vuota
-    close_page(&b);
-    // livelli interni, finché ne resta una pagina sola
-    while (rc == SV_OK && b.nlvl > 1) {
-        FirstKey* below = b.lvl;
-        int nbelow = b.nlvl;
-        b.lvl = NULL;
-        b.nlvl = b.caplvl = 0;
-        b.inner = true;
-        for (int i = 0; i < nbelow && rc == SV_OK; i++) {
-            size_t len = 0;
-            put16(rec, below[i].klen); len = 2;
-            memcpy(rec + len, below[i].key, below[i].klen); len += below[i].klen;
-            put32(rec + len, below[i].page); len += 4;
-            if (!put(&b, rec, (uint16_t)len, below[i].key, below[i].klen)) rc = SV_ERR;
-        }
-        close_page(&b);
-        free(below);
-    }
-    free(rec);
-    if (rc == SV_OK) {
-        *root = b.lvl[0].page;
-        if (pages) *pages = b.nall;
-    } else {
-        close_page(&b);
-        for (int i = 0; i < b.nall; i++) bp_free_page_now(bp, b.all[i], lsn);
-    }
-    free(b.all);
-    free(b.lvl);
-    return rc;
+    BptBuilder* x = bpt_builder_new(bp, lsn);
+    if (!x) return SV_ERR;
+    for (int i = 0; i < n; i++) if (bpt_builder_add(x, e[i].key, e[i].rids, e[i].n) != SV_OK) break;
+    return bpt_builder_finish(x, root, pages);
 }
 
 // ── ricerca ─────────────────────────────────────────────────────

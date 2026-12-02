@@ -34,6 +34,14 @@ typedef struct {
 // chiave o una lista di RID non entra (nessuna pagina resta allocata: quelle già prese tornano libere con lsn)
 int bpt_build(BufferPool* bp, const BptEntry* e, int n, uint64_t lsn, uint32_t* root, int* pages);
 
+// la stessa costruzione con le voci date una alla volta (in ordine di chiave, chiavi distinte): memoria costante.
+// add: SV_OK, SV_FULL (chiave o lista troppo lunga), SV_ERR; dopo un errore finish lo ritorna e libera le pagine
+typedef struct BptBuilder BptBuilder;
+BptBuilder* bpt_builder_new(BufferPool* bp, uint64_t lsn);
+int         bpt_builder_add(BptBuilder* b, const char* key, const RID* rids, int n);
+int         bpt_builder_finish(BptBuilder* b, uint32_t* root, int* pages);   // libera b
+void        bpt_builder_abort(BptBuilder* b);                                 // pagine restituite, b liberato
+
 // RID della chiave: 1 trovata (*rids malloc'd, *n), 0 assente, -1 albero illeggibile (pagina danneggiata o non
 // di indice): chi chiama ripiega sulla lettura della tabella. *reads = pagine lette (può essere NULL)
 int bpt_lookup(BufferPool* bp, uint32_t root, const char* key, RID** rids, int* n, int* reads);

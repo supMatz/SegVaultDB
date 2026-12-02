@@ -18,6 +18,7 @@ static double now_ms_sql(void) { struct timespec ts; clock_gettime(CLOCK_MONOTON
 #define CHECK_SQL(cond, ...) do { tests++; if (!(cond)) { failed++; printf("FAIL %d: ", tests); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 size_t executor_index_bytes(void);   // src/query/executor.c
+void executor_set_tree_sort_block(size_t bytes);   // src/query/memindex.c
 
 static void render(const QueryResult* r, char* out, size_t n) {
     size_t len = 0;
@@ -2513,6 +2514,33 @@ int main(void) {
         }
         t("DROP TABLE shr", "OK:0");
         db_set_index_memory(0);
+    }
+
+    {   // P1.21: alberi costruiti alla chiusura leggendo la tabella con un ordinamento esterno (blocco da 4 KB: decine di
+        // run su file temporanei, fusi), anche nella forma con una voce per riga (1 200 righe per valore di g)
+        executor_set_tree_sort_block(4096);
+        t("CREATE TABLE ext (id INT PRIMARY KEY, g INT, c VARCHAR(20), KEY kg (g), KEY kc (c))", "OK:0");
+        t("INSERT INTO ext SELECT x, x % 5 - 2, CASE WHEN x % 13 = 0 THEN NULL ELSE CONCAT('k', x % 97) END FROM GENERATE_SERIES(1, 6000) AS gs(x)", "OK:6000");
+        char curdb[128];
+        snprintf(curdb, sizeof(curdb), "USE %s", db_current_database() ? db_current_database() : "shop");
+        db_shutdown();
+        executor_set_tree_sort_block(0);
+        if (!db_init("sv_sql_test")) { printf("FAIL: reopen (external sort)\n"); failed++; }
+        QueryResult* u = db_execute(curdb);
+        db_result_free(u);
+        t("SELECT COUNT(*), SUM(id) FROM ext WHERE g = -2", "1200|3603000");
+        t("SELECT COUNT(*), SUM(id) FROM ext WHERE c = 'k5'", "58|172271");
+        t("SELECT id FROM ext WHERE g = 1 ORDER BY id DESC LIMIT 3", "5998;5993;5988");
+        t("SELECT COUNT(*) FROM ext WHERE c IS NULL", "461");
+        {
+            QueryResult* e = db_execute("EXPLAIN SELECT id FROM ext WHERE c = 'k5'");
+            char buf[4096] = "";
+            if (e && e->success) render(e, buf, sizeof(buf));
+            tests++;
+            if (!strstr(buf, "B+tree on disk")) { failed++; printf("FAIL external-sort tree not used after restart: %s\n", buf); }
+            db_result_free(e);
+        }
+        t("DROP TABLE ext", "OK:0");
     }
 
     db_shutdown();
