@@ -1031,7 +1031,7 @@ di CR-B10.
     (4) annotazioni di thread-safety (`__attribute__((capability))` con clang `-Wthread-safety`) sui wrapper di
     mutex di `platform_lock.h`, così il compilatore segnala un campo letto senza il suo lock.
 
-- [ ] **CR-M6 · File e funzioni "god object": un sesto del codice in `executor.c`, la finestra in un'unica struttura
+- [~] **CR-M6 · File e funzioni "god object": un sesto del codice in `executor.c`, la finestra in un'unica struttura
   da 116 campi** — `src/query/executor.c` (13 660 righe, 685 KB), `src/widgets/window.c` (6 255 righe) +
   `window.h:83-243` (`AppWindow`), `src/server/server.c` (5 490 righe), `src/query/parser.c` (5 464),
   `src/bridge/db_api.c` (3 462)
@@ -1056,6 +1056,14 @@ di CR-B10.
     `server/sessions.c`, `server/login_throttle.c`; per la GUI un "controller" per pannello (editor, risultati,
     albero, impostazioni) e un `AppState` senza widget dentro. Obiettivo misurabile: nessun file sopra le 3 000
     righe, nessuna funzione sopra le 150 (un controllo in CI con lo script che ha prodotto questi numeri).
+  - **Fatto, primo passo (2026-12-02):** la valutazione delle espressioni è uscita da `executor.c` (15 300 → 11 800
+    righe) in `src/query/eval.c` (3 100: variabili dell'utente e di sistema, sequenze, full-text, date, funzioni di
+    MySQL, aggregati, `eval_expr`); i tipi condivisi (`EvalVal`, `Source`, `EvalCtx`, `BindCtx`, `StrMap`, `Arena`,
+    accumulatori degli aggregati) e le ~40 funzioni usate da entrambi i file stanno in `src/query/exec_int.h`, privato
+    del motore delle query; gli aiutanti piccoli e caldi (`ev_*`) sono `static inline` lì, quindi nessuna perdita
+    (bench A/B: punto, intervallo, join, aggregati identici entro il rumore). Prossimi tagli, nello stesso modo:
+    indici in memoria e alberi (`memindex.c`), `information_schema` e SHOW / DDL (`show.c`), trigger e routine
+    (`routine.c`), DML e vincoli (`dml.c`).
 
 - [ ] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,

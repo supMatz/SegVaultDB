@@ -51,7 +51,7 @@ jobs:
           make test-win
 
       - name: Debug build compiles (-DDEBUG)
-        run: gcc -std=c11 -D_GNU_SOURCE -DDEBUG -fsyntax-only -Iinclude -Isrc -Isrc/catalog -Isrc/storage -Isrc/table -Isrc/index -Isrc/query -Isrc/tx -Isrc/bridge src/tx/wal.c src/bridge/db_api.c src/query/executor.c
+        run: gcc -std=c11 -D_GNU_SOURCE -DDEBUG -fsyntax-only -Iinclude -Isrc -Isrc/catalog -Isrc/storage -Isrc/table -Isrc/index -Isrc/query -Isrc/tx -Isrc/bridge src/tx/wal.c src/bridge/db_api.c src/query/executor.c src/query/eval.c
 
       - name: Upload Windows build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
