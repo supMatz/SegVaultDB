@@ -1076,11 +1076,10 @@ di CR-B10.
     (bench A/B: punto, intervallo, join, aggregati identici entro il rumore). Poi, nello stesso modo:
     `src/query/routine.c` (trigger, procedure e funzioni dell'utente, 930 righe), `src/query/show.c` (testo DDL,
     SHOW, DESCRIBE, 450), `src/query/memindex.c` (indici in memoria, indici pigri, diario degli indici, alberi ai
-    checkpoint, 1 100), `src/query/infoschema.c` (560). `executor.c` 15 300 → 8 600 righe. Controllo fatto a ogni taglio: nessuna variabile `static`
+    checkpoint, 1 100), `src/query/infoschema.c` (560), `src/query/select.c` (4 500: piano, join, aggregati, finestre, UNION, EXPLAIN). `executor.c` 15 300 → 4 000 righe (DML, DDL, ALTER, vincoli, dispatch). Controllo fatto a ogni taglio: nessuna variabile `static`
     rimasta dichiarata in due file (sarebbero diventate due variabili diverse senza errori: `nm` sugli oggetti).
-    **Resta:** il piano e l'esecuzione delle SELECT (~4 000 righe, la sezione "information_schema" contiene in realtà
-    tutto il planner: `plan.c` + `infoschema.c`), DML e vincoli (`dml.c`), i `-Wredundant-decls` rimasti, e
-    `server.c` / `window.c` / `parser.c`.
+    **Resta:** `select.c` ancora sopra le 3 000 righe (piano / esecuzione si possono separare), DML e vincoli
+    (`dml.c`), i `-Wredundant-decls` rimasti, e `server.c` / `window.c` / `parser.c`.
 
 - [ ] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
