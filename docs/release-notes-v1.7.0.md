@@ -1,4 +1,4 @@
-# SegVault 1.7.0 (bozza, non pubblicata)
+# SegVault 1.7.0
 
 Motore più veloce e più concorrente, pronto per moli di dati grandi: letture in parallelo sul protocollo MySQL,
 group commit, lock per riga, indici su disco che non riempiono la memoria, password di root sulle installazioni

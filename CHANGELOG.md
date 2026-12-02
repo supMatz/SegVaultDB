@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 — 2026-12-02
 
-Release notes draft with the full comparison against MariaDB 10.11 and SQLite 3.54 (measured 2026-12-02):
+Release notes with the full comparison against MariaDB 10.11 and SQLite 3.54 (measured 2026-12-02):
 [docs/release-notes-v1.7.0.md](docs/release-notes-v1.7.0.md). Highlights, SegVault / competitor: MySQL-protocol point
 lookups ×1.2-×2.8 vs MariaDB (p99 ×7.2 lower on 5 million rows), loading ×1.3-×2.2, full scans ×1.6-×4.0, secondary
 index + `ORDER BY id LIMIT` ×1.9-×2.1, concurrent commits ×4.2-×4.5 vs SQLite; behind on memory with data larger than
