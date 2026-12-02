@@ -347,7 +347,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     righe fra insiemi con proprietari diversi. Resta: le celle di `QueryResult` (una malloc per riga, API), la copia
     nell'arena della sorgente (`view_push`) e l'ordinamento dei RID dell'intervallo (`mi_range_locked`).
 
-- [~] **P1.21 `[PERF]` Memoria del server con dati più grandi della cache: 802 MB contro i 382 di MariaDB (5 milioni di righe, cache 256 MB)** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+- [x] **P1.21 `[PERF]` Memoria del server con dati più grandi della cache: 802 MB contro i 382 di MariaDB (5 milioni di righe, cache 256 MB)** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
   - **Misura (2026-12-02, `make bench-wire` con `ROWS=5000000 CACHE_MB=256`, RSS campionato ogni 0,5 s):** 1,4 GB
     durante il caricamento, 545 MB dopo il COMMIT, 1,5 GB durante le `COUNT(*)` in parallelo, 800 MB alla fine.
     Una sonda nel processo con un contatore di `malloc` per punto di chiamata ha trovato tre cause.
@@ -382,6 +382,9 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     riavvio). Nota: `test_durability` conta 507 controlli invece di 613 dal commit del ROLLBACK in memoria: i punti
     di "power cut" sono le `write` del log, e dentro una transazione non se ne fanno più a ogni statement (61 → 25,
     51 → 15); ogni scrittura rimasta è verificata come prima.
+  - **Fatto dopo, scorte della cache:** frame usati + buffer di scorta entro la capacità (`spare_put`): prima le pagine
+    nuove di un caricamento si creavano da zero mentre le sfrattate restavano come scorte, fino a un'altra cache
+    intera (340 MB di pagine con 256 MB di cache). 5 M righe sul protocollo: **RSS 440 → 354 MB (MariaDB 382)**.
   - **Resta:** durante un caricamento in una sola
     transazione gli indici e l'elenco delle modifiche (`g_chg`, 48 byte per riga, raddoppi con copia) crescono senza
     limite; la prima `WHERE citta = v ORDER BY id LIMIT n` dopo un caricamento costruisce l'indice leggendo tutta la

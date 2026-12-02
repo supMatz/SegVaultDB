@@ -32,6 +32,7 @@ static Slab**   g_slabs;                  // ordinate per base (ricerca binaria 
 static int      g_nslabs, g_capslabs;
 static Slab*    g_partial;
 static int      g_empty;                  // lastre interamente libere tenute
+static long     g_slab_free_pages;        // pagine libere dentro le lastre (diagnostica)
 
 static uint8_t* slab_map(void) {
 #if defined(_WIN32)
@@ -94,6 +95,7 @@ static Slab* slab_new(void) {
     if (!s) return NULL;
     if (!(s->base = slab_map())) { free(s); return NULL; }
     s->nfree = SLAB_PAGES;
+    g_slab_free_pages += SLAB_PAGES;
     for (int i = 0; i < SLAB_PAGES; i++) s->free[i] = (uint16_t)(SLAB_PAGES - 1 - i);
     int at = -slab_find(s->base) - 1;
     memmove(g_slabs + at + 1, g_slabs + at, sizeof(Slab*) * (size_t)(g_nslabs - at));
@@ -125,6 +127,7 @@ Page* page_alloc(void) {
     if (s) {
         if (s->nfree == SLAB_PAGES) g_empty--;
         p = (Page*)(s->base + (size_t)s->free[--s->nfree] * sizeof(Page));
+        g_slab_free_pages--;
         if (!s->nfree) slab_unlink(s);
     }
     sv_rw_wrunlock(&g_pa);
@@ -141,9 +144,11 @@ void page_free(Page* p) {
     if (i < 0) { sv_rw_wrunlock(&g_pa); free(p); return; }
     Slab* s = g_slabs[i];
     s->free[s->nfree++] = (uint16_t)(((uint8_t*)p - base) / sizeof(Page));
+    g_slab_free_pages++;
     if (!s->listed) slab_link(s);
     if (s->nfree == SLAB_PAGES) {
         if (g_empty >= 2) {                       // abbastanza scorta: la lastra torna al sistema
+            g_slab_free_pages -= SLAB_PAGES;
             slab_unlink(s);
             memmove(g_slabs + i, g_slabs + i + 1, sizeof(Slab*) * (size_t)(g_nslabs - i - 1));
             g_nslabs--;
@@ -155,6 +160,13 @@ void page_free(Page* p) {
         g_empty++;
     }
     sv_rw_wrunlock(&g_pa);
+}
+
+size_t page_alloc_free_bytes(void) {
+    sv_rw_wr(&g_pa);
+    size_t b = (size_t)g_slab_free_pages * sizeof(Page);
+    sv_rw_wrunlock(&g_pa);
+    return b;
 }
 
 // memoria delle lastre di pagine (diagnostica, test)
