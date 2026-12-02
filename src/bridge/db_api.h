@@ -95,6 +95,10 @@ typedef struct {
     // righe già consegnate a blocchi (db_execute_stream, P1.14): num_rows = 0, streamed_rows = quante
     bool streamed;
     long long streamed_rows;
+    // interno (blocchi in streaming del motore): celle e testi di tutte le righe in due sole allocazioni;
+    // db_result_free le libera. Mai impostato nei risultati che arrivano a chi chiama db_execute
+    void* block_cells;
+    char* block_text;
 } QueryResult;
 
 // lista di nomi generica (per sidebar)

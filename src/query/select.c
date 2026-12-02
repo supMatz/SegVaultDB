@@ -4283,7 +4283,13 @@ static QueryResult* plan_explain(SelectPlan* p, bool analyze, long result_rows) 
 // ── SELECT di primo livello: risultato per la GUI ──
 
 // righe calcolate -> QueryResult (nomi, tipi, origine delle colonne, testi); NULL senza memoria
+// one_block: celle e testi di tutte le righe in due allocazioni (blocchi in streaming: create e liberate qui dentro,
+// prima una malloc e una free per riga: un intervallo di 1 000 righe sul protocollo passava il 12 % lì)
+static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
 static QueryResult* rows_result(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows) {
+    return rows_result_ex(ctx, p, n, depth, rows, false);
+}
+static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block) {
     int nout = p->nout;
     QueryResult* r = sv_calloc(1, sizeof(QueryResult));
     bool ok = r != NULL;
@@ -4320,8 +4326,12 @@ static QueryResult* rows_result(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int dep
     char* tbuf = sv_malloc(tcap);
     CellType* ttype = sv_malloc(sizeof(CellType) * (size_t)(nout ? nout : 1));
     if (!toff || !tbuf || !ttype) ok = false;
+    size_t ncells = (size_t)(nout ? nout : 1);
+    Cell* allc = one_block && ok ? sv_try_malloc(sizeof(Cell) * ncells * (size_t)(rows->nrows ? rows->nrows : 1)) : NULL;
+    if (one_block && !allc) one_block = false;
+    size_t tlen = 0;                                   // (one_block: testi di tutte le righe di seguito in tbuf)
     for (int i = 0; ok && i < rows->nrows; i++) {
-        size_t tlen = 0;
+        if (!one_block) tlen = 0;
         for (int j = 0; ok && j < nout; j++) {
             EvalVal v;
             const OVal* o = &orow(rows, i)[j];
@@ -4343,6 +4353,17 @@ static QueryResult* rows_result(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int dep
         }
         if (!ok) break;
         Row* row = &r->rows[i];
+        if (one_block) {                               // testi come posizioni in tbuf: puntatori alla fine
+            row->cells = allc + (size_t)i * ncells;
+            row->num_cells = nout;
+            r->num_rows = i + 1;
+            for (int j = 0; j < nout; j++) {
+                row->cells[j].value = (char*)(uintptr_t)toff[j];
+                row->cells[j].type = ttype[j];
+                row->cells[j].is_null = ttype[j] == CELL_TYPE_NULL;
+            }
+            continue;
+        }
         size_t head = sizeof(Cell) * (size_t)(nout ? nout : 1);
         char* block = sv_malloc(head + tlen);
         if (!block) { ok = false; break; }
@@ -4355,6 +4376,15 @@ static QueryResult* rows_result(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int dep
             row->cells[j].type = ttype[j];
             row->cells[j].is_null = ttype[j] == CELL_TYPE_NULL;
         }
+    }
+    if (one_block) {
+        if (ok) {
+            for (int i = 0; i < r->num_rows; i++)
+                for (int j = 0; j < nout; j++) r->rows[i].cells[j].value = tbuf + (uintptr_t)r->rows[i].cells[j].value;
+            r->block_cells = allc;
+            r->block_text = tbuf;
+            tbuf = NULL;
+        } else { free(allc); r->num_rows = 0; }
     }
     free(toff); free(tbuf); free(ttype);
     if (!ok) { db_result_free(r); return NULL; }
@@ -4454,7 +4484,7 @@ static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecR
             orows_free(&rows);
             break;
         }
-        QueryResult* r = rows_result(ctx, p, n, 0, &rows);
+        QueryResult* r = rows_result_ex(ctx, p, n, 0, &rows, true);
         orows_free(&rows);
         if (!r) { snprintf(err, sizeof(err), "Out of memory"); break; }
         bool go = (!first || sink->begin(sink->ud, r)) && sink->rows(sink->ud, r);

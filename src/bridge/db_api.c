@@ -2421,8 +2421,8 @@ void db_result_free(QueryResult* r) {
     free(r->col_tables);
     free(r->col_columns);
     free(r->sql);
-    for (int i = 0; i < r->num_rows; i++)
-        free(r->rows[i].cells);
+    if (r->block_cells) { free(r->block_cells); free(r->block_text); }
+    else for (int i = 0; i < r->num_rows; i++) free(r->rows[i].cells);
     free(r->rows);
     free(r);
 }
