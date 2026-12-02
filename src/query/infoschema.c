@@ -24,7 +24,7 @@ static TableSchema* is_schema(const char* name, const char* spec) {
     for (const char* q = spec; *q; q++) cap += *q == ',';
     TableSchema* ts = schema_new(cap);
     if (!ts) return NULL;
-    snprintf(ts->name, sizeof(ts->name), "%s", name);
+    sv_strlcpy(ts->name, sizeof(ts->name), name);
     const char* p = spec;
     while (*p && ts->num_columns < ts->cap_columns) {
         const char* c = strchr(p, ':');
@@ -66,7 +66,7 @@ static bool is_see(const Database* d) { return !g_see_db || g_see_db(d->name); }
 
 // tipo SQL come lo mostra MySQL ("bigint(20) unsigned", "varchar(255)", "decimal(10,2)")
 static void is_coltype(const Column* c, char* out, size_t n) {
-    if (c->sqltype[0]) { snprintf(out, n, "%s", c->sqltype); return; }
+    if (c->sqltype[0]) { sv_strlcpy(out, n, c->sqltype); return; }
     switch (c->type) {
         case SV_TYPE_INT:      snprintf(out, n, "int"); break;
         case SV_TYPE_BIGINT:   snprintf(out, n, "bigint"); break;
@@ -166,7 +166,7 @@ bool priv_any(const ExecCtx* x, const char* db, const char* table) {
 bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn) {
     Catalog* cat = x->catalog;
     char up[SV_MAX_NAME_LEN];
-    snprintf(up, sizeof(up), "%s", table);
+    sv_strlcpy(up, sizeof(up), table);
     for (char* q = up; *q; q++) *q = (char)toupper((unsigned char)*q);
     static const struct { const char* name; const char* spec; } T[] = {
         { "SCHEMATA", "CATALOG_NAME:s,SCHEMA_NAME:s,DEFAULT_CHARACTER_SET_NAME:s,DEFAULT_COLLATION_NAME:s,SQL_PATH:s,DEFAULT_ENCRYPTION:s" },

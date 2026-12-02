@@ -552,7 +552,7 @@ static bool source_materialize(ExecCtx* x, Source* s, ASTNode* q, int depth, con
     TableSchema* ts = schema_new(sp->nout);
     bool ok = ts != NULL;
     if (ok) {
-        snprintf(ts->name, sizeof(ts->name), "%s", s->table);
+        sv_strlcpy(ts->name, sizeof(ts->name), s->table);
         ts->num_columns = sp->nout;
         for (int i = 0; i < sp->nout; i++) {
             const char* cn = sp->out[i].name;
@@ -686,7 +686,7 @@ static int cte_recursive(ExecCtx* x, Source* s, ASTCte* c, const CteScope* sc, i
         ok = false;
     }
     if (ok) {
-        snprintf(ts->name, sizeof(ts->name), "%s", c->name);
+        sv_strlcpy(ts->name, sizeof(ts->name), c->name);
         ts->num_columns = step.ncols;
         for (int j = 0; j < step.ncols; j++) {
             const char* cn = c->ncols ? c->cols[j] : anchor_plan->out[j].name;
@@ -754,10 +754,10 @@ static bool source_open(ExecCtx* x, Database* db, Source* s, const char* table, 
     if (tdb && tdb[0] && !derived) {                       // db.tabella: quel database (anche diverso dal corrente)
         db = catalog_get_db(x->catalog, tdb);
         if (!db) { snprintf(err, errn, "Unknown database '%.63s'", tdb); return false; }
-        snprintf(s->db, sizeof(s->db), "%s", db->name);
+        sv_strlcpy(s->db, sizeof(s->db), db->name);
     }
-    snprintf(s->table, sizeof(s->table), "%s", table);
-    snprintf(s->name, sizeof(s->name), "%s", alias && alias[0] ? alias : table);
+    sv_strlcpy(s->table, sizeof(s->table), table);
+    sv_strlcpy(s->name, sizeof(s->name), alias && alias[0] ? alias : table);
     if (depth >= MAX_VIEW_DEPTH) { snprintf(err, errn, "'%.64s' is nested too deeply (or refers to itself)", table); return false; }
     if (derived) return source_materialize(x, s, derived, depth, scope, "Subquery", err, errn);
     for (const CteScope* sc = scope; sc; sc = sc->parent)
@@ -784,7 +784,7 @@ static bool source_open(ExecCtx* x, Database* db, Source* s, const char* table, 
                         snprintf(err, errn, "WITH '%.64s' names %d column(s) but its query returns %d", c->name, c->ncols, s->ts->num_columns);
                         return false;
                     }
-                    for (int k = 0; k < c->ncols; k++) snprintf(s->ts->columns[k].name, sizeof(s->ts->columns[k].name), "%s", c->cols[k]);
+                    for (int k = 0; k < c->ncols; k++) sv_strlcpy(s->ts->columns[k].name, sizeof(s->ts->columns[k].name), c->cols[k]);
                 }
                 return true;
             }
@@ -959,7 +959,7 @@ static bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
         if (!bv[k]->is_num) {                                          // il testo deve sopravvivere alla prossima eval
             const char* bt = ev_s(bv[k]);
             if (key_is_long(bt, strlen(bt))) return false;               // chiave in forma lunga: niente intervallo
-            snprintf(keep[k], sizeof(keep[k]), "%s", bt);
+            sv_strlcpy(keep[k], sizeof(keep[k]), bt);
             if (col_is_ci(S->ts, ci)) u8_ci_fold(keep[k], keep[k]);   // stessa piegatura delle chiavi dell'indice
             bv[k]->str = keep[k];
         }
@@ -1018,7 +1018,7 @@ bool probe_text_ci(const EvalVal* v, DataType col, char* buf, size_t n, bool ci)
         else if (text_is_number(ev_s(v), &d) && d == floor(d) && fabs(d) <= 9e18) x = (long long)d;
         else return false;
         if (col == SV_TYPE_INT && (x < INT32_MIN || x > INT32_MAX)) return false;
-        snprintf(buf, n, "%lld", x);
+        sv_i64_dec(buf, n, x);
         return true;
     }
     if (is_text_type(col) && !v->is_num) {
@@ -1044,7 +1044,7 @@ static bool lateral_open(SelectPlan* p, int k, ASTNode* sub, const TableFunc* tf
 static bool lateral_open(SelectPlan* p, int k, ASTNode* sub, const TableFunc* tf, const char* alias, BindCtx* outer,
                          const CteScope* scope, char* err, size_t errn) {
     char al[SV_MAX_NAME_LEN];
-    snprintf(al, sizeof(al), "%s", alias && alias[0] ? alias : tf ? "table_function" : "lateral");
+    sv_strlcpy(al, sizeof(al), alias && alias[0] ? alias : tf ? "table_function" : "lateral");
     Source* s = &p->src[k];
     memset(s, 0, sizeof(*s));
     memcpy(s->name, al, sizeof(s->name));
@@ -1058,7 +1058,7 @@ static bool lateral_open(SelectPlan* p, int k, ASTNode* sub, const TableFunc* tf
     if (!ts || !lb) { free(ts); free(lb); snprintf(err, errn, "Out of memory"); return false; }
     s->own_ts = s->ts = ts;
     s->lat_bind = lb;
-    snprintf(ts->name, sizeof(ts->name), "%s", s->name);
+    sv_strlcpy(ts->name, sizeof(ts->name), s->name);
     lb->src = p->src; lb->nsrc = k; lb->mode = BIND_ROW; lb->x = p->x; lb->outer = outer; lb->clause = "LATERAL";
     lb->depth = p->depth + 1; lb->ctes = scope;
     if (sub) {
@@ -1085,7 +1085,7 @@ static bool lateral_open(SelectPlan* p, int k, ASTNode* sub, const TableFunc* tf
             const TFCol* tc = &tf->cols[i];
             if (tc->kind == TFC_NESTED) continue;
             Column* c = &ts->columns[ts->num_columns++];
-            snprintf(c->name, sizeof(c->name), "%s", tc->out < tf->ncolnames ? tf->colnames[tc->out] : tc->name);
+            sv_strlcpy(c->name, sizeof(c->name), tc->out < tf->ncolnames ? tf->colnames[tc->out] : tc->name);
             if (tc->kind == TFC_PATH && !known_type(tc->def.type)) { snprintf(err, errn, "Unknown type '%.32s'", tc->def.type); return false; }
             c->type = tc->kind == TFC_PATH ? parse_type(tc->def.type) : SV_TYPE_BIGINT;
             c->size = tc->def.size;
@@ -1094,7 +1094,7 @@ static bool lateral_open(SelectPlan* p, int k, ASTNode* sub, const TableFunc* tf
         }
     } else {                                                   // GENERATE_SERIES: una colonna
         Column* c = &ts->columns[ts->num_columns++];
-        snprintf(c->name, sizeof(c->name), "%s", tf->ncolnames ? tf->colnames[0] : "generate_series");
+        sv_strlcpy(c->name, sizeof(c->name), tf->ncolnames ? tf->colnames[0] : "generate_series");
         c->type = SV_TYPE_BIGINT;
         c->nullable = true;
     }
@@ -1327,8 +1327,8 @@ static void join_reorder(ExecCtx* x, ASTNode* n, const CteScope* scope) {
                 ASTExpr* col = sv_calloc(1, sizeof(ASTExpr));
                 col->type = EXPR_COLUMN;
                 col->depth = 1;
-                snprintf(col->table_name, sizeof(col->table_name), "%s", S[k].name);
-                snprintf(col->col_name, sizeof(col->col_name), "%s", S[k].ts->columns[c].name);
+                sv_strlcpy(col->table_name, sizeof(col->table_name), S[k].name);
+                sv_strlcpy(col->col_name, sizeof(col->col_name), S[k].ts->columns[c].name);
                 cols[nn++] = col;
             }
         }
@@ -1346,23 +1346,23 @@ static void join_reorder(ExecCtx* x, ASTNode* n, const CteScope* scope) {
     for (int i = 0; i < ns; i++) {
         const char* a = i == 0 ? n->select_stmt.table_alias : n->select_stmt.joins[i - 1].alias;
         const char* d = i == 0 ? n->select_stmt.table_db : n->select_stmt.joins[i - 1].table_db;
-        snprintf(tn[i], 64, "%s", S[i].table);
-        snprintf(al[i], 64, "%s", a);
-        snprintf(tdb[i], 64, "%s", d);
+        sv_strlcpy(tn[i], 64, S[i].table);
+        sv_strlcpy(al[i], 64, a);
+        sv_strlcpy(tdb[i], 64, d);
     }
     for (int k = 0; k < ns; k++) {
         int i = best[k];
         if (k == 0) {
-            snprintf(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), "%s", tn[i]);
-            snprintf(n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), "%s", al[i]);
-            snprintf(n->select_stmt.table_db, sizeof(n->select_stmt.table_db), "%s", tdb[i]);
+            sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), tn[i]);
+            sv_strlcpy(n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), al[i]);
+            sv_strlcpy(n->select_stmt.table_db, sizeof(n->select_stmt.table_db), tdb[i]);
         } else {
             ASTJoin* j = &n->select_stmt.joins[k - 1];
             j->type = JOIN_INNER;
             j->condition = NULL;
-            snprintf(j->table_name, sizeof(j->table_name), "%s", tn[i]);
-            snprintf(j->alias, sizeof(j->alias), "%s", al[i]);
-            snprintf(j->table_db, sizeof(j->table_db), "%s", tdb[i]);
+            sv_strlcpy(j->table_name, sizeof(j->table_name), tn[i]);
+            sv_strlcpy(j->alias, sizeof(j->alias), al[i]);
+            sv_strlcpy(j->table_db, sizeof(j->table_db), tdb[i]);
         }
     }
 }
@@ -1448,9 +1448,9 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
                 ASTExpr* eq = sv_calloc(1, sizeof(ASTExpr));
                 if (!a || !b2 || !eq) { free(a); free(b2); free(eq); ast_expr_free(cond); FAIL("Out of memory"); }
                 a->type = b2->type = EXPR_COLUMN;
-                snprintf(a->table_name, sizeof(a->table_name), "%s", p->src[ls].name);
+                sv_strlcpy(a->table_name, sizeof(a->table_name), p->src[ls].name);
                 snprintf(a->col_name, sizeof(a->col_name), "%.63s", names[u]);
-                snprintf(b2->table_name, sizeof(b2->table_name), "%s", R->name);
+                sv_strlcpy(b2->table_name, sizeof(b2->table_name), R->name);
                 snprintf(b2->col_name, sizeof(b2->col_name), "%.63s", names[u]);
                 eq->type = EXPR_BINARY; eq->op = OP_EQ; eq->left = a; eq->right = b2; eq->depth = 1;
                 if (!cond) cond = eq;
@@ -1481,7 +1481,7 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
                     ASTExpr* col = sv_calloc(1, sizeof(ASTExpr));
                     if (!col) FAIL("Out of memory");
                     col->type = EXPR_COLUMN;
-                    snprintf(col->col_name, sizeof(col->col_name), "%s", sr->ts->columns[c].name);
+                    sv_strlcpy(col->col_name, sizeof(col->col_name), sr->ts->columns[c].name);
                     col->bound = BOUND_MAKE(s, c);
                     src_need(sr, c);
                     // colonna unita con un RIGHT / FULL JOIN successivo: COALESCE(sinistra, destra)
@@ -1502,13 +1502,13 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
                         snprintf(co->func, sizeof(co->func), "COALESCE");
                         co->args = args; co->nargs = 2; args[0] = col; args[1] = other;
                         co->depth = 2;
-                        snprintf(co->col_name, sizeof(co->col_name), "%s", col->col_name);
+                        sv_strlcpy(co->col_name, sizeof(co->col_name), col->col_name);
                         OutCol* oc = plan_out_new(p);
                         if (!oc) { ast_expr_free(co); FAIL("Too many columns in the result (max %d)", SV_MAX_COLUMNS); }
                         oc->e = co;
                         oc->owned = true;
                         oc->src_type = (int)sr->ts->columns[c].type;
-                        snprintf(oc->name, sizeof(oc->name), "%s", col->col_name);
+                        sv_strlcpy(oc->name, sizeof(oc->name), col->col_name);
                         continue;
                     }
                     OutCol* oc = plan_out_new(p);
@@ -1518,7 +1518,7 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
                     oc->src_type = (int)sr->ts->columns[c].type;
                     if (p->nsrc > 1 && (e->table_name[0] || plan_joined_copy(p, s, c, NULL, NULL) < 0))
                         snprintf(oc->name, sizeof(oc->name), "%.64s.%.64s", sr->name, col->col_name);
-                    else             snprintf(oc->name, sizeof(oc->name), "%s", col->col_name);
+                    else             sv_strlcpy(oc->name, sizeof(oc->name), col->col_name);
                 }
             }
             if (!any && !p->nsrc) FAIL("SELECT * needs a FROM clause");
@@ -1604,11 +1604,11 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
             int s = BOUND_SRC(e->bound), c = BOUND_COL(e->bound);
             oc->src_type = (int)p->src[s].ts->columns[c].type;
         }
-        if (e->alias[0])                                                   snprintf(oc->name, sizeof(oc->name), "%s", e->alias);
+        if (e->alias[0])                                                   sv_strlcpy(oc->name, sizeof(oc->name), e->alias);
         else if (e->type == EXPR_COLUMN && p->nsrc > 1 && e->outer == 0 && e->bound > 0)
             snprintf(oc->name, sizeof(oc->name), "%.64s.%.64s", p->src[BOUND_SRC(e->bound)].name, e->col_name);
         else if (e->type == EXPR_COLUMN || (e->type == EXPR_FUNC && e->col_name[0]))   // (colonna di USING in un FULL JOIN)
-            snprintf(oc->name, sizeof(oc->name), "%s", e->col_name);
+            sv_strlcpy(oc->name, sizeof(oc->name), e->col_name);
         else                                                               ast_expr_format(e, oc->name, sizeof(oc->name));
     }
     p->grouped = has_agg || n->select_stmt.num_group > 0 || n->select_stmt.having;
@@ -2125,7 +2125,7 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
             if (!v.null && !agg_acc_step(a, &v, ec)) ok = false;
         }
         cur[s] = NULL;
-        if (ec->err[0]) { snprintf(p->err, sizeof(p->err), "%s", ec->err); ok = false; }
+        if (ec->err[0]) { sv_strlcpy(p->err, sizeof(p->err), ec->err); ok = false; }
     }
     ec->sel = sel0;
     ec->nsel = nsel0;
@@ -2475,7 +2475,7 @@ static bool plan_load(SelectPlan* p) {
             free(hf);
             cur[s] = NULL;
         }
-        if (ec.err[0]) { snprintf(p->err, sizeof(p->err), "%s", ec.err); return false; }
+        if (ec.err[0]) { sv_strlcpy(p->err, sizeof(p->err), ec.err); return false; }
         if (S->is_view && !p->st_scanned[s]) p->st_scanned[s] = S->n;
         p->st_loaded[s] = S->n;
         // subquery correlata: tabella hash sulla colonna di ricerca, costruita una volta
@@ -2615,7 +2615,7 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
 
 static const char* strdup_static(const char* m) {             // messaggio che resta valido dopo la funzione
     static _Thread_local char buf[300];
-    snprintf(buf, sizeof(buf), "%s", m);
+    sv_strlcpy(buf, sizeof(buf), m);
     return buf;
 }
 
@@ -2655,8 +2655,8 @@ static char** jt_elems(const char* doc, const char* path, long* n) {
     char prefix[512], rest[512] = "";
     if (star) {
         snprintf(prefix, sizeof(prefix), "%.*s", (int)(star - path), path);
-        snprintf(rest, sizeof(rest), "%s", star + 3);
-    } else snprintf(prefix, sizeof(prefix), "%s", path);
+        sv_strlcpy(rest, sizeof(rest), star + 3);
+    } else sv_strlcpy(prefix, sizeof(prefix), path);
     const char* arr; size_t al;
     if (!sj_extract(doc, prefix, &arr, &al)) return NULL;
     long nel = star ? (*arr == '[' ? sj_length(arr, al) : 0) : 1;
@@ -3757,7 +3757,7 @@ static bool query_exec_inner(SelectPlan* p, EvalCtx* outer, int stop_after, ORow
     if (!ok) {
         orows_free(&acc);
         orows_free(&seg);
-        if (errp != p && errp->err[0]) snprintf(p->err, sizeof(p->err), "%s", errp->err);
+        if (errp != p && errp->err[0]) sv_strlcpy(p->err, sizeof(p->err), errp->err);
         else if (!p->err[0]) snprintf(p->err, sizeof(p->err), "Out of memory");
         return false;
     }
@@ -4001,7 +4001,7 @@ static void plan_row_a(PlanOut* po, const char* indent, const char* op, const ch
     char c0[16], c1[512], c2[512], c3[32], c4[32];
     snprintf(c0, sizeof(c0), "%d", r->num_rows);
     snprintf(c1, sizeof(c1), "%s%s", indent, op);
-    snprintf(c2, sizeof(c2), "%s", detail);
+    sv_strlcpy(c2, sizeof(c2), detail);
     snprintf(c3, sizeof(c3), "%.0f", est < 1 && est > 0 ? 1 : est);
     snprintf(c4, sizeof(c4), "%ld", actual);
     const char* vals[5] = { c0, c1, c2, est < 0 ? NULL : c3, actual < 0 ? NULL : c4 };
@@ -4287,7 +4287,7 @@ static QueryResult* plan_explain(SelectPlan* p, bool analyze, long result_rows) 
 // prima una malloc e una free per riga: un intervallo di 1 000 righe sul protocollo passava il 12 % lì)
 static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
 static QueryResult* rows_result(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows) {
-    return rows_result_ex(ctx, p, n, depth, rows, false);
+    return rows_result_ex(ctx, p, n, depth, rows, true);
 }
 static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block) {
     int nout = p->nout;
@@ -4307,7 +4307,7 @@ static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int 
         r->col_tables = sv_calloc((size_t)nout, sizeof(char*));
         r->col_columns = sv_calloc((size_t)nout, sizeof(char*));
         if (!r->col_tables || !r->col_columns) ok = false;
-        if (cdb) snprintf(r->source_db, sizeof(r->source_db), "%s", cdb->name);
+        if (cdb) sv_strlcpy(r->source_db, sizeof(r->source_db), cdb->name);
         for (int j = 0; ok && j < nout; j++) {
             const ASTExpr* e = p->out[j].e;
             if (!e || e->type != EXPR_COLUMN || e->bound <= 0 || e->outer) continue;
@@ -4322,7 +4322,8 @@ static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int 
         r->col_types[j] = sv_strdup(out_type_name(p, j, rows, false));
     }
     // ogni riga è un solo blocco: le celle seguite dai testi, scritti prima in un buffer di appoggio
-    size_t tcap = 4096, *toff = sv_malloc(sizeof(size_t) * (size_t)(nout ? nout : 1));
+    size_t tcap = one_block ? (size_t)rows->nrows * (size_t)(nout ? nout : 1) * 12 + 4096 : 4096;   // (a blocco: tutte le righe)
+    size_t* toff = sv_malloc(sizeof(size_t) * (size_t)(nout ? nout : 1));
     char* tbuf = sv_malloc(tcap);
     CellType* ttype = sv_malloc(sizeof(CellType) * (size_t)(nout ? nout : 1));
     if (!toff || !tbuf || !ttype) ok = false;
@@ -4447,7 +4448,7 @@ static bool count_scan(SelectPlan* p, long long* out) {
     free(sbuf);
     if (scan) heap_scan_close(scan);
     free(hf);
-    if (ec.err[0]) { snprintf(p->err, sizeof(p->err), "%s", ec.err); return false; }
+    if (ec.err[0]) { sv_strlcpy(p->err, sizeof(p->err), ec.err); return false; }
     if (sv_scan_cancelled()) { snprintf(p->err, sizeof(p->err), "Query cancelled"); return false; }
     if (!ok) { snprintf(p->err, sizeof(p->err), "Out of memory while reading '%.64s'", S->table); return false; }
     p->st_loaded[0] = n;
@@ -4480,7 +4481,7 @@ static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecR
     for (;;) {
         ORows rows = {0};
         if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
-            snprintf(err, sizeof(err), "%s", p->err[0] ? p->err : "Query failed");
+            sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
             orows_free(&rows);
             break;
         }
@@ -4528,7 +4529,7 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
         if (analyze) {                          // esegue la query: righe reali di ogni passo
             ORows rows = {0};
             if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
-                snprintf(err, sizeof(err), "%s", p->err[0] ? p->err : "Query failed");
+                sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
                 orows_free(&rows);
                 plan_free(p);
                 return result_error_msg(err);
@@ -4546,7 +4547,7 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
     if (plan_count_only(p)) {
         long long cnt = 0;
         if (!count_scan(p, &cnt)) {
-            snprintf(err, sizeof(err), "%s", p->err[0] ? p->err : "Query failed");
+            sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
             plan_free(p);
             return result_error_msg(err);
         }
@@ -4563,7 +4564,7 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
     }
     ORows rows = {0};
     if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
-        snprintf(err, sizeof(err), "%s", p->err[0] ? p->err : "Query failed");
+        sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
         orows_free(&rows);
         plan_free(p);
         return result_error_msg(err);

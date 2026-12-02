@@ -487,7 +487,9 @@ static bool mi_range_locked(MemIndex* ix, bool numeric, const EvalVal* lo, const
         memcpy(r + n, l->r, sizeof(RID) * (size_t)l->n);
         n += (size_t)l->n;
     }
-    qsort(r, n, sizeof(RID), rid_cmp);
+    bool sorted = true;                         // chiavi in ordine di inserimento (AUTO_INCREMENT): già in ordine di pagina
+    for (size_t i = 1; i < n && sorted; i++) sorted = rid_cmp(&r[i - 1], &r[i]) <= 0;
+    if (!sorted) qsort(r, n, sizeof(RID), rid_cmp);
     *out = r;
     *nout = (int)n;
     return true;
@@ -561,9 +563,9 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     MemIndex* ix = sv_calloc(1, sizeof(MemIndex));
     if (ix) ix->map.borrowed = true;               // testi delle chiavi nell'arena dell'indice
     if (!ix) return NULL;
-    snprintf(ix->db, sizeof(ix->db), "%s", db);
-    snprintf(ix->table, sizeof(ix->table), "%s", ts->name);
-    snprintf(ix->col, sizeof(ix->col), "%s", name);
+    sv_strlcpy(ix->db, sizeof(ix->db), db);
+    sv_strlcpy(ix->table, sizeof(ix->table), ts->name);
+    sv_strlcpy(ix->col, sizeof(ix->col), name);
     memcpy(ix->cols, cols, sizeof(int) * (size_t)ncols);
     ix->ncols = ncols;
     ix->bp = ctx->bp;

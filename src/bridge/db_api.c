@@ -317,7 +317,7 @@ static bool db_init_impl(const char* data_directory) {
     g_db.wal     = wal_create(g_db.log_path);
 
     if (!g_db.catalog || !g_db.bp || !g_db.txm || !g_db.wal) {
-        snprintf(g_init_error, sizeof(g_init_error), "%s", !g_db.catalog ? (catalog_load_error()[0] ? catalog_load_error() : "cannot load the catalog")
+        sv_strlcpy(g_init_error, sizeof(g_init_error), !g_db.catalog ? (catalog_load_error()[0] ? catalog_load_error() : "cannot load the catalog")
                  : !g_db.wal ? "cannot open the transaction log" : "out of memory");
         if (g_db.bp) { bp_destroy(g_db.bp); g_db.bp = NULL; }
         if (g_db.wal) { wal_destroy(g_db.wal); g_db.wal = NULL; }
@@ -348,7 +348,7 @@ static bool db_init_impl(const char* data_directory) {
 
     g_db.initialized = true;
     if (!auth_init(data_directory)) {          // utenti illeggibili: mai "nessun utente" (= tutti root)
-        snprintf(g_init_error, sizeof(g_init_error), "%s", auth_init_error());
+        sv_strlcpy(g_init_error, sizeof(g_init_error), auth_init_error());
         g_db.initialized = false;
         bp_destroy(g_db.bp); g_db.bp = NULL;
         wal_destroy(g_db.wal); g_db.wal = NULL;
@@ -723,11 +723,11 @@ static QueryResult* exec_one(ASTNode* stmt) {
         executor_set_infoschema(true);
         executor_set_db_filter(g_session_user[0] ? see_db_of_session : NULL);
         char saved[64];
-        snprintf(saved, sizeof(saved), "%s", g_session_user);
-        snprintf(g_see_user, sizeof(g_see_user), "%s", saved);   // il filtro usa l'utente vero
+        sv_strlcpy(saved, sizeof(saved), g_session_user);
+        sv_strlcpy(g_see_user, sizeof(g_see_user), saved);   // il filtro usa l'utente vero
         g_session_user[0] = '\0';                        // niente controllo dei permessi sulle tabelle virtuali
         QueryResult* r = exec_one_in(stmt);
-        snprintf(g_session_user, sizeof(g_session_user), "%s", saved);
+        sv_strlcpy(g_session_user, sizeof(g_session_user), saved);
         g_see_user[0] = '\0';
         executor_set_infoschema(false);
         executor_set_db_filter(NULL);
@@ -783,8 +783,8 @@ static QueryResult* maint_query(const char* sql, char* err, size_t en) {
 static bool analyze_columns(const char* db, const TableSchema* ts, long long rows, char* err, size_t en) {
     TableStats t;
     memset(&t, 0, sizeof(t));
-    snprintf(t.db, sizeof(t.db), "%s", db ? db : "");
-    snprintf(t.table, sizeof(t.table), "%s", ts->name);
+    sv_strlcpy(t.db, sizeof(t.db), db ? db : "");
+    sv_strlcpy(t.table, sizeof(t.table), ts->name);
     t.rows = (double)rows;
     t.ncols = ts->num_columns;
     t.cols = sv_calloc((size_t)(ts->num_columns ? ts->num_columns : 1), sizeof(ColStats));
@@ -792,7 +792,7 @@ static bool analyze_columns(const char* db, const TableSchema* ts, long long row
     for (int c = 0; ok && c < ts->num_columns; c++) {
         const Column* cd = &ts->columns[c];
         ColStats* cs = &t.cols[c];
-        snprintf(cs->name, sizeof(cs->name), "%s", cd->name);
+        sv_strlcpy(cs->name, sizeof(cs->name), cd->name);
         if (cd->type == SV_TYPE_BLOB || cd->type == SV_TYPE_TEXT) {   // testi lunghi: solo i NULL
             char q[400];
             snprintf(q, sizeof(q), "SELECT COUNT(*) FROM `%s` WHERE `%s` IS NULL", ts->name, cd->name);
@@ -926,10 +926,10 @@ static QueryResult* exec_table_maint(ASTNode* stmt) {
     Database* d = catalog_current_db(g_db.catalog);
     if (!d) return result_error("No database selected");
     char dbname[64];
-    snprintf(dbname, sizeof(dbname), "%s", d->name);
+    sv_strlcpy(dbname, sizeof(dbname), d->name);
     const char* op = stmt->maint.op;
     char opl[12];
-    snprintf(opl, sizeof(opl), "%s", op);
+    sv_strlcpy(opl, sizeof(opl), op);
     for (char* c = opl; *c; c++) *c = (char)tolower((unsigned char)*c);
     bool optimize = !strcmp(op, "OPTIMIZE");
     if ((optimize) && g_open_tx > 0) return result_error("OPTIMIZE TABLE is not allowed while a transaction is open");
@@ -1040,7 +1040,7 @@ static bool get_lock_stmt(const ASTNode* st, char* name, size_t nn, double* secs
     else if (b->type == EXPR_FLOAT) *secs = b->float_val;
     else if (b->type == EXPR_UNARY && b->op == OP_NEG && b->left && b->left->type == EXPR_INT) *secs = -(double)b->left->int_val;
     else return false;
-    snprintf(name, nn, "%s", a->str_val);
+    sv_strlcpy(name, nn, a->str_val);
     return true;
 }
 
@@ -1079,7 +1079,7 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
     // dopo un errore di I/O: nessuno statement (nemmeno le letture, che vedrebbero pagine non salvate);
     // ROLLBACK libera comunque la transazione in memoria
     if (io_failed()) {
-        if ((stmt->type == NODE_ROLLBACK || stmt->type == NODE_COMMIT) && g_db.exec_ctx.tx_id) { snprintf(g_tx_err, sizeof(g_tx_err), "%s", io_failed_msg()); tx_end(false); }
+        if ((stmt->type == NODE_ROLLBACK || stmt->type == NODE_COMMIT) && g_db.exec_ctx.tx_id) { sv_strlcpy(g_tx_err, sizeof(g_tx_err), io_failed_msg()); tx_end(false); }
         return result_error(io_failed_msg());
     }
     g_db.exec_ctx.auth_hook = g_session_user[0] ? proc_auth : NULL;
@@ -1222,7 +1222,7 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
 
     // SHOW DATABASES: un utente vede solo i database in cui ha qualche permesso
     if (result && result->success && g_session_user[0] && stmt->type == NODE_SHOW &&
-        !strcmp(stmt->select_stmt.table_name, "DATABASES")) {
+        !strcmp(stmt->select_stmt.table_name, "DATABASES") && db_result_own_rows(result)) {
         int k = 0;
         for (int i = 0; i < result->num_rows; i++) {
             const Cell* c = &result->rows[i].cells[0];
@@ -1298,8 +1298,8 @@ static int ctab_id(const char* db, const char* table, bool create) {
         g_ctab = nv;
         g_capctab = nc;
     }
-    snprintf(g_ctab[g_nctab].db, sizeof(g_ctab[0].db), "%s", db);
-    snprintf(g_ctab[g_nctab].table, sizeof(g_ctab[0].table), "%s", table);
+    sv_strlcpy(g_ctab[g_nctab].db, sizeof(g_ctab[0].db), db);
+    sv_strlcpy(g_ctab[g_nctab].table, sizeof(g_ctab[0].table), table);
     return g_ctab_last = g_nctab++;
 }
 
@@ -1924,7 +1924,7 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
             low[ll] = '\0';
             bool have_tab = false;
             for (int q = 0; q < npar && !have_tab; q++) have_tab = par[q].mode == LK_IS && !strcmp(par[q].table, low);
-            if (!have_tab) { if (npar >= MAX_STMT_LOCKS) { nk = -1; break; } par[npar].db = ls->r[0].db; par[npar].mode = LK_IS; snprintf(par[npar].table, sizeof(par[npar].table), "%s", low); npar++; }
+            if (!have_tab) { if (npar >= MAX_STMT_LOCKS) { nk = -1; break; } par[npar].db = ls->r[0].db; par[npar].mode = LK_IS; sv_strlcpy(par[npar].table, sizeof(par[npar].table), low); npar++; }
             for (int r = 0; r < n->insert_stmt.num_rows && nk >= 0; r++) {
                 const ASTExpr* v = at < n->insert_stmt.num_values ? n->insert_stmt.values[r * n->insert_stmt.num_values + at] : NULL;
                 if (v && v->type == EXPR_NULL) continue;         // NULL: nessun padre
@@ -2409,6 +2409,35 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     return results;
 }
 
+bool db_result_own_rows(QueryResult* r) {
+    if (!r || !r->block_cells) return true;
+    for (int i = 0; i < r->num_rows; i++) {
+        Row* row = &r->rows[i];
+        size_t head = sizeof(Cell) * (size_t)(row->num_cells ? row->num_cells : 1), tl = 0;
+        for (int c = 0; c < row->num_cells; c++) tl += strlen(row->cells[c].value) + 1;
+        char* block = malloc(head + tl);
+        if (!block) {                                         // (le righe già copiate restano valide: ricominciare)
+            for (int k = 0; k < i; k++) free(r->rows[k].cells);
+            return false;
+        }
+        Cell* nc = (Cell*)block;
+        size_t o = head;
+        for (int c = 0; c < row->num_cells; c++) {
+            nc[c] = row->cells[c];
+            size_t l = strlen(row->cells[c].value) + 1;
+            memcpy(block + o, row->cells[c].value, l);
+            nc[c].value = block + o;
+            o += l;
+        }
+        row->cells = nc;
+    }
+    free(r->block_cells);
+    free(r->block_text);
+    r->block_cells = NULL;
+    r->block_text = NULL;
+    return true;
+}
+
 void db_result_free(QueryResult* r) {
     if (!r) return;
     for (int i = 0; i < r->num_cols; i++) {
@@ -2631,7 +2660,7 @@ static bool db_commit_impl(void) {
     if (!g_db.initialized || !g_db.exec_ctx.tx_id) return false;
     g_tx_err[0] = '\0';
     if (io_failed()) {                     // nessuna garanzia: il recupero all'avvio la annullerà
-        snprintf(g_tx_err, sizeof(g_tx_err), "%s", io_failed_msg());
+        sv_strlcpy(g_tx_err, sizeof(g_tx_err), io_failed_msg());
         tx_end(false);
         return false;
     }
@@ -2714,7 +2743,7 @@ static bool db_savepoint_impl(const char* name) {
                                  (SVRID){0,0}, (const uint8_t*)name, (uint32_t)strlen(name) + 1, NULL, 0) != SV_OK) return false;
 
     // Record offset
-    snprintf(g_savepoints[g_num_savepoints].name, sizeof(g_savepoints[g_num_savepoints].name), "%s", name);
+    sv_strlcpy(g_savepoints[g_num_savepoints].name, sizeof(g_savepoints[g_num_savepoints].name), name);
     g_savepoints[g_num_savepoints].offset = wal_size(g_db.wal);
     g_savepoints[g_num_savepoints].chg_seq = g_chg_seq;
     g_num_savepoints++;
@@ -2829,11 +2858,11 @@ static ColumnInfo* db_list_columns_impl(const char* db_name, const char* table,
     if (!t) return NULL;
     ColumnInfo* cols = SV_ALLOC_N(ColumnInfo, t->num_columns);
     for (int i = 0; i < t->num_columns; i++) {
-        snprintf(cols[i].name, sizeof(cols[i].name), "%s", t->columns[i].name);
+        sv_strlcpy(cols[i].name, sizeof(cols[i].name), t->columns[i].name);
         if ((t->columns[i].type == SV_TYPE_VARCHAR || t->columns[i].type == SV_TYPE_CHAR) && t->columns[i].size > 0)
             snprintf(cols[i].type, sizeof(cols[i].type), "%s(%d)", datatype_name(t->columns[i].type), t->columns[i].size);
         else
-            snprintf(cols[i].type, sizeof(cols[i].type), "%s", datatype_name(t->columns[i].type));
+            sv_strlcpy(cols[i].type, sizeof(cols[i].type), datatype_name(t->columns[i].type));
         cols[i].nullable       = t->columns[i].nullable;
         cols[i].primary_key    = t->columns[i].primary_key;
         cols[i].auto_increment = t->columns[i].auto_increment;
@@ -3104,7 +3133,7 @@ static bool prep_bind(ASTExpr* e, const char* lit) {
             e->float_val = neg ? -d : d;
             // senza esponente è un DECIMAL esatto, come lo stesso numero scritto nel testo (AUD-4: prima un double,
             // 12345678901234567.8912 diventava 1.23456789012346e+16 in una colonna DECIMAL)
-            if (!strpbrk(q, "eE") && strlen(lit) < sizeof(e->col_name)) snprintf(e->col_name, sizeof(e->col_name), "%s", lit);
+            if (!strpbrk(q, "eE") && strlen(lit) < sizeof(e->col_name)) sv_strlcpy(e->col_name, sizeof(e->col_name), lit);
             return true;
         }
         return false;
@@ -3279,8 +3308,8 @@ ForeignKeyInfo* db_list_foreign_keys(const char* db_name, int* out_count) {
                 if (c->cols[i] < ts->num_columns) snprintf(f->cols[i], 64, "%.63s", ts->columns[c->cols[i]].name);
                 snprintf(f->ref_cols[i], 64, "%.63s", c->ref_cols[i]);
             }
-            snprintf(f->on_delete, sizeof(f->on_delete), "%s", fk_action_name(c->on_delete));
-            snprintf(f->on_update, sizeof(f->on_update), "%s", fk_action_name(c->on_update));
+            sv_strlcpy(f->on_delete, sizeof(f->on_delete), fk_action_name(c->on_delete));
+            sv_strlcpy(f->on_update, sizeof(f->on_update), fk_action_name(c->on_update));
         }
     }
     db_unlock();
@@ -3328,7 +3357,7 @@ static void session_save(DbSession* s) {
     s->iso_next_p1 = g_iso_next + 1;
     s->nsp = g_num_savepoints;
     memcpy(s->sp, g_savepoints, sizeof(s->sp));
-    snprintf(s->user, sizeof(s->user), "%s", g_session_user);
+    sv_strlcpy(s->user, sizeof(s->user), g_session_user);
 }
 
 static void session_load(const DbSession* s) {
@@ -3346,7 +3375,7 @@ static void session_load(const DbSession* s) {
     g_iso_next_fresh = false;
     g_num_savepoints = same ? s->nsp : 0;
     memcpy(g_savepoints, s->sp, sizeof(g_savepoints));
-    snprintf(g_session_user, sizeof(g_session_user), "%s", s->user);
+    sv_strlcpy(g_session_user, sizeof(g_session_user), s->user);
 }
 
 DbSession* db_session_new(void) {
@@ -3598,7 +3627,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         const char* dn = idx >= 0 ? g_db.catalog->databases[idx].name : "";
         if (infos) {
             executor_set_infoschema(true);
-            snprintf(g_see_user, sizeof(g_see_user), "%s", user ? user : "");
+            sv_strlcpy(g_see_user, sizeof(g_see_user), user ? user : "");
             executor_set_db_filter(user && user[0] ? see_db_of_session : NULL);
         }
         if (!infos && user && user[0] && !auth_check(user, parsed->statements[0], dn, err, sizeof(err))) r = result_error(err);
@@ -3677,7 +3706,7 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
     if (n) out[0] = '\0';
     if (!s || !g_db.initialized || !n) return;
     bool lk = db_rd_lock();
-    if (s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases) snprintf(out, n, "%s", g_db.catalog->databases[s->cur_db].name);
+    if (s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases) sv_strlcpy(out, n, g_db.catalog->databases[s->cur_db].name);
     db_rd_unlock(lk);
 }
 
@@ -3732,7 +3761,7 @@ bool db_session_use(DbSession* s, const char* name, const char* user, char* err,
         if (!u) { ok = false; snprintf(err, errn, "Out of memory"); }
         else {
             u->type = NODE_USE;
-            snprintf(u->use_stmt.db_name, sizeof(u->use_stmt.db_name), "%s", name);
+            sv_strlcpy(u->use_stmt.db_name, sizeof(u->use_stmt.db_name), name);
             const char* cur = s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases ? g_db.catalog->databases[s->cur_db].name : "";
             ok = auth_user_exists(user) && auth_check(user, u, cur, err, errn);
             if (!ok && !err[0]) snprintf(err, errn, "The user no longer exists");
@@ -3786,7 +3815,7 @@ bool db_set_user(const char* name) {
 const char* db_session_user(void) {               // copia sotto il lock (g_session_user cambia con la sessione attiva)
     static _Thread_local char buf[sizeof(g_session_user)];
     db_lock();
-    snprintf(buf, sizeof(buf), "%s", g_session_user);
+    sv_strlcpy(buf, sizeof(buf), g_session_user);
     db_unlock();
     return buf;
 }
@@ -3861,7 +3890,7 @@ bool db_endpoint_runas(const char* db, const char* definer, char* user_out, size
             snprintf(err, errn, "the user who saved this endpoint ('%.63s') no longer exists", definer);
             ok = false;
         } else {
-            snprintf(user_out, un, "%s", definer);
+            sv_strlcpy(user_out, un, definer);
             *may_public = auth_is_admin(definer);
         }
     } else if (definer) {}                             // "" = salvato da root (token, GUI)
@@ -3945,7 +3974,7 @@ int db_list_users(DbUserInfo* out, int max) {
     int n = 0;
     for (int i = 0; i < auth_user_count() && n < max; i++) {
         const char* u = auth_user_name(i);
-        snprintf(out[n].name, sizeof(out[n].name), "%s", u);
+        sv_strlcpy(out[n].name, sizeof(out[n].name), u);
         out[n].admin = auth_is_admin(u);
         n++;
     }
@@ -3980,7 +4009,7 @@ const char* db_current_database(void) {
     char* out = buf[next++ & 3];
     db_lock();
     const char* r = db_current_database_impl();
-    if (r) snprintf(out, SV_MAX_NAME_LEN, "%s", r);
+    if (r) sv_strlcpy(out, SV_MAX_NAME_LEN, r);
     db_unlock();
     return r ? out : NULL;
 }
@@ -4118,7 +4147,7 @@ static bool db_backup_impl(const char* dir, char* err, size_t errn) {
     if (g_open_tx > 0) { snprintf(err, errn, "BACKUP is not allowed while a transaction is open"); return false; }
     if (!strcmp(dir, g_db.data_dir)) { snprintf(err, errn, "The backup folder must not be the data folder"); return false; }
     char part[600];                                      // crea anche le cartelle intermedie
-    snprintf(part, sizeof(part), "%s", dir);
+    sv_strlcpy(part, sizeof(part), dir);
     for (char* q = part + 1; *q; q++)
         if (*q == '/' || *q == '\\') { char c = *q; *q = '\0'; sv_mkdir(part); *q = c; }
     sv_mkdir(dir);                                        // può esistere già
@@ -4141,7 +4170,7 @@ static bool db_restore_impl(const char* dir, char* err, size_t errn) {
     snprintf(keep, sizeof(keep), "%.560s" SV_PATH_SEP "before-restore", g_db.data_dir);
     sv_mkdir(keep);
     char dd[512];
-    snprintf(dd, sizeof(dd), "%s", g_db.data_dir);
+    sv_strlcpy(dd, sizeof(dd), g_db.data_dir);
     if (!do_checkpoint()) { snprintf(err, errn, "Checkpoint failed"); return false; }
     free_list_save();
     sv_fsync(g_db.db_fd);

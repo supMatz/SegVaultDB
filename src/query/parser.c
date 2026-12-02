@@ -93,8 +93,8 @@ static Token table_tok(ParserState* ps) {
         bool is_info = !strcasecmp(t.text, "information_schema");
         if (ps->qual_db[0] && strcasecmp(ps->qual_db, t.text) && (is_info || !strcasecmp(ps->qual_db, "information_schema")))
             parse_fail(ps, "information_schema cannot be joined with tables of other databases", t);
-        else if (!ps->qual_db[0]) snprintf(ps->qual_db, sizeof(ps->qual_db), "%s", t.text);
-        snprintf(ps->tok_db, sizeof(ps->tok_db), "%s", is_info ? "" : t.text);   // information_schema: tabelle virtuali
+        else if (!ps->qual_db[0]) sv_strlcpy(ps->qual_db, sizeof(ps->qual_db), t.text);
+        sv_strlcpy(ps->tok_db, sizeof(ps->tok_db), is_info ? "" : t.text);   // information_schema: tabelle virtuali
         bool seen = false;                                  // elenco dei database (permessi)
         for (int i = 0; i < ps->ndbs; i++) if (!strcasecmp(ps->dbs[i], t.text)) seen = true;
         if (!seen && !is_info) {
@@ -102,7 +102,7 @@ static Token table_tok(ParserState* ps) {
                 char m[64]; snprintf(m, sizeof(m), "Too many databases in one statement (max %d)", SV_MAX_STMT_DBS);
                 parse_fail(ps, m, t);
             }
-            else snprintf(ps->dbs[ps->ndbs++], 64, "%s", t.text);
+            else sv_strlcpy(ps->dbs[ps->ndbs++], 64, t.text);
         }
         return n;
     }
@@ -880,7 +880,7 @@ static void parse_window_spec(ParserState* ps, WindowSpec* w) {
 static ASTExpr* mkfunc2(const char* name, ASTExpr* a, ASTExpr* b) {
     ASTExpr* f = new_expr(EXPR_FUNC);
     if (!f || !a || !b) { ast_expr_free(f); ast_expr_free(a); ast_expr_free(b); return NULL; }
-    snprintf(f->func, sizeof(f->func), "%s", name);
+    sv_strlcpy(f->func, sizeof(f->func), name);
     f->args = sv_calloc(2, sizeof(ASTExpr*));
     if (!f->args) { ast_expr_free(f); ast_expr_free(a); ast_expr_free(b); return NULL; }
     f->args[0] = a;
@@ -921,10 +921,28 @@ static bool parse_unit(ParserState* ps, char* out, size_t n) {
 static ASTExpr* parse_unary(ParserState* ps);
 
 // forme di MySQL con parole chiave fra gli argomenti; NULL (posizione invariata) se non è una di queste
+// parole che parse_special_form tratta (le altre non ci entrano: ogni identificatore, anche un nome di colonna, faceva
+// una trentina di strcasecmp, il 5 % di una ricerca per chiave). Tenere allineata con i confronti qui sotto
+static bool special_word(const char* w) {
+    if (w[0] == '_' || ((w[0] == 'N' || w[0] == 'n') && !w[1])) return true;   // introduttori: _utf8mb4'x', N'x'
+    static const struct { const char* s; unsigned char l; } W[] = {
+        { "NEXT", 4 }, { "CURRENT_TIMESTAMP", 17 }, { "CURRENT_DATE", 12 }, { "CURRENT_TIME", 12 }, { "LOCALTIME", 9 },
+        { "LOCALTIMESTAMP", 14 }, { "UTC_TIMESTAMP", 13 }, { "UTC_DATE", 8 }, { "UTC_TIME", 8 }, { "CURRENT_USER", 12 },
+        { "DATE", 4 }, { "TIME", 4 }, { "TIMESTAMP", 9 }, { "BINARY", 6 }, { "INTERVAL", 8 }, { "CAST", 4 }, { "CONVERT", 7 },
+        { "EXTRACT", 7 }, { "TIMESTAMPDIFF", 13 }, { "TIMESTAMPADD", 12 }, { "POSITION", 8 }, { "TRIM", 4 },
+        { "SUBSTRING", 9 }, { "SUBSTR", 6 }, { "MID", 3 }, { "OVERLAY", 7 }, { "STRING_AGG", 10 }, { "LISTAGG", 7 },
+        { "GROUP_CONCAT", 12 },
+    };
+    size_t l = strlen(w);
+    for (size_t i = 0; i < sizeof(W) / sizeof(W[0]); i++) if (W[i].l == l && !strcasecmp(w, W[i].s)) return true;
+    return false;
+}
+
 static ASTExpr* parse_special_form(ParserState* ps) {
     Token t = peek(ps);
     if (t.type != TOK_IDENTIFIER || !t.text) return NULL;
     const char* w = t.text;
+    if (!special_word(w)) return NULL;
     bool call = next_is(ps, 1, TOK_LPAREN);
     // NEXT VALUE FOR s (standard / SQL Server) = NEXTVAL('s')
     if (!strcasecmp(w, "NEXT") && peek2_ident(ps, "VALUE") && next_is(ps, 2, TOK_FOR)) {
@@ -941,7 +959,7 @@ static ASTExpr* parse_special_form(ParserState* ps) {
             if (!strcasecmp(w, NOW_WORDS[i])) {
                 consume(ps);
                 ASTExpr* f = new_expr(EXPR_FUNC);
-                if (f) snprintf(f->func, sizeof(f->func), "%s", NOW_WORDS[i]);
+                if (f) sv_strlcpy(f->func, sizeof(f->func), NOW_WORDS[i]);
                 return f;
             }
         // _utf8mb4'x', N'x' (stringa "nazionale"), X'41' resta un testo: introduttori di MySQL
@@ -1236,7 +1254,7 @@ static ASTExpr* parse_primary(ParserState* ps) {
             long long v = strtoll(t.text, NULL, 10);
             if (errno == ERANGE) {   // oltre 64 bit: numero decimale esatto (P1.9; 18446744073709551615 per UNSIGNED)
                 e = new_expr(EXPR_FLOAT);
-                if (e) { e->float_val = strtod(t.text, NULL); if (strlen(t.text) < sizeof(e->col_name)) snprintf(e->col_name, sizeof(e->col_name), "%s", t.text); }
+                if (e) { e->float_val = strtod(t.text, NULL); if (strlen(t.text) < sizeof(e->col_name)) sv_strlcpy(e->col_name, sizeof(e->col_name), t.text); }
             } else {
                 e = new_expr(EXPR_INT);
                 if (e) e->int_val = v;
@@ -1443,7 +1461,7 @@ static ASTExpr* parse_multiplicative(ParserState* ps) {
             ASTExpr* f = new_expr(EXPR_FUNC);
             ASTExpr* r = parse_unary(ps);
             if (!f || !r) { ast_expr_free(f); ast_expr_free(r); ast_expr_free(e); return NULL; }
-            snprintf(f->func, sizeof(f->func), "%s", div ? "INTDIV" : "MOD");
+            sv_strlcpy(f->func, sizeof(f->func), div ? "INTDIV" : "MOD");
             f->args = sv_calloc(2, sizeof(ASTExpr*));
             if (!f->args) { ast_expr_free(f); ast_expr_free(r); ast_expr_free(e); return NULL; }
             f->args[0] = e; f->args[1] = r; f->nargs = 2;
@@ -1461,7 +1479,7 @@ static ASTExpr* parse_multiplicative(ParserState* ps) {
 static ASTExpr* json_call(const char* name, ASTExpr* a, ASTExpr* b) {
     ASTExpr* f = new_expr(EXPR_FUNC);
     if (!f) { ast_expr_free(a); ast_expr_free(b); return NULL; }
-    snprintf(f->func, sizeof(f->func), "%s", name);
+    sv_strlcpy(f->func, sizeof(f->func), name);
     f->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*));
     if (!f->args) { ast_expr_free(f); ast_expr_free(a); ast_expr_free(b); return NULL; }
     f->args[f->nargs++] = a;
@@ -1846,8 +1864,8 @@ static void parse_tf_on(ParserState* ps, TFCol* c) {
             mode = TFE_DEFAULT;
         } else return;
         if (!match(ps, TOK_ON)) { parse_fail(ps, "Expected ON EMPTY or ON ERROR", peek(ps)); return; }
-        if (ident_is(ps, "EMPTY")) { c->on_empty = mode; snprintf(c->def_empty, sizeof(c->def_empty), "%s", v); }
-        else if (ident_is(ps, "ERROR")) { c->on_error = mode; snprintf(c->def_error, sizeof(c->def_error), "%s", v); }
+        if (ident_is(ps, "EMPTY")) { c->on_empty = mode; sv_strlcpy(c->def_empty, sizeof(c->def_empty), v); }
+        else if (ident_is(ps, "ERROR")) { c->on_error = mode; sv_strlcpy(c->def_error, sizeof(c->def_error), v); }
         else { parse_fail(ps, "Expected ON EMPTY or ON ERROR", peek(ps)); return; }
         consume(ps);
     }
@@ -1941,7 +1959,7 @@ static TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap) {
     }
     if (!ps->result->success) { tf_free(t); return NULL; }
     if (a[0]) copy_text(ps, alias, acap, a);
-    else { snprintf(alias, acap, "%s", json ? "json_table" : "generate_series"); for (char* q = alias; *q; q++) *q = (char)tolower((unsigned char)*q); }
+    else { sv_strlcpy(alias, acap, json ? "json_table" : "generate_series"); for (char* q = alias; *q; q++) *q = (char)tolower((unsigned char)*q); }
     return t;
 }
 
@@ -1961,7 +1979,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
         Token first = table_tok(ps);
         if (first.type != TOK_IDENTIFIER) parse_fail(ps, "Expected a table name after FROM", first);
         copy_text(ps, n->select_stmt.table_name, sizeof(n->select_stmt.table_name), first.text);
-        snprintf(n->select_stmt.table_db, sizeof(n->select_stmt.table_db), "%s", ps->tok_db);
+        sv_strlcpy(n->select_stmt.table_db, sizeof(n->select_stmt.table_db), ps->tok_db);
         parse_table_alias(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias));
     }
 
@@ -2023,7 +2041,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
             Token tt = table_tok(ps);
             if (tt.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name after JOIN", tt); break; }
             copy_text(ps, j->table_name, sizeof(j->table_name), tt.text);
-            snprintf(j->table_db, sizeof(j->table_db), "%s", ps->tok_db);
+            sv_strlcpy(j->table_db, sizeof(j->table_db), ps->tok_db);
             parse_table_alias(ps, j->alias, sizeof(j->alias));
         }
         j->natural = natural;
@@ -2086,7 +2104,7 @@ static void parse_select_into(ParserState* ps, ASTNode* n) {
         Token at = peek(ps);
         if (!parse_target(ps, v, sizeof(v))) return;
         if (!names_push(ps, &n->select_stmt.into, &n->select_stmt.num_into, &n->select_stmt.cap_into, "")) { parse_fail(ps, "Out of memory", at); return; }
-        snprintf(n->select_stmt.into[n->select_stmt.num_into - 1], 64, "%s", v);
+        sv_strlcpy(n->select_stmt.into[n->select_stmt.num_into - 1], 64, v);
     } while (match(ps, TOK_COMMA));
 }
 
@@ -2112,7 +2130,7 @@ static ASTExpr* gs_rewrite(ASTExpr* e, ASTExpr** removed, int nr, ASTExpr** kept
         ASTExpr* lit = new_expr(EXPR_INT);
         if (!lit) return e;
         lit->int_val = v;
-        if (e->alias[0]) snprintf(lit->alias, sizeof(lit->alias), "%s", e->alias);
+        if (e->alias[0]) sv_strlcpy(lit->alias, sizeof(lit->alias), e->alias);
         else ast_expr_format(e, lit->alias, sizeof(lit->alias));
         ast_expr_free(e);
         return lit;
@@ -2125,8 +2143,8 @@ static ASTExpr* gs_rewrite(ASTExpr* e, ASTExpr** removed, int nr, ASTExpr** kept
                 if (expr_same(e, removed[i])) {
                     ASTExpr* nl = new_expr(EXPR_NULL);
                     if (!nl) return e;
-                    if (e->alias[0]) snprintf(nl->alias, sizeof(nl->alias), "%s", e->alias);
-                    else if (e->type == EXPR_COLUMN) snprintf(nl->alias, sizeof(nl->alias), "%s", e->col_name);
+                    if (e->alias[0]) sv_strlcpy(nl->alias, sizeof(nl->alias), e->alias);
+                    else if (e->type == EXPR_COLUMN) sv_strlcpy(nl->alias, sizeof(nl->alias), e->col_name);
                     ast_expr_free(e);
                     return nl;
                 }
@@ -2648,7 +2666,7 @@ static void parse_on_duplicate(ParserState* ps, ASTNode* n) {
                 ASTExpr** a = cs ? sv_calloc(2, sizeof(ASTExpr*)) : NULL;
                 ASTExpr* keep = new_expr(EXPR_COLUMN);
                 if (!a || !keep) { free(cs); free(a); free(keep); ast_expr_free(cond); parse_fail(ps, "Out of memory", peek(ps)); return; }
-                snprintf(keep->col_name, sizeof(keep->col_name), "%s", n->insert_stmt.dup_cols[k]);
+                sv_strlcpy(keep->col_name, sizeof(keep->col_name), n->insert_stmt.dup_cols[k]);
                 a[0] = k == n->insert_stmt.num_dup - 1 ? cond : ast_expr_clone(cond);
                 a[1] = n->insert_stmt.dup_exprs[k];
                 cs->args = a; cs->nargs = 2; cs->right = keep;
@@ -2837,7 +2855,7 @@ static void parse_delete(ParserState* ps, ASTNode* n) {
         n->delete_stmt.multi_from = text_of(ps, start, end);
         ps->pos = end;
         tail_texts(ps, &n->delete_stmt.multi_where, &n->delete_stmt.order_limit);
-        snprintf(n->delete_stmt.table_name, sizeof(n->delete_stmt.table_name), "%s", n->delete_stmt.targets[0]);
+        sv_strlcpy(n->delete_stmt.table_name, sizeof(n->delete_stmt.table_name), n->delete_stmt.targets[0]);
         return;
     }
     int tstart = ps->pos;
@@ -3059,7 +3077,7 @@ static bool parse_target(ParserState* ps, char* out, size_t n) {
         snprintf(out, n, "%s.%s", v.text, c.text);
         return true;
     }
-    snprintf(out, n, "%s", v.text);
+    sv_strlcpy(out, n, v.text);
     return true;
 }
 
@@ -3080,7 +3098,7 @@ static bool parse_end_of(ParserState* ps, const char* word, const char* label) {
 static TrigStmt* parse_trig_body(ParserState* ps, TrigStmtKind k, const char* label) {
     TrigStmt* t = trig_new(ps, k);
     if (!t) return NULL;
-    snprintf(t->label, sizeof(t->label), "%s", label);
+    sv_strlcpy(t->label, sizeof(t->label), label);
     if (k == TS_WHILE) {
         t->cond = parse_expr(ps);
         if (!t->cond || !ident_is(ps, "DO")) { if (ps->result->success) parse_fail(ps, "Expected DO after the WHILE condition", peek(ps)); trig_stmt_free(t); return NULL; }
@@ -3167,7 +3185,7 @@ static TrigStmt* parse_trig_declare(ParserState* ps) {
             char (*nc)[16] = sv_realloc(t->conds, sizeof(*t->conds) * (size_t)(t->nconds + 1));
             if (!nc) { parse_fail(ps, "Out of memory", peek(ps)); trig_stmt_free(t); return NULL; }
             t->conds = nc;
-            snprintf(t->conds[t->nconds++], 16, "%s", c);
+            sv_strlcpy(t->conds[t->nconds++], 16, c);
         } while (match(ps, TOK_COMMA));
         TrigStmt* body = parse_trig_stmt(ps);
         if (!body || !trig_push(ps, &t->then_v, &t->nthen, body)) { trig_stmt_free(t); return NULL; }
@@ -3317,7 +3335,7 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
         } while (match(ps, TOK_COMMA));
         if (t->nnames == 1 && !strncasecmp(t->names[0], "NEW.", 4)) {      // SET NEW.c = x: la forma dei trigger
             t->kind = TS_SET;
-            snprintf(t->col, sizeof(t->col), "%s", t->names[0] + 4);
+            sv_strlcpy(t->col, sizeof(t->col), t->names[0] + 4);
             t->expr = t->exprs[0];
             free(t->exprs); t->exprs = NULL;
             free(t->names); t->names = NULL;
@@ -3431,7 +3449,7 @@ TrigProgram* parser_parse_trigger(TokenList* tokens) {
     match(&ps, TOK_SEMICOLON);
     if (r.success && peek(&ps).type != TOK_EOF) parse_fail(&ps, "Unexpected text after the trigger body", peek(&ps));
     p->success = r.success;
-    snprintf(p->error, sizeof(p->error), "%s", r.error);
+    sv_strlcpy(p->error, sizeof(p->error), r.error);
     return p;
 }
 
@@ -3468,7 +3486,7 @@ TrigProgram* parser_parse_procedure(TokenList* tokens, int start) {
     match(&ps, TOK_SEMICOLON);
     if (r.success && peek(&ps).type != TOK_EOF) parse_fail(&ps, "Unexpected text after the procedure body", peek(&ps));
     p->success = r.success;
-    snprintf(p->error, sizeof(p->error), "%s", r.error);
+    sv_strlcpy(p->error, sizeof(p->error), r.error);
     return p;
 }
 
@@ -3550,7 +3568,7 @@ RoutineDef* parser_parse_routine(TokenList* tokens, bool is_function) {
     match(&ps, TOK_SEMICOLON);
     if (r.success && peek(&ps).type != TOK_EOF) parse_fail(&ps, "Unexpected text after the routine body", peek(&ps));
     d->success = r.success;
-    snprintf(d->error, sizeof(d->error), "%s", r.error);
+    sv_strlcpy(d->error, sizeof(d->error), r.error);
     return d;
 }
 
@@ -3570,7 +3588,7 @@ static ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_func
     parse_routine_def(ps, d);
     if (ps->result->success && is_function) {
         char rt[64];
-        snprintf(rt, sizeof(rt), "%s", d->ret.sqltype[0] ? d->ret.sqltype : d->ret.type);
+        sv_strlcpy(rt, sizeof(rt), d->ret.sqltype[0] ? d->ret.sqltype : d->ret.type);
         snprintf(n->create_trigger.event, sizeof(n->create_trigger.event), "%.15s", rt);
     }
     routine_def_free(d);
@@ -3629,7 +3647,7 @@ static void parse_merge(ParserState* ps, ASTNode* n) {
     if (t.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the target table after MERGE INTO", t); return; }
     copy_text(ps, n->merge.target, sizeof(n->merge.target), t.text);
     parse_table_alias(ps, n->merge.talias, sizeof(n->merge.talias));
-    if (!n->merge.talias[0]) snprintf(n->merge.talias, sizeof(n->merge.talias), "%s", n->merge.target);
+    if (!n->merge.talias[0]) sv_strlcpy(n->merge.talias, sizeof(n->merge.talias), n->merge.target);
     if (!ident_is(ps, "USING")) { parse_fail(ps, "Expected USING after the MERGE target", peek(ps)); return; }
     consume(ps);
     int st = ps->pos;
@@ -3647,8 +3665,8 @@ static void parse_merge(ParserState* ps, ASTNode* n) {
     int src_end = ps->pos;
     char sa[64] = "";
     parse_table_alias(ps, sa, sizeof(sa));
-    if (sa[0]) snprintf(n->merge.salias, sizeof(n->merge.salias), "%s", sa);
-    else if (ps->tokens->tokens[st].type == TOK_IDENTIFIER) snprintf(n->merge.salias, sizeof(n->merge.salias), "%s", ps->tokens->tokens[st].text);
+    if (sa[0]) sv_strlcpy(n->merge.salias, sizeof(n->merge.salias), sa);
+    else if (ps->tokens->tokens[st].type == TOK_IDENTIFIER) sv_strlcpy(n->merge.salias, sizeof(n->merge.salias), ps->tokens->tokens[st].text);
     else { parse_fail(ps, "The MERGE source needs an alias", peek(ps)); return; }
     int cols_st = ps->pos;                               // alias(colonne)
     if (sa[0] && peek(ps).type == TOK_LPAREN) { while (peek(ps).type != TOK_RPAREN && peek(ps).type != TOK_EOF) consume(ps); match(ps, TOK_RPAREN); }
@@ -3896,7 +3914,7 @@ static bool tokens_text(ParserState* ps, int from, int to, char* out, size_t cap
         } else if (t->type == TOK_IDENTIFIER && ident_needs_quotes(t->text) && !strchr(t->text, '`')) {
             snprintf(piece, sizeof(piece), "`%s`", t->text);
         } else {
-            snprintf(piece, sizeof(piece), "%s", t->text);
+            sv_strlcpy(piece, sizeof(piece), t->text);
         }
         size_t pl = strlen(piece);
         bool tight = t->type == TOK_DOT || t->type == TOK_RPAREN || t->type == TOK_COMMA || t->type == TOK_SEMICOLON ||
@@ -4082,10 +4100,10 @@ static bool parse_type_spec(ParserState* ps, ColumnDef* cd) {
         if (ident_is(ps, "VARYING")) { consume(ps); snprintf(base, sizeof(base), "varchar"); }
     } else if (!strcmp(base, "long") && (ident_is(ps, "VARCHAR") || ident_is(ps, "VARBINARY"))) {
         Token t2 = consume(ps);
-        snprintf(base, sizeof(base), "%s", !strcasecmp(t2.text, "VARBINARY") ? "mediumblob" : "mediumtext");
+        sv_strlcpy(base, sizeof(base), !strcasecmp(t2.text, "VARBINARY") ? "mediumblob" : "mediumtext");
     }
     char sql[48];
-    snprintf(sql, sizeof(sql), "%s", base);
+    sv_strlcpy(sql, sizeof(sql), base);
     bool is_enum = !strcmp(base, "enum"), is_set = !strcmp(base, "set");
     int maxlen = 0;
     if (match(ps, TOK_LPAREN)) {
@@ -4144,7 +4162,7 @@ static bool parse_type_spec(ParserState* ps, ColumnDef* cd) {
         break;
     }
     if (cd->flags & COLF_UNSIGNED) snprintf(sql + strlen(sql), sizeof(sql) - strlen(sql), " unsigned");
-    snprintf(cd->sqltype, sizeof(cd->sqltype), "%s", sql);
+    sv_strlcpy(cd->sqltype, sizeof(cd->sqltype), sql);
 
     // tipo di SegVault
     static const struct { const char* my; const char* sv; } MAP[] = {
@@ -4167,7 +4185,7 @@ static bool parse_type_spec(ParserState* ps, ColumnDef* cd) {
     const char* sv = NULL;
     for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]) && !sv; i++) if (!strcmp(base, MAP[i].my)) sv = MAP[i].sv;
     if (!sv) { copy_text(ps, cd->type, sizeof(cd->type), ct.text); cd->sqltype[0] = '\0'; return true; }   // l'executor dirà "Unknown type"
-    snprintf(cd->type, sizeof(cd->type), "%s", sv);
+    sv_strlcpy(cd->type, sizeof(cd->type), sv);
     // un INT UNSIGNED arriva a 4294967295: serve un BIGINT
     if (!strcmp(sv, "INT") && (cd->flags & COLF_UNSIGNED) && (!strcmp(base, "int") || !strcmp(base, "integer") || !strcmp(base, "mediumint")))
         snprintf(cd->type, sizeof(cd->type), "BIGINT");
@@ -4766,7 +4784,7 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     ASTNode* rn = sv_calloc(1, sizeof(ASTNode));
                     if (!rn) { parse_fail(ps, "Out of memory", peek(ps)); return; }
                     rn->type = NODE_ALTER_TABLE;
-                    snprintf(rn->alter_table.table_name, sizeof(rn->alter_table.table_name), "%s", n->alter_table.table_name);
+                    sv_strlcpy(rn->alter_table.table_name, sizeof(rn->alter_table.table_name), n->alter_table.table_name);
                     copy_text(ps, rn->alter_table.rename_from, sizeof(rn->alter_table.rename_from), a.text);
                     copy_text(ps, rn->alter_table.rename_to, sizeof(rn->alter_table.rename_to), b.text);
                     rn->chain = n->chain;
@@ -4808,8 +4826,8 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     if (!ix) { parse_fail(ps, "Out of memory", peek(ps)); return; }
                     ix->type = NODE_CREATE_INDEX;
                     if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, c0.text);
-                    snprintf(ix->create_index.index_name, sizeof(ix->create_index.index_name), "%s", iname);
-                    snprintf(ix->create_index.table_name, sizeof(ix->create_index.table_name), "%s", n->alter_table.table_name);
+                    sv_strlcpy(ix->create_index.index_name, sizeof(ix->create_index.index_name), iname);
+                    sv_strlcpy(ix->create_index.table_name, sizeof(ix->create_index.table_name), n->alter_table.table_name);
                     copy_text(ps, ix->create_index.col_name, sizeof(ix->create_index.col_name), c0.text);
                     n->alter_table.noop = true;
                     n->chain = ix;
@@ -4848,7 +4866,7 @@ static void parse_alter_op(ParserState* ps, ASTNode* n) {
                     if (!ix) { parse_fail(ps, "Out of memory", peek(ps)); return; }
                     ix->type = NODE_DROP_INDEX;
                     copy_text(ps, ix->drop_index.index_name, sizeof(ix->drop_index.index_name), in.text);
-                    snprintf(ix->drop_index.table_name, sizeof(ix->drop_index.table_name), "%s", n->alter_table.table_name);
+                    sv_strlcpy(ix->drop_index.table_name, sizeof(ix->drop_index.table_name), n->alter_table.table_name);
                     n->alter_table.noop = true;
                     n->chain = ix;
                     return;
@@ -4983,7 +5001,7 @@ static ASTNode* parse_statement(ParserState* ps) {
         Token op = consume(ps);
         consume(ps);
         n->type = NODE_TABLE_MAINT;
-        snprintf(n->maint.op, sizeof(n->maint.op), "%s", op.text);
+        sv_strlcpy(n->maint.op, sizeof(n->maint.op), op.text);
         for (char* c = n->maint.op; *c; c++) *c = (char)toupper((unsigned char)*c);
         do {
             Token tn = table_tok(ps);
@@ -5098,12 +5116,12 @@ static ASTNode* parse_statement(ParserState* ps) {
                 if (unique_index && ps->result->success) {
                     // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
                     char table[64], name[64];
-                    snprintf(table, sizeof(table), "%s", n->create_index.table_name);
-                    snprintf(name, sizeof(name), "%s", n->create_index.index_name);
+                    sv_strlcpy(table, sizeof(table), n->create_index.table_name);
+                    sv_strlcpy(name, sizeof(name), n->create_index.index_name);
                     memset(&n->alter_table, 0, sizeof(n->alter_table));
                     n->type = NODE_ALTER_TABLE;
-                    snprintf(n->alter_table.table_name, sizeof(n->alter_table.table_name), "%s", table);
-                    snprintf(n->alter_table.add.name, sizeof(n->alter_table.add.name), "%s", name);
+                    sv_strlcpy(n->alter_table.table_name, sizeof(n->alter_table.table_name), table);
+                    sv_strlcpy(n->alter_table.add.name, sizeof(n->alter_table.add.name), name);
                     n->alter_table.add.kind = CONS_UNIQUE;
                     n->alter_table.add.ncols = ncols;
                     for (int k = 0; k < ncols; k++) snprintf(n->alter_table.add.cols[k], sizeof(n->alter_table.add.cols[k]), "%.63s", cols[k]);
@@ -5138,7 +5156,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                     if (!hold) { parse_fail(ps, "Out of memory", peek(ps)); break; }
                     hold->type = NODE_ALTER_TABLE;
                     hold->alter_table.noop = true;
-                    snprintf(hold->alter_table.table_name, sizeof(hold->alter_table.table_name), "%s", n->alter_table.table_name);
+                    sv_strlcpy(hold->alter_table.table_name, sizeof(hold->alter_table.table_name), n->alter_table.table_name);
                     cur->chain->chain = hold;
                     cur = hold;
                 }
@@ -5146,7 +5164,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                 ASTNode* nx = sv_calloc(1, sizeof(ASTNode));
                 if (!nx) { parse_fail(ps, "Out of memory", peek(ps)); break; }
                 nx->type = NODE_ALTER_TABLE;
-                snprintf(nx->alter_table.table_name, sizeof(nx->alter_table.table_name), "%s", n->alter_table.table_name);
+                sv_strlcpy(nx->alter_table.table_name, sizeof(nx->alter_table.table_name), n->alter_table.table_name);
                 cur->chain = nx;
                 cur = nx;
             }
@@ -5275,7 +5293,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                                  v.type == TOK_INTEGER && atoi(vt) >= 0 && atoi(vt) <= 3 ? atoi(vt) : -2;
                         n->set_iso = lv;
                         n->set_iso_scope = sc;
-                        if (lv == -2) snprintf(n->set_iso_bad, sizeof(n->set_iso_bad), "%s", vt);
+                        if (lv == -2) sv_strlcpy(n->set_iso_bad, sizeof(n->set_iso_bad), vt);
                         scope = -1;
                         if (!match(ps, TOK_COMMA)) break;
                         continue;
@@ -5293,7 +5311,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                     if (nn) n->set_names = nn;
                     if (ne) n->set_exprs = ne;
                     if (!nn || !ne) { ast_expr_free(x); parse_fail(ps, "Out of memory", v); break; }
-                    snprintf(n->set_names[n->set_n], 64, "%s", v.text + 1);
+                    sv_strlcpy(n->set_names[n->set_n], 64, v.text + 1);
                     n->set_exprs[n->set_n++] = x;
                     if (!match(ps, TOK_COMMA)) break;
                     continue;
@@ -5377,7 +5395,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                 if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); break; }
                 copy_text(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), tn.text);
             }
-            snprintf(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), "%s", kind);
+            sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), kind);
             if (needs_table) {
                 if (strncmp(kind, "CREATE", 6) && !match(ps, TOK_FROM) && !match(ps, TOK_IN)) { parse_fail(ps, "Expected FROM table", peek(ps)); break; }
                 Token tn = table_tok(ps);
@@ -5587,7 +5605,7 @@ ASTExpr* parser_parse_expr(TokenList* tokens, char* err, size_t errn) {
     ParserState ps = { .tokens = tokens, .pos = 0, .result = &r };
     ASTExpr* e = parse_expr(&ps);
     if (r.success && peek(&ps).type != TOK_EOF) parse_fail(&ps, "Unexpected text after the condition", peek(&ps));
-    if (!r.success) { ast_expr_free(e); snprintf(err, errn, "%s", r.error); return NULL; }
+    if (!r.success) { ast_expr_free(e); sv_strlcpy(err, errn, r.error); return NULL; }
     return e;
 }
 

@@ -25,8 +25,8 @@ static void trig_scope_init(TrigScope* sc, ExecCtx* ctx, TableSchema* ts, Tuple*
     memset(sc, 0, sizeof(*sc));
     const char* names[2] = { "NEW", "OLD" };
     for (int i = 0; i < 2; i++) {
-        snprintf(sc->src[i].name, sizeof(sc->src[i].name), "%s", names[i]);
-        snprintf(sc->src[i].table, sizeof(sc->src[i].table), "%s", names[i]);
+        sv_strlcpy(sc->src[i].name, sizeof(sc->src[i].name), names[i]);
+        sv_strlcpy(sc->src[i].table, sizeof(sc->src[i].table), names[i]);
         sc->src[i].ts = ts;
     }
     sc->cur[0] = newt;
@@ -59,11 +59,11 @@ static bool rt_add_var(TrigScope* sc, const char* name, const ColumnDef* d, char
     if (d && d->type[0] && !known_type(d->type)) { snprintf(msg, mn, "Unknown type '%.32s' for variable '%.64s'", d->type, name); return false; }
     Column* c = schema_add_column(sc->vts);
     if (!c) { snprintf(msg, mn, "Out of memory"); return false; }
-    snprintf(c->name, sizeof(c->name), "%s", name);
+    sv_strlcpy(c->name, sizeof(c->name), name);
     c->type = d && d->type[0] ? parse_type(d->type) : SV_TYPE_TEXT;
     c->size = d ? d->size : 0;
     c->nullable = true;
-    if (d) snprintf(c->sqltype, sizeof(c->sqltype), "%s", d->sqltype);
+    if (d) sv_strlcpy(c->sqltype, sizeof(c->sqltype), d->sqltype);
     if (c->type == SV_TYPE_DECIMAL && d) c->decimal_prec = d->has_scale ? d->scale + 1 : d->size > 0 ? 1 : 0;
     return true;
 }
@@ -235,7 +235,7 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
                 }
             }
             db_result_free(r);
-            if (ctx->rt_notfound) { ctx->rt_notfound = false; snprintf(msg, mn, "%s", RT_NOT_FOUND); return msg; }
+            if (ctx->rt_notfound) { ctx->rt_notfound = false; sv_strlcpy(msg, mn, RT_NOT_FOUND); return msg; }
             return NULL;
         }
         case TS_SET: {
@@ -331,7 +331,7 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
         }
         case TS_LEAVE: case TS_ITERATE:
             sc->ctl = t->kind == TS_LEAVE ? CTL_LEAVE : CTL_ITERATE;
-            snprintf(sc->ctl_label, sizeof(sc->ctl_label), "%s", t->label);
+            sv_strlcpy(sc->ctl_label, sizeof(sc->ctl_label), t->label);
             return NULL;
         case TS_OPEN: {
             RtCursor* c = rt_cursor(sc, t->label);
@@ -348,7 +348,7 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
             if (!c) { snprintf(msg, mn, "Undefined CURSOR: %.64s", t->label); return msg; }
             if (!c->open) { snprintf(msg, mn, "Cursor is not open: %.64s", t->label); return msg; }
             if (t->nnames != c->res->num_cols) { snprintf(msg, mn, "Incorrect number of FETCH variables"); return msg; }
-            if (c->pos >= c->res->num_rows) { snprintf(msg, mn, "%s", RT_NOT_FOUND); return msg; }
+            if (c->pos >= c->res->num_rows) { sv_strlcpy(msg, mn, RT_NOT_FOUND); return msg; }
             for (int k = 0; k < t->nnames; k++) {
                 const Cell* cell = &c->res->rows[c->pos].cells[k];
                 EvalVal v2;
@@ -395,7 +395,7 @@ static const char* trig_run(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigSt
                 sc->curs = nc;
                 c = &sc->curs[sc->ncurs++];
                 memset(c, 0, sizeof(*c));
-                snprintf(c->name, sizeof(c->name), "%s", t->label);
+                sv_strlcpy(c->name, sizeof(c->name), t->label);
             }
             c->sql = t->sql;
             continue;
@@ -406,13 +406,13 @@ static const char* trig_run(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigSt
             if (h < 0) { fail = f; break; }
             RtHandler hd = sc->hs[h];
             char saved[300];
-            snprintf(saved, sizeof(saved), "%s", sc->last_err);
+            sv_strlcpy(saved, sizeof(saved), sc->last_err);
             snprintf(sc->last_err, sizeof(sc->last_err), "%.290s", f);
             int nh_save = sc->nh;
             sc->nh = h;                                        // dentro l'handler valgono solo quelli più esterni
             const char* f2 = trig_run(ctx, sc, ts, hd.h->then_v, hd.h->nthen, newt, msg, mn);
             sc->nh = nh_save;
-            snprintf(sc->last_err, sizeof(sc->last_err), "%s", saved);
+            sv_strlcpy(sc->last_err, sizeof(sc->last_err), saved);
             if (f2) { fail = f2; break; }
             if (hd.h->exit_handler && !sc->ctl) { sc->ctl = CTL_EXIT; sc->exit_level = hd.level; }
         }
@@ -482,9 +482,9 @@ const char* fire_triggers(ExecCtx* ctx, Database* db, TableSchema* ts, const cha
         trig_program_free(prog);
         lexer_free(tk);
         if (fail) {
-            if (!strncmp(fail, "Trigger '", 9)) { if (fail != msg) snprintf(msg, mn, "%s", fail); return msg; }   // dal trigger più interno
+            if (!strncmp(fail, "Trigger '", 9)) { if (fail != msg) sv_strlcpy(msg, mn, fail); return msg; }   // dal trigger più interno
             char inner[300];
-            snprintf(inner, sizeof(inner), "%s", fail);
+            sv_strlcpy(inner, sizeof(inner), fail);
             snprintf(msg, mn, "Trigger '%.64s': %.220s", tg->name, inner);
             return msg;
         }
@@ -529,15 +529,15 @@ QueryResult* exec_create_trigger(ExecCtx* ctx, ASTNode* n) {
     }
     trig_program_free(prog);
     lexer_free(tk);
-    if (fail) { if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail); return result_error_msg(msg); }
+    if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     if (!sv_name_ok(n->create_trigger.name)) return bad_name_error("trigger");
     TriggerSchema* tg = catalog_new_trigger(db);            // lista dinamica (P1.11: prima 64 al massimo)
     if (!tg) return result_error_msg("Out of memory");
-    snprintf(tg->name, sizeof(tg->name), "%s", n->create_trigger.name);
-    snprintf(tg->table_name, sizeof(tg->table_name), "%s", ts->name);
+    sv_strlcpy(tg->name, sizeof(tg->name), n->create_trigger.name);
+    sv_strlcpy(tg->table_name, sizeof(tg->table_name), ts->name);
     tg->before = n->create_trigger.before;
-    snprintf(tg->event, sizeof(tg->event), "%s", n->create_trigger.event);
-    snprintf(tg->body, sizeof(tg->body), "%s", n->create_trigger.body);
+    sv_strlcpy(tg->event, sizeof(tg->event), n->create_trigger.event);
+    sv_strlcpy(tg->body, sizeof(tg->body), n->create_trigger.body);
     return result_ok_msg(0);
 }
 
@@ -629,7 +629,7 @@ static void rt_temps_cleanup(ExecCtx* ctx) {
         if (!catalog_get_table(ctx->catalog, g_rt_temps[i][0], g_rt_temps[i][1])) continue;
         memset(dn, 0, sizeof(*dn));
         dn->type = NODE_DROP_TABLE;
-        snprintf(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), "%s", g_rt_temps[i][1]);
+        sv_strlcpy(dn->drop_table.table_name, sizeof(dn->drop_table.table_name), g_rt_temps[i][1]);
         db_result_free(exec_drop_table(ctx, dn));
     }
     ctx->catalog->current_db = saved;
@@ -643,8 +643,8 @@ void rt_temp_created(const char* db, const char* table) {
     char (*nt)[2][64] = sv_realloc(g_rt_temps, sizeof(*g_rt_temps) * (size_t)(g_rt_ntemps + 1));
     if (!nt) return;
     g_rt_temps = nt;
-    snprintf(g_rt_temps[g_rt_ntemps][0], 64, "%s", db);
-    snprintf(g_rt_temps[g_rt_ntemps][1], 64, "%s", table);
+    sv_strlcpy(g_rt_temps[g_rt_ntemps][0], 64, db);
+    sv_strlcpy(g_rt_temps[g_rt_ntemps][1], 64, table);
     g_rt_ntemps++;
 }
 
@@ -667,9 +667,9 @@ QueryResult* exec_create_procedure(ExecCtx* ctx, ASTNode* n) {
     }
     RoutineSchema tmp;
     memset(&tmp, 0, sizeof(tmp));
-    snprintf(tmp.name, sizeof(tmp.name), "%s", n->create_trigger.name);
+    sv_strlcpy(tmp.name, sizeof(tmp.name), n->create_trigger.name);
     tmp.is_function = is_function;
-    snprintf(tmp.body, sizeof(tmp.body), "%s", n->create_trigger.body);
+    sv_strlcpy(tmp.body, sizeof(tmp.body), n->create_trigger.body);
     TokenList* tk = NULL;
     RoutineDef* d = routine_parse(&tmp, &tk, msg, sizeof(msg));
     if (!d) return result_error_msg(msg);
@@ -691,11 +691,11 @@ QueryResult* exec_create_procedure(ExecCtx* ctx, ASTNode* n) {
         }
     }
     char rtype[64] = "";
-    if (is_function) snprintf(rtype, sizeof(rtype), "%s", d->ret.sqltype[0] ? d->ret.sqltype : d->ret.type);
+    if (is_function) sv_strlcpy(rtype, sizeof(rtype), d->ret.sqltype[0] ? d->ret.sqltype : d->ret.type);
     routine_def_free(d);
     lexer_free(tk);
     if (fail) {
-        if (fail != msg) snprintf(msg, sizeof(msg), "%s", fail);
+        if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail);
         char full[400];
         snprintf(full, sizeof(full), "Invalid %s: %.300s", is_function ? "function" : "procedure", msg);
         return result_error_msg(full);
@@ -704,7 +704,7 @@ QueryResult* exec_create_procedure(ExecCtx* ctx, ASTNode* n) {
     RoutineSchema* rt = catalog_new_routine(db);            // lista dinamica (P1.11: prima 64 al massimo)
     if (!rt) return result_error_msg("Out of memory");
     *rt = tmp;
-    snprintf(rt->return_type, sizeof(rt->return_type), "%s", rtype);
+    sv_strlcpy(rt->return_type, sizeof(rt->return_type), rtype);
     return result_ok_msg(0);
 }
 
@@ -740,7 +740,7 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     }
     bool outermost = ctx->trig_depth == 0;
     char pname[64];
-    snprintf(pname, sizeof(pname), "%s", rt->name);
+    sv_strlcpy(pname, sizeof(pname), rt->name);
     TokenList* tk = NULL;
     RoutineDef* d = routine_parse(rt, &tk, msg, sizeof(msg));
     if (!d) return result_error_msg(msg);
@@ -800,7 +800,7 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     }
     QueryResult* r;
     if (fail) {
-        if (!strncmp(fail, "Procedure '", 11) || !strncmp(fail, "Function '", 10)) snprintf(msg, sizeof(msg), "%s", fail);   // dalla routine più interna
+        if (!strncmp(fail, "Procedure '", 11) || !strncmp(fail, "Function '", 10)) sv_strlcpy(msg, sizeof(msg), fail);   // dalla routine più interna
         else snprintf(msg, sizeof(msg), "Procedure '%.64s': %.300s", pname, fail);
         r = result_error_msg(msg);
     } else if (sc->last) { r = sc->last; sc->last = NULL; }
@@ -841,7 +841,7 @@ void rt_eval_function(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         else { const char* sv = ev_s(&v); size_t l = strlen(sv); if (l > EV_STR_MAX) l = EV_STR_MAX; ev_text(&av[k], sv, l); }
     }
     char name[64];
-    snprintf(name, sizeof(name), "%s", rt->name);
+    sv_strlcpy(name, sizeof(name), rt->name);
     bool ctx_err = fail != NULL;
     if (!fail) {
         // la funzione esegue le sue query con il proprio ambiente: lo stato della query che la usa si salva

@@ -2,6 +2,7 @@
 SCOPO: numeri decimali esatti (vedi decimal.h).
 */
 #include "decimal.h"
+#include "../../include/common.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -120,7 +121,7 @@ size_t dec_format(const Dec* a, char* out, size_t n) {
         if (a->scale > 0) { buf[o++] = '.'; memcpy(buf + o, digits + ip, (size_t)a->scale); o += (size_t)a->scale; }
     }
     buf[o] = '\0';
-    snprintf(out, n, "%s", buf);
+    sv_strlcpy(out, n, buf);
     return o;
 }
 
@@ -134,7 +135,7 @@ size_t dec_key(const Dec* a, char* out, size_t n) {
         if (e == dot) *e = '\0';
     }
     if (!strcmp(t, "-0")) snprintf(t, sizeof(t), "0");
-    snprintf(out, n, "%s", t);
+    sv_strlcpy(out, n, t);
     return strlen(out);
 }
 

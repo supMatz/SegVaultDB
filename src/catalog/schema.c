@@ -1038,7 +1038,7 @@ static bool cd_apply_hdr(Catalog* c, RBuf* r) {
     bool* used = sv_try_calloc((size_t)c->num_databases + 1, 1);
     if (!nv || !used) { free(nv); free(used); return false; }
     char cur[SV_MAX_NAME_LEN] = "";
-    if (c->current_db >= 0 && c->current_db < c->num_databases) snprintf(cur, sizeof(cur), "%s", c->databases[c->current_db].name);
+    if (c->current_db >= 0 && c->current_db < c->num_databases) sv_strlcpy(cur, sizeof(cur), c->databases[c->current_db].name);
     bool ok = true;
     for (uint32_t i = 0; i < nd && ok; i++) {
         char name[SV_MAX_NAME_LEN];
@@ -1047,7 +1047,7 @@ static bool cd_apply_hdr(Catalog* c, RBuf* r) {
         int at = -1;
         for (int k = 0; k < c->num_databases; k++) if (!used[k] && !strcmp(c->databases[k].name, name)) { at = k; break; }
         if (at >= 0) { nv[i] = c->databases[at]; used[at] = true; }
-        else snprintf(nv[i].name, sizeof(nv[i].name), "%s", name);
+        else sv_strlcpy(nv[i].name, sizeof(nv[i].name), name);
     }
     if (!ok) {                                       // niente toccato: le nuove sono vuote, le vecchie restano
         free(nv); free(used);
@@ -1081,7 +1081,7 @@ static bool cd_apply_db(Catalog* c, RBuf* r) {
         int at = -1;
         for (int k = 0; k < d->num_tables; k++) if (!used[k] && !strcmp(d->tables[k]->name, tn)) { at = k; break; }
         if (at >= 0) { nv[i] = d->tables[at]; used[at] = true; }
-        else if ((nv[i] = table_alloc()) != NULL) snprintf(nv[i]->name, sizeof(nv[i]->name), "%s", tn);
+        else if ((nv[i] = table_alloc()) != NULL) sv_strlcpy(nv[i]->name, sizeof(nv[i]->name), tn);
         else ok = false;
     }
     if (!ok) {

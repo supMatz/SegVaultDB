@@ -88,7 +88,7 @@ static UVar* uservar_find(const char* name, bool create) {
     }
     UVar* u = &g_uvars->v[g_uvars->n++];
     memset(u, 0, sizeof(*u));
-    snprintf(u->name, sizeof(u->name), "%s", name);
+    sv_strlcpy(u->name, sizeof(u->name), name);
     u->null = true;
     return u;
 }
@@ -118,7 +118,7 @@ bool executor_prepare_store(const char* name, const char* sql) {
     UPrep* np = sv_realloc(g_uvars->prep, sizeof(UPrep) * (size_t)(g_uvars->nprep + 1));
     if (!np) { free(dup); return false; }
     g_uvars->prep = np;
-    snprintf(np[g_uvars->nprep].name, sizeof(np[0].name), "%s", name);
+    sv_strlcpy(np[g_uvars->nprep].name, sizeof(np[0].name), name);
     np[g_uvars->nprep++].sql = dup;
     return true;
 }
@@ -388,7 +388,7 @@ void executor_set_seq_file(const char* path) {
     free(g_seq);
     g_seq = NULL;
     g_nseq = g_capseq = 0;
-    snprintf(g_seq_path, sizeof(g_seq_path), "%s", path ? path : "");
+    sv_strlcpy(g_seq_path, sizeof(g_seq_path), path ? path : "");
     FILE* f = path ? fopen(path, "r" SV_FE) : NULL;
     if (!f) return;
     char line[512];
@@ -425,7 +425,7 @@ static Seq* seq_lookup(ExecCtx* x, const char* ref, char* err, size_t en) {
     else {
         Database* d = x ? catalog_current_db(x->catalog) : NULL;
         if (!d) { snprintf(err, en, "No database selected"); return NULL; }
-        snprintf(db, sizeof(db), "%s", d->name);
+        sv_strlcpy(db, sizeof(db), d->name);
         snprintf(name, sizeof(name), "%.63s", ref);
     }
     Seq* q = seq_find(db, name);
@@ -544,8 +544,8 @@ QueryResult* exec_sequence(ExecCtx* ctx, ASTNode* n) {
         }
         q = &g_seq[g_nseq++];
         memset(q, 0, sizeof(*q));
-        snprintf(q->db, sizeof(q->db), "%s", db->name);
-        snprintf(q->name, sizeof(q->name), "%s", n->seq.name);
+        sv_strlcpy(q->db, sizeof(q->db), db->name);
+        sv_strlcpy(q->name, sizeof(q->name), n->seq.name);
         q->inc = 1;
         q->minv = 1;
         q->maxv = INT64_MAX;
@@ -972,12 +972,12 @@ static void date_format_into(const MyDT* t, const char* fmt, TextBuf* tb) {
             case 'i': snprintf(b, sizeof(b), "%02d", t->mi); break;
             case 's': case 'S': snprintf(b, sizeof(b), "%02d", t->s); break;
             case 'f': snprintf(b, sizeof(b), "%06ld", t->us); break;
-            case 'p': snprintf(b, sizeof(b), "%s", t->h < 12 ? "AM" : "PM"); break;
+            case 'p': sv_strlcpy(b, sizeof(b), t->h < 12 ? "AM" : "PM"); break;
             case 'T': snprintf(b, sizeof(b), "%02d:%02d:%02d", t->h, t->mi, t->s); break;
             case 'r': snprintf(b, sizeof(b), "%02d:%02d:%02d %s", h12, t->mi, t->s, t->h < 12 ? "AM" : "PM"); break;
-            case 'M': snprintf(b, sizeof(b), "%s", t->mo >= 1 && t->mo <= 12 ? MONTH_NAMES[t->mo - 1] : ""); break;
+            case 'M': sv_strlcpy(b, sizeof(b), t->mo >= 1 && t->mo <= 12 ? MONTH_NAMES[t->mo - 1] : ""); break;
             case 'b': snprintf(b, sizeof(b), "%.3s", t->mo >= 1 && t->mo <= 12 ? MONTH_NAMES[t->mo - 1] : ""); break;
-            case 'W': snprintf(b, sizeof(b), "%s", DAY_NAMES[weekday_mon0(t)]); break;
+            case 'W': sv_strlcpy(b, sizeof(b), DAY_NAMES[weekday_mon0(t)]); break;
             case 'a': snprintf(b, sizeof(b), "%.3s", DAY_NAMES[weekday_mon0(t)]); break;
             case 'w': snprintf(b, sizeof(b), "%d", (weekday_mon0(t) + 1) % 7); break;
             case 'j': snprintf(b, sizeof(b), "%03d", day_of_year(t)); break;
@@ -1854,7 +1854,7 @@ static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, in
             unit = ie->args[1]->str_val;
         } else amount = S(1);                                  // ADDDATE(d, n): giorni
         char amt[64];
-        snprintf(amt, sizeof(amt), "%s", amount);
+        sv_strlcpy(amt, sizeof(amt), amount);
         bool date_only = !t.has_time && (!strcmp(unit, "DAY") || !strcmp(unit, "WEEK") || !strcmp(unit, "MONTH") ||
                                          !strcmp(unit, "QUARTER") || !strcmp(unit, "YEAR") || !strcmp(unit, "YEAR_MONTH"));
         if (!mydt_add(&t, unit, amt, sign)) { ev_null(out); return true; }
@@ -2391,7 +2391,7 @@ static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     // DATE_TRUNC('month', d) (PostgreSQL) e DATE_PART('year', d) = EXTRACT(YEAR FROM d)
     MyDT t;
     char unit[32];
-    snprintf(unit, sizeof(unit), "%s", ev_s(&a[0]));
+    sv_strlcpy(unit, sizeof(unit), ev_s(&a[0]));
     for (char* q = unit; *q; q++) *q = (char)toupper((unsigned char)*q);
     if (!mydt_parse(ev_s(&a[1]), &t) || !t.has_date) { ev_null(out); return true; }
     if (FIS("DATE_PART")) {
