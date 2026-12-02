@@ -28,6 +28,10 @@
 #include <strings.h>
 #include <limits.h>
 #include <errno.h>
+#ifdef _WIN32
+__declspec(dllimport) void __stdcall Sleep(unsigned long ms);
+static inline void sv_win_sleep(unsigned long ms) { Sleep(ms); }
+#endif
 
 #define SUBK_UDF 100      // EXPR_FUNC con subkind SUBK_UDF: funzione definita dall'utente (CREATE FUNCTION)
 typedef struct { int y, mo, d, h, mi, s; long us; bool has_date, has_time; } MyDT;   // data e ora di MySQL (eval.c)
@@ -487,4 +491,189 @@ void rt_eval_function(ASTExpr* e, EvalCtx* c, EvalVal* out);
 void temporal_literal(const ASTExpr* col, ASTExpr* lit, BindCtx* b);
 void temporal_operand(ASTExpr* cmp, BindCtx* b);
 void uservar_set(const char* name, const EvalVal* v);
+// ── modifiche di uno statement, calcolate e controllate prima di scriverle (executor.c, routine.c) ──
+typedef struct {
+    TableSchema* ts;
+    RID          rid;
+    Tuple*       old;      // riga attuale (immagine per il WAL e gli indici)
+    Tuple*       nt;       // nuova riga; NULL = cancellazione
+    bool         owns_old;
+    bool         direct;   // chiesta dallo statement (non a cascata)
+} Change;
+
+typedef struct {
+    Change*   v;
+    int       n, cap;
+    StrMap    idx;         // "tabella:pagina:slot" -> posizione
+    ExecCtx*  x;
+    Database* db;
+} ChangeSet;
+
+// ── ambiente di un trigger o di una routine (routine.c) ──
+#define MAX_TRIGGER_DEPTH 16
+#define RT_MAX_HANDLERS   32
+#define RT_NOT_FOUND      "No data - zero rows fetched, selected, or processed"
+
+enum { CTL_NONE, CTL_LEAVE, CTL_ITERATE, CTL_RETURN, CTL_EXIT };
+
+typedef struct { char name[64]; ASTNode* sql; QueryResult* res; int pos; bool open; } RtCursor;
+typedef struct { TrigStmt* h; int level; } RtHandler;
+
+// Ambiente di un trigger o di una routine. Le variabili locali (parametri e DECLARE) sono le colonne
+// di una riga virtuale (sorgente senza nome): le espressioni e le query del corpo le vedono come
+// NEW / OLD, con i tipi dichiarati.
+typedef struct TrigScope {
+    Source  src[3];       // NEW, OLD, variabili
+    Tuple*  cur[3];
+    BindCtx b;
+    EvalCtx e;
+    bool    proc;         // corpo di una procedura: tiene l'ultimo risultato e controlla i permessi
+    bool    is_function;  // funzione: niente risultati, RETURN obbligatorio
+    QueryResult* last;    // ultimo risultato con colonne (SELECT) della procedura
+    int     affected;
+    TableSchema* vts;     // variabili
+    Tuple*  vrow;
+    RtCursor* curs;
+    int     ncurs;
+    RtHandler hs[RT_MAX_HANDLERS];
+    int     nh;
+    int     level;        // profondità dei blocchi BEGIN ... END
+    int     ctl;          // CTL_*: LEAVE / ITERATE / RETURN / uscita da un handler EXIT
+    char    ctl_label[64];
+    int     exit_level;
+    EvalVal ret;
+    bool    has_ret;
+    char    last_err[300];  // per RESIGNAL dentro un handler
+} TrigScope;
+
+void bind_expr(ASTExpr* e, BindCtx* b);
+const char* check_value(const Column* c, const char* v, char* msg, size_t n);
+void column_set_from_text(Value* v, const Column* c, const char* text);
+QueryResult* exec_call(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_create_procedure(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_create_trigger(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_drop_procedure(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_drop_table(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_drop_trigger(ExecCtx* ctx, ASTNode* n);
+RoutineSchema* find_procedure(Database* db, const char* name);
+const char* fire_cascaded(ExecCtx* ctx, Database* db, ChangeSet* cs, bool before, char* msg, size_t mn);
+const char* fire_triggers(ExecCtx* ctx, Database* db, TableSchema* ts, const char* event, bool before, bool row, Tuple* oldt, Tuple* newt, const int* set_ci, int nset, char* msg, size_t mn);
+bool known_type(const char* t);
+void mi_key(const Value* v, DataType t, char* buf, size_t n, bool ci);
+DataType parse_type(const char* type_name);
+bool rt_is_temp(const char* db, const char* table);
+bool rt_set_var(TrigScope* sc, const char* name, const EvalVal* v);
+void rt_temp_created(const char* db, const char* table);
+
+// ── indici in memoria (executor.c) ──
+typedef struct {
+    RID*    r;
+    int     n, cap;
+    // RID in ordine crescente della chiave primaria intera (pkcol dell'indice): vero solo se ogni RID è entrato in
+    // coda con una chiave più alta della precedente (le tabelle AUTO_INCREMENT); ogni altra modifica lo spegne.
+    // WHERE indicizzata = v ORDER BY pk LIMIT n legge allora le prime n righe invece di tutte (rids_rows_top)
+    bool    pk_sorted;
+    bool    inl;            // r sta nell'arena dell'indice (un RID solo): non si libera né si rialloca
+    int64_t last_pk;
+} RidList;
+
+// arena di un indice in memoria: testi delle chiavi e liste di un RID, liberati tutti insieme. Una chiave di 8 byte
+// con strdup costava 32 byte, e un RID con malloc altri 32: 5 milioni di chiavi uniche, ~320 MB solo per quelli
+typedef struct KBlk { struct KBlk* next; size_t used, cap; } KBlk;
+typedef struct { KBlk* head; size_t bytes; } KArena;
+static inline void* karena_alloc(KArena* a, size_t n, size_t align) {
+    size_t off = a->head ? (a->head->used + align - 1) & ~(align - 1) : 0;
+    if (!a->head || off + n > a->head->cap) {
+        size_t cap = n > 65536 - sizeof(KBlk) ? n : 65536 - sizeof(KBlk);
+        KBlk* b = sv_try_malloc(sizeof(KBlk) + cap);
+        if (!b) return NULL;
+        b->next = a->head; b->used = 0; b->cap = cap;
+        a->head = b;
+        a->bytes += sizeof(KBlk) + cap;
+        off = 0;
+    }
+    void* p = (char*)(a->head + 1) + off;
+    a->head->used = off + n;
+    return p;
+}
+static inline void karena_free(KArena* a) {
+    while (a->head) { KBlk* n = a->head->next; free(a->head); a->head = n; }
+    a->bytes = 0;
+}
+
+typedef struct MemIndex {
+    char      db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
+    char      col[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];   // nome della colonna, o "a,b" per una chiave composta
+    int       cols[SV_MAX_KEY_COLS];      // posizioni delle colonne della chiave
+    int       ncols;
+    StrMap    map;          // chiave -> posizione in lists (testi in arena, come lkeys)
+    KArena    arena;
+    RidList*  lists;
+    int       nlists, caplists;
+    bool      has_max;      // massimo intero (AUTO_INCREMENT)
+    int64_t   max_int;
+    // vista ordinata delle chiavi (scansioni per intervallo): costruita al primo uso,
+    // da rifare solo quando compare una chiave nuova
+    char**    lkeys;        // testo della chiave di ogni lista
+    int*      ord;          // liste in ordine di chiave
+    int64_t*  okey;         // chiave numerica di ogni lista (colonne intere)
+    int       nord;
+    bool      ord_ok;
+    bool      has_long;     // qualche chiave è in forma lunga: niente scansioni per intervallo (l'ordine non vale)
+    // indice pigro (P1.15): base_root != 0 = le chiavi non in map stanno nell'albero su disco base_root (scritto
+    // all'ultimo checkpoint); in map ci sono solo le chiavi lette o cambiate da allora, con la lista intera dei RID
+    // (una lista vuota nasconde la chiave della base). Niente lettura della tabella per costruirlo
+    uint32_t  base_root;
+    uint8_t   base_fl;      // forma delle chiavi della base (TREE_ORD, TREE_DUPS del descrittore dell'albero)
+    BufferPool* bp;
+    int       pkcol;        // colonna della chiave primaria intera di una colonna sola (-1: nessuna; vedi RidList)
+    long      nrids;        // RID nelle liste (stima della memoria senza scorrerle: executor_index_bytes)
+    uint64_t  built_seq;    // sequenza delle modifiche (db_api) quando è stato costruito: un ROLLBACK che annulla
+                            // modifiche più recenti lo scarta (le sue chiavi le includono senza diario)
+    struct MemIndex* next;
+} MemIndex;
+extern MemIndex* g_mem_indexes;
+typedef struct { int cols[SV_MAX_KEY_COLS]; int n; bool primary; const char* name; } KeyDef;
+
+bool default_is_now(const char* d);
+QueryResult* exec_describe(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_show(ExecCtx* ctx, ASTNode* n);
+bool is_text_col(const Column* c);
+bool like_match_esc(const char* s, const char* p, char esc);
+bool priv_any(const ExecCtx* x, const char* db, const char* table);
+QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bool analyze);
+int table_keys(const TableSchema* ts, KeyDef* out, int max);
+QueryResult* text_result(int ncols, const char* const* names);
+bool text_row(QueryResult* r, int* cap, const char* const* vals);
+
+// ── alberi su disco degli indici (memindex.c) ──
+typedef struct KeyChecks KeyChecks;
+#define TREE_ORD 0x80
+#define TREE_DUPS 0x40
+#define TREE_DUPS_HI "\x01zzzzzzzzzzzz"                       // dopo ogni suffisso (cifre esadecimali < 'z')
+typedef struct { RID* r; int n, cap; bool oom; } RidAcc;
+struct KeyChecks { int n; struct { int cols[SV_MAX_KEY_COLS]; int ncols; bool pk; const char* name; StrMap seen; } k[]; };
+extern _Thread_local unsigned g_stmt_gen;   // statement corrente (memindex.c)
+
+bool col_is_indexed(const TableSchema* ts, int ci);
+bool key_is_long(const char* s, size_t n);
+const char* keychecks_add(KeyChecks* kc, const TableSchema* ns, const Tuple* nt, int conv, char* msg, size_t mn);
+void keychecks_free(KeyChecks* kc);
+KeyChecks* keychecks_new(const TableSchema* ns, int conv);
+MemIndex* mi_get(ExecCtx* ctx, const char* db, TableSchema* ts, int ci);
+MemIndex* mi_get_cols(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int ncols);
+void mi_invalidate_table(const char* db, const char* table);
+const RidList* mi_lookup(MemIndex* ix, const char* key);
+void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid);
+void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid);
+void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid);
+MemIndex* mi_peek(const char* db, const char* table, const char* col);
+bool mi_range(MemIndex* ix, bool numeric, const EvalVal* lo, const EvalVal* hi, RID** out, int* nout);
+bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n);
+int tree_for(const TableSchema* ts, int col);
+void tree_mark_bad(uint32_t root);
+int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, const char* key, RID** r, int* n);
+void trees_on_write(ExecCtx* ctx, TableSchema* ts);
+bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, int ncols, char* buf, size_t n);
+
 #endif
