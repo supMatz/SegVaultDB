@@ -140,6 +140,18 @@ static TokenType keyword_or_id(const char* word, int len) {
 TokenList* lexer_tokenize(const char* sql) {
     TokenList* list = sv_calloc(1, sizeof(TokenList));
     if (!list) return NULL;
+    {   // spazio per i token e i loro testi in base alla lunghezza: un INSERT da 500 righe (3 500 token) faceva crescere
+        // i due array a raddoppi, 6 % del caricamento in realloc. Al massimo un token ogni 2 byte, testi entro la lunghezza
+        size_t len = strlen(sql);
+        size_t nt = len / 3 + 16;
+        if (nt > (1u << 20)) nt = 1u << 20;
+        list->tokens = sv_try_malloc(nt * sizeof(Token));
+        if (list->tokens) list->capacity = (int)nt;
+        size_t pc = len + nt + 64;
+        if (pc > (64u << 20)) pc = 64u << 20;
+        list->pool = sv_try_malloc(pc);
+        if (list->pool) list->pcap = pc;
+    }
 
     Lexer lx;
     LexTok tok;                       // token in costruzione (riusato)
