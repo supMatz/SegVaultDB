@@ -76,6 +76,9 @@ ENGINE_SRCS = \
 	src/query/parser.c \
 	src/query/executor.c \
 	src/query/eval.c \
+	src/query/routine.c \
+	src/query/show.c \
+	src/query/memindex.c \
 	src/query/sqljson.c \
 	src/query/regex.c \
 	src/query/stats.c \
