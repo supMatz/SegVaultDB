@@ -455,7 +455,7 @@ segvault-server --import dump.sql -d wordpress data/      # crea il database se 
 segvault-server --dump wordpress backup.sql data/         # struttura, dati, chiavi esterne, viste, trigger, routine
 ```
 
-Misura (1,8 milioni di righe, 741 MB): import in 10,8 s con meno di 270 MB di memoria (cache delle pagine 64 MB); il dump dello stesso database (724 MB, `INSERT` estesi come mysqldump) con 71 MB.
+Misura (1,8 milioni di righe, 741 MB): import in 10,4 s con meno di 240 MB di memoria (cache delle pagine 64 MB, chiusura compresa); il dump dello stesso database (724 MB, `INSERT` estesi come mysqldump) con 71 MB.
 
 ### Menu e impostazioni
 
