@@ -801,4 +801,6 @@ QueryResult* run_select(ExecCtx* ctx, ASTNode* n, int depth, bool explain);
 void source_free(Source* s);
 bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_index, char* plan, size_t plann);
 
+extern void (*g_yield_hook)(void);     // P1.17 fase 2: cessione del motore alle letture (executor.c)
+
 #endif

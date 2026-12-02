@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A long write no longer blocks reads (P1.17 phase 2, step A):** a DML statement lends the engine to waiting parallel reads at safe points (every 64 applied changes, every 256 rows read or prepared, during the checks before writing); another writer cannot enter meanwhile. Statements without a transaction record their changes under a statement id so readers see the committed version, and the committed version used by parallel reads is now incremental and shared (RID map, original row images, key maps per column) instead of being rebuilt from every recorded change on each read. A 300 000-row `UPDATE` with a reader in parallel: worst read 7.5 ms instead of waiting for the whole `UPDATE`; the `UPDATE` itself +4 % without readers.
+
 ## 1.8.0 — 2026-12-02
 
 Release notes with the comparison against MariaDB 10.11 and SQLite 3.54: [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md).

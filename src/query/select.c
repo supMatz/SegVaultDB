@@ -90,8 +90,11 @@ bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_ind
     Tuple* t;
     RID rid;
     bool ok = true;
-    while (ok && (t = heap_scan_next(scan, &rid)) != NULL)
+    unsigned ny = 0;
+    while (ok && (t = heap_scan_next(scan, &rid)) != NULL) {
         if (!source_push(s, t, rid, &cap)) { tuple_free(t); ok = false; }
+        if (!(++ny & 255) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (UPDATE / DELETE: righe da cambiare)
+    }
     heap_scan_close(scan);
     free(hf);
     // annullata a metà (KILL QUERY, limite di tempo): mai righe in meno, la lettura fallisce
@@ -1849,6 +1852,7 @@ static bool rids_rows(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n
     bool ok = used && view && sbuf;
     HeapKeep hk = {0};
     for (int i = 0; ok && i < n; i++) {
+        if (i && !(i & 255) && g_yield_hook && !p->x->trig_depth) g_yield_hook();
         size_t len = 0;
         uint8_t* own = NULL;
         const uint8_t* data = heap_row_kept(hf, rids[i], &hk, &len, &own);
@@ -1982,7 +1986,9 @@ static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalC
                 const uint8_t* data;
                 FastPreds fp;
                 if (fast_preds(p, s, &p->pre_static[s], &fp)) S->fast = &fp;
+                unsigned ny = 0;
                 while (ok && !(scan_max >= 0 && S->n >= scan_max)) {
+                    if (!(++ny & 255) && g_yield_hook && !p->x->trig_depth) g_yield_hook();   // (statement di scrittura)
                     if ((data = heap_scan_next_raw(scan, &rid, &len)) == NULL) { *ended = true; break; }
                     // copia nell'arena della sorgente: nessuna malloc per riga
                     if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) ok = false;
@@ -2063,7 +2069,9 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
     const uint8_t* data;
     FastPreds fp;
     bool fast = fast_preds(p, s, f, &fp);
+    unsigned ny = 0;
     while (ok && (data = heap_scan_next_raw(scan, &rid, &len)) != NULL) {
+        if (!(++ny & 255) && g_yield_hook && !p->x->trig_depth) g_yield_hook();
         int fr = fast ? fast_pass(&fp, S->ts, data, len) : -1;
         if (fr == 0) continue;                                 // scartata senza decodificarla
         if (len + 64 > scap) {

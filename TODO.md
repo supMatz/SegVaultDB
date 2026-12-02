@@ -251,6 +251,28 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     le letture 0 ms (prima ~300). TSan pulito. **Resta:** una scrittura lunga ferma ancora tutte le letture (lock del
     motore esclusivo per ogni scrittura: latch più fini, punto (3)), e le sessioni sono ancora scambiate in globali
     (punto (2)).
+  - **Fase 2, passo A fatto (2026-12-02): una scrittura lunga non ferma più le letture.** Uno statement DML al primo
+    livello cede il motore alle letture in parallelo che aspettano, nei punti sicuri (`engine_yield`, chiamato da
+    `g_yield_hook`: ogni 64 modifiche applicate o righe inserite, ogni 256 righe lette / valutate / preparate, nei
+    controlli del ChangeSet): nessun altro lock interno tenuto, strutture coerenti. `g_writer_mx` (preso da ogni
+    accesso esclusivo, lasciato anche in `engine_step_out`) impedisce a un altro scrittore di entrare durante la
+    cessione. Uno statement senza transazione registra le sue modifiche sotto un id di statement (`stmt_tx`, contato
+    come transazione corrente da `tx_now` e dalla protezione delle pagine), così i lettori ne leggono la versione
+    confermata; tolte a fine statement. Versione confermata **incrementale** per la via parallela (`SnapInc`):
+    posizioni RID -> origine, origini con l'immagine confermata, righe cancellate, mappe chiave -> origini per colonna
+    costruite a richiesta, avanzata solo con le modifiche nuove e condivisa dai lettori della stessa finestra (prima
+    ogni lettura ricostruiva tutto: con un UPDATE da 300 000 righe in corso l'UPDATE passava da 0,5 a 100 s).
+    Misura (300 000 righe, `UPDATE … WHERE s LIKE …`, un lettore per chiave in parallelo): lettura peggiore **7,5 ms**
+    (prima: ferma per tutto l'UPDATE), 10 500 letture servite durante l'UPDATE, UPDATE +26 % con le letture (+4 %
+    senza lettori, per le immagini registrate). Test in `tests/test_sessions.c` (3 lettori durante un UPDATE di 60 000
+    righe: mai una somma a metà, nessun rifiuto, cessioni avvenute).
+  - **Passo B (da fare): una lettura lunga non ferma le scritture.** Il lettore cede allo scrittore fra una pagina e
+    l'altra; per restare coerente con l'inizio dello statement servono: (1) modifiche confermate conservate finché un
+    lettore iniziato prima è in corso (seq di conferma per transazione, `SnapInc` "dalla seq S": transazioni aperte o
+    confermate dopo S), (2) righe cancellate restituite al loro posto (per pagina) invece che in fondo, (3) DDL /
+    VACUUM che aspettano i lettori in corso (contatore degli statement di lettura vivi), (4) puntatori del piano
+    (indici in memoria, schemi) validi dopo la cessione (zombie liberati solo senza statement vivi). Poi: più
+    scrittori insieme su tabelle diverse (latch per pagina) per il throughput.
   - **Done when:** the probe (4 parallel 300 ms `SELECT`s) finishes in < 0.45 s on ≥ 4 cores and `SELECT 1` during a long write answers in < 5 ms; a new `tests/test_server.c` case with 8 concurrent MySQL connections; `make bench` gains wire scenarios (P3.14) with `mysql_readers_8` ≥ 5× `mysql_readers_1`; `make test-tsan` clean.
 
 - [ ] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
