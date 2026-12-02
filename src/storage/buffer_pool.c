@@ -68,7 +68,7 @@ static void spare_put(BpPart* pt, Page* p) {
 }
 
 static Page* spare_get(BpPart* pt) {
-    return pt->nspare > 0 ? pt->spare[--pt->nspare] : (Page*)sv_malloc(sizeof(Page));
+    return pt->nspare > 0 ? pt->spare[--pt->nspare] : page_alloc();
 }
 
 // partizioni per una cache di capacity frame: almeno 64 frame ciascuna

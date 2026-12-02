@@ -335,6 +335,33 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `cold_start` 95 → 178/s (chiusura a vuoto senza catalogo né fsync); SQLite 1 250/s, la prima query del bench è
     un `COUNT(*)` che scansiona.
 
+- [~] **P1.21 `[PERF]` Memoria del server con dati più grandi della cache: 802 MB contro i 382 di MariaDB (5 milioni di righe, cache 256 MB)** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+  - **Misura (2026-12-02, `make bench-wire` con `ROWS=5000000 CACHE_MB=256`, RSS campionato ogni 0,5 s):** 1,4 GB
+    durante il caricamento, 545 MB dopo il COMMIT, 1,5 GB durante le `COUNT(*)` in parallelo, 800 MB alla fine.
+    Una sonda nel processo con un contatore di `malloc` per punto di chiamata ha trovato tre cause.
+  - **Fatto (2026-12-02):**
+    - **una colonna senza indice diventava "ricerca per chiave"** (`find_probe`): con `WHERE anno = 2001` il piano
+      sceglieva la colonna anche senza indice, poi leggeva comunque tutta la tabella, ma intanto saltava
+      l'aggregazione durante la scansione e copiava le righe trovate (650 MB allocati da 24 `COUNT`, picchi nelle arene
+      di glibc dei thread). E con `WHERE a = 1 AND b = 2`, `a` senza indice e `b` indicizzata, l'indice di `b` non
+      si usava mai (scansione completa). Ora una costante sceglie solo colonne indicizzate; le correlate restano.
+    - **pagine della cache fuori dall'heap** (`page_alloc` in `src/storage/page.c`): ogni pagina era una `malloc` da
+      4 KB in mezzo alle allocazioni di indici e righe, quindi dopo un caricamento grande 190 MB di heap libero
+      restavano residenti (`malloc_trim` non poteva renderli). Ora lastre da 1 MiB allineate (`mmap` /
+      `VirtualAlloc`), le lastre vuote tornano al sistema (2 di scorta); con ASan le pagine restano `malloc`.
+    - **indice in memoria più compatto**: il testo di ogni chiave stava due volte (mappa e `lkeys`, due `strdup` da
+      32 byte) e ogni lista di un RID era un'altra `malloc` da 32 byte; ora il testo una volta sola in un'arena
+      dell'indice (la mappa lo prende in prestito, `StrMap.borrowed`) e il primo RID nell'arena (`RidList.inl`).
+      Picco del caricamento di 5 M righe in una transazione 1,67 → 1,20 GB di `malloc` vive.
+    - Risultato sul protocollo, 5 M righe: **RSS a fine bench 800 → 435 MB** (MariaDB 382), 372 MB subito dopo il
+      caricamento (545), picco del caricamento 1,4 → 1,1 GB; nessun picco durante le scansioni.
+  - **Resta:** la chiusura del server materializza ogni indice pigro per scriverne l'albero (picco di 1,2 GB a
+    5 M righe: serve una fusione albero base + modifiche in streaming); durante un caricamento in una sola
+    transazione gli indici e l'elenco delle modifiche (`g_chg`, 48 byte per riga, raddoppi con copia) crescono senza
+    limite; la prima `WHERE citta = v ORDER BY id LIMIT n` dopo un caricamento costruisce l'indice leggendo tutta la
+    tabella (gli indici secondari non si scrivono durante il caricamento); alberi `TREE_DUPS` in ordine di RID e non
+    di chiave primaria (`ORDER BY pk LIMIT n` dopo un riavvio legge tutte le righe del valore).
+
 ---
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
@@ -1099,4 +1126,3 @@ Elencati perché chi riprende il lavoro non li ricontrolli da capo.
 - **Limiti di questa revisione:** il codice solo Windows (`win32.c`, ACL, percorsi `C:\`) è stato letto ma non
   eseguito; la GUI non è stata aperta a schermo; `parser.c` ed `executor.c` sono stati campionati con strumenti e
   prove, non letti riga per riga (P3.9 resta aperto).
-

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Memory with data larger than the cache (5 million rows, 256 MB cache, MySQL protocol): 800 → 435 MB resident at the end of `make bench-wire` (MariaDB 10.11: 382 MB), 372 MB right after the load instead of 545, and no more peaks of 1.5 GB during parallel scans. Cache pages now live in 1 MiB blocks outside the heap (freed memory goes back to the system instead of staying trapped between cache pages), in-memory indexes keep each key once and the single row of a unique key without a separate allocation (loading 5 million rows in one transaction: 1.67 → 1.20 GB at the peak).
+- The planner treated `column = constant` on a column without an index as a key lookup: it read the whole table anyway, but skipped the streaming aggregation (`SELECT COUNT(*) … WHERE anno = 2001` copied every matching row) and, in `WHERE a = 1 AND b = 2` with only `b` indexed, never used the index of `b`.
+
 ## 1.7.0 — 2026-12-02
 
 Release notes with the full comparison against MariaDB 10.11 and SQLite 3.54 (measured 2026-12-02):

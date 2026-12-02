@@ -3,10 +3,172 @@
 #include "crc32c.h"
 #include "platform_compat.h"
 #include <string.h>
+#include <stdlib.h>
+#if defined(_WIN32)
+  #include <windows.h>                  // prima di platform_lock.h (che altrimenti dichiara le SRWLOCK da sé)
+#else
+  #include <sys/mman.h>
+#endif
+#include "../platform_lock.h"
+
+// ── memoria delle pagine: lastre da 1 MiB fuori dall'heap ──
+// Una pagina presa con malloc (4 096 byte + intestazione) finiva in mezzo alle allocazioni di indici e righe: dopo un
+// caricamento grande la memoria liberata restava al processo (5 milioni di righe: 190 MB di heap libero ma residente,
+// che malloc_trim non poteva rendere perché ogni pagina libera era circondata da pagine della cache). Qui le pagine
+// stanno in lastre allineate a 1 MiB; una lastra tutta libera torna al sistema (ne restano 2 di scorta)
+#define SLAB_BYTES ((size_t)1 << 20)
+#define SLAB_PAGES ((int)(SLAB_BYTES / sizeof(Page)))
+_Static_assert(sizeof(Page) == SV_PAGE_SIZE && SLAB_BYTES % SV_PAGE_SIZE == 0, "lastre di pagine intere");
+typedef struct Slab {
+    uint8_t*     base;
+    struct Slab* prev;                    // lista delle lastre con pagine libere
+    struct Slab* next;
+    bool         listed;
+    int          nfree;
+    uint16_t     free[SLAB_PAGES];        // pila degli indici liberi
+} Slab;
+static SvRwLock g_pa = SV_RWLOCK_INIT;    // usato solo in esclusiva
+static Slab**   g_slabs;                  // ordinate per base (ricerca binaria in page_free)
+static int      g_nslabs, g_capslabs;
+static Slab*    g_partial;
+static int      g_empty;                  // lastre interamente libere tenute
+
+static uint8_t* slab_map(void) {
+#if defined(_WIN32)
+    for (int tries = 0; tries < 8; tries++) {     // riserva il doppio, poi la sola parte allineata
+        uint8_t* r = VirtualAlloc(NULL, 2 * SLAB_BYTES, MEM_RESERVE, PAGE_NOACCESS);
+        if (!r) return NULL;
+        uint8_t* a = (uint8_t*)(((uintptr_t)r + SLAB_BYTES - 1) & ~(uintptr_t)(SLAB_BYTES - 1));
+        VirtualFree(r, 0, MEM_RELEASE);
+        uint8_t* m = VirtualAlloc(a, SLAB_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (m) return m;                          // un altro thread ha preso l'indirizzo nel frattempo: si riprova
+    }
+    return NULL;
+#else
+    uint8_t* r = mmap(NULL, 2 * SLAB_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (r == MAP_FAILED) return NULL;
+    uint8_t* a = (uint8_t*)(((uintptr_t)r + SLAB_BYTES - 1) & ~(uintptr_t)(SLAB_BYTES - 1));
+    if (a > r) munmap(r, (size_t)(a - r));
+    if (a + SLAB_BYTES < r + 2 * SLAB_BYTES) munmap(a + SLAB_BYTES, (size_t)(r + 2 * SLAB_BYTES - (a + SLAB_BYTES)));
+    return a;
+#endif
+}
+static void slab_unmap(uint8_t* b) {
+#if defined(_WIN32)
+    VirtualFree(b, 0, MEM_RELEASE);
+#else
+    munmap(b, SLAB_BYTES);
+#endif
+}
+static int slab_find(const uint8_t* base) {       // indice in g_slabs o -(posto d'inserimento) - 1
+    int lo = 0, hi = g_nslabs - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) / 2;
+        if (g_slabs[m]->base == base) return m;
+        if (g_slabs[m]->base < base) lo = m + 1; else hi = m - 1;
+    }
+    return -lo - 1;
+}
+static void slab_link(Slab* s) {
+    s->prev = NULL;
+    s->next = g_partial;
+    if (g_partial) g_partial->prev = s;
+    g_partial = s;
+    s->listed = true;
+}
+static void slab_unlink(Slab* s) {
+    if (s->prev) s->prev->next = s->next; else g_partial = s->next;
+    if (s->next) s->next->prev = s->prev;
+    s->prev = s->next = NULL;
+    s->listed = false;
+}
+static Slab* slab_new(void) {
+    if (g_nslabs == g_capslabs) {
+        int nc = g_capslabs ? g_capslabs * 2 : 64;
+        Slab** nv = realloc(g_slabs, sizeof(Slab*) * (size_t)nc);
+        if (!nv) return NULL;
+        g_slabs = nv;
+        g_capslabs = nc;
+    }
+    Slab* s = malloc(sizeof(Slab));
+    if (!s) return NULL;
+    if (!(s->base = slab_map())) { free(s); return NULL; }
+    s->nfree = SLAB_PAGES;
+    for (int i = 0; i < SLAB_PAGES; i++) s->free[i] = (uint16_t)(SLAB_PAGES - 1 - i);
+    int at = -slab_find(s->base) - 1;
+    memmove(g_slabs + at + 1, g_slabs + at, sizeof(Slab*) * (size_t)(g_nslabs - at));
+    g_slabs[at] = s;
+    g_nslabs++;
+    g_empty++;
+    slab_link(s);
+    return s;
+}
+
+// con ASan le pagine restano nell'heap: un uso dopo page_free di una pagina della cache va visto
+#if defined(__SANITIZE_ADDRESS__)
+  #define SV_PAGE_SLABS 0
+#elif defined(__has_feature)
+  #if __has_feature(address_sanitizer)
+    #define SV_PAGE_SLABS 0
+  #endif
+#endif
+#ifndef SV_PAGE_SLABS
+  #define SV_PAGE_SLABS 1
+#endif
+
+// buffer di una pagina (contenuto indefinito); NULL se manca memoria. Si libera con page_free
+Page* page_alloc(void) {
+    if (!SV_PAGE_SLABS) return malloc(sizeof(Page));
+    sv_rw_wr(&g_pa);
+    Slab* s = g_partial ? g_partial : slab_new();
+    Page* p = NULL;
+    if (s) {
+        if (s->nfree == SLAB_PAGES) g_empty--;
+        p = (Page*)(s->base + (size_t)s->free[--s->nfree] * sizeof(Page));
+        if (!s->nfree) slab_unlink(s);
+    }
+    sv_rw_wrunlock(&g_pa);
+    if (!p) p = malloc(sizeof(Page));             // nessuna lastra: heap (page_free lo riconosce)
+    return p;
+}
+
+void page_free(Page* p) {
+    if (!p) return;
+    if (!SV_PAGE_SLABS) { free(p); return; }
+    uint8_t* base = (uint8_t*)((uintptr_t)p & ~(uintptr_t)(SLAB_BYTES - 1));
+    sv_rw_wr(&g_pa);
+    int i = slab_find(base);
+    if (i < 0) { sv_rw_wrunlock(&g_pa); free(p); return; }
+    Slab* s = g_slabs[i];
+    s->free[s->nfree++] = (uint16_t)(((uint8_t*)p - base) / sizeof(Page));
+    if (!s->listed) slab_link(s);
+    if (s->nfree == SLAB_PAGES) {
+        if (g_empty >= 2) {                       // abbastanza scorta: la lastra torna al sistema
+            slab_unlink(s);
+            memmove(g_slabs + i, g_slabs + i + 1, sizeof(Slab*) * (size_t)(g_nslabs - i - 1));
+            g_nslabs--;
+            sv_rw_wrunlock(&g_pa);
+            slab_unmap(s->base);
+            free(s);
+            return;
+        }
+        g_empty++;
+    }
+    sv_rw_wrunlock(&g_pa);
+}
+
+// memoria delle lastre di pagine (diagnostica, test)
+size_t page_alloc_bytes(void) {
+    sv_rw_wr(&g_pa);
+    size_t b = (size_t)g_nslabs * SLAB_BYTES;
+    sv_rw_wrunlock(&g_pa);
+    return b;
+}
 
 Page* page_create(uint32_t id) {
-    Page* p = (Page*)sv_calloc(1, sizeof(Page));
+    Page* p = page_alloc();
     if (!p) return NULL;
+    memset(p, 0, sizeof(Page));
     p->page_id   = id;
     p->free_space = SV_PAGE_SIZE - SV_PAGE_HEADER_SIZE;
     p->num_slots  = 0;
@@ -15,7 +177,6 @@ Page* page_create(uint32_t id) {
     return p;
 }
 
-void page_free(Page* p) { free(p); }
 
 static uint32_t page_crc(const Page* p) {
     uint32_t c = sv_crc32c(0, p, offsetof(Page, crc));
@@ -60,11 +221,11 @@ int page_header_write(int fd, uint64_t next_lsn) {
 }
 
 Page* page_read(uint32_t id, int fd) {
-    Page* p = (Page*)sv_malloc(sizeof(Page));
+    Page* p = page_alloc();
     if (!p) return NULL;
     int64_t offset = (int64_t)id * SV_PAGE_SIZE;
     ssize_t n = sv_pread(fd, p, SV_PAGE_SIZE, offset);
-    if (n != SV_PAGE_SIZE) { free(p); return NULL; }
+    if (n != SV_PAGE_SIZE) { page_free(p); return NULL; }
     return p;
 }
 

@@ -800,7 +800,12 @@ int main(void) {
         t("SELECT COUNT(*), SUM(id) FROM sk WHERE k = 1", "9000|40504500");
         // stima dall'istogramma: v = 3 AND id > 5000 → 714 (le righe vere sono 715)
         t("EXPLAIN SELECT id FROM sk WHERE v = 3 AND id > 5000",
-          "1|Table scan|sk (about 10000 rows)|10000;2|Filter|WHERE v = 3 AND id > 5000 (on sk, before the joins)|714;3|Projection|id|714");
+          "1|Table scan|sk (about 10000 rows; the index on id finds 5001, too many: reading every page in order is cheaper)|10000;2|Filter|WHERE v = 3 AND id > 5000 (on sk, before the joins)|714;3|Projection|id|714");
+        // colonna senza indice per prima: la ricerca usa comunque l'indice di k (prima: scansione completa)
+        t("EXPLAIN SELECT id FROM sk WHERE v = 3 AND k = 9500", "1|Index lookup|sk using sk.k (in-memory index)|1;2|Filter|WHERE v = 3 AND k = 9500 (on sk, before the joins)|1;3|Projection|id|1");
+        t("SELECT COUNT(*) FROM sk WHERE v = 1 AND k = 9500", "1");
+        t("SELECT COUNT(*) FROM sk WHERE v = 3 AND k = 1", "1286");
+        t("SELECT COUNT(*), SUM(id) FROM sk WHERE v = 3", "1429|7146429");
         // tre tabelle: lo stesso ordine (la più selettiva prima) comunque scritto il join; stime entro 2x
         t("CREATE TABLE jb (id INT PRIMARY KEY, m INT, a INT)", "OK:0");
         t("CREATE TABLE jm (id INT PRIMARY KEY, s INT, b INT)", "OK:0");
