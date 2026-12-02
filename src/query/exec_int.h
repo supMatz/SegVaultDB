@@ -1,0 +1,490 @@
+#ifndef SV_EXEC_INT_H
+#define SV_EXEC_INT_H
+// Interno al motore delle query (executor.c, eval.c): tipi e funzioni condivisi fra i file dell'esecutore.
+// Non fa parte dell'API (quella è executor.h): nessun altro modulo lo include.
+#include "common.h"
+#include "sv_alloc.h"
+#include "sv_strbuf.h"
+#include "executor.h"
+#include "u8case.h"
+#include "../platform_lock.h"
+#include "../table/overflow.h"
+#include "../table/binesc.h"
+#include "sqljson.h"
+#include "regex.h"
+#include "stats.h"
+#include "decimal.h"
+#include "../bridge/auth.h"
+#include "../bridge/locks.h"
+#include "platform_compat.h"
+#include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <time.h>
+#include <stdatomic.h>
+#include <math.h>
+#include <stdint.h>
+#include <strings.h>
+#include <limits.h>
+#include <errno.h>
+
+#define SUBK_UDF 100      // EXPR_FUNC con subkind SUBK_UDF: funzione definita dall'utente (CREATE FUNCTION)
+typedef struct { int y, mo, d, h, mi, s; long us; bool has_date, has_time; } MyDT;   // data e ora di MySQL (eval.c)
+typedef SvStrBuf TextBuf;
+
+#define KEY_INLINE_MAX 200
+#define KEY_BUF        4096     // chiave di 16 colonne (SV_MAX_KEY_COLS) da KEY_INLINE_MAX + separatore ciascuna
+
+#define EV_STR_MAX 511   // come Cell.value: un testo più lungo non entrerebbe nel risultato
+
+typedef struct {
+    bool        null;
+    bool        is_num;
+    bool        is_int;
+    int64_t     inum;      // valore intero esatto (se is_int)
+    double      num;
+    const char* str;       // testo (stringhe e numeri formattati); punta a buf o a memoria della tupla
+    bool        ci;        // testo di una colonna con collation _ci: confronti senza maiuscole (MySQL)
+    bool        is_dec;    // decimale esatto (P1.9): str = il testo esatto, num = l'approssimazione double
+    char        buf[EV_STR_MAX + 1];
+} EvalVal;
+
+// valore tipizzato conservato (risultati, chiavi di ordinamento, funzioni finestra)
+typedef struct SortKey { bool null, is_num, is_int, ci, is_dec; int64_t inum; double num; char* str; } SortKey;
+
+// colonna di testo di una tabella con collation *_ci (creata da un'applicazione MySQL): i confronti,
+// gli indici, GROUP BY e ORDER BY ignorano maiuscole e minuscole, come in MySQL
+static inline bool col_is_ci(const TableSchema* ts, int c) {
+    if (!ts || c < 0 || c >= ts->num_columns) return false;
+    DataType t = ts->columns[c].type;
+    if (t != SV_TYPE_VARCHAR && t != SV_TYPE_CHAR && t != SV_TYPE_TEXT) return false;
+    if (ts->columns[c].flags & COLF_BIN) return false;          // COLLATE sulla colonna: prevale sulla tabella
+    if (ts->columns[c].flags & COLF_CI) return true;
+    size_t l = strlen(ts->collation);
+    return l > 3 && !strcmp(ts->collation + l - 3, "_ci");
+}
+
+// confronto di testi senza maiuscole, anche per lettere accentate, greche e cirilliche (u8case.h)
+static inline int ci_cmp(const char* a, const char* b) { return u8_ci_cmp(a, b); }
+
+// copia in minuscolo (malloc); NULL se manca memoria
+static inline char* ci_fold(const char* s) {
+    size_t l = strlen(s);
+    char* o = sv_malloc(l + 1);
+    if (!o) return NULL;
+    u8_ci_fold(o, s);                                   // senza maiuscole e senza accenti (collation _ci)
+    return o;
+}
+
+static inline void ev_null(EvalVal* v) { v->null = true; v->is_num = v->is_int = false; v->str = ""; v->ci = false; v->is_dec = false; }
+
+// i numeri vengono convertiti in testo solo quando serve (ev_s): confronti, aritmetica e
+// filtri lavorano sui valori binari, senza snprintf per ogni riga
+static inline void ev_int(EvalVal* v, int64_t x) {
+    v->null = false; v->is_num = v->is_int = true; v->inum = x; v->num = (double)x; v->str = NULL; v->ci = false; v->is_dec = false;
+}
+
+static inline void ev_num(EvalVal* v, double x) {
+    if (x != x || x - x != 0) { ev_null(v); return; }        // NaN / infinito: NULL
+    v->null = false; v->is_num = true; v->is_int = false; v->num = x; v->str = NULL; v->ci = false; v->is_dec = false;
+}
+
+// decimale esatto (P1.9): text deve restare valido finché si usa il valore (letterale dell'albero, colonna
+// della tupla) oppure copy = true (risultato calcolato: nel buffer). Testo che non è un decimale: come numero
+static inline void ev_dec_text(EvalVal* v, const char* text, bool copy) {
+    Dec d;
+    if (!dec_parse(text, &d)) { v->null = false; v->is_int = false; v->is_dec = false; v->ci = false;
+                                v->is_num = true; v->num = strtod(text, NULL); v->str = NULL; return; }
+    v->null = false; v->is_num = true; v->is_int = false; v->is_dec = true; v->ci = false;
+    v->num = dec_to_double(&d);
+    if (copy) { snprintf(v->buf, sizeof(v->buf), "%s", text); v->str = v->buf; }
+    else v->str = text;
+}
+
+static inline void ev_dec(EvalVal* v, const Dec* d) {
+    v->null = false; v->is_num = true; v->is_int = false; v->is_dec = true; v->ci = false;
+    dec_format(d, v->buf, sizeof(v->buf));
+    v->str = v->buf;
+    v->num = dec_to_double(d);
+}
+
+// il valore come decimale esatto: un decimale o un intero (non un double né un testo)
+static inline bool ev_get_dec(const EvalVal* v, Dec* d) {
+    if (v->null || !v->is_num) return false;
+    if (v->is_int) { dec_from_i64(v->inum, d); return true; }
+    return v->is_dec && v->str && dec_parse(v->str, d);
+}
+
+// aritmetica decimale: almeno un decimale e l'altro decimale o intero (con un double si resta nel double, come MySQL)
+static inline bool ev_dec_pair(const EvalVal* a, const EvalVal* b, Dec* x, Dec* y) {
+    if (!(a->is_dec || b->is_dec)) return false;
+    return ev_get_dec(a, x) && ev_get_dec(b, y);
+}
+
+// testo del valore ("" per NULL); per i numeri viene formattato alla prima richiesta
+static inline const char* ev_s(const EvalVal* cv) {
+    EvalVal* v = (EvalVal*)cv;
+    if (v->null) return "";
+    if (v->str) return v->str;
+    if (v->is_int) {                       // ogni intero di ogni riga del risultato passa di qui: senza snprintf
+        char t[24];
+        int k = (int)sizeof(t);
+        unsigned long long u = v->inum < 0 ? 0ULL - (unsigned long long)v->inum : (unsigned long long)v->inum;
+        do { t[--k] = (char)('0' + u % 10); u /= 10; } while (u);
+        if (v->inum < 0) t[--k] = '-';
+        memcpy(v->buf, t + k, sizeof(t) - (size_t)k);
+        v->buf[sizeof(t) - (size_t)k] = '\0';
+    } else snprintf(v->buf, sizeof(v->buf), "%.15g", v->num);
+    v->str = v->buf;
+    return v->str;
+}
+
+// testo: copia nel buffer (false se più lungo di EV_STR_MAX)
+static inline bool ev_text(EvalVal* v, const char* s, size_t n) {
+    v->null = false; v->is_num = v->is_int = false; v->is_dec = false;
+    if (n > EV_STR_MAX) return false;
+    memcpy(v->buf, s, n);
+    v->buf[n] = '\0';
+    v->str = v->buf;
+    return true;
+}
+
+// copia sicura (il puntatore str può riferirsi al buffer interno)
+static inline void ev_copy(EvalVal* dst, const EvalVal* src) {
+    bool own = src->str == src->buf;
+    *dst = *src;
+    if (own) dst->str = dst->buf;
+}
+
+// testo numerico per intero? ("12", " -3 ") -> valore
+static inline bool text_is_number(const char* s, double* out) {
+    char* end = NULL;
+    while (isspace((unsigned char)*s)) s++;
+    if (!*s) return false;
+    double d = strtod(s, &end);
+    if (end == s) return false;
+    while (isspace((unsigned char)*end)) end++;
+    if (*end) return false;
+    *out = d;
+    return true;
+}
+
+// valore numerico di qualunque cosa (testo: prefisso numerico come MySQL, altrimenti 0)
+static inline double ev_as_num(const EvalVal* v) {
+    if (v->is_num) return v->num;
+    return strtod(ev_s(v), NULL);
+}
+
+// confronto: numeri fra loro, numero contro testo numerico, altrimenti testo
+static inline int ev_cmp(const EvalVal* a, const EvalVal* b) {
+    if (a->is_num && b->is_num) {
+        if (a->is_int && b->is_int) return a->inum < b->inum ? -1 : a->inum > b->inum;
+        Dec x, y;
+        if (ev_dec_pair(a, b, &x, &y)) return dec_cmp(&x, &y);       // 0.10 + 0.20 = 0.30: esatto
+        return a->num < b->num ? -1 : a->num > b->num;
+    }
+    if (a->is_num || b->is_num) {
+        double d;
+        const EvalVal* txt = a->is_num ? b : a;
+        if (text_is_number(ev_s(txt), &d)) {
+            double x = a->is_num ? a->num : d, y = a->is_num ? d : b->num;
+            return x < y ? -1 : x > y;
+        }
+    }
+    int c = (a->ci || b->ci) ? ci_cmp(ev_s(a), ev_s(b)) : strcmp(ev_s(a), ev_s(b));
+    return c < 0 ? -1 : c > 0;
+}
+
+// -1 = NULL (sconosciuto), 0 = falso, 1 = vero
+static inline int ev_truth(const EvalVal* v) {
+    if (v->null) return -1;
+    return ev_as_num(v) != 0 ? 1 : 0;
+}
+
+static inline void ev_from_value(EvalVal* out, const Value* v, DataType type);
+
+// valore di una colonna con le sue opzioni: BIGINT UNSIGNED oltre 2^63 (bit negativi) è il suo valore esatto
+static inline void ev_from_col(EvalVal* out, const Value* v, const Column* col) {
+    if (col->type == SV_TYPE_BIGINT && (col->flags & COLF_UNSIGNED) && !v->is_null && v->bigint_val < 0) {
+        Dec d;
+        dec_from_u64((uint64_t)v->bigint_val, &d);
+        ev_dec(out, &d);
+        return;
+    }
+    ev_from_value(out, v, col->type);
+}
+
+// valore di una colonna della tupla
+static inline void ev_from_value(EvalVal* out, const Value* v, DataType type) {
+    out->ci = false;
+    if (v->is_null) { ev_null(out); return; }
+    switch (type) {
+        case SV_TYPE_INT:    ev_int(out, v->int_val); return;
+        case SV_TYPE_BIGINT: ev_int(out, v->bigint_val); return;
+        case SV_TYPE_BOOL:   ev_int(out, v->bool_val ? 1 : 0); return;
+        case SV_TYPE_FLOAT:  ev_num(out, v->float_val); return;
+        case SV_TYPE_DECIMAL: {   // salvato come testo: decimale esatto (testi di versioni precedenti: come numero)
+            out->null = false;
+            out->str = v->str_val ? v->str_val : "";
+            Dec dd;
+            if (dec_parse(out->str, &dd)) { out->is_dec = true; out->is_num = true; out->is_int = false; out->num = dec_to_double(&dd); return; }
+            double d;
+            out->is_int = false;
+            out->is_dec = false;
+            out->is_num = text_is_number(out->str, &d);
+            out->num = out->is_num ? d : 0;
+            return;
+        }
+        default:
+            out->null = false; out->is_num = out->is_int = false; out->is_dec = false;
+            out->str = v->str_val ? v->str_val : "";
+            return;
+    }
+}
+
+
+// ═════════════════════════════════════════════════════════════════
+//  Mappa testo -> intero (indici, gruppi, DISTINCT)
+// ═════════════════════════════════════════════════════════════════
+
+typedef struct { char* key; int val; } SMSlot;
+// borrowed: le chiavi appartengono a chi usa la mappa (indici in memoria: il testo nell'arena dell'indice)
+typedef struct { SMSlot* s; size_t cap, n; bool borrowed; } StrMap;
+
+static inline uint64_t hash_bytes(const char* k) {
+    uint64_t h = 1469598103934665603ULL;          // FNV-1a
+    for (; *k; k++) { h ^= (unsigned char)*k; h *= 1099511628211ULL; }
+    return h;
+}
+
+static inline void sm_free(StrMap* m) {
+    for (size_t i = 0; !m->borrowed && i < m->cap; i++) free(m->s[i].key);
+    free(m->s);
+    m->s = NULL; m->cap = m->n = 0;
+}
+
+static inline bool sm_grow(StrMap* m) {
+    size_t nc = m->cap ? m->cap * 2 : 64;
+    SMSlot* ns = sv_calloc(nc, sizeof(SMSlot));
+    if (!ns) return false;
+    for (size_t i = 0; i < m->cap; i++) {
+        if (!m->s[i].key) continue;
+        size_t j = hash_bytes(m->s[i].key) & (nc - 1);
+        while (ns[j].key) j = (j + 1) & (nc - 1);
+        ns[j] = m->s[i];
+    }
+    free(m->s);
+    m->s = ns;
+    m->cap = nc;
+    return true;
+}
+
+// slot della chiave; con create la inserisce (val = -1) se manca. NULL se manca memoria.
+static inline SMSlot* sm_slot(StrMap* m, const char* key, bool create) {
+    if (create && (m->n + 1) * 10 >= m->cap * 7 && !sm_grow(m)) return NULL;
+    if (!m->cap) return NULL;
+    size_t j = hash_bytes(key) & (m->cap - 1);
+    while (m->s[j].key) {
+        if (strcmp(m->s[j].key, key) == 0) return &m->s[j];
+        j = (j + 1) & (m->cap - 1);
+    }
+    if (!create) return NULL;
+    m->s[j].key = m->borrowed ? (char*)key : sv_strdup(key);    // borrowed: chi chiama mette il testo suo
+    if (!m->s[j].key) return NULL;
+    m->s[j].val = -1;
+    m->n++;
+    return &m->s[j];
+}
+
+
+#define MAX_SOURCES 61           // FROM + 60 JOIN, come MySQL (maschere delle sorgenti a 64 bit)
+// colonna legata (ASTExpr.bound): sorgente s e colonna c codificate come s * BOUND_STRIDE + c + 1 (0 = non legata,
+// negativo = alias della SELECT). Prima il passo era il letterale 1024, uguale per coincidenza a SV_MAX_COLUMNS (CR-B3)
+#define BOUND_STRIDE      SV_MAX_COLUMNS
+#define BOUND_MAKE(s, c)  ((s) * BOUND_STRIDE + (c) + 1)
+#define BOUND_SRC(b)      (((b) - 1) / BOUND_STRIDE)
+#define BOUND_COL(b)      (((b) - 1) % BOUND_STRIDE)
+_Static_assert((long long)(MAX_SOURCES + 64) * BOUND_STRIDE < 2147483647LL, "ASTExpr.bound: sorgenti x colonne oltre un int");
+
+// arena: righe lette da una tabella allocate a blocchi e liberate tutte insieme
+typedef struct ArenaBlk { struct ArenaBlk* next; size_t used, cap; } ArenaBlk;
+typedef struct { ArenaBlk* head; } Arena;
+
+static inline void* arena_alloc(Arena* a, size_t n) {
+    n = (n + 7) & ~(size_t)7;
+    if (!a->head || a->head->used + n > a->head->cap) {
+        size_t cap = n > 65536 - sizeof(ArenaBlk) ? n : 65536 - sizeof(ArenaBlk);
+        ArenaBlk* b = sv_malloc(sizeof(ArenaBlk) + cap);
+        if (!b) return NULL;
+        b->next = a->head; b->used = 0; b->cap = cap;
+        a->head = b;
+    }
+    void* p = (char*)(a->head + 1) + a->head->used;
+    a->head->used += n;
+    return p;
+}
+
+static inline void arena_free(Arena* a) {
+    while (a->head) { ArenaBlk* n = a->head->next; free(a->head); a->head = n; }
+}
+
+typedef struct {
+    char         name[SV_MAX_NAME_LEN];    // nome con cui la si qualifica (alias o nome)
+    char         table[SV_MAX_NAME_LEN];   // nome reale
+    TableSchema* ts;                       // schema (vista: schema costruito dal risultato)
+    TableSchema* own_ts;                   // da liberare (viste)
+    Tuple**      rows;
+    RID*         rids;
+    int          n;
+    bool         is_view;
+    bool         loaded;
+    bool         arena_rows;               // righe nell'arena (non si liberano una per una)
+    Arena        arena;
+    char         db[SV_MAX_NAME_LEN];      // database della tabella ("" = il corrente)
+    // sorgente laterale (LATERAL (subquery), JSON_TABLE, GENERATE_SERIES): righe ricalcolate per ogni
+    // combinazione delle sorgenti a sinistra, tenute in pool fino alla prossima esecuzione del piano
+    bool         lateral;
+    struct SelectPlan* lat_plan;
+    struct BindCtx* lat_bind;
+    const struct TableFunc* tf;
+    bool         lat_typed;                // tipi delle colonne della subquery già decisi dai valori
+    Tuple**      pool;
+    int          npool, cappool;
+    // riferimenti alle colonne nella query (P1.14), contati dal binder (255 = molti, non si scende più): la scansione
+    // copia nell'arena solo i testi delle colonne che servono dopo i filtri di lettura
+    uint8_t      needc[SV_MAX_COLUMNS];
+    // lettura a blocchi (P1.14, risultati in streaming): la scansione resta aperta fra un blocco e l'altro
+    HeapScan*    bscan;
+    HeapFile*    bhf;
+    bool         bmore;                    // la scansione non è finita: c'è un altro blocco
+    ASTExpr*  rcond[2];         // condizioni inclusive (>=, <=) che hanno dato gli estremi dell'intervallo (find_range)
+    void*     fview;            // ExprVec*: filtri di lettura da usare al posto di pre_static (NULL = quelli)
+} Source;
+
+static inline void src_need(Source* S, int c) { if (S && c >= 0 && c < SV_MAX_COLUMNS && S->needc[c] < 255) S->needc[c]++; }
+
+typedef struct SelectPlan SelectPlan;
+
+typedef struct EvalCtx {
+    Source*   src;
+    int       nsrc;
+    Tuple**   cur;              // riga corrente di ogni sorgente (NULL = riga mancante di un outer join)
+    Tuple***  grp;              // righe del gruppo corrente (aggregati); NULL fuori dai gruppi
+    int       ngrp;
+    ASTExpr** sel;              // espressioni della SELECT (alias in HAVING / ORDER BY)
+    int       nsel;
+    char      err[256];         // primo errore di valutazione
+    ExecCtx*  x;                // per eseguire le subquery
+    struct EvalCtx* outer;      // query esterna (colonne correlate)
+    struct SortKey** win;       // valori delle funzioni finestra (per funzione, per unità)
+    int       win_row;          // unità corrente (combinazione o gruppo)
+    const struct GroupAggs* gaggs;   // aggregati calcolati durante la scansione (P1.14), per gruppo = win_row
+} EvalCtx;
+
+static inline void ctx_error(EvalCtx* c, const char* fmt, const char* a) {
+    if (c->err[0]) return;
+    snprintf(c->err, sizeof(c->err), fmt, a);
+}
+
+// risultato DOUBLE: un infinito è l'errore di MySQL "DOUBLE value is out of range" (CR-B10; prima NULL senza errore),
+// NaN resta NULL (SQRT(-1), come MySQL)
+static inline void ev_num_range(EvalCtx* c, EvalVal* v, double x, const char* what) {
+    if (x == x && x - x != 0) { ctx_error(c, "DOUBLE value is out of range in '%s'", what); ev_null(v); return; }
+    ev_num(v, x);
+}
+
+// ── binding: risolve le colonne e controlla funzioni e aggregati prima di eseguire ──
+
+typedef enum { BIND_ROW, BIND_AGG_OK } BindMode;   // BIND_AGG_OK: SELECT, HAVING, ORDER BY
+
+// nomi definiti con WITH visibili in una query (catena verso le query che la contengono)
+typedef struct CteScope { ASTCte* ctes; int n; const struct CteScope* parent; } CteScope;
+
+typedef struct BindCtx {
+    Source*   src;
+    int       nsrc;             // sorgenti visibili (le condizioni ON vedono solo quelle già unite)
+    ASTExpr** sel;              // alias utilizzabili (HAVING / ORDER BY / GROUP BY)
+    int       nsel;
+    BindMode  mode;
+    bool      in_agg;
+    bool      saw_agg;
+    const char* clause;
+    char      err[256];
+    ExecCtx*  x;                // NULL: subquery non ammesse
+    struct BindCtx* outer;      // query esterna (per le subquery correlate)
+    bool      rt_scope;         // ambiente di una routine / trigger: i suoi valori non cambiano durante una query
+    SelectPlan* plan;           // piano della query che si sta risolvendo
+    int       depth;            // annidamento di viste e subquery
+    const CteScope* ctes;
+} BindCtx;
+
+// ── sequenze (eval.c) ──
+typedef struct {
+    char db[64], name[64]; int64_t value, inc, minv, maxv, start; bool cycle, called;
+    // riserva (P3.9): NEXTVAL salva "res" (fino a 32 incrementi avanti) e poi dà i valori fino a lì senza scrivere il
+    // file; dopo una caduta si riparte da res, quindi nessun valore già dato si ripete (resta un salto, come la
+    // cache delle sequenze di PostgreSQL). Alla chiusura pulita si salva il valore esatto
+    int64_t res; bool has_res;
+} Seq;
+extern Seq* g_seq;
+extern int  g_nseq;
+extern const char* const SYSVARS[][2];   // variabili di sistema (@@x), in fondo { NULL, NULL }
+
+// ── accumulatori degli aggregati (eval.c) ──
+enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX };
+typedef struct {
+    int64_t count, isum;
+    double  sum;
+    bool    all_int, overflow, have_best, any_dec, dec_ok;
+    int     max_scale, kind;
+    Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
+    EvalVal best;
+} AggAcc;
+#define GAGG_BLOCK 256
+struct GroupAggs {
+    int      nagg, ngroups, nblocks, capblocks;
+    ASTExpr* agg[64];
+    AggAcc** blocks;                      // blocchi di GAGG_BLOCK gruppi x nagg accumulatori
+};
+static inline AggAcc* gagg_acc(const struct GroupAggs* g, int group, int k) {
+    return &g->blocks[group / GAGG_BLOCK][(size_t)(group % GAGG_BLOCK) * (size_t)g->nagg + (size_t)k];
+}
+
+void agg_acc_init(AggAcc* a, const ASTExpr* e);
+bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c);
+int agg_kind(const char* f);
+QueryResult* bad_name_error(const char* what);
+bool decimal_round(const char* in, int scale, char* out, size_t n);
+void ev_set_text(EvalCtx* c, EvalVal* out, const char* s, size_t n);
+bool ev_text_long(EvalVal* out, const char* s, size_t n);
+bool eval_cond(ASTExpr* e, EvalCtx* c);
+void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out);
+QueryResult* exec_sequence(ExecCtx* ctx, ASTNode* n);
+bool key_text(char* buf, size_t cap, const char* s);
+bool like_match_cs(const char* s, const char* p, char esc, bool cs);
+bool mydt_parse(const char* s, MyDT* t);
+QueryResult* result_error_msg(const char* msg);
+QueryResult* result_ok_msg(int affected);
+Tuple* rt_scope_row(void* routine, int s, const TableSchema** ts);
+void sql_ident(TextBuf* tb, const char* name);
+void sql_lit(TextBuf* tb, const char* v);
+void sql_literal(TextBuf* tb, const Cell* c);
+const char* sql_mode_value(void);
+void tb_put(TextBuf* t, const char* s, size_t n);
+int utf8_len(const char* s);
+extern _Thread_local bool g_describe;
+extern _Thread_local long long g_found_rows;
+extern _Thread_local int64_t g_last_insert_id;
+extern _Thread_local long long g_row_count;
+extern _Thread_local int   g_run_depth;
+extern _Thread_local long long g_select_total;
+extern _Thread_local Arena g_text_arena;
+
+void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out);
+void ev_from_oval(EvalVal* v, const SortKey* o);
+void rt_eval_function(ASTExpr* e, EvalCtx* c, EvalVal* out);
+void temporal_literal(const ASTExpr* col, ASTExpr* lit, BindCtx* b);
+void temporal_operand(ASTExpr* cmp, BindCtx* b);
+void uservar_set(const char* name, const EvalVal* v);
+#endif
