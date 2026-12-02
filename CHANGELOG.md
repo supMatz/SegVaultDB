@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-02
+
+Release notes with the comparison against MariaDB 10.11 and SQLite 3.54: [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md).
+Over the MySQL protocol SegVault is ahead of or level with MariaDB in every scenario, including memory with 5 million
+rows (365 vs 382 MB); in-process it beats SQLite in 15 of 19 scenarios, behind on bulk load (×0.62), `ROLLBACK`
+(×0.58), ranges (×0.90) and the first lookup after reopening (×0.82).
 
 - Opening, closing and the first query of a database: closing no longer calls fsync on the data file when nothing was written since the last one (0.76 → 0.04 ms), cold scans read 32 pages per system call directly into the cache, page checksums run on three parallel CRC streams, and `COUNT(*)` without a filter counts the live slots of each page. Close + reopen + first `COUNT(*)` of a 50 000-row database: 470 → 2 800 per second (SQLite 3.54: 2 450); first primary-key lookup after reopening 14 → 10.6 µs.
 - SELECT results keep all their rows in two allocations (the GUI converts them with `db_result_own_rows` before editing a row), ranges whose rows are already in page order skip the sort, identifiers skip the special-form keyword chain, and 298 `snprintf("%s")` copies became an inline copy: in-process 1 000-row ranges 6.5 → 8.6 million rows/s, 16 parallel readers 2.38 → 2.67 million/s (SQLite: 2.53).
