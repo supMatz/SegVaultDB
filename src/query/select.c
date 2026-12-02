@@ -1972,6 +1972,20 @@ static bool rids_rows_top(SelectPlan* p, int s, HeapFile* hf, const RID* rids, i
     return ok;
 }
 
+// righe cambiate da altri con la chiave cercata nella loro versione confermata (key_rows della versione incrementale)
+typedef struct { Source* S; ExprVec* f; EvalCtx* ec; Tuple** cur; int s; int* cap; int scanned; bool oom; } KrCtx;
+static void kr_push(void* ctx, RID rid, const uint8_t* data, size_t len) {
+    KrCtx* k = ctx;
+    if (k->oom) return;
+    Tuple* t = tuple_deserialize(data, len, k->S->ts);
+    if (!t) return;
+    t->rid = rid;
+    k->scanned++;
+    k->cur[k->s] = t;
+    if (!xv_all_true(k->f, k->ec)) { tuple_free(t); return; }
+    if (!source_push(k->S, t, rid, k->cap)) { tuple_free(t); k->oom = true; }
+}
+
 static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended) {
     Source* S = &p->src[s];
                 uint8_t* used = used_after_read(p, s);
@@ -2341,7 +2355,38 @@ static bool plan_load(SelectPlan* p) {
                 MemIndex* ix = keyed ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[p->probe_col[s]].name) : NULL;
                 const RidList* l = ix ? mi_lookup(ix, key) : NULL;
                 int ln = l ? l->n : 0;
-                if (ix && ln <= 256 && range_worth(S, ln + snp->nrepl + snp->nextra)) {
+                if (ix && snp->inc && snp->key_rows && ln <= 256 && range_worth(S, ln)) {
+                    // versione confermata incrementale: le righe dell'indice non toccate da altri, più quelle cambiate la
+                    // cui versione confermata ha la chiave (key_rows: mappa chiave -> origini, senza passare tutte le righe)
+                    bool oom = false;
+                    int st = 0;
+                    for (int i = 0; i < ln && !oom; i++) {
+                        const uint8_t* rd = NULL;
+                        size_t rl = 0;
+                        if (heap_snapshot_lookup(snp, l->r[i], &rd, &rl) != 0) continue;   // nuova o cambiata: sotto
+                        Tuple* t = heap_get(hf, l->r[i], S->ts);
+                        if (!t) continue;
+                        st++;
+                        cur[s] = t;
+                        if (!xv_all_true(f, &ec)) { tuple_free(t); continue; }
+                        if (!source_push(S, t, l->r[i], &cap)) { tuple_free(t); oom = true; }
+                    }
+                    KrCtx kc = { S, f, &ec, cur, s, &cap, 0, false };
+                    int kn = oom ? 0 : snp->key_rows(snp->inc, S->ts, p->probe_col[s], key, kr_push, &kc);
+                    oom = oom || kc.oom;
+                    cur[s] = NULL;
+                    if (kn >= 0) {                                        // (-1: memoria, si legge come sotto)
+                        done = true;
+                        p->used_index[s] = true;
+                        p->probe_rows[s] = ln;
+                        p->st_scanned[s] += st + kc.scanned;
+                        if (oom) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+                    } else {
+                        for (int i = 0; i < S->n; i++) tuple_free(S->rows[i]);
+                        S->n = 0;
+                    }
+                }
+                if (!done && ix && !snp->inc && ln <= 256 && range_worth(S, ln + snp->nrepl + snp->nextra)) {
                     done = true;
                     p->used_index[s] = true;
                     p->probe_rows[s] = ln;

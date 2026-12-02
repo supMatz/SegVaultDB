@@ -194,6 +194,44 @@ static void* sum_thread(void* p) {
     return NULL;
 }
 
+// versione confermata incrementale + ricerca per chiave con un indice in memoria: righe cancellate o con la chiave
+// cambiata da una transazione aperta di un'altra sessione si leggono com'erano (prima: crash / righe perse)
+static char* ro_text(const char* sql, const char* db) {
+    bool refused = false;
+    QueryResult* r = db_execute_readonly(sql, db, NULL, 0, &refused);
+    static char buf[256];
+    buf[0] = 0;
+    if (refused) snprintf(buf, sizeof(buf), "refused");
+    else if (!r || !r->success) snprintf(buf, sizeof(buf), "error %.200s", r ? r->error : "");
+    else for (int i = 0; i < r->num_rows; i++) {
+        size_t l = strlen(buf);
+        snprintf(buf + l, sizeof(buf) - l, "%s%s", i ? ";" : "", r->rows[i].cells[0].value ? r->rows[i].cells[0].value : "NULL");
+    }
+    db_result_free(r);
+    return buf;
+}
+static void snap_index_test(void) {
+    CHECK(ok("CREATE DATABASE sk") && ok("USE sk") && ok("CREATE TABLE t (id INT PRIMARY KEY, k INT, v VARCHAR(10), KEY ik (k))") &&
+          ok("INSERT INTO t SELECT x, x % 50, CONCAT('v', x) FROM GENERATE_SERIES(1, 2000) AS g(x)") &&
+          num("SELECT COUNT(*) FROM t WHERE k = 7") == 40, "snapshot index table");
+    DbSession* w = db_session_new();
+    CHECK(db_session_enter(w) && ok("USE sk") && ok("BEGIN") && ok("DELETE FROM t WHERE id = 7") &&
+          ok("UPDATE t SET k = 99 WHERE id = 57") && ok("UPDATE t SET k = 7 WHERE id = 8") && ok("INSERT INTO t VALUES (5000, 7, 'nuova')"),
+          "open transaction changes keys");
+    db_session_leave(w);
+    CHECK(!strcmp(ro_text("SELECT COUNT(*) FROM t WHERE k = 7", "sk"), "40"), "index lookup sees the committed rows: %s",
+          ro_text("SELECT COUNT(*) FROM t WHERE k = 7", "sk"));
+    CHECK(!strcmp(ro_text("SELECT v FROM t WHERE k = 7 AND id IN (7, 57, 8, 5000) ORDER BY id", "sk"), "v7;v57"),
+          "deleted and re-keyed rows as they were: %s", ro_text("SELECT v FROM t WHERE k = 7 AND id IN (7, 57, 8, 5000) ORDER BY id", "sk"));
+    CHECK(!strcmp(ro_text("SELECT COUNT(*) FROM t WHERE k = 99", "sk"), "0"), "new key not visible yet");
+    CHECK(!strcmp(ro_text("SELECT COUNT(*), SUM(id) FROM t", "sk"), "2000"), "scan sees the committed rows");
+    CHECK(db_session_enter(w) && ok("COMMIT"), "commit");
+    db_session_leave(w);
+    db_session_end(w);
+    CHECK(!strcmp(ro_text("SELECT COUNT(*) FROM t WHERE k = 7", "sk"), "40") && num("SELECT COUNT(*) FROM t WHERE k = 99") == 1,
+          "after commit: the new version");
+}
+
 // P1.17 fase 2: letture in parallelo durante uno statement di scrittura lungo (cessioni del motore)
 static atomic_int g_lw_on, g_lw_stop;
 static atomic_long g_lw_reads, g_lw_bad, g_lw_refused;
@@ -972,6 +1010,7 @@ int main(void) {
         CHECK(num("SELECT SUM(LENGTH(v)) FROM e") == want && num("SELECT COUNT(*) FROM e WHERE v = 'x5'") == 0,
               "x5's updates undone, x4's kept: %lld bytes (want %lld)", num("SELECT SUM(LENGTH(v)) FROM e"), want);
     }
+    snap_index_test();
     long_write_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
