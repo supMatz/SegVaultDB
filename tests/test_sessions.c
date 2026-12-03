@@ -312,6 +312,203 @@ static void long_read_test(void) {
     CHECK(num("SELECT COUNT(*) FROM lr") == 40000 && num("SELECT SUM(v) FROM lr") == 400000, "final state: %lld rows, sum %lld", num("SELECT COUNT(*) FROM lr"), num("SELECT SUM(v) FROM lr"));
 }
 
+// P1.19: REPEATABLE READ come InnoDB. Le SELECT della transazione leggono la vista della prima (anche join e
+// subquery), con le proprie modifiche; chi scrive non aspetta; ROLLBACK TO rimette la vista com'era; una DDL rinnova
+static long long sn(DbSession* s, const char* sql) { enter_wait(s); long long v = num(sql); db_session_leave(s); return v; }
+static bool sok(DbSession* s, const char* sql) { enter_wait(s); bool g = ok(sql); db_session_leave(s); return g; }
+static void rr_test(void) {
+    CHECK(ok("CREATE DATABASE rr") && ok("USE rr") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(300))") &&
+          ok("CREATE TABLE u (id INT PRIMARY KEY, tid INT, w INT)") &&
+          ok("INSERT INTO t SELECT x, 10, CONCAT('r', x) FROM GENERATE_SERIES(1, 3000) AS g(x)") &&
+          ok("INSERT INTO u SELECT x, x, 1 FROM GENERATE_SERIES(1, 3000) AS g(x)"), "RR tables");
+    DbSession* a = db_session_new();
+    DbSession* b = db_session_new();
+    CHECK(sok(a, "USE rr") && sok(b, "USE rr") && sok(a, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ") &&
+          sok(a, "BEGIN") && sn(a, "SELECT SUM(v) FROM t") == 30000, "RR view taken");
+    // un'altra sessione cambia, sposta, cancella, inserisce e conferma: a vede sempre la sua vista
+    CHECK(sok(b, "UPDATE t SET v = v + 1 WHERE id <= 100") && sok(b, "DELETE FROM t WHERE id BETWEEN 200 AND 209") &&
+          sok(b, "INSERT INTO t VALUES (5000, 7, 'nuova')") &&
+          sok(b, "UPDATE t SET s = REPEAT('x', 250) WHERE id BETWEEN 300 AND 320") &&
+          sok(b, "BEGIN") && sok(b, "UPDATE u SET w = 5 WHERE id <= 50") && sok(b, "COMMIT"), "writers do not wait for the RR reader");
+    CHECK(sn(a, "SELECT SUM(v) FROM t") == 30000 && sn(a, "SELECT COUNT(*) FROM t") == 3000, "RR: same sum and count: %lld %lld",
+          sn(a, "SELECT SUM(v) FROM t"), sn(a, "SELECT COUNT(*) FROM t"));
+    CHECK(sn(a, "SELECT COUNT(*) FROM t WHERE id = 5000") == 0 && sn(a, "SELECT v FROM t WHERE id = 205") == 10 &&
+          sn(a, "SELECT LENGTH(s) FROM t WHERE id = 310") == 4, "RR: key lookups in the view");
+    CHECK(sn(a, "SELECT SUM(u.w) FROM t JOIN u ON u.tid = t.id") == 3000 &&
+          sn(a, "SELECT SUM(w) FROM u WHERE tid IN (SELECT id FROM t WHERE v = 10)") == 3000, "RR: join and subquery in the view: %lld %lld",
+          sn(a, "SELECT SUM(u.w) FROM t JOIN u ON u.tid = t.id"), sn(a, "SELECT SUM(w) FROM u WHERE tid IN (SELECT id FROM t WHERE v = 10)"));
+    // le proprie modifiche si vedono: UPDATE sull'ultima versione (come InnoDB), INSERT, DELETE
+    CHECK(sok(a, "UPDATE t SET v = v + 100 WHERE id = 1") && sn(a, "SELECT v FROM t WHERE id = 1") == 111,
+          "RR: own UPDATE works on the latest version and is visible: %lld", sn(a, "SELECT v FROM t WHERE id = 1"));
+    CHECK(sok(a, "INSERT INTO t VALUES (6000, 1000, 'mia')") && sok(a, "DELETE FROM t WHERE id = 2") &&
+          sn(a, "SELECT COUNT(*) FROM t") == 3000 && sn(a, "SELECT SUM(v) FROM t") == 30000 + 101 + 1000 - 10,
+          "RR: own INSERT and DELETE visible: %lld rows, sum %lld", sn(a, "SELECT COUNT(*) FROM t"), sn(a, "SELECT SUM(v) FROM t"));
+    // ROLLBACK TO: la vista torna com'era prima delle modifiche annullate
+    CHECK(sok(a, "SAVEPOINT p") && sok(a, "UPDATE t SET v = 0 WHERE id = 50") && sok(a, "DELETE FROM t WHERE id = 60") &&
+          sn(a, "SELECT v FROM t WHERE id = 50") == 0 && sok(a, "ROLLBACK TO SAVEPOINT p") &&
+          sn(a, "SELECT v FROM t WHERE id = 50") == 10 && sn(a, "SELECT v FROM t WHERE id = 60") == 10,
+          "RR: ROLLBACK TO restores the view (50 = %lld, 60 = %lld)", sn(a, "SELECT v FROM t WHERE id = 50"), sn(a, "SELECT v FROM t WHERE id = 60"));
+    // slot di una riga della vista cancellata da altri riusato da una riga propria: si vedono tutte e due
+    CHECK(sok(b, "DELETE FROM t WHERE id = 3000") && sok(a, "INSERT INTO t VALUES (7000, 1, 'slot')") &&
+          sn(a, "SELECT COUNT(*) FROM t WHERE id IN (3000, 7000)") == 2, "RR: own row next to a row deleted by others: %lld",
+          sn(a, "SELECT COUNT(*) FROM t WHERE id IN (3000, 7000)"));
+    CHECK(sok(a, "COMMIT") && sn(a, "SELECT COUNT(*) FROM t WHERE id IN (3000, 7000, 5000)") == 2, "RR: after COMMIT the latest version");
+    // una DDL aspetta la transazione aperta (come un metadata lock): la vista resta. Uno statement non sicuro eseguito
+    // intanto (scrittura su una tabella con trigger) la rinnova: niente letture di strutture cambiate sotto la vista
+    CHECK(sok(b, "CREATE TABLE tg (x INT)") && sok(b, "CREATE TABLE tlog (x INT)") &&
+          sok(b, "CREATE TRIGGER trg AFTER INSERT ON tg FOR EACH ROW INSERT INTO tlog VALUES (NEW.x)"), "trigger table");
+    db_set_lock_wait_timeout(200);
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT COUNT(*) FROM t") == 2991 && !sok(b, "CREATE TABLE z (x INT)") &&
+          sok(b, "INSERT INTO t VALUES (8000, 1, 'dopo')") && sn(a, "SELECT COUNT(*) FROM t WHERE id = 8000") == 0,
+          "RR: a DDL waits for the open transaction, the view stays");
+    CHECK(sok(b, "INSERT INTO tg VALUES (1)") && sn(a, "SELECT COUNT(*) FROM t WHERE id = 8000") == 1 && sok(a, "COMMIT"),
+          "RR: view renewed after an unsafe statement");
+    db_session_end(a);
+    db_session_end(b);
+}
+
+// P1.17: SELECT di una sessione con una transazione aperta sulla via parallela (db_session_read): proprie modifiche
+// visibili, quelle non confermate di altri no, REPEATABLE READ con la stessa vista della via normale
+static long long pr(DbSession* s, const char* sql, bool* refused) {
+    *refused = false;
+    QueryResult* r = db_session_read(s, sql, NULL, 0, NULL, refused);
+    long long v = !*refused && r && r->success && r->num_rows && r->rows[0].cells[0].value ? atoll(r->rows[0].cells[0].value) : -1;
+    if (!*refused && r && !r->success) fprintf(stderr, "parallel read in tx: %s\n", r->error);
+    db_result_free(r);
+    return v;
+}
+static void txread_test(void) {
+    CHECK(ok("CREATE DATABASE txr") && ok("USE txr") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT)") &&
+          ok("INSERT INTO t SELECT x, 1 FROM GENERATE_SERIES(1, 1000) AS g(x)"), "tx read table");
+    DbSession* a = db_session_new();
+    DbSession* b = db_session_new();
+    bool rf;
+    CHECK(sok(a, "USE txr") && sok(b, "USE txr") && sok(a, "BEGIN") && sok(a, "UPDATE t SET v = 5 WHERE id = 1") &&
+          sok(a, "INSERT INTO t VALUES (2000, 100)") && sok(a, "DELETE FROM t WHERE id = 2"), "a writes in its transaction");
+    CHECK(sok(b, "BEGIN") && sok(b, "UPDATE t SET v = 50 WHERE id = 3"), "b has an uncommitted change");
+    long long v = pr(a, "SELECT SUM(v) FROM t", &rf);
+    CHECK(!rf && v == 1000 - 1 + 5 + 100 - 1, "RC: parallel read in a transaction sees its own changes, not b's: %lld (refused %d)", v, rf);
+    v = pr(a, "SELECT v FROM t WHERE id = 1", &rf);
+    CHECK(!rf && v == 5, "RC: own update by key: %lld", v);
+    v = pr(a, "SELECT COUNT(*) FROM t WHERE id IN (2, 2000)", &rf);
+    CHECK(!rf && v == 1, "RC: own insert and delete by key: %lld", v);
+    pr(a, "SELECT v FROM t WHERE id = 1 FOR UPDATE", &rf);
+    CHECK(rf, "FOR UPDATE in a transaction takes the normal path");
+    CHECK(sok(b, "COMMIT"), "b commits");
+    v = pr(a, "SELECT SUM(v) FROM t", &rf);
+    CHECK(!rf && v == 1000 - 1 + 5 + 100 - 1 + 49, "RC: the next statement sees b's commit: %lld", v);
+    CHECK(sok(a, "ROLLBACK"), "a rolls back");
+    // REPEATABLE READ: la vista presa dalla via parallela vale anche per la via normale, e viceversa
+    CHECK(sok(a, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ") && sok(a, "BEGIN"), "RR transaction");
+    long long s0 = pr(a, "SELECT SUM(v) FROM t", &rf);
+    CHECK(!rf && s0 == 1049, "RR: first read on the parallel path: %lld", s0);
+    CHECK(sok(b, "UPDATE t SET v = v + 1"), "b commits a change to every row");
+    v = pr(a, "SELECT SUM(v) FROM t", &rf);
+    CHECK(!rf && v == s0 && sn(a, "SELECT SUM(v) FROM t") == s0, "RR: same snapshot on both paths: %lld / %lld", v, sn(a, "SELECT SUM(v) FROM t"));
+    CHECK(sok(a, "UPDATE t SET v = 0 WHERE id = 10"), "own update on the latest version");
+    v = pr(a, "SELECT SUM(v) FROM t", &rf);
+    CHECK(!rf && v == s0 - 1, "RR: own change visible on the parallel path: %lld", v);
+    CHECK(sok(a, "COMMIT") && pr(a, "SELECT SUM(v) FROM t", &rf) == 2049 - 2 && !rf, "after COMMIT the latest version");
+    CHECK(sok(a, "SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE") && sok(a, "BEGIN"), "SERIALIZABLE transaction");
+    pr(a, "SELECT SUM(v) FROM t", &rf);
+    CHECK(rf, "SERIALIZABLE reads take the normal path (locks)");
+    CHECK(sok(a, "COMMIT"), "commit");
+    db_session_end(a);
+    db_session_end(b);
+}
+
+// P1.17, lettura multipla: letture lunghe su più tabelle (JOIN, UNION, vista, subquery) mentre uno scrittore sposta
+// importi da una tabella all'altra: ogni lettura vede il totale di un commit, e anche queste letture cedono il motore
+static atomic_int g_mt_stop, g_mt_kind;
+static atomic_long g_mt_reads, g_mt_bad, g_mt_err;
+static const char* const g_mt_sql[] = {
+    "SELECT COUNT(*), SUM(a.v + b.v) FROM ma a JOIN mb b ON a.id = b.id",
+    "SELECT SUM(v) FROM ma UNION ALL SELECT SUM(v) FROM mb",
+    "SELECT COUNT(*), SUM(a.v + b.v) FROM ma a JOIN vb b ON b.id = a.id WHERE a.s LIKE 'r%'",
+    "SELECT SUM(v) + (SELECT SUM(v) FROM mb) FROM ma",
+    "SELECT COUNT(*), SUM(x) FROM (SELECT v AS x FROM ma UNION ALL SELECT v FROM mb) AS u",
+    "WITH a AS (SELECT id, v FROM ma), b AS (SELECT id, v FROM mb) SELECT COUNT(*), SUM(a.v + b.v) FROM a JOIN b ON a.id = b.id",
+    "SELECT COUNT(*), SUM(t) FROM (SELECT a.v + b.v AS t FROM ma a LEFT JOIN mb b ON b.id = a.id) AS j",
+    "SELECT COUNT(*), SUM(s) FROM (SELECT a.id, SUM(a.v + b.v) AS s FROM ma a JOIN mb b ON a.id = b.id GROUP BY a.id) AS g",
+    "SELECT COUNT(*), SUM(a.v + (SELECT b.v FROM mb b WHERE b.id = a.id)) FROM ma a",
+};
+#define MT_N 20000
+static void* mt_reader(void* a) {
+    (void)a;
+    while (!atomic_load(&g_mt_stop)) {
+        int k = atomic_load(&g_mt_kind);
+        bool refused = false;
+        QueryResult* r = db_execute_readonly(g_mt_sql[k], "mt", NULL, 0, &refused);
+        if (refused || !r || !r->success) {
+            if (atomic_fetch_add(&g_mt_err, 1) < 3) fprintf(stderr, "multi read %d: %s\n", k, refused ? "refused" : r ? r->error : "?");
+        } else {
+            long long total = 0, cnt = MT_N;
+            if (k == 1) { for (int i = 0; i < r->num_rows; i++) total += atoll(r->rows[i].cells[0].value); if (r->num_rows != 2) cnt = -1; }
+            else if (k == 3) total = atoll(r->rows[0].cells[0].value);
+            else { cnt = atoll(r->rows[0].cells[0].value); total = atoll(r->rows[0].cells[1].value); }
+            long long want_cnt = k == 4 ? 2 * MT_N : MT_N;
+            if ((total != 20LL * MT_N || cnt != want_cnt) && atomic_fetch_add(&g_mt_bad, 1) < 3)
+                fprintf(stderr, "multi read %d: %lld rows, total %lld\n", k, cnt, total);
+            atomic_fetch_add(&g_mt_reads, 1);
+        }
+        db_result_free(r);
+    }
+    return NULL;
+}
+static void multi_read_test(void) {
+    CHECK(ok("CREATE DATABASE mt") && ok("USE mt") && ok("CREATE TABLE ma (id INT PRIMARY KEY, v INT, s VARCHAR(400))") &&
+          ok("CREATE TABLE mb (id INT PRIMARY KEY, v INT, s VARCHAR(400))") &&
+          ok("INSERT INTO ma SELECT x, 10, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 20000) AS g(x)") &&
+          ok("INSERT INTO mb SELECT x, 10, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 20000) AS g(x)") &&
+          ok("CREATE VIEW vb AS SELECT id, v FROM mb"), "multi read tables");
+    unsigned seed = 11;
+    char q[300], q2[300], q3[300];
+    for (int kind = 0; kind < (int)(sizeof(g_mt_sql) / sizeof(g_mt_sql[0])); kind++) {
+        atomic_store(&g_mt_stop, 0);
+        atomic_store(&g_mt_kind, kind);
+        long r0 = atomic_load(&g_mt_reads);
+        pthread_t th[2];
+        for (int i = 0; i < 2; i++) pthread_create(&th[i], NULL, mt_reader, NULL);
+        unsigned long long y0 = db_reader_yields();
+        int nw = 0, failed = 0;
+        double t0 = now_ms();
+        while (now_ms() - t0 < 700) {
+            int a = 1 + (int)(rand_r(&seed) % MT_N), b = 1 + (int)(rand_r(&seed) % MT_N), op = (int)(rand_r(&seed) % 4);
+            const char* ta = rand_r(&seed) % 2 ? "ma" : "mb";
+            bool g = true;
+            if (op == 0) {                                // da una tabella all'altra
+                snprintf(q, sizeof(q), "UPDATE ma SET v = v - 3 WHERE id = %d", a);
+                snprintf(q2, sizeof(q2), "UPDATE mb SET v = v + 3 WHERE id = %d", b);
+                g = ok("BEGIN") && ok(q) && ok(q2) && ok("COMMIT");
+            } else if (op == 1) {                         // riga che cresce: si sposta di pagina
+                snprintf(q, sizeof(q), "UPDATE %s SET s = CONCAT(s, REPEAT('r', 120)) WHERE id = %d AND LENGTH(s) < 300", ta, a);
+                g = ok(q);
+            } else if (op == 2) {                         // cancellata e rimessa (stessa chiave) in un altro posto
+                snprintf(q, sizeof(q), "INSERT INTO %s SELECT id + 100000, v, s FROM %s WHERE id = %d", ta, ta, a);
+                snprintf(q2, sizeof(q2), "DELETE FROM %s WHERE id = %d", ta, a);
+                snprintf(q3, sizeof(q3), "UPDATE %s SET id = %d WHERE id = %d", ta, a, a + 100000);
+                g = ok("BEGIN") && ok(q) && ok(q2) && ok(q3) && ok("COMMIT");
+            } else {                                      // annullata, su tutte e due
+                snprintf(q, sizeof(q), "UPDATE ma SET v = v + 50 WHERE id = %d", a);
+                snprintf(q2, sizeof(q2), "DELETE FROM mb WHERE id = %d", b);
+                g = ok("BEGIN") && ok(q) && ok(q2) && ok("INSERT INTO mb VALUES (999999, 77, 'r')") && ok("ROLLBACK");
+            }
+            if (!g) { failed++; ok("ROLLBACK"); }
+            nw++;
+        }
+        atomic_store(&g_mt_stop, 1);
+        for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
+        printf("multi read %d: %ld reads, %d writes in 0.7 s, %llu yields\n", kind, atomic_load(&g_mt_reads) - r0, nw,
+               db_reader_yields() - y0);
+        CHECK(failed == 0 && nw > 20, "multi read %d: writes during the reads (%d, %d failed)", kind, nw, failed);
+        CHECK(atomic_load(&g_mt_reads) > r0, "multi read %d: reads done (%ld)", kind, atomic_load(&g_mt_reads) - r0);
+        CHECK(db_reader_yields() > y0, "multi read %d gave the engine to writers (%llu times)", kind, db_reader_yields() - y0);
+    }
+    CHECK(atomic_load(&g_mt_bad) == 0 && atomic_load(&g_mt_err) == 0, "multi reads always saw one committed total (%ld of %ld bad, %ld errors)",
+          atomic_load(&g_mt_bad), atomic_load(&g_mt_reads), atomic_load(&g_mt_err));
+    CHECK(num("SELECT SUM(v) FROM ma") + num("SELECT SUM(v) FROM mb") == 20LL * MT_N && num("SELECT COUNT(*) FROM mb") == MT_N, "final totals");
+}
+
 // P1.17 fase 2: letture in parallelo durante uno statement di scrittura lungo (cessioni del motore)
 static atomic_int g_lw_on, g_lw_stop;
 static atomic_long g_lw_reads, g_lw_bad, g_lw_refused;
@@ -438,8 +635,8 @@ int main(void) {
         ok("DROP TABLE ai1"); ok("DROP TABLE ai2");
     }
     // P1.19: livello di isolamento per sessione. READ COMMITTED (predefinito) rilegge il valore confermato da altri;
-    // REPEATABLE READ / SERIALIZABLE tengono i lock di lettura fino a COMMIT (chi scrive aspetta); SET TRANSACTION
-    // senza SESSION vale per una sola transazione
+    // REPEATABLE READ legge la vista della prima lettura (chi scrive non aspetta); SERIALIZABLE tiene i lock di lettura
+    // fino a COMMIT (chi scrive aspetta); SET TRANSACTION senza SESSION vale per una sola transazione
     {
         db_set_lock_wait_timeout(300);
         ok("CREATE TABLE iso (id INT PRIMARY KEY, v INT)");
@@ -461,11 +658,12 @@ int main(void) {
         CHECK(db_session_enter(sb), "sb enters");
         {
             QueryResult* r = db_execute("UPDATE iso SET v = 1 WHERE id = 1");
-            CHECK(r && !r->success && strstr(r->error, "Lock wait timeout"), "RR: the writer waits for the reader: %s", r ? r->error : "");
+            CHECK(r && r->success, "RR: the writer does not wait for the reader (MVCC): %s", r && !r->success ? r->error : "");
             db_result_free(r);
         }
         db_session_leave(sb);
         CHECK(db_session_enter(sa) && num("SELECT v FROM iso WHERE id = 1") == 9 && ok("COMMIT"), "RR: second read is the same");
+        CHECK(num("SELECT v FROM iso WHERE id = 1") == 1, "RR: after COMMIT the new value");
         {
             QueryResult* r = db_execute("SET TRANSACTION ISOLATION LEVEL BOGUS");
             CHECK(r && !r->success, "unknown level is a parse error");
@@ -483,7 +681,7 @@ int main(void) {
         // una sola transazione SERIALIZABLE, poi di nuovo il livello della sessione (READ COMMITTED)
         CHECK(ok("SET @@session.tx_isolation = 'read-committed'") && text("SELECT @@tx_isolation", lv, sizeof lv) &&
               !strcmp(lv, "READ-COMMITTED"), "SET @@session.tx_isolation: %s", lv);
-        CHECK(ok("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE") && ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 9,
+        CHECK(ok("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE") && ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 1,
               "one SERIALIZABLE transaction");
         db_session_leave(sa);
         CHECK(db_session_enter(sb), "sb enters");
@@ -493,7 +691,7 @@ int main(void) {
             db_result_free(r);
         }
         db_session_leave(sb);
-        CHECK(db_session_enter(sa) && ok("COMMIT") && ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 9, "next transaction");
+        CHECK(db_session_enter(sa) && ok("COMMIT") && ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 1, "next transaction");
         db_session_leave(sa);
         CHECK(db_session_enter(sb) && ok("UPDATE iso SET v = 3 WHERE id = 1"), "back to READ COMMITTED: the writer does not wait");
         db_session_leave(sb);
@@ -1093,6 +1291,9 @@ int main(void) {
     snap_index_test();
     long_write_test();
     long_read_test();
+    multi_read_test();
+    rr_test();
+    txread_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

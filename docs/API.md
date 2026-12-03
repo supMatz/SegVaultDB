@@ -273,9 +273,10 @@ curl -X DELETE http://127.0.0.1:8484/api/v1/sessions/3f9a...   # chiusa: una tra
   per scrivere: anche le tabelle toccate da trigger, chiavi esterne con `CASCADE`, viste e procedure)
   e tiene quelli di scrittura fino a `COMMIT` / `ROLLBACK` (nessuna lettura di dati non confermati).
   Il livello predefinito è `READ COMMITTED`: una `SELECT` semplice lascia i suoi lock a fine statement.
-  Con `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ` (o `SERIALIZABLE`) anche i lock di
-  lettura restano fino a `COMMIT`: una seconda lettura nella transazione vede gli stessi dati (chi vuole
-  scrivere quelle tabelle aspetta). Transazioni su tabelle diverse, o che leggono soltanto,
+  Con `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ` le `SELECT` della transazione leggono la
+  fotografia presa alla prima di loro (più le proprie modifiche, come InnoDB): una seconda lettura vede gli
+  stessi dati e chi scrive non aspetta. Con `SERIALIZABLE` i lock di lettura restano fino a `COMMIT` (chi
+  vuole scrivere quelle tabelle aspetta). Transazioni su tabelle diverse, o che leggono soltanto,
   vanno avanti insieme. **Le letture non aspettano mai le scritture (MVCC):** una `SELECT` su una
   tabella che un'altra transazione sta modificando vede subito la versione confermata (le righe nuove
   non ci sono, quelle modificate o cancellate sono come prima), come il *read committed* di MySQL e

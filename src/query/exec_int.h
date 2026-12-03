@@ -705,6 +705,7 @@ struct SelectPlan {
     ExecCtx*  x;
     ASTNode*  n;
     int       depth;
+    bool      may_yield;     // le sue scansioni possono cedere il motore (query principale e sorgenti materializzate)
     CteScope  scope;
     // array per sorgente (P3.12): cap_src elementi in un solo blocco (srcblk), quanti le tabelle della query
     void*     srcblk;

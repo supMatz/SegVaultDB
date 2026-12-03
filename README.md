@@ -63,7 +63,7 @@ transazioni, trigger).
 | **Buffer pool** | 1/8 della RAM (4-512 MB, `--cache-size` / `SET GLOBAL cache_size`), tabella hash per la ricerca, sostituzione **CLOCK**; statistiche con `SHOW STATUS` |
 | **Ottimizzatore** | Pushdown delle selezioni, hash join (anche per `FROM a, b WHERE a.x = b.y`), accesso con indice per uguaglianza o per intervallo (scelto solo se conviene: un valore che copre più di un quarto della tabella si legge con una scansione), ordine dei join interni scelto per costo, subquery decorrelate per chiave; statistiche delle colonne con `ANALYZE TABLE` (valori distinti, NULL, istogramma); `EXPLAIN` con le stime, `EXPLAIN ANALYZE` con le righe reali, `EXPLAIN FORMAT=JSON` |
 | **Transazioni** | Write-Ahead Log con undo/redo, `BEGIN` (o `START TRANSACTION`) / `COMMIT` / `ROLLBACK`, `SAVEPOINT` (`ROLLBACK TO [SAVEPOINT]`), commit implicito prima di un DDL o di un nuovo `BEGIN` come in MySQL (le tabelle `TEMPORARY` no), recovery dopo un crash (anche con più transazioni aperte), `CHECKPOINT` (anche automatico) |
-| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave), lock di tabella a due fasi per il resto; deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; una scrittura lunga lascia passare le letture e una lettura lunga lascia passare le scritture (ognuna vede la versione del suo inizio); **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
+| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave), lock di tabella a due fasi per il resto; deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; una scrittura lunga lascia passare le letture e una lettura lunga lascia passare le scritture, anche con join, subquery, viste e `UNION` (ognuna vede la versione del suo inizio); le `SELECT` dentro una transazione girano in parallelo con le proprie modifiche visibili; `REPEATABLE READ` come InnoDB (fotografia della transazione, chi scrive non aspetta); **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
 | **Basi di dati attive** | Trigger `BEFORE` / `AFTER`, `FOR EACH ROW` / `FOR EACH STATEMENT`, `NEW` / `OLD`, `WHEN`, `SET NEW.col`, `SIGNAL`, `IF`; stored procedure (`CREATE PROCEDURE`, `CALL`) |
 | **Testi e righe grandi** | Testi fino a 16 MB, righe fino a 64 MB: una riga oltre 2 KB va in pagine di overflow (anche dopo `ROLLBACK`, riavvio e crash) |
 | **Strumenti visuali** | Designer dello schema ER (notazione di Chen) / UML a trascinamento, export PNG; modulo della struttura con SQL live; modifica dei dati nella griglia; ricerca in tutto il database; panoramica; utenti e permessi; monitor del server |
@@ -740,10 +740,11 @@ COMMIT;                 -- oppure ROLLBACK
 Un `SAVEPOINT` con un nome già usato sostituisce il precedente (come in MySQL); in una transazione ce ne possono essere fino a 64.
 
 Il livello di isolamento predefinito è `READ COMMITTED` (`SELECT @@transaction_isolation`): una lettura vede
-l'ultima versione confermata e non blocca chi scrive. `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ`
-(o `SERIALIZABLE`) tiene i lock di lettura fino al `COMMIT`, così una seconda lettura nella stessa transazione
-vede gli stessi dati (chi vuole scrivere quelle tabelle aspetta); senza `SESSION` vale solo per la prossima
-transazione.
+l'ultima versione confermata e non blocca chi scrive. Con `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ`
+le `SELECT` della transazione leggono la fotografia presa alla prima di loro, più le modifiche della transazione
+stessa, come InnoDB: una seconda lettura vede gli stessi dati e chi scrive non aspetta. `SERIALIZABLE` tiene invece i
+lock di lettura fino al `COMMIT` (chi vuole scrivere quelle tabelle aspetta). Senza `SESSION` vale solo per la
+prossima transazione.
 
 ### Trigger
 
