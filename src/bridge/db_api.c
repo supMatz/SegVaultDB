@@ -3165,8 +3165,12 @@ static QueryResult* prepared_statement(const TokenList* tk) {
                 if (t[i].type != TOK_IDENTIFIER || t[i].text[0] != '@') { EXEC_ARGS_FREE(); return result_error("EXECUTE ... USING takes @variables"); }
                 if (na == cap) {
                     int nc = cap ? cap * 2 : 16;
-                    char** g = sv_realloc(args, sizeof(char*) * (size_t)nc);
+                    // blocco nuovo + copia invece di realloc: GCC 13 vede un "uso dopo realloc" nel ramo dell'errore,
+                    // dove il blocco vecchio è ancora valido (come in chg_hook)
+                    char** g = sv_try_malloc(sizeof(char*) * (size_t)nc);
                     if (!g) { EXEC_ARGS_FREE(); return result_error("Out of memory"); }
+                    if (na) memcpy(g, args, sizeof(char*) * (size_t)na);
+                    free(args);
                     args = g;
                     cap = nc;
                 }

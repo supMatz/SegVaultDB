@@ -1,6 +1,13 @@
 # SegVaultDB — Engineering Roadmap
 
-## Stato attuale — versione 1.8.0, aggiornato al 2026-12-02
+## Stato attuale — versione 1.8.1, aggiornato al 2026-12-03
+
+**1.8.1** (3 dicembre): letture su più tabelle e dentro le transazioni che non fermano né aspettano gli scrittori,
+`REPEATABLE READ` con fotografia come InnoDB, una versione di PHP per sito (P4.7, prima parte), cruscotto rifatto,
+correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows della CI non compilava). Note:
+`docs/release-notes-v1.8.1.md`.
+
+### 1.8.0
 
 Versione nel codice: **1.8.0** (`include/common.h`). Nella 1.8.0: **P1.17 fase 2** (passo A: una scrittura lunga
 lascia passare le letture; passo B: una lettura lunga lascia passare le scritture, 19 197 scritture in 2 s invece di
@@ -881,7 +888,7 @@ FlyEnv, EnvKit e Laravel Herd: confronto in `docs/rfc-servizi-e-php.md` (sezione
 
 Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor pages read (treat as `✗` / unknown, `[not-verified]`).
 
-| Capability | **SegVaultDB 1.8.0** | XAMPP 8.3.37 / 8.4.28 / 8.5.13 | UniServerZ 15.0.2 | Laragon 8.x |
+| Capability | **SegVaultDB 1.8.1** | XAMPP 8.3.37 / 8.4.28 / 8.5.13 | UniServerZ 15.0.2 | Laragon 8.x |
 |---|---|---|---|---|
 | **DB — engine** | own C engine, MySQL dialect + wire protocol | MariaDB 10.11.19 | MySQL 8.4.1 or MariaDB 10.11.8 module | MySQL (Quick-add lists 8.4 / 9.1), PostgreSQL optional |
 | DB — concurrent queries over the MySQL protocol | ✓ parallel reads (also inside transactions), long reads and writes yield to each other (P1.17) | ✓ thread per connection | ✓ | ✓ |

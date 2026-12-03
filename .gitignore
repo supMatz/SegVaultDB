@@ -86,6 +86,8 @@ fuzz_sv
 
 # benchmark (make bench)
 build-bench/
+# database temporanei di bench_suite rimasti da un'esecuzione interrotta (BENCH_DIR, di solito build-bench/)
+svbench_*/
 bench_suite
 bench_wire
 test_decimal

@@ -369,6 +369,10 @@ int main(void) {
     r = get(port, "nosuchsite.localhost", "/blog/");
     CHECK(r.status == 200 && has(&r, "blog home"), "unknown site falls back to the web folder: %d", r.status);
     free(r.body);
+    r = get(port, "nosuchsite.localhost", "/");           // dove sarebbe comparso il cruscotto: il sito non c'è
+    CHECK(r.status == 404 && has(&r, "No site called") && has(&r, "nosuchsite") && !has(&r, "<h2>Services"),
+          "unknown site home page: 404 with the reason, not the dashboard: %d", r.status);
+    free(r.body);
     r = get(port, "localhost", "/blog/style.css");
     CHECK(r.status == 200, "plain localhost still serves the web folder: %d", r.status);
     free(r.body);
