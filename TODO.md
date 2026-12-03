@@ -7,6 +7,63 @@
 correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows della CI non compilava). Note:
 `docs/release-notes-v1.8.1.md`.
 
+## Piano per finire (scritto il 2026-12-03, da spuntare man mano)
+
+Tre traguardi: **(A)** database pronto per la produzione con dati grandi e molti utenti, **(B)** prodotto migliore di
+XAMPP / Laragon / FlyEnv / EnvKit / Herd, **(C)** pronto da distribuire. Ogni riga rimanda alla voce completa sotto
+(dove, perché, cosa fare, quando è fatta). Ordine consigliato: prima la fase 0 (veloce e visibile), poi A e B in
+parallelo, C alla fine.
+
+### Fase 0 — veloci (1-2 sessioni)
+- [ ] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
+- [ ] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
+- [ ] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
+- [ ] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
+- [ ] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
+- [ ] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
+      fallisce, release 1.8.0 senza pacchetti (nuova)
+
+### Fase A — motore per la produzione (i 6 punti)
+- [ ] **P1.18** lock di riga completi: chiavi primarie su più colonne, `FOR UPDATE` / `FOR SHARE` per righe, DELETE
+      con UNIQUE oltre la chiave
+- [ ] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23)
+- [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
+- [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
+- [ ] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi
+- [ ] **P2.16** connessioni: un budget per servizio non basta più con centinaia di client (ciclo di eventi)
+- [ ] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova)
+- [ ] **P4.4** binlog, replica, ripristino a un istante
+
+### Fase B — prodotto
+- [ ] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
+- [ ] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
+- [ ] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
+- [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
+      `get-php.cmd` con hash
+- [ ] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
+- [ ] **P4.12** tunnel pubblico per webhook e telefono
+- [ ] **P4.13** migrazione da XAMPP / Laragon / UniServerZ
+
+### Fase C — distribuzione
+- [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
+- [ ] **P4.19** aggiornamenti automatici (motore, GUI, runtime PHP)
+- [ ] **P4.15** GUI in italiano, poi **P4.16** accessibilità (lettori di schermo)
+- [ ] **P4.23** zero telemetria dimostrata da un test
+- [ ] **P4.17** macOS (prima il server, poi la GUI)
+
+### Dopo (nicchia o qualità del codice)
+- Compatibilità SQL: P4.1 (EVENT), P4.2 (spaziale), P4.3 (FULLTEXT con indice e ranking), P4.5 (information_schema),
+  P3.12 (limiti), CR-B10 (differenze da MySQL).
+- Codice: CR-M2 (funzioni cercate per nome a ogni riga), CR-M6 (`select.c`, `server.c`, `window.c` oltre le 3 000
+  righe), CR-M11 (confine GUI / logica), P3.9 (audit dei moduli rimasti), P3.11 (limiti fissi che scartano dati).
+- Prestazioni nel processo contro SQLite: caricamento ×0,61, ROLLBACK ×0,56, intervalli ×0,86, prima ricerca dopo la
+  riapertura ×0,84 (`make bench`, 3 dicembre).
+
+### Decisioni da prendere (dell'utente)
+- [ ] Livello predefinito `REPEATABLE READ` come MySQL / MariaDB (ora che non blocca chi scrive) o resta `READ COMMITTED`.
+- [ ] Certificato per firmare gli eseguibili (costo annuo) — blocca P4.18 e quindi P4.19.
+- [ ] Quando rilasciare: per esempio 1.9.0 a fine fase 0 + parte di B, 2.0 a fine fase A.
+
 ### 1.8.0
 
 Versione nel codice: **1.8.0** (`include/common.h`). Nella 1.8.0: **P1.17 fase 2** (passo A: una scrittura lunga
@@ -27,15 +84,7 @@ S tenuto fino al COMMIT; MySQL usa metadata lock per tabella); lock di riga solo
 per righe: la coda dei job di Laravel resta in fila); niente binlog / replica (P4.4); alberi degli indici non
 mantenuti su disco (P1.15).
 
-Per la produzione con dati grandi e molti utenti restano (dopo P1.17 fase 2): P1.18 (lock di riga in tutti i casi,
-`REPEATABLE READ` con snapshot), P1.15 (alberi degli indici mantenuti su disco), P4.4 (binlog, replica, ripristino a
-un istante), prove di scala (100 M righe, ore di carico, centinaia di connessioni), P3.13 (client oltre a PHP).
-
-Aperte, in ordine di gravità: P1.14, P1.15, P1.17 (dopo la fase 2: più scrittori insieme, letture lunghe con join che
-cedono), P1.18
-(chiavi composte, FOR UPDATE per righe), P2.16 (ciclo di eventi), P3.9 / P3.12 / P3.13 / P3.14, P4.x (parità di
-prodotto: P4.6 resta per `LOAD DATA` e `.sql.gz`), CR-M2 / M5 / M6 (`select.c`, `server.c`, `window.c` sopra le
-3 000 righe) / M11, CR-B10.
+(Al 2026-12-02. L'elenco aggiornato di ciò che resta è il **Piano per finire** qui sopra.)
 
 ## Audit del motore 2026-11-27 (v1.5.2 + Unreleased, `e29d95a`)
 
@@ -256,7 +305,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     and the HTTP API do not stream yet.
   - **Review 2026 Update (v1.5.0):** `make bench` 2026-11-24: `range_scan` 0.29–0.33× SQLite. A trial that skipped the per-row re-check of exact integer range bounds gained nothing; the cost is the RID-by-RID heap fetch and turning every cell into a string in `QueryResult`. The binary protocol (`COM_STMT_EXECUTE`, cursors) and the HTTP API still materialise. Schedule after P1.17: streaming per connection pays off once connections run concurrently.
 
-- [ ] **P1.17 `[ENGINE]` One statement at a time server-wide: every MySQL-protocol command, and even the login, waits for any other running statement** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.18` (only for concurrent writers on one table)
+- [~] **P1.17 `[ENGINE]` One statement at a time server-wide: every MySQL-protocol command, and even the login, waits for any other running statement** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.18` (only for concurrent writers on one table)
   - **Where:** `src/server/server.c:4427-4430` (`COM_QUERY`, `COM_STMT_PREPARE`, `COM_STMT_EXECUTE`, `COM_INIT_DB` all go through `my_enter`), `:3812-3822` (`my_enter` → `exec_begin`), `:758-764` (`exec_begin` locks `exec_mx`, declared at `:168` as "una richiesta alla volta sul motore"), `:4302-4304` (login takes `exec_mx` around `db_session_new`); `src/bridge/db_api.c:81-82` (`db_lock` = exclusive `g_db_rw` for every statement), `:2784-2795` (`db_session_enter`: one active session `g_active`, ~20 globals swapped by `session_save` / `session_load`). The only parallel read path, `db_execute_readonly` (`db_api.c:2907`), is used by the HTTP API alone (`server.c:961`).
   - **Why:** reproduced on a 16-core machine with PHP 8.5.13 `mysqli` against `segvault-server --mysql-port 13306` (probe `/tmp/sv_audit_probe/q.php`): four concurrent CPU-bound `SELECT`s of 303 ms each completed at 0.30 / 0.61 / 0.92 / 1.22 s — fully serialized, and their *connect* alone waited 303–611 ms; four concurrent `SELECT SLEEP(1)` took 4 s; a `SELECT 1` sent 0.3 s into a 0.92 s `INSERT … SELECT` waited 621 ms to log in. A PHP site served by an 8-worker php-cgi pool therefore gets single-core database throughput, and one slow report query stalls every other page, new logins and the desktop editor (same engine lock, `db_api.c:81-82`). MariaDB/MySQL serve each connection in its own thread with row-level locking ("InnoDB employs Row-Level Locking", mariadb.com/kb/en/innodb-lock-modes/). The README comparison row "Letture che non aspettano le scritture (MVCC) ✅" (`README.md:153`) does not hold over the MySQL protocol.
   - **Do:** (1) route read-only statements of a session with no open transaction — and, after P1.19, every consistent read — through the shared-lock path (`db_execute_readonly`, extended to prepared statements and cursors) without `exec_mx`; (2) replace the single swapped active session (`g_active` + `session_save/load`) with an explicit `DbSession*` carried in `ExecCtx`, so several sessions are inside the engine at once; (3) split `g_db_rw` into finer latches: catalog rwlock (DDL exclusive), per-table latch for heap / index structure changes, the existing buffer-pool partitions (P1.10), a WAL append mutex; (4) login never waits for the engine (`db_session_new` only allocates). Rejected: a process per connection (buffer pool and lock manager in shared memory, cross-process latches — much harder on Windows); one engine thread fed by a queue (still serial CPU).
@@ -334,6 +383,9 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     privata, quindi con gli indici (REPEATABLE READ: intervallo 5 µs, chiave 3 µs, come READ COMMITTED).
     **Resta:** dopo una cessione gli indici ordinati e gli alberi non si usano per le tabelle cambiate (intervalli →
     scansione).
+  - **Resta (2026-12-03):** le letture sono a posto (parallele, anche su più tabelle e nelle transazioni, cedono e non
+    aspettano); resta la parte delle scritture: più scrittori insieme (**P1.23**, dopo CR-M5) e le DDL che aspettano
+    solo le loro tabelle (**P1.22**). Poi la voce si chiude.
   - **Done when:** the probe (4 parallel 300 ms `SELECT`s) finishes in < 0.45 s on ≥ 4 cores and `SELECT 1` during a long write answers in < 5 ms; a new `tests/test_server.c` case with 8 concurrent MySQL connections; `make bench` gains wire scenarios (P3.14) with `mysql_readers_8` ≥ 5× `mysql_readers_1`; `make test-tsan` clean.
 
 - [ ] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
@@ -398,7 +450,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     UPDATE proprio sull'ultima versione, INSERT / DELETE propri, ROLLBACK TO, slot riusato, rinnovo. Il livello
     predefinito resta READ COMMITTED (MySQL / MariaDB: REPEATABLE READ): da decidere.
 
-- [ ] **P1.20 `[PERF]` No group commit: a `synchronous = FULL` COMMIT fsyncs the log while holding the engine's exclusive lock** — `[code]` · **Size:** `M` · **Deps:** `P1.17`
+- [x] **P1.20 `[PERF]` No group commit: a `synchronous = FULL` COMMIT fsyncs the log while holding the engine's exclusive lock** — `[code]` · **Size:** `M` · **Deps:** `P1.17`
   - **Where:** `src/bridge/db_api.c:2596-2600` (`db_commit` holds `db_lock`, exclusive `g_db_rw`), `:2066-2070` (COMMIT record + `wal_flush`), `src/tx/wal.c:162-174` (`wal_flush` → one `sv_fsync` per commit).
   - **Why:** each committing session holds the whole engine for one fsync (bench `commit_full`: 1.2 k commits/s on NVMe, `make bench` 2026-11-24); on a laptop HDD, network share or encrypted volume (5–10 ms per fsync) that is 100–200 commits/s for the *whole server*, with every reader stalled meanwhile. Group commit (several transactions' records flushed by one fsync) is the standard remedy [not-verified: no MariaDB group-commit page fetched in this review].
   - **Do:** after appending the COMMIT record, release the engine lock and wait on "flushed LSN ≥ my LSN"; the first waiter fsyncs once for everything appended so far and wakes the others (leader / follower). The transaction's locks are released only after its LSN is durable (strict 2PL kept). Rejected: weakening FULL (`synchronous = NORMAL` already offers that trade-off).
@@ -478,6 +530,34 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     di chiave primaria (`ORDER BY pk LIMIT n` dopo un riavvio legge tutte le righe del valore).
 
 ---
+
+- [ ] **P1.22 `[ENGINE]` Una DDL aspetta ogni transazione aperta di ogni sessione, anche su tabelle che non tocca** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+  - **Dove:** `src/bridge/db_api.c:2922` (`stmt_locks`: ogni statement prende una voce globale `"*"` in S, una DDL la
+    prende in X), `src/bridge/locks.c:431` (`lk_release_reads` salta le voci con `db < 0`: la S globale resta fino al
+    COMMIT).
+  - **Perché:** trovato il 2026-12-03: con una sessione in transazione che ha letto una tabella, `CREATE TABLE z` di
+    un'altra sessione va in timeout (1205). MySQL usa metadata lock per tabella: una DDL aspetta solo le transazioni che
+    hanno usato *quella* tabella. Con un'app che tiene connessioni in transazione (pool, sessioni dimenticate aperte),
+    una migrazione non parte.
+  - **Fare:** modi d'intenzione sulla voce globale (gli statement IS / IX, compatibili fra loro e con le DDL su altre
+    tabelle); una DDL prende X sulle tabelle che nomina (anche quelle delle chiavi esterne, il nome nuovo di RENAME) e
+    solo IX sulla globale; X globale resta per quello che non sa dire le sue tabelle (CALL che cambia lo schema,
+    DROP DATABASE: X su tutte le tabelle del database). Le viste di lettura (`g_unsafe_epoch`) non cambiano.
+  - **Fatto quando:** `tests/test_sessions.c`: A in transazione legge `t`; B `CREATE TABLE z` e `ALTER TABLE u` passano
+    subito; B `ALTER TABLE t` aspetta il COMMIT di A; deadlock incrociati riconosciuti; TSan pulito.
+
+- [ ] **P1.23 `[ENGINE]` Nel motore scrive una transazione alla volta: più scrittori non vanno più veloci di uno** — `[measured]` · **Size:** `XL` · **Deps:** `CR-M5`, `P1.18`
+  - **Dove:** `src/bridge/db_api.c` (`db_lock`: `g_writer_mx` + `g_db_rw` in esclusiva per ogni scrittura; sessioni
+    scambiate in globali con `session_save` / `session_load`, `g_active`; `g_db.exec_ctx` unico).
+  - **Perché:** `make bench` del 3 dicembre: `writers_4` 99 k scritture/s contro `writers_1` 113 k (4 connessioni vanno
+    più piano di una). Le letture invece scalano (`readers_16` 2,7 M/s). Un sito con molte scritture insieme (code,
+    sessioni nel database, ordini) usa un core solo per scrivere; MariaDB scrive in parallelo su righe diverse.
+  - **Fare:** (1) CR-M5: lo stato di sessione e d'esecuzione in `DbSession` / `ExecCtx` invece che in globali;
+    (2) latch più fini: catalogo (rwlock, DDL in esclusiva), un latch per tabella per heap e indici, le partizioni del
+    buffer pool che ci sono già, l'append del log sotto un mutex (il group commit c'è già); (3) scrittori su tabelle
+    diverse insieme, poi sulla stessa tabella su pagine diverse (latch di pagina, dopo P1.18).
+  - **Fatto quando:** `writers_4` su tabelle diverse ≥ 3× `writers_1`; stress di `tests/test_sessions.c` (trasferimenti
+    fra conti) con 8 scrittori sempre coerente; prove di crash di `tests/test_durability.c` verdi; TSan pulito.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
@@ -872,6 +952,30 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 
 ---
 
+- [ ] **P3.15 `[TEST]` Nessuna prova di scala: mai provati 100 milioni di righe, ore di carico o centinaia di connessioni** — `[code]` · **Size:** `M` · **Deps:** `P3.14`
+  - **Dove:** il dato più grande provato è 5 milioni di righe (`bench/wire.sh`, release notes 1.8.0); i test di durata
+    più lunghi durano secondi (`tests/test_sessions.c`).
+  - **Perché:** è uno dei 6 punti per la produzione: perdite di memoria lente, frammentazione del file, log che
+    cresce, latenze che peggiorano col tempo si vedono solo dopo ore e con dati grandi.
+  - **Fare:** `bench/soak.sh`: import di 100 M righe (~20 GB) in streaming, poi 8 ore di carico misto con 200 connessioni
+    (pagine "WordPress" di `bench_wire`, scritture, letture lunghe, una DDL ogni tanto), `kill -9` a caso ogni N
+    minuti con controllo dopo il recupero (conteggi e checksum contro un registro esterno), RSS / p99 / dimensione dei
+    file campionati ogni minuto in un CSV e un grafico nel rapporto. Da far girare prima di ogni release grande, su
+    una macchina dedicata.
+  - **Fatto quando:** rapporto in `docs/` con 8 ore senza errori né dati persi, RSS e p99 stabili (pendenza ~0 dopo il
+    riscaldamento), recuperi tutti corretti.
+
+- [ ] **P3.16 `[OPS]` Manutenzione della CI e dei benchmark** — `[code]` · **Size:** `S` · **Deps:** `none`
+  - **Fare:** (1) `make bench-baseline` sulla 1.8.1: la baseline di `bench/baseline.json` è della 1.3.0, quindi il
+    cancello del ±15 % confronta con numeri vecchi (il 3 dicembre ha segnalato `writers_1` per un'esecuzione veloce di
+    SQLite, non per SegVault); (2) la PR di Dependabot `actions/upload-artifact` 4.6.2 → 7.0.2 fallisce la CI: capire
+    perché (cambio di API della v5+?) e aggiornare; (3) la release 1.8.0 su GitHub non ha pacchetti: aggiungere al suo
+    testo che si usa la 1.8.1; (4) avvisi "Node.js 20 is deprecated" delle azioni fissate (checkout v4); (5) un job
+    che compila per Windows con la MinGW di Ubuntu anche nella CI normale, non solo nella release (la 1.8.0 si è
+    rotta lì senza che la CI lo vedesse prima del tag).
+  - **Fatto quando:** CI verde su `main`, Dependabot fuso, baseline nuova, la build Windows della CI uguale a quella
+    della release.
+
 ## P4 — Product parity and beyond (XAMPP / UniServerZ / Laragon)
 
 Review 2026-11-24 of **v1.5.0** (tree at the 1.5.0 version bump, `make clean all test dist`, `make test-asan` and the
@@ -1012,6 +1116,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Why:** step debugging is the most requested PHP dev feature; XAMPP, UniServerZ and Laragon document no one-click toggle on the pages read (manual `php.ini` editing) [competitor: not documented].
   - **Do:** detect the extension next to each PHP version (`php_xdebug*.dll` / `xdebug.so`), per-site toggle that restarts only that site's pool with `-d zend_extension=xdebug -d xdebug.mode=debug -d xdebug.start_with_request=trigger -d xdebug.client_port=9003`; "Copy VS Code launch.json / PhpStorm path mapping" for the site; optional download of the matching DLL (PHP version / NTS / x64) with hash check. Rejected: Xdebug always on (2–3× slower requests [not-verified]).
   - **Done when:** turning it on for one site leaves other sites' pools untouched (fake php-cgi records its `-d` flags in `tests/test_php.c`); documented in `docs/API.md`.
+  - **Deciso il 2026-12-03 (RFC, sezione 2.2):** invece dell'interruttore che riavvia il pool del sito, un secondo pool
+    "gemello" con Xdebug (`xdebug.start_with_request=trigger`) che riceve **solo** le richieste col cookie o il
+    parametro `XDEBUG_SESSION` / `XDEBUG_TRIGGER` (la "Xdebug detection" di Herd Pro): le altre restano sul pool veloce.
+    Avviato alla prima richiesta che lo vuole, come le altre versioni (P4.7).
 
 - [ ] **P4.9 `[UX]` No "Quick App": WordPress / Laravel / Symfony / Drupal must be installed by hand** — `[competitor: laragon.org/docs/quick-app]` · **Size:** `M` · **Deps:** `P4.7`, `P4.21`
   - **Where:** missing (no scaffolding code in `src/widgets/` or `src/server/`).
@@ -1048,7 +1156,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Why:** Laragon bundles Mailpit, wired into PHP and the dashboard (laragon.org/docs/mailpit; release 8.0.0); XAMPP ships Mercury (a real MTA, Windows only, apachefriends.org/download.html).
   - **Do:** a Server-Sent Events stream for new messages (the server already streams SSE for PHP); "release" of a message to a configured SMTP relay (STARTTLS); HTML and link checks done locally; retention by count / size with pruning; raw / headers / HTML / text tabs. Rejected: embedding Mailpit (Go binary, second UI).
   - **Done when:** `tests/test_mail.c`: an SSE event arrives within 100 ms of the end of `DATA`; release delivers to a local sink.
-  - **Partly fixed (2026-11-28):** `GET /.segvault/mail/api/events` is a Server-Sent Events stream (`mail_events` in `server.c`, `mail_seq` in `mail.c`: one event per message stored or deleted, a ping every 15 s, at most 8 streams because each holds a connection thread or an HTTP/2 worker); the mail page uses `EventSource` and polls only every 15 s (1.5 s again if the stream is refused). Test in `tests/test_mail.c`: the event arrives < 100 ms after the end of `DATA`. Retention by count (2 000) and the HTML / Text / Source tabs already existed. **Still open:** release to a real SMTP relay, local HTML / link checks, retention by size.
+  - **Partly fixed (2026-11-28):** `GET /.segvault/mail/api/events` is a Server-Sent Events stream (`mail_events` in `server.c`, `mail_seq` in `mail.c`: one event per message stored or deleted, a ping every 15 s, at most 8 streams because each holds a connection thread or an HTTP/2 worker); the mail page uses `EventSource` and polls only every 15 s (1.5 s again if the stream is refused). Test in `tests/test_mail.c`: the event arrives < 100 ms after the end of `DATA`. Retention by count (2 000) and the HTML / Text / Source tabs already existed. **Still open:** release to a real SMTP relay, local HTML / link checks, retention by size. Aggiunto il 2026-12-03 (RFC,
+    sezione 3.2): pannello della posta nella GUI (legge `MailStore` nello stesso processo, aggiornato da `mail_seq`);
+    una casella per sito (`sendmail_path` di ogni pool con `--site NOME`, intestazione `X-SegVault-Site`, filtro nella
+    pagina, nella GUI e nell'API), come Herd Pro.
 
 - [ ] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).
@@ -1117,6 +1228,18 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Partly fixed (2026-11-28):** no `strace` needed: `tests/netguard.c` is an `LD_PRELOAD` shim that refuses and logs every `connect` / `sendto` / `sendmsg` to a non-loopback, non-Unix address (child processes such as php-cgi inherit it); `make test-offline` (`tests/check_offline.sh`) runs test_server, test_web, test_mail, test_tls, test_h2, test_php, test_sessions and test_mysql under it and fails on any entry; green locally, checked to catch a connect to 192.0.2.1; added to `.github/workflows/ci.yml`. README "Nessuna telemetria" states the guarantee. **Still open:** the GUI under Xvfb in the same job, `--offline` (nothing to switch off yet: the only outbound features are user-configured proxy / FastCGI targets and `get-php.cmd`).
 
 ---
+
+- [ ] **P4.24 `[PHP]` Il pool di PHP si sceglie solo per versione: niente estensioni o ini diversi per sito, niente manifest del progetto** — `[code]` · **Size:** `M` · **Deps:** `P4.7`
+  - **Dove:** `src/server/server.c` (`php_acquire`: un pool per versione, `php_ini_build` uguale per tutti).
+  - **Perché:** un progetto vuole Xdebug, un altro `memory_limit = 1G`, un terzo l'estensione redis; oggi si cambia il
+    php.ini globale e cambia per tutti. FlyEnv ed EnvKit lo fanno per progetto. Piano in `docs/rfc-servizi-e-php.md`
+    (sezione 2.2).
+  - **Fare:** chiave del pool = (versione, insieme di estensioni, impostazioni ini); un pool per chiave, avviato alla
+    prima richiesta e fermato dopo N minuti senza richieste; manifest facoltativo `segvault.json` nella cartella del
+    progetto (o `extra.segvault` di `composer.json`): `php`, `extensions`, `ini`, `procs` (per P4.10); `php.ini` per
+    versione generato in `DATA/php/<versione>/`.
+  - **Fatto quando:** `tests/test_php.c`: due siti sulla stessa versione con ini diversi ricevono `-d` diversi (il finto
+    php-cgi li riporta); un pool fermo si chiude dopo il tempo e riparte alla richiesta seguente.
 
 ## Code review 2026-11-26 — voci ancora aperte
 
