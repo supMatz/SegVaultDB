@@ -56,6 +56,7 @@ static void sadd(Str* s, const char* p, size_t n) {
 }
 static void sputs(Str* s, const char* p) { sadd(s, p, strlen(p)); }
 
+static const char* g_fake_argv0 = "";               // (P4.7: quale php-cgi ha risposto)
 static void fake_conn(int fd) {
     Str params = {0}, in = {0};
     bool params_done = false, in_done = false;
@@ -98,6 +99,7 @@ static void fake_conn(int fd) {
         sadd(&out, vars.buf ? vars.buf : "", vars.len);
         sputs(&out, "ENV_CHILDREN="); sputs(&out, getenv("PHP_FCGI_CHILDREN") ? getenv("PHP_FCGI_CHILDREN") : "(none)"); sputs(&out, "\n");
         sputs(&out, "BODY="); if (in.len) sadd(&out, in.buf, in.len); sputs(&out, "\n");
+        sputs(&out, "ARGV0="); sputs(&out, g_fake_argv0); sputs(&out, "\n");
     }
     // l'uscita in pezzi di dimensioni diverse, come fa PHP
     for (size_t i = 0; i < out.len; ) { size_t k = out.len - i > 7000 ? 7000 : out.len - i; rec(fd, 6, out.buf + i, k); i += k; }
@@ -296,11 +298,21 @@ static SvServer* start(SvServerConfig* cfg, pthread_t* th) {
 }
 static void stop(SvServer* s, pthread_t th) { sv_server_stop(s); pthread_join(th, NULL); sv_server_free(s); }
 
+typedef struct { int port; const char* host; int status; } SlowArgT;
+void* slow_fn(void* a);
+void* slow_fn(void* a) {                                 // (P4.7: richiesta lenta in un thread)
+    SlowArgT* x = a;
+    Resp r = req(x->port, "GET", "/slow.php", x->host, NULL);
+    x->status = r.status;
+    rfree(&r);
+    return NULL;
+}
 int main(int argc, char** argv) {
     // modalità "php-cgi [-d k=v]... -b 127.0.0.1:PORTA | -b /percorso.sock": "-b" è sempre il penultimo
     // argomento, qualunque "-d" il server aggiunga prima
     if (argc >= 3 && !strcmp(argv[argc - 2], "-b")) {
         const char* bind_arg = argv[argc - 1];
+        g_fake_argv0 = argv[0];
         const char* c = strrchr(bind_arg, ':');
         int lfd = bind_arg[0] == '/' ? fake_listen_unix(bind_arg) : fake_listen(c ? atoi(c + 1) : 0);
         if (bind_arg[0] == '/') {                        // chi ha avviato il processo lo annota per il test
@@ -1097,6 +1109,108 @@ int main(int argc, char** argv) {
         printf("(real php-cgi tested: %s)\n", php);
     } else printf("(php-cgi not installed: real PHP test skipped)\n");
 
+
+    // ── P4.7: più versioni di PHP, una per sito (finte: collegamenti a questo eseguibile in php/<versione>/) ──
+    {
+        char pv[1200], p83[1300], p82[1300], d[1300];
+        snprintf(pv, sizeof(pv), "%s/phpv", dir);
+        mkdir(pv, 0755);
+        snprintf(d, sizeof(d), "%s/8.3", pv); mkdir(d, 0755);
+        snprintf(p83, sizeof(p83), "%s/8.3/php-cgi", pv);
+        snprintf(d, sizeof(d), "%s/php-8.2.27-nts", pv); mkdir(d, 0755);
+        snprintf(p82, sizeof(p82), "%s/php-8.2.27-nts/php-cgi", pv);
+        CHECK(symlink(self, p83) == 0 && symlink(self, p82) == 0, "fake php-cgi 8.3 and 8.2");
+        char v[32];
+        CHECK(fcgi_version_from_path("/usr/bin/php-cgi8.3", v, sizeof(v)) && !strcmp(v, "8.3") &&
+              fcgi_version_from_path("/usr/bin/php-cgi83", v, sizeof(v)) && !strcmp(v, "8.3") &&
+              fcgi_version_from_path("/usr/bin/php82-cgi", v, sizeof(v)) && !strcmp(v, "8.2") &&
+              fcgi_version_from_path(p82, v, sizeof(v)) && !strcmp(v, "8.2.27") &&
+              !fcgi_version_from_path("/usr/bin/php-cgi", v, sizeof(v)), "version from the path of php-cgi");
+        CHECK(fcgi_version_match("8.3", "8.3.12") && fcgi_version_match("8.3.1", "8.3") && !fcgi_version_match("8.3", "8.30") &&
+              !fcgi_version_match("8.3", "7.3") && !fcgi_version_match("", "8.3"), "version match on major.minor");
+        setenv("SEGVAULT_PHP_DIR", pv, 1);
+        FcgiPhpVersion fv[8];
+        int nf = fcgi_find_php_versions(fv, 8);
+        unsetenv("SEGVAULT_PHP_DIR");
+        bool f83 = false, f82 = false;
+        for (int i = 0; i < nf; i++) { f83 = f83 || !strcmp(fv[i].path, p83); f82 = f82 || !strcmp(fv[i].path, p82); }
+        CHECK(nf >= 2 && f83 && f82 && !strcmp(fv[0].version, "8.3"), "installed versions found, newest first (%d: %s)", nf, nf ? fv[0].version : "");
+
+        char vw[1200], sa[1300], sb[1300], sc[1300], sd[1300], se[1300], sep[1300];
+        snprintf(vw, sizeof(vw), "%s/vwww", dir); mkdir(vw, 0755);
+        snprintf(sa, sizeof(sa), "%s/a", vw); mkdir(sa, 0755);
+        snprintf(sb, sizeof(sb), "%s/b", vw); mkdir(sb, 0755);
+        snprintf(sc, sizeof(sc), "%s/c", vw); mkdir(sc, 0755);
+        snprintf(sd, sizeof(sd), "%s/d", vw); mkdir(sd, 0755);
+        snprintf(se, sizeof(se), "%s/e", vw); mkdir(se, 0755);
+        snprintf(sep, sizeof(sep), "%s/e/public", vw); mkdir(sep, 0755);
+        put(sa, "index.php", "echo\n"); put(sa, "slow.php", "sleep\n"); put(sa, ".php-version", "8.3\n");
+        put(sb, "index.php", "echo\n"); put(sb, "slow.php", "sleep\n"); put(sb, ".tool-versions", "nodejs 22.1.0\nphp 8.2.27\n");
+        put(sc, "index.php", "echo\n");
+        put(sd, "index.php", "echo\n"); put(sd, ".php-version", "php-7.4\n");
+        put(sep, "index.php", "echo\n"); put(se, ".php-version", "8.2\n");
+        SvPhpVersion vers[2] = { { "8.3", p83 }, { "8.2.27", p82 } };
+        SvSite named[1] = { { "n", sc, "8.3" } };
+        SvServerConfig cfg = { .port = 0, .static_dir = vw, .quiet = true, .php_cgi = self, .php_workers = 2, .timeout_ms = 5000,
+                               .php_versions = vers, .n_php_versions = 2, .sites = named, .n_sites = 1 };
+        SvServer* s = start(&cfg, &th);
+        int port = sv_server_port(s);
+        CHECK(strstr(sv_server_php(s), "also 8.3, 8.2.27"), "describe lists the other versions: %s", sv_server_php(s));
+        char want[1400];
+        struct { const char* host; const char* bin; const char* what; } cases[] = {
+            { "a.localhost", p83, ".php-version 8.3" },
+            { "b.localhost", p82, ".tool-versions php 8.2.27" },
+            { "c.localhost", self, "no version file: the default" },
+            { "d.localhost", self, "a version that is not installed: the default" },
+            { "e.localhost", p82, ".php-version above public/ (Laravel)" },
+            { "n.localhost", p83, "--site-php" },
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            char h[200];
+            snprintf(h, sizeof(h), "Host: %s\r\n", cases[i].host);
+            r = req(port, "GET", "/index.php", h, NULL);
+            snprintf(want, sizeof(want), "ARGV0=%s\n", cases[i].bin);
+            CHECK(r.status == 200 && has(&r, want), "%s -> %s (%d): %.300s", cases[i].what, cases[i].bin, r.status, strstr(r.body ? r.body : "", "ARGV0") ? strstr(r.body, "ARGV0") : r.body);
+            rfree(&r);
+        }
+        CHECK(strstr(sv_server_php(s), "8.3 (running)") && strstr(sv_server_php(s), "8.2.27 (running)"),
+              "the other versions started on first use: %s", sv_server_php(s));
+        // due siti su versioni diverse rispondono insieme (ognuna ha i suoi processi)
+        SlowArgT sa1 = { port, "Host: a.localhost\r\n", 0 }, sa2 = { port, "Host: b.localhost\r\n", 0 };
+        pthread_t t1, t2;
+        struct timespec q0, q1;
+        clock_gettime(CLOCK_MONOTONIC, &q0);
+        pthread_create(&t1, NULL, slow_fn, &sa1);
+        pthread_create(&t2, NULL, slow_fn, &sa2);
+        pthread_join(t1, NULL);
+        pthread_join(t2, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &q1);
+        double ms = (q1.tv_sec - q0.tv_sec) * 1000.0 + (q1.tv_nsec - q0.tv_nsec) / 1e6;
+        CHECK(sa1.status == 200 && sa2.status == 200 && ms < 3500, "8.3 and 8.2 sites answer concurrently (%.0f ms)", ms);
+        // PHP spento e riacceso: le altre versioni si fermano e ripartono alla prima richiesta
+        char e1[200];
+        CHECK(sv_server_service(s, SV_SVC_PHP, false, e1, sizeof(e1)) && !sv_server_php(s)[0], "PHP off stops every version");
+        CHECK(sv_server_service(s, SV_SVC_PHP, true, e1, sizeof(e1)) && !strstr(sv_server_php(s), "running"), "PHP on: versions start lazily: %s", sv_server_php(s));
+        r = req(port, "GET", "/index.php", "Host: a.localhost\r\n", NULL);
+        snprintf(want, sizeof(want), "ARGV0=%s\n", p83);
+        CHECK(r.status == 200 && has(&r, want), "8.3 again after the restart: %d", r.status);
+        rfree(&r);
+        stop(s, th);
+        // una versione che non parte: 502 col motivo, gli altri siti continuano
+        SvPhpVersion bad[1] = { { "8.1", "/nonexistent/php-cgi" } };
+        SvServerConfig cfg2 = { .port = 0, .static_dir = vw, .quiet = true, .php_cgi = self, .php_workers = 2, .timeout_ms = 5000,
+                                .php_versions = bad, .n_php_versions = 1 };
+        put(sd, ".php-version", "8.1\n");
+        s = start(&cfg2, &th);
+        port = sv_server_port(s);
+        r = req(port, "GET", "/index.php", "Host: d.localhost\r\n", NULL);
+        CHECK(r.status == 502 && has(&r, "8.1"), "a version that does not start: %d %.200s", r.status, r.body);
+        rfree(&r);
+        r = req(port, "GET", "/index.php", "Host: c.localhost\r\n", NULL);
+        CHECK(r.status == 200, "the other sites keep working: %d", r.status);
+        rfree(&r);
+        stop(s, th);
+    }
     db_shutdown();
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

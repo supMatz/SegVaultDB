@@ -104,7 +104,10 @@ typedef struct {
     char* dir;                // NULL = proxy
     char  phost[256];         // backend del proxy
     int   pport;
+    char  php[24];            // versione di PHP scelta per il sito ("" = .php-version o predefinita)
 } Site;
+#define PHP_REFS 24           // pool di PHP con richieste in corso (la predefinita e le altre versioni, anche fermati)
+#define PHP_VERS 8            // altre versioni di PHP
 
 typedef struct {
     char       id[33];
@@ -153,7 +156,13 @@ struct SvServer {
     char*          mail_dir;
     char*          cert_dir;
     char*          self_exe_path;
-    struct { FcgiPool* pool; int refs; bool retired; } php_refs[8];   // richieste PHP in corso per pool
+    struct { FcgiPool* pool; int refs; bool retired; } php_refs[PHP_REFS];   // richieste PHP in corso per pool
+    // P4.7: altre versioni di PHP, ognuna col suo pool avviato alla prima richiesta (con svc_mx; pv_mx: un avvio alla volta)
+    struct { char ver[24]; char* path; FcgiPool* pool; bool failed; char err[200]; } pv[PHP_VERS];
+    int            npv;
+    sv_mutex       pv_mx;
+    char           php_ver[24];         // versione della predefinita (dal percorso; "" = non nota)
+    char           pv_warned[PHP_VERS][24];   // versioni chieste e non installate, già segnalate nel log
     sock_t         to_close[8];         // socket in ascolto di servizi fermati: li chiude il ciclo di accept
     int            n_to_close;
     uint8_t*       conn_kind;           // per slot di conns[]: 0 HTTP, 1 MySQL, 2 SMTP, 3 TLS
@@ -1805,7 +1814,8 @@ static bool php_on_output(void* ctx, JsonBuf* out) {
     return ok;
 }
 
-static FcgiPool* php_acquire(SvServer* s);
+static FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t un, char* err, size_t errsz);
+static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n);
 static void php_release(SvServer* s, FcgiPool* p);
 
 // script: percorso nel sito ("/blog/index.php"); info: PATH_INFO ("" se manca)
@@ -1911,10 +1921,14 @@ static void run_php(SvServer* s, Request* rq, Response* rs, const char* script, 
     PhpStream ps = { s, rq, rs, false, false };
     bool head = !strcmp(rq->method, "HEAD");
     rs->svc = "php";
-    FcgiPool* pool = php_acquire(s);
+    char want[24], used[24];
+    php_wanted(s, rq, want, sizeof(want));                // P4.7: versione del sito
+    err[0] = '\0';
+    FcgiPool* pool = php_acquire(s, want, used, sizeof(used), err, sizeof(err));
     int r = pool ? fcgi_request(pool, pr, n, rq->body, rq->body_len, s->cfg.timeout_ms, 0, &out, &errout, err, sizeof(err),
                                 head ? NULL : php_on_output, &ps)
-                 : (snprintf(err, sizeof(err), "PHP was turned off"), 503);
+                 : (err[0] ? 0 : snprintf(err, sizeof(err), "PHP was turned off"),
+                    !strcmp(err, "PHP was turned off") ? 503 : 502);   // (502: la versione del sito non parte)
     if (pool) php_release(s, pool);
     free(names);
     free(cv);
@@ -5221,30 +5235,25 @@ static bool svc_mysql_start(SvServer* s, char* err, size_t errsz) {
     return true;
 }
 
-static bool svc_php_start(SvServer* s, char* err, size_t errsz) {
-    if (!s->php_cgi_path && !s->php_fcgi_addr) { snprintf(err, errsz, "PHP: no php-cgi configured"); return false; }
-    bool any_dir = s->static_dir != NULL;
-    for (int i = 0; i < s->n_sites; i++) if (s->sites[i].dir) any_dir = true;
-    if (!any_dir) { snprintf(err, errsz, "PHP needs a web folder (--static DIR or --site NAME=DIR)"); return false; }
-    static _Thread_local char ini_buf[36][1400];
-    const char* ini[36];
+// impostazioni -d per i processi di quel php-cgi (cgi NULL = backend esterno: solo quelle che non dipendono dal binario)
+static int php_ini_build(SvServer* s, const char* cgi, const char** ini, char (*ini_buf)[1400]) {
     int n_ini = 0;
     // PHP senza php.ini (lo zip di PHP per Windows): estensioni presenti e valori da sviluppo
-    if (s->php_cgi_path) {
-        int k = fcgi_zero_config(s->php_cgi_path, ini_buf + 2, 30);
+    if (cgi) {
+        int k = fcgi_zero_config(cgi, ini_buf + 2, 30);
         for (int i = 0; i < k; i++) ini[n_ini++] = ini_buf[2 + i];
         // un solo limite per gli upload (P2.4): quello del server (--max-body) vale anche per PHP, così un file
         // che il server accetta non viene scartato da post_max_size (e viceversa)
         unsigned mb = (unsigned)((s->cfg.max_body + (1u << 20) - 1) >> 20);
-        snprintf(ini_buf[32], sizeof(ini_buf[32]), "post_max_size=%uM", mb);
-        snprintf(ini_buf[33], sizeof(ini_buf[33]), "upload_max_filesize=%uM", mb);
+        snprintf(ini_buf[32], 1400, "post_max_size=%uM", mb);
+        snprintf(ini_buf[33], 1400, "upload_max_filesize=%uM", mb);
         ini[n_ini++] = ini_buf[32];
         ini[n_ini++] = ini_buf[33];
     }
     if (s->mail_fd != BAD_SOCK) {                     // mail() di PHP verso la cattura delle email
 #ifdef _WIN32
-        snprintf(ini_buf[0], sizeof(ini_buf[0]), "SMTP=127.0.0.1");
-        snprintf(ini_buf[1], sizeof(ini_buf[1]), "smtp_port=%d", s->mail_port);
+        snprintf(ini_buf[0], 1400, "SMTP=127.0.0.1");
+        snprintf(ini_buf[1], 1400, "smtp_port=%d", s->mail_port);
         ini[n_ini++] = ini_buf[0];
         ini[n_ini++] = ini_buf[1];
 #else
@@ -5252,43 +5261,159 @@ static bool svc_php_start(SvServer* s, char* err, size_t errsz) {
         if (s->self_exe_path) snprintf(exe, sizeof(exe), "%s", s->self_exe_path);
         else if (!self_exe(exe, sizeof(exe))) exe[0] = '\0';
         if (exe[0] && !strchr(exe, '\'')) {
-            snprintf(ini_buf[0], sizeof(ini_buf[0]), "sendmail_path='%s' --sendmail %d", exe, s->mail_port);
+            snprintf(ini_buf[0], 1400, "sendmail_path='%s' --sendmail %d", exe, s->mail_port);
             ini[n_ini++] = ini_buf[0];
         }
 #endif
     }
 #ifndef _WIN32
     if (s->cfg.mysql_socket && s->cfg.mysql_socket[0] && n_ini + 2 <= 36) {   // mysqli('localhost') / PDO senza host
-        snprintf(ini_buf[34], sizeof(ini_buf[34]), "mysqli.default_socket=%s", s->cfg.mysql_socket);
-        snprintf(ini_buf[35], sizeof(ini_buf[35]), "pdo_mysql.default_socket=%s", s->cfg.mysql_socket);
+        snprintf(ini_buf[34], 1400, "mysqli.default_socket=%s", s->cfg.mysql_socket);
+        snprintf(ini_buf[35], 1400, "pdo_mysql.default_socket=%s", s->cfg.mysql_socket);
         ini[n_ini++] = ini_buf[34];
         ini[n_ini++] = ini_buf[35];
     }
 #endif
+    return n_ini;
+}
+
+static bool svc_php_start(SvServer* s, char* err, size_t errsz) {
+    if (!s->php_cgi_path && !s->php_fcgi_addr) { snprintf(err, errsz, "PHP: no php-cgi configured"); return false; }
+    bool any_dir = s->static_dir != NULL;
+    for (int i = 0; i < s->n_sites; i++) if (s->sites[i].dir) any_dir = true;
+    if (!any_dir) { snprintf(err, errsz, "PHP needs a web folder (--static DIR or --site NAME=DIR)"); return false; }
+    static _Thread_local char ini_buf[36][1400];
+    const char* ini[36];
+    int n_ini = php_ini_build(s, s->php_cgi_path, ini, ini_buf);
     char perr[300];
     FcgiPool* pool = s->php_fcgi_addr ? fcgi_pool_external(s->php_fcgi_addr, perr, sizeof(perr))
                                       : fcgi_pool_spawn(s->php_cgi_path, s->cfg.php_workers, ini, n_ini, perr, sizeof(perr));
     if (!pool) { snprintf(err, errsz, "PHP: %s", perr); return false; }
     mx_lock(&s->svc_mx);
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < PHP_REFS; i++)
         if (!s->php_refs[i].pool) { s->php_refs[i].pool = pool; s->php_refs[i].refs = 0; s->php_refs[i].retired = false; break; }
     s->php = pool;
     mx_unlock(&s->svc_mx);
     return true;
 }
 
-static FcgiPool* php_acquire(SvServer* s) {
+// P4.7: versione di PHP chiesta per la richiesta: quella del sito (--site-php), poi il file .php-version (o una riga
+// "php X" di .tool-versions, come asdf) nella cartella del sito o, se è public/, in quella sopra. "" = predefinita
+static bool php_version_file(const char* path, bool tool, char* out, size_t n) {
+    FILE* f = fopen(path, "r" SV_FE);
+    if (!f) return false;
+    char line[256];
+    bool found = false;
+    while (!found && fgets(line, sizeof(line), f)) {
+        const char* p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (tool) {
+            if (strncmp(p, "php", 3) || (p[3] != ' ' && p[3] != '\t')) continue;
+            p += 3;
+            while (*p == ' ' || *p == '\t') p++;
+        } else if (!strncasecmp(p, "php", 3)) { p += 3; if (*p == '-' || *p == '@') p++; }
+        size_t k = 0;
+        while (k + 1 < n && (isdigit((unsigned char)p[k]) || p[k] == '.')) { out[k] = p[k]; k++; }
+        out[k] = '\0';
+        found = k > 0 && fcgi_version_match(out, out);
+        if (!tool) break;                                 // .php-version: solo la prima riga
+    }
+    fclose(f);
+    if (!found) out[0] = '\0';
+    return found;
+}
+static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n) {
+    out[0] = '\0';
+    if (rq->site[0]) {
+        const Site* st = find_site(s, rq->site, strlen(rq->site));
+        if (st && st->php[0]) { snprintf(out, n, "%s", st->php); return; }
+    }
+    if (!rq->root) return;
+    char p[4200];
+    snprintf(p, sizeof(p), "%.4000s/.php-version", rq->root);
+    if (php_version_file(p, false, out, n)) return;
+    snprintf(p, sizeof(p), "%.4000s/.tool-versions", rq->root);
+    if (php_version_file(p, true, out, n)) return;
+    size_t rl = strlen(rq->root);
+    if (rl > 7 && !strcmp(rq->root + rl - 7, "/public")) {   // Laravel / Symfony: il progetto è la cartella sopra
+        snprintf(p, sizeof(p), "%.*s/.php-version", (int)(rl - 7), rq->root);
+        if (php_version_file(p, false, out, n)) return;
+        snprintf(p, sizeof(p), "%.*s/.tool-versions", (int)(rl - 7), rq->root);
+        php_version_file(p, true, out, n);
+    }
+}
+
+static FcgiPool* php_acquire_pool(SvServer* s, FcgiPool* p) {   // con svc_mx
+    for (int i = 0; p && i < PHP_REFS; i++) if (s->php_refs[i].pool == p) s->php_refs[i].refs++;
+    return p;
+}
+// pool per la versione want ("" = predefinita), avviato qui se è la prima richiesta che la vuole. NULL: PHP spento o
+// la versione non parte (err). used: la versione che risponde ("" = predefinita, versione non nota)
+static FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t un, char* err, size_t errsz) {
+    used[0] = '\0';
     mx_lock(&s->svc_mx);
-    FcgiPool* p = s->php;
-    for (int i = 0; p && i < 8; i++) if (s->php_refs[i].pool == p) s->php_refs[i].refs++;
+    FcgiPool* def = s->php;
+    int k = -1;
+    if (def && want[0] && !s->php_fcgi_addr && !(s->php_ver[0] && fcgi_version_match(want, s->php_ver)))
+        for (int i = 0; i < s->npv && k < 0; i++) if (fcgi_version_match(want, s->pv[i].ver)) k = i;
+    if (!def || k < 0) {
+        bool warn = false;
+        if (def && want[0] && !(s->php_ver[0] && fcgi_version_match(want, s->php_ver))) {   // chiesta e non installata
+            int w = 0;
+            while (w < PHP_VERS && s->pv_warned[w][0] && strcmp(s->pv_warned[w], want)) w++;
+            if (w < PHP_VERS && !s->pv_warned[w][0]) { snprintf(s->pv_warned[w], sizeof(s->pv_warned[w]), "%s", want); warn = true; }
+        }
+        if (def) snprintf(used, un, "%s", s->php_ver);
+        FcgiPool* p = php_acquire_pool(s, def);
+        mx_unlock(&s->svc_mx);
+        if (warn) fprintf(stderr, "[php] PHP %s is asked for (site setting or .php-version) but not installed: using %s%s\n",
+                          want, s->php_ver[0] ? "PHP " : "the default PHP", s->php_ver);
+        if (!def) snprintf(err, errsz, "PHP was turned off");
+        return p;
+    }
+    snprintf(used, un, "%s", s->pv[k].ver);
+    FcgiPool* p = php_acquire_pool(s, s->pv[k].pool);
+    bool failed = s->pv[k].failed;
+    if (failed) snprintf(err, errsz, "%s", s->pv[k].err);
     mx_unlock(&s->svc_mx);
+    if (p || failed) return p;
+    // primo uso di questa versione: i suoi processi, con le stesse impostazioni della predefinita
+    mx_lock(&s->pv_mx);
+    mx_lock(&s->svc_mx);
+    p = php_acquire_pool(s, s->pv[k].pool);
+    failed = s->pv[k].failed;
+    char* path = s->pv[k].path;
+    mx_unlock(&s->svc_mx);
+    if (!p && !failed) {
+        char (*buf)[1400] = malloc(36 * 1400);
+        const char* ini[36];
+        char perr[300] = "out of memory";
+        FcgiPool* np = buf ? fcgi_pool_spawn(path, s->cfg.php_workers, ini, php_ini_build(s, path, ini, buf), perr, sizeof(perr)) : NULL;
+        free(buf);
+        mx_lock(&s->svc_mx);
+        if (np && s->php == def) {                        // (PHP non è stato fermato nel frattempo)
+            for (int i = 0; i < PHP_REFS; i++)
+                if (!s->php_refs[i].pool) { s->php_refs[i].pool = np; s->php_refs[i].refs = 0; s->php_refs[i].retired = false; break; }
+            s->pv[k].pool = np;
+            p = php_acquire_pool(s, np);
+            np = NULL;
+        } else if (!np) {
+            s->pv[k].failed = true;
+            snprintf(s->pv[k].err, sizeof(s->pv[k].err), "PHP %s: %.180s", s->pv[k].ver, perr);
+            snprintf(err, errsz, "%s", s->pv[k].err);
+        } else snprintf(err, errsz, "PHP was turned off");
+        mx_unlock(&s->svc_mx);
+        fcgi_pool_free(np);
+        if (p && !s->cfg.quiet) fprintf(stderr, "[php] started PHP %s (%s)\n", s->pv[k].ver, path);
+    }
+    mx_unlock(&s->pv_mx);
     return p;
 }
 
 static void php_release(SvServer* s, FcgiPool* p) {
     FcgiPool* dead = NULL;
     mx_lock(&s->svc_mx);
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < PHP_REFS; i++)
         if (s->php_refs[i].pool == p) {
             s->php_refs[i].refs--;
             if (s->php_refs[i].retired && s->php_refs[i].refs <= 0) { dead = p; s->php_refs[i].pool = NULL; }
@@ -5297,17 +5422,25 @@ static void php_release(SvServer* s, FcgiPool* p) {
     fcgi_pool_free(dead);                              // i processi php-cgi del pool fermato
 }
 
+// ferma la predefinita e le altre versioni (con richieste in corso: alla fine dell'ultima)
 static void svc_php_stop(SvServer* s) {
-    FcgiPool* dead = NULL;
+    FcgiPool* dead[PHP_REFS];
+    int nd = 0;
     mx_lock(&s->svc_mx);
-    for (int i = 0; s->php && i < 8; i++)
-        if (s->php_refs[i].pool == s->php) {
-            s->php_refs[i].retired = true;
-            if (s->php_refs[i].refs <= 0) { dead = s->php; s->php_refs[i].pool = NULL; }
-        }
+    for (int i = 0; i < PHP_REFS; i++) {
+        FcgiPool* p = s->php_refs[i].pool;
+        if (!p || s->php_refs[i].retired) continue;
+        bool ours = p == s->php;
+        for (int k = 0; k < s->npv && !ours; k++) ours = p == s->pv[k].pool;
+        if (!ours) continue;
+        s->php_refs[i].retired = true;
+        if (s->php_refs[i].refs <= 0) { dead[nd++] = p; s->php_refs[i].pool = NULL; }
+    }
     s->php = NULL;
+    for (int k = 0; k < s->npv; k++) { s->pv[k].pool = NULL; s->pv[k].failed = false; }
+    memset(s->pv_warned, 0, sizeof(s->pv_warned));
     mx_unlock(&s->svc_mx);
-    fcgi_pool_free(dead);                              // con richieste in corso: alla fine dell'ultima
+    for (int i = 0; i < nd; i++) fcgi_pool_free(dead[i]);
 }
 
 bool sv_server_service(SvServer* s, SvService svc, bool on, char* err, size_t errsz) {
@@ -5402,8 +5535,25 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     mx_init(&s->conn_mx);
     mx_init(&s->exec_mx);
     mx_init(&s->svc_mx);
+    mx_init(&s->pv_mx);
     #define DUP(x) ((x) && (x)[0] ? strdup(x) : NULL)
     s->php_cgi_path = DUP(cfg->php_cgi);
+    if (s->php_cgi_path) fcgi_version_from_path(s->php_cgi_path, s->php_ver, sizeof(s->php_ver));
+    // P4.7: le altre versioni (una per maggiore.minore, non quella predefinita)
+    for (int i = 0; s->php_cgi_path && i < cfg->n_php_versions && s->npv < PHP_VERS; i++) {
+        const SvPhpVersion* v = &cfg->php_versions[i];
+        if (!v->version || !v->php_cgi || !fcgi_version_match(v->version, v->version)) continue;
+        if (!strcmp(v->php_cgi, s->php_cgi_path)) { if (!s->php_ver[0]) snprintf(s->php_ver, sizeof(s->php_ver), "%s", v->version); continue; }
+        if (s->php_ver[0] && fcgi_version_match(v->version, s->php_ver)) continue;
+        bool dup = false;
+        for (int k = 0; k < s->npv; k++) dup = dup || fcgi_version_match(v->version, s->pv[k].ver);
+        if (dup) continue;
+        snprintf(s->pv[s->npv].ver, sizeof(s->pv[0].ver), "%s", v->version);
+        if (!(s->pv[s->npv].path = strdup(v->php_cgi))) break;
+        s->npv++;
+    }
+    s->cfg.php_versions = NULL;
+    s->cfg.n_php_versions = 0;
     s->php_fcgi_addr = DUP(cfg->php_fcgi);
     s->mail_dir = DUP(cfg->mail_dir);
     s->cert_dir = DUP(cfg->cert_dir);
@@ -5440,6 +5590,14 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
             if (!ok) { snprintf(err, errsz, "invalid site name '%.100s' (letters, digits, '-', '_' and dots)", nm); sv_server_free(s); return NULL; }
             for (size_t k = 0; k <= nl; k++) st->name[k] = (char)tolower((unsigned char)nm[k]);
             if (find_site(s, st->name, nl)) { snprintf(err, errsz, "site '%.100s' given twice", nm); sv_server_free(s); return NULL; }
+            const char* pv = cfg->sites[i].php;
+            if (pv && pv[0]) {                            // P4.7: "8.3", "8.3.12"
+                if (strlen(pv) >= sizeof(st->php) || !fcgi_version_match(pv, pv)) {
+                    snprintf(err, errsz, "site %.100s: invalid PHP version '%.30s' (e.g. 8.3)", nm, pv);
+                    sv_server_free(s); return NULL;
+                }
+                snprintf(st->php, sizeof(st->php), "%s", pv);
+            }
             if (!strncasecmp(tg, "http", 4) || strspn(tg, "0123456789") == strlen(tg) || (strchr(tg, ':') && !path_is(tg, S_IFDIR))) {
                 if (!px_parse_target(tg, st->phost, sizeof(st->phost), &st->pport)) {
                     snprintf(err, errsz, "site %.100s: invalid address '%.200s' (e.g. http://127.0.0.1:5173)", nm, tg);
@@ -5558,7 +5716,16 @@ int sv_server_https_port(const SvServer* s) { return s->https_fd != BAD_SOCK ? s
 
 const char* sv_server_tls_info(const SvServer* s) { return s->tls ? s->tls_info : ""; }
 
-const char* sv_server_php(const SvServer* s) { return s->php ? fcgi_pool_describe(s->php) : ""; }
+const char* sv_server_php(const SvServer* s) {
+    if (!s->php) return "";
+    if (!s->npv && !s->php_ver[0]) return fcgi_pool_describe(s->php);
+    static _Thread_local char d[700];                     // "PHP 8.4: php-cgi ×4 (...); also 8.3 (running), 8.2"
+    int n = snprintf(d, sizeof(d), "%s%s%s%s", s->php_ver[0] ? "PHP " : "", s->php_ver, s->php_ver[0] ? ": " : "", fcgi_pool_describe(s->php));
+    for (int i = 0; i < s->npv && n > 0 && (size_t)n < sizeof(d); i++)
+        n += snprintf(d + n, sizeof(d) - (size_t)n, "%s%s%s", i ? ", " : "; also ", s->pv[i].ver,
+                      s->pv[i].pool ? " (running)" : s->pv[i].failed ? " (failed)" : "");
+    return d;
+}
 
 const char* sv_server_api_prefix(const SvServer* s) { return s->api; }
 
@@ -5738,7 +5905,8 @@ void sv_server_free(SvServer* s) {
     free(s->doc_root);
     for (int i = 0; i < s->n_sites; i++) free(s->sites[i].dir);
     free(s->sites);
-    for (int i = 0; i < 8; i++) if (s->php_refs[i].pool) fcgi_pool_free(s->php_refs[i].pool);   // s->php compreso
+    for (int i = 0; i < PHP_REFS; i++) if (s->php_refs[i].pool) fcgi_pool_free(s->php_refs[i].pool);   // s->php e le altre versioni
+    for (int i = 0; i < s->npv; i++) free(s->pv[i].path);
     free(s->php_cgi_path);
     free(s->php_fcgi_addr);
     free(s->mail_dir);

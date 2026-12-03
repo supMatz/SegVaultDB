@@ -270,7 +270,7 @@ int main(void) {
     snprintf(other, sizeof(other), "%s/other", tmp);
     snprintf(bk, sizeof(bk), "http://127.0.0.1:%d", bport);
     snprintf(dead, sizeof(dead), "%d", free_port());
-    SvSite sites[] = { { "ext", other }, { "app", bk }, { "Shop.Example.Com", other }, { "down", dead } };
+    SvSite sites[] = { { "ext", other, NULL }, { "app", bk, NULL }, { "Shop.Example.Com", other, NULL }, { "down", dead, NULL } };
     SvServerConfig cfg = { .port = 0, .static_dir = www, .quiet = true, .dir_listing = true, .sites = sites, .n_sites = 4 };
     char err[300];
     SvServer* s = sv_server_start(&cfg, err, sizeof(err));
@@ -685,13 +685,13 @@ int main(void) {
     }
 
     // configurazioni sbagliate
-    SvSite bad1[] = { { "../x", www } };
+    SvSite bad1[] = { { "../x", www, NULL } };
     SvServerConfig c3 = { .port = 0, .quiet = true, .sites = bad1, .n_sites = 1 };
     CHECK(!sv_server_start(&c3, err, sizeof(err)) && strstr(err, "invalid site name"), "bad name: %s", err);
-    SvSite bad2[] = { { "a", "/nonexistent/folder" } };
+    SvSite bad2[] = { { "a", "/nonexistent/folder", NULL } };
     c3.sites = bad2;
     CHECK(!sv_server_start(&c3, err, sizeof(err)) && strstr(err, "not found"), "bad folder: %s", err);
-    SvSite bad3[] = { { "a", "http://127.0.0.1:99999" } };
+    SvSite bad3[] = { { "a", "http://127.0.0.1:99999", NULL } };
     c3.sites = bad3;
     CHECK(!sv_server_start(&c3, err, sizeof(err)) && strstr(err, "invalid address"), "bad port: %s", err);
 

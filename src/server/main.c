@@ -201,6 +201,10 @@ static void usage(const char* argv0) {
            "                        Every folder inside --static is a site too (www/blog -> blog.localhost,\n"
            "                        www/blog/public as the root when the folder has no index: Laravel, Symfony)\n"
            "      --no-auto-sites   do not turn the folders of --static into sites\n"
+           "      --php-version V=PATH  one more PHP version next to --php (repeatable; found by itself: php/8.3/\n"
+           "                        next to segvault-server, php-cgi8.3 on the PATH). A site runs the version named\n"
+           "                        in its .php-version file (or .tool-versions, or the one of --site-php)\n"
+           "      --site-php NAME=V PHP version of the site NAME given with --site (e.g. --site-php shop=8.3)\n"
            "      --mail-port P     catch outgoing email: an SMTP server on port P (e.g. 1025) keeps every message\n"
            "                        instead of delivering it; read them at http://localhost:PORT/.segvault/mail/\n"
            "                        (PHP mail() is routed there automatically)\n"
@@ -243,6 +247,11 @@ int main(int argc, char** argv) {
     static char root_pw[64];
     const char* sync_mode = NULL;
     const char* php_arg = NULL;
+    static SvPhpVersion php_vers[16];                   // P4.7
+    static FcgiPhpVersion php_found[16];
+    static char php_ver_buf[16][1100];
+    static char site_php_buf[64][160];
+    int n_site_php = 0;
     bool trust_ca = false, renew_ca = false, background = false;
     // servizio dell'utente: stessa riga di comando, senza questa opzione
     for (int i = 1; i < argc; i++) {
@@ -313,6 +322,29 @@ int main(int argc, char** argv) {
             cfg.sites = sites;
         }
         else if (!strcmp(a, "--no-auto-sites")) cfg.no_auto_sites = true;
+        else if (ARG("--php-version", "--php-version")) {
+            const char* v = argv[++i];
+            const char* eq = strchr(v, '=');
+            if (!eq || eq == v || !eq[1] || cfg.n_php_versions >= 16 || strlen(v) >= sizeof(php_ver_buf[0])) {
+                fprintf(stderr, "--php-version VERSION=PATH_OF_PHP_CGI (e.g. --php-version 8.3=/usr/bin/php-cgi8.3)\n");
+                return 2;
+            }
+            snprintf(php_ver_buf[cfg.n_php_versions], sizeof(php_ver_buf[0]), "%s", v);
+            php_ver_buf[cfg.n_php_versions][eq - v] = '\0';
+            php_vers[cfg.n_php_versions].version = php_ver_buf[cfg.n_php_versions];
+            php_vers[cfg.n_php_versions].php_cgi = php_ver_buf[cfg.n_php_versions] + (eq - v) + 1;
+            cfg.n_php_versions++;
+            cfg.php_versions = php_vers;
+        }
+        else if (ARG("--site-php", "--site-php")) {
+            const char* v = argv[++i];
+            const char* eq = strchr(v, '=');
+            if (!eq || eq == v || !eq[1] || n_site_php >= 64 || strlen(v) >= sizeof(site_php_buf[0])) {
+                fprintf(stderr, "--site-php NAME=VERSION (e.g. --site-php shop=8.3)\n");
+                return 2;
+            }
+            snprintf(site_php_buf[n_site_php++], sizeof(site_php_buf[0]), "%s", v);
+        }
         else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
         else if (ARG("--mail-dir", "--mail-dir")) cfg.mail_dir = argv[++i];
         else if (ARG("--https-port", "--https-port")) { cfg.https = true; cfg.https_port = atoi(argv[++i]); }
@@ -343,6 +375,26 @@ int main(int argc, char** argv) {
             }
             cfg.php_cgi = php_path;
         } else cfg.php_cgi = php_arg;
+        // P4.7: le altre versioni installate (dopo quelle date a mano, che vincono sulla stessa versione)
+        int nf = fcgi_find_php_versions(php_found, 16);
+        for (int k = 0; k < nf && cfg.n_php_versions < 16; k++) {
+            php_vers[cfg.n_php_versions].version = php_found[k].version;
+            php_vers[cfg.n_php_versions].php_cgi = php_found[k].path;
+            cfg.n_php_versions++;
+            cfg.php_versions = php_vers;
+        }
+    }
+    for (int k = 0; k < n_site_php; k++) {                // --site-php NAME=V: un sito dato con --site
+        char* eq = strchr(site_php_buf[k], '=');
+        *eq = '\0';
+        int found = -1;
+        for (int j = 0; j < cfg.n_sites; j++) if (!strcasecmp(sites[j].name, site_php_buf[k])) found = j;
+        if (found < 0) {
+            fprintf(stderr, "--site-php %s: no --site with that name (for a folder of --static, write the version in\n"
+                            "its .php-version file)\n", site_php_buf[k]);
+            return 2;
+        }
+        sites[found].php = eq + 1;
     }
     if (cfg.timeout_ms < 0) cfg.timeout_ms = 0;
     if (g_bk_dir && g_bk_every <= 0) g_bk_every = 60;

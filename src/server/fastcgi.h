@@ -45,6 +45,18 @@ int fcgi_request(FcgiPool* p, const FcgiParam* params, int nparams, const char* 
 // false se non c'è.
 bool fcgi_find_php_cgi(char* out, size_t outsz);
 
+// ── più versioni di PHP (P4.7) ──
+// versione nel percorso di un php-cgi: "php/8.3/php-cgi", "php/php-8.3.12-nts-Win32-vs16-x64/php-cgi.exe",
+// "/usr/bin/php-cgi8.3", "/usr/bin/php-cgi83", "/usr/bin/php83-cgi" -> "8.3" / "8.3.12". false se non c'è
+bool fcgi_version_from_path(const char* php_cgi, char* out, size_t outsz);
+// stessa versione maggiore.minore ("8.3" e "8.3.12" sì, "8.3" e "8.30" no)
+bool fcgi_version_match(const char* want, const char* have);
+// versioni installate: le sottocartelle di php/ accanto all'eseguibile (o di $SEGVAULT_PHP_DIR) con un php-cgi, e
+// sul PATH i php-cgi con la versione nel nome (Debian / Ubuntu php-cgi8.3, pacchetti php83 / php-cgi83). Una voce
+// per versione, la più recente prima; ritorna quante (al più max)
+typedef struct { char version[24]; char path[1024]; } FcgiPhpVersion;
+int fcgi_find_php_versions(FcgiPhpVersion* out, int max);
+
 // PHP senza configurazione: se accanto a php-cgi non c'è un php.ini (lo zip di PHP per Windows non lo
 // ha) ma c'è la cartella ext/, impostazioni "-d" che attivano le estensioni presenti (mysqli,
 // pdo_mysql, openssl, mbstring, curl, gd, intl, zip, ...) e valori da sviluppo (errori visibili,

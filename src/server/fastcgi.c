@@ -11,6 +11,8 @@ SCOPO: client FastCGI e gruppo di processi php-cgi (vedi fastcgi.h).
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <dirent.h>
+#include <ctype.h>
 
 #ifdef _WIN32
   #include <winsock2.h>
@@ -726,6 +728,157 @@ bool fcgi_find_php_cgi(char* out, size_t outsz) {
         if (is_file(common[i]) && TRUSTED_LOCATION(common[i])) { snprintf(out, outsz, "%s", common[i]); return true; }
     out[0] = '\0';
     return false;
+}
+
+// ── più versioni di PHP (P4.7) ─────────────────────────────────
+
+static void php_dir_of(const char* php_cgi, char* dir, size_t n);
+// "8.3", "8.3.12" all'inizio di t (cifre, punto, cifre[, punto, cifre]); quanti caratteri, 0 = nessuna
+static size_t ver_token(const char* t, char* out, size_t outsz) {
+    const char* p = t;
+    if (!isdigit((unsigned char)*p)) return 0;
+    while (isdigit((unsigned char)*p)) p++;
+    if (*p != '.' || !isdigit((unsigned char)p[1])) return 0;
+    p++;
+    while (isdigit((unsigned char)*p)) p++;
+    if (*p == '.' && isdigit((unsigned char)p[1])) { p++; while (isdigit((unsigned char)*p)) p++; }
+    size_t n = (size_t)(p - t);
+    if (n + 1 > outsz) return 0;
+    memcpy(out, t, n);
+    out[n] = '\0';
+    return n;
+}
+
+bool fcgi_version_from_path(const char* php_cgi, char* out, size_t outsz) {
+    if (!php_cgi || !outsz) return false;
+    out[0] = '\0';
+    char dir[1100];
+    php_dir_of(php_cgi, dir, sizeof(dir));
+    const char* base = php_cgi + strlen(dir);
+    while (*base == '/' || *base == '\\') base++;
+    // nel nome dell'eseguibile: php-cgi8.3, php-cgi83, php83-cgi
+    for (const char* q = base; *q; q++) {
+        if (!isdigit((unsigned char)*q)) continue;
+        if (ver_token(q, out, outsz)) return true;
+        if (isdigit((unsigned char)q[1]) && !isdigit((unsigned char)q[2]) && outsz >= 4) {   // "83" -> "8.3"
+            out[0] = q[0]; out[1] = '.'; out[2] = q[1]; out[3] = '\0';
+            return true;
+        }
+        break;
+    }
+    // nella cartella: .../php/8.3/, .../php-8.3.12-nts-Win32-vs16-x64/, .../php83/
+    const char* sl = strrchr(dir, '/');
+#ifdef _WIN32
+    const char* bs = strrchr(dir, '\\');
+    if (bs > sl) sl = bs;
+#endif
+    const char* d = sl ? sl + 1 : dir;
+    for (const char* q = d; *q; q++) {
+        if (!isdigit((unsigned char)*q)) continue;
+        if (ver_token(q, out, outsz)) return true;
+        if (isdigit((unsigned char)q[1]) && !isdigit((unsigned char)q[2]) && outsz >= 4 && (q == d || !isalnum((unsigned char)q[-1]) || q[-1] == 'p')) {
+            out[0] = q[0]; out[1] = '.'; out[2] = q[1]; out[3] = '\0';
+            return true;
+        }
+        break;
+    }
+    out[0] = '\0';
+    return false;
+}
+
+bool fcgi_version_match(const char* want, const char* have) {
+    if (!want || !have || !*want || !*have) return false;
+    char w[24], h[24];
+    if (!ver_token(want, w, sizeof(w)) || !ver_token(have, h, sizeof(h))) return false;
+    // confronto di maggiore.minore
+    const char* wd = strchr(w, '.');
+    const char* hd = strchr(h, '.');
+    size_t wl = strcspn(wd + 1, "."), hl = strcspn(hd + 1, ".");
+    return (size_t)(wd - w) == (size_t)(hd - h) && !memcmp(w, h, (size_t)(wd - w)) && wl == hl && !memcmp(wd + 1, hd + 1, wl);
+}
+
+static int ver_cmp(const char* a, const char* b) {           // per numeri: 8.10 dopo 8.9
+    while (*a || *b) {
+        long x = strtol(a, (char**)&a, 10), y = strtol(b, (char**)&b, 10);
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++;
+        if (*b == '.') b++;
+        if (!*a && !*b) break;
+        if (!*a) return -1;
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+static int php_ver_add(FcgiPhpVersion* out, int n, int max, const char* ver, const char* path) {
+    for (int i = 0; i < n; i++) if (fcgi_version_match(ver, out[i].version)) return n;   // una per versione: la prima trovata
+    if (n >= max) return n;
+    snprintf(out[n].version, sizeof(out[n].version), "%s", ver);
+    snprintf(out[n].path, sizeof(out[n].path), "%s", path);
+    return n + 1;
+}
+
+int fcgi_find_php_versions(FcgiPhpVersion* out, int max) {
+    int n = 0;
+    char base[1024] = "";
+    const char* env = getenv("SEGVAULT_PHP_DIR");
+    if (env && *env) snprintf(base, sizeof(base), "%s", env);
+    else {
+        char exe[1024] = "";
+#ifdef _WIN32
+        DWORD k = GetModuleFileNameA(NULL, exe, sizeof(exe));
+        if (k == 0 || k >= sizeof(exe)) exe[0] = '\0';
+#else
+        ssize_t k = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        exe[k > 0 ? k : 0] = '\0';
+#endif
+        if (exe[0]) {
+            char d[1024];
+            php_dir_of(exe, d, sizeof(d));
+            snprintf(base, sizeof(base), "%.1000s/php", d);
+        }
+    }
+    // php/<versione>/php-cgi
+    DIR* dd = base[0] ? opendir(base) : NULL;
+    struct dirent* e;
+    while (dd && (e = readdir(dd))) {
+        if (e->d_name[0] == '.') continue;
+        char p[1100], ver[24];
+        snprintf(p, sizeof(p), "%.900s/%.150s/" PHP_CGI_NAME, base, e->d_name);
+        if (!is_file(p) || !TRUSTED_LOCATION(p) || !fcgi_version_from_path(p, ver, sizeof(ver))) continue;
+        n = php_ver_add(out, n, max, ver, p);
+    }
+    if (dd) closedir(dd);
+#ifndef _WIN32
+    // sul PATH: php-cgi con la versione nel nome (assoluti soltanto, come fcgi_find_php_cgi)
+    const char* path = getenv("PATH");
+    while (path && *path) {
+        const char* sep = strchr(path, PATH_SEP);
+        size_t l = sep ? (size_t)(sep - path) : strlen(path);
+        if (l >= 1 && path[0] == '/' && l < 900) {
+            char dir[1000];
+            snprintf(dir, sizeof(dir), "%.*s", (int)l, path);
+            DIR* pd = opendir(dir);
+            while (pd && (e = readdir(pd))) {
+                const char* nm = e->d_name;
+                bool cgi = (!strncmp(nm, "php-cgi", 7) && isdigit((unsigned char)nm[7])) ||           // php-cgi8.3, php-cgi83
+                           (!strncmp(nm, "php", 3) && isdigit((unsigned char)nm[3]) && !strcmp(nm + strcspn(nm, "-"), "-cgi"));   // php83-cgi
+                if (!cgi) continue;
+                char p[1300], ver[24];
+                snprintf(p, sizeof(p), "%s/%.250s", dir, nm);
+                if (is_file(p) && fcgi_version_from_path(p, ver, sizeof(ver))) n = php_ver_add(out, n, max, ver, p);
+            }
+            if (pd) closedir(pd);
+        }
+        path = sep ? sep + 1 : NULL;
+    }
+#endif
+    // la più recente prima
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && ver_cmp(out[j - 1].version, out[j].version) < 0; j--) {
+            FcgiPhpVersion t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
+        }
+    return n;
 }
 
 // ── PHP senza configurazione ────────────────────────────────────

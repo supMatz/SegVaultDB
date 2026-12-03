@@ -875,16 +875,18 @@ ZeroXV Modules listing — uniformserver.com answered HTTP 403); Laragon 8.x (gi
 laragon.org/, laragon.org/docs/quick-app, /multi-version, /mailpit, /auto-ssl, /quick-share, laragon.org/pricing).
 Probes live in `/tmp/sv_audit_probe/` (outside the repository).
 
-### Competitive matrix — SegVaultDB v1.5.0 vs. XAMPP (8.x) vs. UniServerZ (v15) vs. Laragon (v8)
+### Competitive matrix — SegVaultDB 1.8.0 (aggiornata 2026-12-03) vs. XAMPP (8.x) vs. UniServerZ (v15) vs. Laragon (v8)
+
+FlyEnv, EnvKit e Laravel Herd: confronto in `docs/rfc-servizi-e-php.md` (sezione 1).
 
 Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor pages read (treat as `✗` / unknown, `[not-verified]`).
 
-| Capability | **SegVaultDB 1.5.0** | XAMPP 8.3.37 / 8.4.28 / 8.5.13 | UniServerZ 15.0.2 | Laragon 8.x |
+| Capability | **SegVaultDB 1.8.0** | XAMPP 8.3.37 / 8.4.28 / 8.5.13 | UniServerZ 15.0.2 | Laragon 8.x |
 |---|---|---|---|---|
 | **DB — engine** | own C engine, MySQL dialect + wire protocol | MariaDB 10.11.19 | MySQL 8.4.1 or MariaDB 10.11.8 module | MySQL (Quick-add lists 8.4 / 9.1), PostgreSQL optional |
-| DB — concurrent queries over the MySQL protocol | ✗ one statement at a time server-wide (P1.17) | ✓ thread per connection | ✓ | ✓ |
-| DB — row-level locking | ✗ table locks (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
-| DB — isolation | Partial: READ COMMITTED only, reports SERIALIZABLE (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
+| DB — concurrent queries over the MySQL protocol | ✓ parallel reads (also inside transactions), long reads and writes yield to each other (P1.17) | ✓ thread per connection | ✓ | ✓ |
+| DB — row-level locking | Partial: single-column primary key (UPDATE / DELETE / INSERT / FOR UPDATE by key); table locks otherwise (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
+| DB — isolation | ✓ READ COMMITTED default, REPEATABLE READ as snapshot (InnoDB-like), SERIALIZABLE with locks (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
 | DB — FK cascades / triggers / routines / CTE / window / JSON | ✓ (probed: cascades, trigger recursion guard, CTE guard) | ✓ | ✓ | ✓ |
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | ✗ type accepted, no `ST_*` (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
@@ -894,16 +896,16 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — default connection budget | 64 shared with HTTP + SMTP (P2.16) | 151 [not-verified] | 151 [not-verified] | 151 [not-verified] |
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | phpMyAdmin 5.2.3 | phpMyAdmin / Adminer | n/d on pages read |
 | DB — backup / restore | ✓ `BACKUP TO`, scheduled, GUI buttons | n/d | ✓ MySQLAutoBackup | ✓ MySQL auto backup |
-| DB — large dump import / export | Partial: 256 MB cap, whole file in RAM (P4.6) | ✓ server-side tools | ✓ | ✓ |
-| **Web — PHP versions** | 1 per server; `get-php.cmd` takes latest 8.5 / 8.4 / 8.3, unverified (P4.7) | 1 per installer | 7.0–8.3, global switch | global switch, newest auto-added |
-| Web — per-site PHP version | ✗ (P4.7) | ✗ | ✗ | n/d |
+| DB — large dump import / export | ✓ streaming, any size, `--import` / `--dump` (P4.6; `LOAD DATA` / `.sql.gz` open) | ✓ server-side tools | ✓ | ✓ |
+| **Web — PHP versions** | ✓ side by side (found in `php/` and on the PATH), no installer yet (P4.7) | 1 per installer | 7.0–8.3, global switch | global switch, newest auto-added |
+| Web — per-site PHP version | ✓ `.php-version` / `--site-php`, lazy pools (P4.7, 2026-12-03) | ✗ | ✗ | n/d |
 | Web — Xdebug toggle | ✗ (P4.8) | n/d | n/d | n/d |
 | Web — automatic virtual hosts | ✓ `NAME.localhost` / `NAME.test`, no hosts file | ✗ manual `httpd-vhosts` | n/d | ✓ `*.test` |
 | Web — trusted HTTPS per site | ✓ local CA with name constraints, one-click trust | n/d (port 443 only) | n/d | Partial: self-signed, manual "Add to Trust Store" |
 | Web — HTTP/2, reverse proxy for Vite / Next (WebSocket) | ✓ / ✓ | n/d / ✗ manual | n/d / ✗ | n/d / n/d |
 | Web — Node / Python / Go runtimes and workers | ✗ proxy only, no process manager (P4.10) | ✗ | ✗ | ✓ multi-version |
 | Web — Redis-compatible cache | ✗ (P4.11) | ✗ | ✗ | n/d |
-| Web — mail catcher | ✓ SMTP + web UI + JSON API; no live updates / release (P4.14) | Partial: Mercury MTA (Windows) | n/d | ✓ Mailpit |
+| Web — mail catcher | ✓ SMTP + live web UI (SSE) + JSON API; no release to a real SMTP, no GUI pane (P4.14) | Partial: Mercury MTA (Windows) | n/d | ✓ Mailpit |
 | Web — public sharing tunnel | ✗ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
 | **DX — footprint / install** | ✓ single exe (server 1.4 MB, GUI 3.4 MB on Windows), PHP separate | installer / zip, full Apache + MariaDB + Perl + Tomcat bundle | 52.7 MB self-extractor, portable | installer, portable folder |
 | DX — one-click apps | ✗ (P4.9) | ✗ | ✗ | ✓ WordPress / Laravel / Symfony / Drupal |
@@ -912,12 +914,12 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DX — GUI language | English only (P4.15) | n/d | n/d | n/d |
 | DX — accessibility / HiDPI | ✗ screen readers (P4.16) / ✓ per-monitor DPI v2 + UI scale | n/d / n/d | n/d / n/d | n/d / ✓ "full High DPI" |
 | **Security — network exposure** | ✓ 127.0.0.1; LAN refused without token; DNS-rebinding and Origin checks | n/d | n/d | n/d |
-| Security — DB login by default | ✗ open mode: any local user is root (P4.21) | ✗ security console to set passwords | n/d (users report no root password) | ✗ empty root password |
+| Security — DB login by default | ✓ root password for new data dirs, same-OS-user peer login (P4.21) | ✗ security console to set passwords | n/d (users report no root password) | ✗ empty root password |
 | Security — signed binaries / SBOM | ✗ (P4.18) | n/d (FAQ on antivirus false positives) | ✗ SHA1 sums only | ✓ code-signed since 8.0 |
 | Security — telemetry | ✓ none in code; not yet verifiable (P4.23) | n/d | n/d | n/d |
 | **Ops — crash / power-loss safety** | ✓ WAL v2, page CRC, double write, fault-injection suite | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | Ops — platforms | Windows, Linux | Windows, Linux x64, macOS arm64 | Windows 64-bit | Windows |
-| Ops — licence / price | ✗ no licence file (P4.20) | free | free | free non-commercial; commercial $49 / year or $149 lifetime |
+| Ops — licence / price | ✓ licence file (P4.20) | free | free | free non-commercial; commercial $49 / year or $149 lifetime |
 
 ### Execution roadmap — v1.6 → v1.7 → v2.0
 
@@ -981,11 +983,22 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `tests/test_mysql_import.c` (59). **Resta:** `.sql.gz`, `LOAD DATA [LOCAL] INFILE` / `CLIENT_LOCAL_FILES`,
     ripresa da una posizione, la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
     un import grande (alberi degli indici costruiti in memoria, P1.21).
-- [ ] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
+- [~] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
   - **Where:** `src/server/server.h:48-49` (one `php_cgi` or one `php_fcgi` per server), `:17-23` (`SvSite` = name + target only), `src/server/fastcgi.c:452` (silent cap of 36 `-d` overrides per pool), `:714-716` (auto-detection knows `C:\xampp\php` and `C:\UniServerZ\core\php83`, not Laragon), `packaging/windows/get-php.cmd:10-13` (first of 8.5 / 8.4 / 8.3 that downloads, `…-latest.zip`, no SHA-256 check); documented limit `README.md:229-230`.
   - **Why:** XAMPP ships one PHP per installer (8.3.37, 8.4.28, 8.5.13 are separate downloads, apachefriends.org/download.html); UniServerZ switches 7.0–8.3 globally (SourceForge feature list); Laragon switches globally from "Menu > PHP > Version" and auto-adds the newest PHP (laragon.org/docs/multi-version; release 8.0.0). None documents a per-project version — real projects need it (a legacy WordPress on 8.2/8.3 next to a Laravel 12 app on 8.5; PHP 8.2 security support ends 31 Dec 2026 [not-verified: third-party guide forgekit.tools]).
   - **Do:** `php/<version>/` directories; one FastCGI pool per installed version, started lazily by the first request that needs it; per-site choice (`site.NAME.php = 8.3` in `server.ini`, a `.php-version` file in the site folder, a dropdown in the GUI); a runtime manager that downloads official builds (windows.php.net zips verified against the SHA-256 in `releases.json`; on Linux, distro `php-cgi` binaries found on `PATH` per version) and refuses unverified files; per-version `php.ini` generated with the usual extensions. Rejected: a single global switch (restart, breaks parallel projects).
   - **Done when:** two sites on different PHP versions answer concurrently (`tests/test_php.c` with two fake php-cgi binaries reporting their version); a tampered download is rejected.
+  - **Fatto, prima parte (2026-12-03):** versioni trovate da sole (`fcgi_find_php_versions`: sottocartelle di
+    `php/` accanto all'eseguibile o di `$SEGVAULT_PHP_DIR`, su Linux `php-cgi8.3` / `php-cgi83` / `php83-cgi` del
+    `PATH`), o date con `--php-version V=PATH`; scelta per sito con `--site-php NOME=V` (`SvSite.php`), il file
+    `.php-version` o la riga `php` di `.tool-versions` nella cartella del sito o sopra `public/`; un pool per
+    versione avviato dalla prima richiesta (`php_acquire`, ~20 ms) con le impostazioni della predefinita
+    (`php_ini_build`), fermato con PHP. Versione non installata: la predefinita e una riga nel log; versione che non
+    parte: 502 col motivo. Anche la GUI passa le versioni trovate. Test (`tests/test_php.c`, 18 controlli): versione
+    dal percorso, ricerca, sei siti su tre versioni, due siti lenti su versioni diverse insieme, PHP spento e
+    riacceso, versione che non parte. **Resta:** download verificato delle versioni (Windows `releases.json`),
+    `php.ini` per versione in `DATA/`, menu della versione per sito nella GUI, `get-php.cmd` con hash. Piano in
+    `docs/rfc-servizi-e-php.md`.
 
 - [ ] **P4.8 `[PHP]` No Xdebug integration: no toggle, no IDE configuration** — `[code]` · **Size:** `S` · **Deps:** `P4.7`
   - **Where:** missing (no `xdebug` anywhere in `src/`); pools already pass `-d` options (`src/server/fastcgi.c:452-463`).

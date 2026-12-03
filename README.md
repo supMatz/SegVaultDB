@@ -227,9 +227,9 @@ le porte si cambiano in *Settings › Server*.
 *Start with the computer* lo avvia all'accesso. Solo server: `segvault-server --install-service`
 seguito dalle opzioni abituali (`--uninstall-service` lo toglie), senza diritti di amministratore.
 
-**Limiti.** Le scritture di due transazioni sulla *stessa tabella* si mettono in fila (lock per
-tabella; le letture non aspettano mai). Una sola versione di PHP per tutti i siti. Nessuna versione
-nativa per macOS.
+**Limiti.** Lock di riga solo per chiave primaria di una colonna: per il resto le scritture di due transazioni
+sulla *stessa tabella* si mettono in fila (le letture non aspettano mai). Le versioni di PHP si usano se sono già
+installate (nessun download dal pannello). Nessuna versione nativa per macOS.
 
 Tutti i dettagli: [docs/API.md](docs/API.md) (siti, proxy, `.htaccess`, HTTPS, posta, servizi).
 
@@ -515,7 +515,7 @@ delle richieste al posto dei risultati.
 - **Registro** in tempo reale delle ultime 200 richieste, con l'SQL così come è stato inviato (con i `?`: i valori dei parametri, come password o dati personali, non compaiono a schermo).
 - **MySQL protocol** (*Port 3306*): le app PHP, Python e Java e il client `mysql` si collegano come a MySQL (`127.0.0.1:3306`); l'indirizzo `mysql://` compare fra quelli da copiare. Se la porta è occupata (MySQL o XAMPP già avviati) il pannello lo dice.
 - **Web folder:** una cartella con il sito (come la `htdocs` di XAMPP) viene servita su `/` insieme all'API su `/api/v1`, sulla stessa porta e quindi senza CORS; *Open site* lo apre nel browser. Il percorso è salvato in `<data>/server.ini`.
-- **PHP** (*Run .php files*): i file `.php` della Web folder vengono eseguiti con `php-cgi`, come in XAMPP (vedi [PHP](#api-usare-segvault-da-siti-web-e-app-desktop) sotto). `php-cgi` viene cercato nella cartella `php/` accanto a SegVault, nel `PATH`, in `C:\xampp\php`, ...; un percorso diverso va in `server.ini` come `php_cgi=...`. Gli avvisi e gli errori di PHP compaiono nel registro delle richieste; con PHP conviene accendere anche *MySQL protocol*.
+- **PHP** (*Run .php files*): i file `.php` della Web folder vengono eseguiti con `php-cgi`, come in XAMPP (vedi [PHP](#api-usare-segvault-da-siti-web-e-app-desktop) sotto). `php-cgi` viene cercato nella cartella `php/` accanto a SegVault, nel `PATH`, in `C:\xampp\php`, ...; un percorso diverso va in `server.ini` come `php_cgi=...`. Le altre versioni installate (`php/8.3/`, `php-cgi8.3`) si usano da sole per i siti che le chiedono nel file `.php-version`; per un sito di `server.ini` anche con `site_php.NOME=8.3`. Gli avvisi e gli errori di PHP compaiono nel registro delle richieste; con PHP conviene accendere anche *MySQL protocol*.
 - Le opzioni scorrono con la rotella quando la finestra è bassa.
 - Come un server web vero: video e download grandi inviati a pezzi con `Range`, cache del browser
   (`ETag`, `304`), compressione gzip dei testi, `404.html` personalizzata, `/.well-known/` (vedi
@@ -883,6 +883,8 @@ make server                                   # ./segvault-server (make windows:
 | `--php PATH\|auto` | esegue i file `.php` di `--static DIR` con `php-cgi` (vedi sotto); `auto` lo cerca |
 | `--php-fcgi ADDR` | li esegue con un server FastCGI già avviato (php-fpm): `host:porta` o `unix:/run/php/php-fpm.sock` |
 | `--php-workers N` | processi `php-cgi`, cioè richieste PHP eseguite insieme (default 4) |
+| `--php-version V=PATH` | un'altra versione di PHP oltre a `--php` (ripetibile; quelle in `php/` e sul `PATH` si trovano da sole) |
+| `--site-php NOME=V` | versione di PHP del sito `NOME` dato con `--site` (per le cartelle: file `.php-version`) |
 | `--api-prefix P` | dove sta l'API HTTP (default `/api/v1`; `none` = spenta, resta il protocollo MySQL) |
 | `--timeout S` | ferma una richiesta che dura più di `S` secondi (default 30) |
 | `--max-body MB` | corpo massimo di una richiesta (default 16) |
@@ -898,6 +900,15 @@ o resta bloccato oltre `--timeout` viene riavviato) e si ferma insieme a loro. `
 poi in `C:\php`, `C:\xampp\php` o `/usr/bin` (anche la variabile `SEGVAULT_PHP_CGI`). Su Linux va
 installato `php-cgi` (Arch: `pacman -S php-cgi`, Debian/Ubuntu: `apt install php-cgi`); su Windows
 basta lo zip di [windows.php.net](https://windows.php.net/download/) (contiene `php-cgi.exe`).
+
+**Più versioni di PHP, una per sito.** Le altre versioni installate si trovano da sole: le sottocartelle di
+`php/` accanto a SegVault (`php/8.3/php-cgi.exe`, o lo zip estratto così com'è: `php/php-8.2.27-nts-Win32-vs16-x64/`)
+e, su Linux, i `php-cgi8.3` / `php-cgi83` del `PATH` (Debian / Ubuntu: `apt install php8.3-cgi`); a mano con
+`--php-version 8.3=/percorso/php-cgi`. Un sito usa la versione scritta nel suo file `.php-version` (o nella riga
+`php 8.3` di `.tool-versions`, come asdf; per Laravel e Symfony anche nella cartella sopra `public/`), oppure quella
+data con `--site-php NOME=8.3`; altrimenti la predefinita. Ogni versione ha i suoi processi, avviati dalla prima
+richiesta che la vuole (circa 20 ms) con le stesse impostazioni della predefinita; due siti su versioni diverse
+rispondono insieme. Una versione chiesta e non installata usa la predefinita (con una riga nel log).
 - `/pagina.php` viene eseguito, anche con `PATH_INFO` (`/api.php/utenti/7`); una cartella apre
   `index.php`, altrimenti `index.html`; `/cartella` senza `/` finale viene reindirizzata.
 - **URL "belli"** (WordPress, Laravel, Slim, ...): un percorso che non è un file va a `/index.php`
@@ -1779,8 +1790,9 @@ Prossimi passi:
    frame `RANGE` con `INTERVAL` di mesi e anni.
 2. **Motore** — indici B+tree su disco (oggi in memoria, ricostruiti al primo uso); esecuzione in streaming
    senza copiare in memoria ogni riga letta; lock sulle righe; indice full-text.
-3. **Sviluppo** — supporto a più versioni di PHP in parallelo (una per sito), Node.js e Python gestiti
-   dal pannello, terminale integrato, Redis compatibile.
+3. **Sviluppo** — installazione di versioni ed estensioni di PHP dal pannello, Xdebug solo per le richieste che lo
+   chiedono, Node.js e Python gestiti dal pannello, terminale integrato, Redis compatibile (piano in
+   [docs/rfc-servizi-e-php.md](docs/rfc-servizi-e-php.md)).
 4. **GUI** — costruttore visuale di query, editor di trigger e viste, interfaccia in italiano.
 5. **Portata** — versione macOS nativa, interfaccia web, firma degli eseguibili Windows.
 
