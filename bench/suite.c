@@ -140,7 +140,7 @@ static const char* bench_dir(void) {
     static char d[200];
     if (!d[0]) {
         const char* e = getenv("BENCH_DIR");
-        snprintf(d, sizeof(d), "%s", e && e[0] ? e : ".");
+        snprintf(d, sizeof(d), "%s", e && e[0] ? e : "build-bench");   // (non la cartella corrente: avanzi nel progetto)
         mkdir(d, 0700);
     }
     return d;

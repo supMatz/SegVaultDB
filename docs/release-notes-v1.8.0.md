@@ -41,26 +41,6 @@ punti sono rumore (con 100 000 righe l'`INSERT` da una connessione ha vinto una 
 poi 803 contro 775). Nella 1.7 la memoria con 5 milioni di righe era ×0,48 (802 MB contro 382) e la pagina mista
 ×0,91.
 
-### Avvio, memoria e disco: SegVault contro MariaDB 10.11
-
-Misure del 3 dicembre (`python3 -I bench/footprint.py`, 3 dicembre 2026, mediana di 5 esecuzioni, 16 CPU, NVMe;
-MariaDB 10.11 dall'archivio binario con le impostazioni predefinite, cioè il database che XAMPP, Laragon, FlyEnv ed
-EnvKit installano). SegVault, nello stesso processo, serve anche web, PHP, posta e HTTPS.
-
-| | SegVault 1.8.0 | MariaDB 10.11 | rapporto |
-|---|---:|---:|---:|
-| prima messa in servizio (cartella dati vuota → pronto; MariaDB: `mariadb-install-db` + avvio) | 10,9 ms | 1 791 ms | **×164** |
-| avvio con dati esistenti (→ handshake MySQL; SegVault anche HTTP) | 9,4 ms | 74,3 ms | **×7,9** |
-| arresto (SIGTERM → uscita) | 114 ms | 264 ms | **×2,3** |
-| memoria a riposo (RSS) | 11,7 MB | 221 MB | **×18,9 meno** |
-| cartella dati appena creata | < 0,1 MB | 113 MB | — |
-| eseguibile (senza simboli di debug) | 1,7 MB | 292 MB (`mariadbd`), 1,1 GB l'archivio | **×170 meno** |
-
-Con PHP (php-cgi 8.5, 4 processi): il server resta a 11,8 MB, i processi php-cgi occupano 106 MB (gli stessi di
-php-fpm in uno stack nativo); la prima richiesta PHP risponde in 0,8 ms, la prima di un sito su un'altra versione di
-PHP (processi avviati in quel momento) in 21,9 ms. Non misurati qui: le GUI Electron di FlyEnv ed EnvKit e i web
-server nginx / Apache (non installati su questa macchina).
-
 ### Motore incorporato: SegVault contro SQLite 3.54
 
 Gli stessi scenari con lo stesso SQL nello stesso processo (SQLite in modalità WAL), mediana di 3 esecuzioni.

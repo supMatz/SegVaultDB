@@ -7,6 +7,7 @@
 #include "mysql_import.h"
 #include "../bridge/db_api.h"
 #include "../../include/sv_strbuf.h"
+#include "../platform_compat.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,11 +31,8 @@ typedef struct {
     bool      failed;
 } Imp;
 
-static double now_s(void) {
-    struct timespec t;
-    timespec_get(&t, TIME_UTC);
-    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
+// (timespec_get / TIME_UTC mancano nella MinGW di Ubuntu della CI: la build Windows della 1.8.0 non compilava)
+static double now_s(void) { return sv_get_time_ms() / 1000.0; }
 
 static bool word_is(const char* s, size_t n, const char* w) {
     size_t l = strlen(w);

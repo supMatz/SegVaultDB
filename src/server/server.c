@@ -256,6 +256,7 @@ typedef struct {
     char   root_abs[4096];              // percorso assoluto (DOCUMENT_ROOT di PHP)
     const Site* proxy;                  // sito servito da un altro server (reverse proxy)
     char   site[128];                   // nome del sito ("" = quello predefinito)
+    char   no_site[128];                // NOME.localhost / NOME.test senza un sito con quel nome (404 per le pagine)
     bool   upgrade;                     // Upgrade: websocket
     sock_t fd;                          // socket del client (risposte di PHP in streaming)
     bool   https;                       // arrivata su HTTPS
@@ -2087,6 +2088,7 @@ static void resolve_site(SvServer* s, Request* rq) {
     rq->root = s->static_dir;
     rq->proxy = NULL;
     rq->site[0] = '\0';
+    rq->no_site[0] = '\0';
     if (s->doc_root) snprintf(rq->root_abs, sizeof(rq->root_abs), "%s", s->doc_root);
     else if (!s->static_dir || !abs_path(s->static_dir, rq->root_abs, sizeof(rq->root_abs)))
         snprintf(rq->root_abs, sizeof(rq->root_abs), "%s", s->static_dir ? s->static_dir : "");
@@ -2108,7 +2110,13 @@ static void resolve_site(SvServer* s, Request* rq) {
         if (use_site(s, rq, h, bl)) return;                  // "api.blog" (un sito con quel nome)
         const char* dot = NULL;                              // sottodominio: si guarda l'ultima etichetta
         for (size_t i = 0; i < bl; i++) if (h[i] == '.') dot = h + i;
-        if (dot) use_site(s, rq, dot + 1, (size_t)(h + bl - dot - 1));
+        if (dot && use_site(s, rq, dot + 1, (size_t)(h + bl - dot - 1))) return;
+        // nessun sito con quel nome: si servono i file della cartella predefinita come prima (un .htaccess che
+        // reindirizza www.example.test, un percorso di un sito), ma dove sarebbe comparso il cruscotto (la pagina
+        // principale senza index, o nessuna cartella web) una pagina 404 dice che il sito non c'è (no_site_here)
+        const char* nm = dot ? dot + 1 : h;
+        size_t nl = dot ? (size_t)(h + bl - dot - 1) : bl;
+        if ((!s->static_dir || !s->cfg.no_auto_sites) && nl < sizeof(rq->no_site)) { memcpy(rq->no_site, nm, nl); rq->no_site[nl] = '\0'; }
         return;
     }
 }
@@ -2595,7 +2603,37 @@ static bool segvault_data_file(const char* path) {
 
 // sito web (static_dir): file statici, script .php, cartelle con index.php / index.html,
 // e il "front controller" (un percorso che non esiste va a /index.php: URL di WordPress e Laravel)
+static bool no_site_here(const Request* rq) {
+    return rq->no_site[0] && !rq->proxy && !strcmp(rq->path, "/") && (!rq->root || !has_index(rq->root));
+}
+static void no_site_page(SvServer* s, Request* rq, Response* rs) {
+    JsonBuf* b = &rs->body;
+    page_start(b, "No such site");
+    jb_lit(b, "<h1>No site called &ldquo;");
+    html_esc(b, rq->no_site);
+    jb_lit(b, "&rdquo;</h1>");
+    if (client_is_local(rq)) {                            // (i percorsi del computer solo a chi è su questo computer)
+        if (s->static_dir && !s->cfg.no_auto_sites) {
+            jb_lit(b, "<p class=\"sub\">Every folder of the web folder is a site. Create the folder <code>");
+            html_esc(b, s->static_dir);
+            jb_lit(b, "/");
+            html_esc(b, rq->no_site);
+            jb_lit(b, "</code> and reload this page.</p>");
+        } else if (!s->static_dir)
+            jb_lit(b, "<p class=\"sub\">This server has no web folder yet: choose one in the app (Server &rsaquo; Web folder) or start "
+                      "<code>segvault-server</code> with <code>--static DIR</code>. Every folder inside it becomes a site.</p>");
+        else jb_lit(b, "<p class=\"sub\">Sites from folders are turned off (<code>--no-auto-sites</code>); add it with <code>--site NAME=DIR</code>.</p>");
+        jb_printf(b, "<p><a class=\"btn\" href=\"http://localhost:%d/\">All sites</a></p>", s->port);
+    } else jb_lit(b, "<p class=\"sub\">This server has no site with that name.</p>");
+    jb_lit(b, "</main></body></html>");
+    rs->status = 404;
+    rs->content_type = "text/html; charset=utf-8";
+    rs->extra_headers = "Cache-Control: no-store\r\n";
+    snprintf(rs->detail, sizeof(rs->detail), "no site %.100s", rq->no_site);
+}
+
 static void handle_web(SvServer* s, Request* rq, Response* rs) {
+    if (no_site_here(rq)) { no_site_page(s, rq, rs); return; }
     const char* p = rq->path;
     // niente "..", backslash o percorsi nascosti: si resta dentro static_dir
     for (const char* q = p; *q; q++) {
@@ -3224,6 +3262,7 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         return;
     }
     if ((!strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11)) && client_is_local(rq)) { dashboard(s, rs); return; }
+    if (no_site_here(rq)) { no_site_page(s, rq, rs); return; }   // NOME.localhost senza quel sito: non il cruscotto
     if (rq->root) { handle_web(s, rq, rs); return; }
     if (!strcmp(rq->path, "/") && client_is_local(rq)) { dashboard(s, rs); return; }
     if (apl) json_error(rs, 404, "not found (the API is under %s)", s->api);
