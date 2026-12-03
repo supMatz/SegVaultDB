@@ -1427,14 +1427,14 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_web` | 66 | Server web come ambiente di sviluppo: siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
 | `test_mail` | 56 | Cattura delle email: SMTP, archivio, MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
 | `test_tls` | 37 | HTTPS e HTTP/2 con curl e la CA locale (saltato senza curl o OpenSSL) |
-| `test_php` | 132 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
+| `test_php` | 150 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
 | `test_grid_edit` | 27 | Modifica dei dati nella griglia: analisi dei risultati, `UPDATE` / `INSERT` / `DELETE` generati ed eseguiti, chiavi composte, join, apici e backslash, letterali di export e dump |
 | `test_table_design` | 33 | Designer delle tabelle: SQL `CREATE` / `ALTER` generato, eseguito sul motore e ricaricato dal catalogo |
 | `test_schema_model` | 52 | Diagramma dello schema: relazioni dal catalogo, SQL delle azioni eseguito sul motore, posizioni e layout |
 | `test_db_tools` | 19 | Ricerca in tutto il database e panoramica delle tabelle |
 | `test_png` | 12 | Encoder PNG: il flusso deflate si decomprime e ridà i dati, chunk e CRC corretti |
 | `test_auth` | 119 | Utenti e permessi: istruzioni di gestione, controllo degli statement, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |
-| `test_sessions` | 117 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, livelli di isolamento, recupero dopo un crash |
+| `test_sessions` | 290 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, livelli di isolamento (REPEATABLE READ con fotografia), letture lunghe su più tabelle che cedono il motore, letture parallele dentro una transazione, recupero dopo un crash |
 | `test_parallel` | 31 | Letture parallele: correttezza, scalabilità, lettori a freddo dopo un riavvio, sottoquery annidate con 512 KB di stack |
 | `test_mysql_import` | 59 | Import di un dump di MySQL: traduzione, lettura in streaming (a pezzi da 1 byte = tutto insieme), import da file con errori, `--force` e annullamento, dump e reimport |
 | `test_overflow` | 58 | Righe grandi: pagine di overflow (fino a 64 MB per riga, 16 MB per testo), transazioni, riavvio, crash |
@@ -1536,6 +1536,24 @@ MariaDB (latenze e memoria: MariaDB / SegVault).
 | spazio su disco | 13 MB | 154 MB | **×11,4 meno** | 350 MB | 661 MB | **×1,9 meno** |
 
 I commit con fsync sono limitati dal disco per entrambi: differenze di pochi punti sono rumore.
+
+**Avvio, memoria e disco** (`python3 -I bench/footprint.py`, 3 dicembre 2026, mediana di 5 esecuzioni, 16 CPU, NVMe;
+MariaDB 10.11 dall'archivio binario con le impostazioni predefinite, cioè il database che XAMPP, Laragon, FlyEnv ed
+EnvKit installano). SegVault, nello stesso processo, serve anche web, PHP, posta e HTTPS.
+
+| | SegVault 1.8.0 | MariaDB 10.11 | rapporto |
+|---|---:|---:|---:|
+| prima messa in servizio (cartella dati vuota → pronto; MariaDB: `mariadb-install-db` + avvio) | 10,9 ms | 1 791 ms | **×164** |
+| avvio con dati esistenti (→ handshake MySQL; SegVault anche HTTP) | 9,4 ms | 74,3 ms | **×7,9** |
+| arresto (SIGTERM → uscita) | 114 ms | 264 ms | **×2,3** |
+| memoria a riposo (RSS) | 11,7 MB | 221 MB | **×18,9 meno** |
+| cartella dati appena creata | < 0,1 MB | 113 MB | — |
+| eseguibile (senza simboli di debug) | 1,7 MB | 292 MB (`mariadbd`), 1,1 GB l'archivio | **×170 meno** |
+
+Con PHP (php-cgi 8.5, 4 processi): il server resta a 11,8 MB, i processi php-cgi occupano 106 MB (gli stessi di
+php-fpm in uno stack nativo); la prima richiesta PHP risponde in 0,8 ms, la prima di un sito su un'altra versione di
+PHP (processi avviati in quel momento) in 21,9 ms. Non misurati qui: le GUI Electron di FlyEnv ed EnvKit e i web
+server nginx / Apache (non installati su questa macchina).
 
 **Letture e scritture insieme** (sonda con 1 milione di righe, 2 lettori che scansionano la tabella di continuo e
 uno scrittore a transazioni brevi; prima = la 1.8.0 senza le cessioni del motore): 19 197 scritture in 2 s con
