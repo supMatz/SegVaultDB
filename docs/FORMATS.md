@@ -87,11 +87,17 @@ Writes take table locks held until `COMMIT` (deadlocks: error 1213, waits over 3
 table being written by another open transaction see its last committed version. The default level is
 `READ COMMITTED` (`@@transaction_isolation` = `READ-COMMITTED`): a plain `SELECT` in a transaction releases its
 read locks at the end of the statement. `SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL …` and
-`transaction_isolation = '…'` take effect: under `REPEATABLE READ` and `SERIALIZABLE` the read locks of a
-transaction are kept until `COMMIT` and committed-version reads are not used (a writer waits for the reader), so a
-second read returns the same data. This is table-level serializable isolation, stronger than InnoDB's REPEATABLE
-READ snapshot (less concurrency; two transactions that read and then write the same table can deadlock).
-`READ UNCOMMITTED` runs as `READ COMMITTED`.
+`transaction_isolation = '…'` take effect. Under `REPEATABLE READ` (as InnoDB) the plain `SELECT`s of a transaction
+read the snapshot taken by the first of them, plus the transaction's own changes, without keeping read locks (a
+writer never waits for the reader); `UPDATE`, `DELETE` and locking reads (`FOR UPDATE`, `FOR SHARE`) work on the
+latest committed version under locks. A statement that is not tracked row by row (a write to a table with triggers,
+`VACUUM`, ...) executed meanwhile renews the snapshot; DDL waits for open transactions. Under `SERIALIZABLE` the read
+locks of a transaction are kept until `COMMIT` and committed-version reads are not used (a writer waits for the
+reader): table-level serializable isolation (less concurrency; two transactions that read and then write the same
+table can deadlock). `READ UNCOMMITTED` runs as `READ COMMITTED`.
+
+Long reads (`SELECT` outside a transaction, also with joins, subqueries, views, `UNION`, `WITH`) give the engine to
+waiting writers between pages and keep reading the version of their start.
 
 ## Limits
 

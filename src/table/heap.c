@@ -470,9 +470,12 @@ static _Thread_local int t_nsnaps;
 
 void heap_snapshot_set(const HeapSnapshot* snaps, int n) { t_snaps = snaps; t_nsnaps = snaps ? n : 0; }
 
+static _Thread_local const HeapSnapshot* (*t_resolver)(uint32_t root);
+void heap_set_snapshot_resolver(const HeapSnapshot* (*fn)(uint32_t root)) { t_resolver = fn; }
+
 static const HeapSnapshot* snap_of(uint32_t root) {
     for (int i = 0; i < t_nsnaps; i++) if (t_snaps[i].root == root && root) return &t_snaps[i];
-    return NULL;
+    return t_resolver && root ? t_resolver(root) : NULL;
 }
 
 bool heap_snapshot_active(uint32_t root) { return snap_of(root) != NULL; }
@@ -712,7 +715,15 @@ HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema) {
 
 static void damage(uint32_t page, const char* what);
 static _Thread_local void (*t_page_hook)(HeapScan*);
+static _Thread_local int t_yscans;                  // scansioni aperte che possono cedere il motore
 void heap_set_page_hook(void (*fn)(HeapScan* scan)) { t_page_hook = fn; }
+void heap_scan_allow_yield(HeapScan* scan) {
+    if (!scan || scan->yieldable) return;
+    scan->yieldable = true;
+    t_yscans++;
+}
+// fra due pagine: la lettura può cedere il motore (una sola scansione così aperta: nessun'altra ha una pagina a metà)
+#define PAGE_HOOK_OK(scan) (t_page_hook && (scan)->yieldable && t_yscans == 1 && (scan)->pages_seen)
 
 static int org_cmp(const void* a, const void* b) {
     const HeapOrg* x = a;
@@ -806,7 +817,7 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
         // la pagina resta pinnata finché la scansione non passa alla successiva
         if (!scan->page || scan->page->page_id != scan->current_page) {
             scan_release(scan);
-            if (t_page_hook && scan->pages_seen) {          // fra due pagine: la lettura può cedere il motore
+            if (PAGE_HOOK_OK(scan)) {                       // fra due pagine: la lettura può cedere il motore
                 t_page_hook(scan);
                 if (sv_scan_cancelled()) { scan->done = true; return NULL; }
             }
@@ -824,7 +835,7 @@ const uint8_t* heap_scan_next_raw(HeapScan* scan, RID* out_rid, size_t* out_len)
             if (scan->org_i < scan->norgs && scan->orgs[scan->org_i].slot <= scan->current_slot) {
                 // riga confermata cambiata, al suo posto: quello che c'è ora in questo slot è nuovo o cambiato
                 const HeapOrg* o = &scan->orgs[scan->org_i++];
-                if (o->slot == scan->current_slot) scan->current_slot++;
+                if (o->slot == scan->current_slot && !o->keep_cur) scan->current_slot++;
                 if (out_rid) *out_rid = (RID){ scan->current_page, o->slot };
                 if (out_len) *out_len = o->len;
                 return o->data;
@@ -887,7 +898,7 @@ long long heap_scan_count(HeapScan* scan) {
     while (scan->current_page != 0) {
         if (sv_scan_cancelled()) { scan_release(scan); scan->done = true; return -1; }
         scan_release(scan);
-        if (t_page_hook && scan->pages_seen) {
+        if (PAGE_HOOK_OK(scan)) {
             t_page_hook(scan);                               // la lettura ha ceduto il motore: da qui riga per riga
             if (sv_scan_cancelled()) { scan->done = true; return -1; }
             if (scan->snap) {                                // (le pagine già contate restano contate)
@@ -943,6 +954,7 @@ Tuple* heap_scan_next(HeapScan* scan, RID* out_rid) {
 
 void heap_scan_close(HeapScan* scan) {
     if (!scan) return;
+    if (scan->yieldable) t_yscans--;
     scan_release(scan);
     free(scan->ovbuf);
     free(scan->orgs);

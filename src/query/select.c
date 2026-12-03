@@ -540,11 +540,16 @@ static bool source_fill(Source* s, TableSchema* ts, const ORows* src_rows) {
     return ok;
 }
 
+// (P1.17, vedi plan_prepare_ex)
+static _Thread_local bool t_mat_yield;          // il prossimo piano è una sorgente materializzata di un piano che cede
+static _Thread_local bool t_prep_yield;         // il piano che si sta preparando può cedere
 // sorgente calcolata (vista, WITH, tabella derivata): esegue la query e ne copia le righe
 static bool source_materialize(ExecCtx* x, Source* s, ASTNode* q, int depth, const CteScope* scope,
                                const char* what, char* err, size_t errn) {
     char perr[300] = "";
+    t_mat_yield = t_prep_yield;                         // (si materializza mentre si prepara il piano che la usa)
     SelectPlan* sp = plan_prepare(x, q, depth + 1, NULL, scope, perr, sizeof(perr));
+    t_mat_yield = false;
     ORows rows = {0};
     if (!sp || !query_exec(sp, NULL, 0, &rows)) {
         snprintf(err, errn, "%s '%.64s': %.200s", what, s->table, sp ? sp->err : perr);
@@ -1370,8 +1375,25 @@ static void join_reorder(ExecCtx* x, ASTNode* n, const CteScope* scope) {
     }
 }
 
+// scansioni che possono cedere il motore (P1.17, lettura multipla): quelle della query principale e delle sorgenti
+// materializzate mentre la si prepara (viste, tabelle derivate, WITH: girano prima di ogni riga del piano che le usa),
+// e dei suoi rami. Mai quelle delle subquery nelle espressioni o laterali, che girano dentro una riga (un'altra
+// lettura è a metà)
+static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx* outer, const CteScope* ctes,
+                                     char* err, size_t errn, bool arm);
 static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* outer, const CteScope* ctes,
                                    char* err, size_t errn, bool arm) {
+    bool my = depth == 0 || t_mat_yield || (arm && t_prep_yield);
+    t_mat_yield = false;
+    bool prev = t_prep_yield;
+    t_prep_yield = my;
+    SelectPlan* p = plan_prepare_core(x, n, depth, outer, ctes, err, errn, arm);
+    t_prep_yield = prev;
+    if (p) p->may_yield = my;
+    return p;
+}
+static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx* outer, const CteScope* ctes,
+                                     char* err, size_t errn, bool arm) {
     if (!n || n->type != NODE_SELECT) { snprintf(err, errn, "Expected a SELECT"); return NULL; }
     if (depth > MAX_VIEW_DEPTH * 4) { snprintf(err, errn, "Query is nested too deeply"); return NULL; }
     SelectPlan* p = sv_calloc(1, sizeof(SelectPlan));
@@ -2070,6 +2092,7 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
     char* sbuf = sv_malloc(scap);
     EvalVal* kv = sv_malloc(sizeof(EvalVal) * (size_t)(ng ? ng : 1));
     HeapScan* scan = heap_scan_open(hf, S->ts);
+    if (p->may_yield) heap_scan_allow_yield(scan);    // (query principale: può cedere il motore fra le pagine)
     HMap gm = {0};
     SortKey* gk = NULL;
     int capg = 0, ngroups = 0;
@@ -2515,6 +2538,7 @@ static bool plan_load(SelectPlan* p) {
             }
             if (!done) {
                 HeapScan* scan = heap_scan_open(hf, S->ts);
+                if (p->may_yield) heap_scan_allow_yield(scan);
                 bool ended = true;
                 bool ok = scan && scan_rows(p, s, scan, scan_max, &ec, cur, &cap, &ended);
                 if (ok && p->batch > 0 && !ended) {           // lettura a blocchi: la scansione continua dopo
@@ -4464,6 +4488,7 @@ static bool count_scan(SelectPlan* p, long long* out) {
     ExprVec* f = &p->pre_static[0];
     HeapFile* hf = heap_open(p->x->bp, S->ts->root_page_id, S->ts->num_pages);
     HeapScan* scan = hf ? heap_scan_open(hf, S->ts) : NULL;
+    if (p->may_yield) heap_scan_allow_yield(scan);
     Tuple* view = f->n ? tuple_create(S->ts->num_columns) : NULL;
     size_t scap = SV_PAGE_SIZE + 64;
     char* sbuf = f->n ? sv_malloc(scap) : NULL;

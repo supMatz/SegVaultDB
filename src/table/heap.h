@@ -53,10 +53,12 @@ typedef struct {
     // versione confermata per posizione (snap->page_orgs): le righe confermate cambiate della pagina corrente, al loro posto
     struct HeapOrg* orgs;
     int norgs, caporgs, org_i;
+    bool yieldable;        // può cedere il motore fra una pagina e l'altra (heap_scan_allow_yield)
 } HeapScan;
 
 // riga confermata cambiata, al suo posto d'origine (versione confermata per posizione)
-typedef struct HeapOrg { uint16_t slot; uint32_t len; const uint8_t* data; } HeapOrg;
+// keep_cur: anche la riga che ora è in quello slot si legge (una riga nuova di chi legge dove ce n'era una cancellata)
+typedef struct HeapOrg { uint16_t slot; uint32_t len; const uint8_t* data; bool keep_cur; } HeapOrg;
 
 // Versione confermata di una tabella per chi legge mentre un'altra transazione la sta modificando
 // (letture che non aspettano le scritture): le righe nuove non confermate si nascondono, quelle
@@ -90,6 +92,13 @@ const HeapSnapshot* heap_snapshot_of(uint32_t root);        // NULL = nessuna ve
 // P1.17 fase 2, passo B: chiamata da una scansione prima di passare alla pagina successiva (nessuna pagina tenuta):
 // la lettura può cedere il motore agli scrittori e aggiornare scan->snap. Per thread, NULL = nessuna
 void heap_set_page_hook(void (*fn)(HeapScan* scan));
+// la scansione è della query principale (nessun'altra lettura aperta la contiene): l'aggancio delle pagine la può
+// fermare per cedere il motore, ma solo se è l'unica scansione così aperta nel thread
+void heap_scan_allow_yield(HeapScan* scan);
+// lettura multipla (P1.17): dopo una cessione ogni tabella letta dallo statement va letta nella versione del suo
+// inizio, anche quelle che non avevano una versione confermata. fn costruisce e installa quella della tabella con
+// quella radice (NULL = nessuna). Per thread, NULL = nessun risolutore
+void heap_set_snapshot_resolver(const HeapSnapshot* (*fn)(uint32_t root));
 
 // letture per RID in sequenza (indice, intervallo): la pagina resta fissata finché la riga seguente è sulla stessa
 // (prima un bp_fetch / bp_unpin per riga). heap_keep_release alla fine

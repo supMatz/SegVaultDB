@@ -92,6 +92,11 @@ static atomic_uint g_ry_poison;           // uno statement non sicuro è passato
 static atomic_int g_stmt_waiting;         // uno statement non sicuro aspetta g_stmt_rw: nessuna lettura nuova lo prende
 static _Thread_local bool g_holds_stmt;   // questo thread ha g_stmt_rw in esclusiva (fino all'uscita dal motore)
 static _Thread_local int g_lock_safe;     // > 0: chi prende il motore fa solo cose sicure (o le controlla dopo)
+// statement non sicuri (DDL, VACUUM, ...) eseguiti mentre c'erano viste di lettura vive: una vista REPEATABLE READ
+// (che non tiene g_stmt_rw fra uno statement e l'altro) si rinnova invece di leggere strutture cambiate sotto di lei.
+// Contati dopo l'esecuzione (uno statement fermato da un lock non ha cambiato niente)
+static atomic_uint g_unsafe_epoch;
+#define UNSAFE_BUMP() do { if (atomic_load(&g_ry_live)) atomic_fetch_add(&g_unsafe_epoch, 1); } while (0)
 static void wr_acquire_db(void) {
     atomic_fetch_add(&g_wr_waiting, 1);
     sv_rw_wr(&g_db_rw);
@@ -1167,18 +1172,20 @@ static long long named_lock_hook(int op, const char* name) {
 // ── livello di isolamento (P1.19) ───────────────────────────────
 // 0 READ UNCOMMITTED e 1 READ COMMITTED: una SELECT semplice in una transazione lascia i lock S a fine statement
 // e, davanti a una tabella in scrittura altrui, legge la versione confermata (READ UNCOMMITTED ha quindi le
-// garanzie di READ COMMITTED). 2 REPEATABLE READ e 3 SERIALIZABLE: in una transazione i lock S restano fino a
-// COMMIT e non si legge la versione confermata (si aspetta chi scrive), così una seconda lettura vede gli stessi
-// dati: è isolamento serializzabile a livello di tabella, più forte di REPEATABLE READ di InnoDB (meno concorrenza:
-// due transazioni che leggono e poi scrivono la stessa tabella possono finire in un deadlock).
+// garanzie di READ COMMITTED). 2 REPEATABLE READ (come InnoDB): le SELECT semplici della transazione leggono la vista
+// presa alla prima di loro (lettura coerente, MVCC: nessun lock tenuto, chi scrive non aspetta), più le modifiche della
+// transazione stessa; UPDATE / DELETE / FOR UPDATE / FOR SHARE leggono l'ultima versione sotto lock. 3 SERIALIZABLE:
+// i lock S restano fino a COMMIT e non si legge la versione confermata (si aspetta chi scrive): isolamento
+// serializzabile a livello di tabella (meno concorrenza: due transazioni che leggono e poi scrivono la stessa tabella
+// possono finire in un deadlock).
 static const char* const ISO_NAMES[] = { "READ-UNCOMMITTED", "READ-COMMITTED", "REPEATABLE-READ", "SERIALIZABLE" };
 static int  g_iso = 1;                  // della sessione attiva
 static int  g_iso_next = -1;            // solo la prossima transazione (-1 = nessuno)
 static bool g_iso_next_fresh;           // appena impostato: lo statement SET stesso non lo consuma
 static int  g_iso_global = 1;           // delle sessioni nuove (SET GLOBAL)
 static int  cur_iso(void) { return g_iso_next >= 0 ? g_iso_next : g_iso; }
-// in una transazione con REPEATABLE READ / SERIALIZABLE le letture tengono i lock fino a COMMIT
-static bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 2; }
+// in una transazione SERIALIZABLE le letture tengono i lock fino a COMMIT (REPEATABLE READ: vista coerente, rr_install)
+static bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 3; }
 
 static QueryResult* exec_one_in(ASTNode* stmt) {
     QueryResult* result = NULL;
@@ -1372,6 +1379,9 @@ struct DbSession {
     ExecSessionState ex;            // LAST_INSERT_ID(), FOUND_ROWS(), ROW_COUNT() della sessione (AUD-6)
     int          iso_p1;            // livello di isolamento della sessione + 1 (0 = READ COMMITTED, P1.19)
     int          iso_next_p1;       // SET TRANSACTION ISOLATION LEVEL senza SESSION: la prossima transazione + 1 (0 = nessuno)
+    bool         rr_on;             // vista REPEATABLE READ della transazione (rr_install): inizio, contatori
+    uint64_t     rr_S;
+    unsigned     rr_epoch, rr_losses;
 };
 
 
@@ -1417,6 +1427,7 @@ typedef struct {
     uint8_t  type;                 // LOG_INSERT / LOG_DELETE / LOG_UPDATE / LOG_UPDATE_MOVE; 0 = non registrata (memoria)
     uint8_t  ended;                // transazione finita, voce conservata per le letture che cedono il motore (passo B)
     RID      rid, nrid;
+    uint64_t end_seq;              // finita: g_chg_seq quando è finita (le viste di lettura dopo quell'istante la vedono)
 } TxChange;
 
 static TxChange* g_chg;
@@ -1433,8 +1444,39 @@ static uint64_t tx_now(void) { return g_db.exec_ctx.tx_id; }
 
 static void pg_note(const TxChange* c);
 static void chg_gc(void);
+// ── viste di lettura vive (P1.17, lettura multipla) ──
+// Una lettura che ha ceduto il motore legge la versione del suo inizio S (= g_chg_seq quando ha ceduto la prima volta:
+// prima nessuno scrittore è entrato). Le servono le modifiche finite dopo S: si conservano le voci finite con
+// end_seq > S della vista più vecchia (orizzonte), le altre si liberano. Prima si conservavano tutte finché c'era
+// una lettura sospesa qualunque: con letture continue non si liberavano mai
+#define RV_MAX 512
+static SvRwLock g_rv_lock = SV_RWLOCK_INIT;
+static uint64_t g_rv_s[RV_MAX];
+static int      g_rv_n;
+static int      g_gc_next = 1024;                 // voci finite oltre le quali si pulisce anche con viste vive
+static bool rv_register(uint64_t S) {
+    sv_rw_wr(&g_rv_lock);
+    bool ok = g_rv_n < RV_MAX;
+    if (ok) { g_rv_s[g_rv_n++] = S; atomic_fetch_add(&g_ry_live, 1); }
+    sv_rw_wrunlock(&g_rv_lock);
+    return ok;
+}
+static void rv_unregister(uint64_t S) {
+    sv_rw_wr(&g_rv_lock);
+    for (int i = 0; i < g_rv_n; i++)
+        if (g_rv_s[i] == S) { g_rv_s[i] = g_rv_s[--g_rv_n]; atomic_fetch_sub(&g_ry_live, 1); break; }
+    sv_rw_wrunlock(&g_rv_lock);
+}
+static uint64_t rv_horizon(void) {
+    uint64_t h = UINT64_MAX;
+    sv_rw_rd(&g_rv_lock);
+    for (int i = 0; i < g_rv_n; i++) if (g_rv_s[i] < h) h = g_rv_s[i];
+    sv_rw_rdunlock(&g_rv_lock);
+    return h;
+}
+#define CHG_GC_DUE() (g_nended && (!atomic_load(&g_ry_live) || g_nended >= g_gc_next))
 static bool chg_hook(uint64_t tx, const char* db, const char* table, uint8_t type, RID rid, RID nrid, uint8_t* old, size_t ol) {
-    if (g_nended) chg_gc();
+    if (CHG_GC_DUE()) chg_gc();
     if (g_nchg == g_capchg) {
         int nc = g_capchg ? g_capchg * 2 : 256;
         // blocco nuovo + copia invece di realloc: il ramo "memoria esaurita" usa ancora il vecchio (GCC 13 vedeva un
@@ -1531,7 +1573,8 @@ static void pg_rebuild(void) {
 // voce sintetica (solo con letture che possono cedere in corso): l'annullamento della voce con seq = tx (ROLLBACK,
 // ROLLBACK TO: pagine rimesse esattamente com'erano, CLR). Già finita: la leggono solo le versioni private (passo B)
 #define CHG_UNDO 250
-static bool chg_append_undo(const TxChange* src) {
+static bool chg_append_undo(const TxChange* srcp) {
+    const TxChange sc = *srcp, *src = &sc;               // (srcp è dentro g_chg, che qui si può riallocare)
     if (g_nchg == g_capchg) {
         int nc = g_capchg ? g_capchg * 2 : 256;
         TxChange* nv = sv_try_malloc(sizeof(TxChange) * (size_t)nc);
@@ -1548,6 +1591,7 @@ static bool chg_append_undo(const TxChange* src) {
     c->tid = src->tid;
     c->type = CHG_UNDO;
     c->ended = 1;
+    c->end_seq = c->seq;
     c->rid = src->rid;
     c->nrid = src->nrid;
     g_nended++;
@@ -1575,13 +1619,14 @@ static void chg_drop(uint64_t tx, uint64_t after, bool undone) {
     }
     executor_index_journal_drop(tx, after);              // (diario degli indici: stessa vita delle modifiche)
     sinc_drop_tx(tx);                                    // (versioni confermate incrementali che le usano)
-    if (g_nended) chg_gc();
+    if (CHG_GC_DUE()) chg_gc();
     // letture che possono cedere il motore in corso: le voci restano (finite) per la versione del loro inizio
     bool keep = atomic_load(&g_ry_live) > 0;
+    uint64_t endq = keep ? ++g_chg_seq : 0;              // l'istante della fine (dopo ogni inizio di vista già preso)
     int k = 0, last = -1, first = -1;
     for (int i = 0; i < g_nchg; i++) {
         if (g_chg[i].tx == tx && g_chg[i].seq > after && !g_chg[i].ended && g_chg[i].type != CHG_UNDO) {
-            if (keep) { g_chg[i].ended = 1; g_nended++; if (first < 0) first = k; last = k; }
+            if (keep) { g_chg[i].ended = 1; g_chg[i].end_seq = endq; g_nended++; if (first < 0) first = k; last = k; }
             else { free(g_chg[i].old); continue; }
         }
         g_chg[k++] = g_chg[i];
@@ -1593,7 +1638,7 @@ static void chg_drop(uint64_t tx, uint64_t after, bool undone) {
             g_chg_losses++;
             break;
         }
-    if (g_nchg == 0) { g_nctab = 0; g_ctab_last = -1; }   // nessuna modifica in sospeso: id da capo
+    if (g_nchg == 0 && !atomic_load(&g_ry_live)) { g_nctab = 0; g_ctab_last = -1; }   // nessuna modifica in sospeso: id da capo
     // dopo una transazione grande (un import da 5 milioni di righe: 384 MB di voci) l'elenco torna alla memoria
     if (g_nchg == 0 && g_capchg > 4096) {
         bool big = g_capchg > (1 << 20);
@@ -1606,17 +1651,21 @@ static void chg_drop(uint64_t tx, uint64_t after, bool undone) {
     }
     pg_rebuild();
 }
-// via le voci delle transazioni finite quando nessuna lettura che può cedere il motore è in corso (in esclusiva)
+// via le voci delle transazioni finite che nessuna vista di lettura viva può più chiedere: finite prima dell'inizio
+// della più vecchia (in esclusiva: nessuna vista nuova si registra intanto). Senza viste vive, tutte
 static void chg_gc(void) {
-    if (!g_nended || atomic_load(&g_ry_live) > 0) return;
-    int k = 0;
+    if (!g_nended) return;
+    uint64_t h = atomic_load(&g_ry_live) > 0 ? rv_horizon() : UINT64_MAX;
+    int k = 0, kept = 0;
     for (int i = 0; i < g_nchg; i++) {
-        if (g_chg[i].ended) { free(g_chg[i].old); continue; }
+        if (g_chg[i].ended && g_chg[i].end_seq <= h) { free(g_chg[i].old); continue; }
+        if (g_chg[i].ended) kept++;
         g_chg[k++] = g_chg[i];
     }
     g_nchg = k;
-    g_nended = 0;
-    if (g_nchg == 0) { g_nctab = 0; g_ctab_last = -1; }
+    g_nended = kept;
+    g_gc_next = kept * 2 > 1024 ? kept * 2 : 1024;
+    if (g_nchg == 0 && !atomic_load(&g_ry_live)) { g_nctab = 0; g_ctab_last = -1; }
 }
 
 typedef struct { RID rid; const uint8_t* old; size_t ol; bool fresh, dead; } SnapRow;
@@ -1673,11 +1722,14 @@ static int ridmap_find(const RidMap* mp, const SnapRow* m, RID r, size_t* slot) 
 // ricerche per chiave una mappa chiave -> origini costruita a richiesta per colonna. Lettori della stessa finestra la
 // condividono (le modifiche non cambiano finché tengono il motore in lettura); si libera a fine transazione (chg_drop)
 typedef struct { RID rid; int origin; bool fresh, dead; } SpPos;
-typedef struct { const uint8_t* old; uint32_t ol; int pos; bool deleted; RID orig; int pgnext; } SpOrg;   // orig: posto d'origine
+// orig: posto d'origine. hidden: la riga è stata cambiata da chi legge (REPEATABLE READ), che vede la sua versione;
+// keep_cur: chi legge ha messo una riga sua nello slot d'origine (cancellata da altri): si leggono tutte e due
+typedef struct { const uint8_t* old; uint32_t ol; int pos; bool deleted; RID orig; int pgnext; bool hidden, keep_cur; } SpOrg;
 typedef struct { int col; uint64_t* h; int* next; int* head; size_t hcap; int done; } SpKeys;
 typedef struct SnapInc {
     uint64_t tx, except, seq_done;
     int dbi, tid;
+    const TableSchema* ts;                    // (privata: la tabella, per ritrovarne l'id nelle modifiche)
     uint32_t root;
     bool bad;
     SpPos* pos; int npos, cappos;
@@ -1693,7 +1745,9 @@ typedef struct SnapInc {
     struct SnapInc* next;
 } SnapInc;
 // diario di una versione privata: la posizione tolta, quella creata, l'origine creata da una modifica (-1 = nessuna)
-typedef struct SpJ { uint64_t seq; int killed, created, orgn; uint8_t type; } SpJ;
+// modifica di chi legge (own): killed / orgn la posizione e l'origine nascoste in rid, killed2 / org2 in nrid, created
+// l'origine marcata keep_cur
+typedef struct SpJ { uint64_t seq; int killed, created, orgn, killed2, org2; uint8_t type; bool own; } SpJ;
 static SnapInc* g_sinc;
 static SvRwLock g_sinc_lock = SV_RWLOCK_INIT;
 
@@ -1809,7 +1863,7 @@ static int sinc_new_org(SnapInc* si, const uint8_t* old, uint32_t ol, RID orig) 
     if ((size_t)(si->npg + 1) * 2 > si->pgcap && !sinc_pg_grow(si)) return -1;
     size_t h = pg_slot_of(si, orig.page_id);
     if (si->pgh[h] < 0) { si->pgk[h] = orig.page_id; si->npg++; }
-    si->org[si->norg] = (SpOrg){ old, ol, -1, false, orig, si->pgh[h] };
+    si->org[si->norg] = (SpOrg){ old, ol, -1, false, orig, si->pgh[h], false, false };
     si->pgh[h] = si->norg;
     return si->norg++;
 }
@@ -1821,8 +1875,8 @@ static int sinc_page_orgs_cb(const void* inc, uint32_t page, HeapOrg* out, int m
     int n = 0;
     for (int o = si->pgh[h]; o >= 0; o = si->org[o].pgnext) {
         const SpOrg* g = &si->org[o];
-        if (!g->old) continue;
-        if (n < max) out[n] = (HeapOrg){ g->orig.slot_id, g->ol, g->old };
+        if (!g->old || g->hidden) continue;
+        if (n < max) out[n] = (HeapOrg){ g->orig.slot_id, g->ol, g->old, g->keep_cur };
         n++;
     }
     return n;
@@ -1853,6 +1907,14 @@ static void sinc_undo(SnapInc* si, const TxChange* c) {
     while (lo < hi) { int m = (lo + hi) / 2; if (si->jr[m].seq < c->tx) lo = m + 1; else hi = m; }
     if (lo >= si->njr || si->jr[lo].seq != c->tx) { si->bad = true; return; }   // (mai applicata: non dovrebbe)
     const SpJ* e = &si->jr[lo];
+    if (e->own) {                                          // modifica di chi legge annullata: com'era prima di lei
+        if (e->created >= 0) si->org[e->created].keep_cur = false;
+        if (e->org2 >= 0) si->org[e->org2].hidden = false;
+        if (e->killed2 >= 0 && sinc_revive(si, e->killed2) < 0) si->bad = true;
+        if (e->orgn >= 0) si->org[e->orgn].hidden = false;
+        if (e->killed >= 0 && sinc_revive(si, e->killed) < 0) si->bad = true;
+        return;
+    }
     switch (e->type) {
     case LOG_INSERT:
         sinc_kill(si, e->created);
@@ -1870,6 +1932,49 @@ static void sinc_undo(SnapInc* si, const TxChange* c) {
         break;
     default: si->bad = true;
     }
+}
+// origine con posto d'origine r (al più una: le origini sono le righe della versione, una per posto). Le scansioni la
+// mettono in quello slot, cancellata o spostata altrove, saltando quello che ora c'è: una riga propria lì va letta
+static int sinc_org_at(const SnapInc* si, RID r) {
+    if (!si->pgcap) return -1;
+    size_t h = pg_slot_of(si, r.page_id);
+    for (int o = si->pgh[h]; o >= 0; o = si->org[o].pgnext)
+        if (si->org[o].orig.slot_id == r.slot_id && si->org[o].old && !si->org[o].hidden) return o;
+    return -1;
+}
+// una modifica di chi legge (REPEATABLE READ, P1.19): quello che ha fatto si vede com'è ora. Le sue righe sono sotto
+// lock (nessun altro le cambia finché la transazione è aperta): la posizione che le dava una versione vecchia sparisce,
+// e così l'origine che la rappresentava; una riga sua nello slot di una riga della versione cancellata da altri si
+// legge insieme a quella. Nel diario (own) per l'annullamento (ROLLBACK TO)
+static void sinc_own(SnapInc* si, const TxChange* c) {
+    SpJ j = { c->seq, -1, -1, -1, -1, -1, c->type, true };
+    size_t slot;
+    int at = sinc_find_pos(si, c->rid, &slot);
+    if (at >= 0) {
+        j.killed = at;
+        int o = si->pos[at].origin;
+        sinc_kill(si, at);
+        if (o >= 0 && !si->org[o].hidden && c->type != LOG_INSERT) { si->org[o].hidden = true; j.orgn = o; }
+    }
+    RID dst = c->type == LOG_UPDATE_MOVE ? c->nrid : c->rid;
+    if (c->type == LOG_UPDATE_MOVE && (at = sinc_find_pos(si, c->nrid, &slot)) >= 0) {
+        j.killed2 = at;
+        int o = si->pos[at].origin;
+        sinc_kill(si, at);
+        if (o >= 0 && !si->org[o].hidden) { si->org[o].hidden = true; j.org2 = o; }
+    }
+    if (c->type == LOG_INSERT || c->type == LOG_UPDATE_MOVE) {
+        int o = sinc_org_at(si, dst);
+        if (o >= 0 && !si->org[o].keep_cur) { si->org[o].keep_cur = true; j.created = o; }
+    }
+    if (si->njr == si->capjr) {
+        int nc = si->capjr ? si->capjr * 2 : 256;
+        SpJ* nj = sv_try_realloc(si->jr, sizeof(SpJ) * (size_t)nc);
+        if (!nj) { si->bad = true; return; }
+        si->jr = nj;
+        si->capjr = nc;
+    }
+    si->jr[si->njr++] = j;
 }
 // una modifica registrata (stessa logica di snapshot_build, una alla volta)
 static void sinc_apply(SnapInc* si, const TxChange* c) {
@@ -1929,7 +2034,7 @@ static void sinc_apply(SnapInc* si, const TxChange* c) {
             si->jr = nj;
             si->capjr = nc;
         }
-        si->jr[si->njr++] = (SpJ){ c->seq, killed, created, orgn, c->type };
+        si->jr[si->njr++] = (SpJ){ c->seq, killed, created, orgn, -1, -1, c->type, false };
     }
 }
 // le modifiche arrivate dopo l'ultima volta (g_chg è in ordine di seq: la prima nuova con una ricerca binaria)
@@ -2034,6 +2139,7 @@ static int sinc_key_rows_cb(const void* inc, const TableSchema* ts, int col, con
     for (int o = km->head[(size_t)h & (km->hcap - 1)]; o >= 0; o = km->next[o]) {
         if (km->h[o] != h) continue;
         const SpOrg* g = &si->org[o];
+        if (g->hidden) continue;                               // (cambiata da chi legge: la sua versione è nell'indice)
         if (!executor_row_key(ts, g->old, g->ol, col, kb, sizeof(kb)) || strcmp(kb, key)) continue;   // (collisione)
         RID r = g->deleted || g->pos < 0 ? (RID){ 0xFFFFFFFFu, 0 } : si->pos[g->pos].rid;
         cb(ctx, r, g->old, g->ol);
@@ -2074,7 +2180,8 @@ static bool sinc_snapshot(uint64_t tx, uint64_t except, int dbi, const char* tab
     return true;
 }
 
-static _Thread_local HeapSnapshot g_snaps[16];   // per thread: anche le letture in parallelo (readonly_run) ne costruiscono
+#define SNAP_MAX 32
+static _Thread_local HeapSnapshot g_snaps[SNAP_MAX];   // per thread: anche le letture in parallelo (readonly_run) ne costruiscono
 static _Thread_local int g_nsnaps;
 
 static void snapshot_clear(void) {
@@ -2087,84 +2194,220 @@ static void snapshot_clear(void) {
     g_nsnaps = 0;
 }
 
-// ── P1.17 fase 2, passo B: una lettura lunga cede il motore agli scrittori ─────────────────────────────────────────
-// Una SELECT su una sola tabella (via parallela, niente join / subquery / viste) che la legge per intero, fra una
-// pagina e l'altra, se uno scrittore aspetta: lascia il motore, lo riprende, e continua leggendo la versione del suo
-// inizio. Quella versione è una SnapInc privata (costruita alla prima cessione dalle modifiche aperte, identica alla
-// condivisa) avanzata con tutte le modifiche arrivate dopo, di chiunque, anche finite (si conservano finché la
-// lettura è in corso, chg_drop). Le scansioni la leggono per posizione (righe confermate cambiate al loro posto
-// d'origine): le pagine già lette restano lette, e nessuna riga spostata o cancellata dopo si perde o si ripete.
-// Pagine e strutture lette dopo la cessione: solo quelle della scansione (catena delle pagine: una pagina non esce
-// mai da metà catena, quelle nuove hanno solo righe nuove); lo schema non cambia (gli statement non sicuri aspettano
-// la fine della lettura: g_stmt_rw)
+// ── P1.17: una lettura lunga cede il motore agli scrittori (lettura multipla) ──────────────────────────────────────
+// Una SELECT della via parallela, fra una pagina e l'altra di una scansione della query principale (non delle
+// subquery, che girano dentro una riga), se uno scrittore aspetta: lascia il motore, lo riprende, e continua leggendo
+// la versione del suo inizio S. Vale per tutte le tabelle che legge, anche in join, subquery, viste, UNION, CTE: dopo
+// la prima cessione ogni tabella ha una versione privata (SnapInc privata), costruita quando la si legge
+// (rv_resolve) dalle modifiche aperte in S e da tutte quelle arrivate dopo, di chiunque, anche finite (end_seq: le voci
+// finite dopo S restano finché la vista è viva, chg_gc). Le scansioni la leggono per posizione (righe confermate
+// cambiate al loro posto d'origine): le pagine già lette restano lette, e nessuna riga spostata o cancellata dopo si
+// perde o si ripete. Le sorgenti di una query si caricano una dopo l'altra (i join usano tabelle hash sulle righe
+// caricate), quindi fra due pagine della scansione principale nessun'altra lettura è a metà (heap_scan_allow_yield:
+// una sola scansione così aperta). Lo schema non cambia: gli statement non sicuri aspettano la fine delle letture
+// sospese (g_stmt_rw, preso in lettura alla prima cessione)
 static _Thread_local struct {
-    bool on;
-    int dbi;
-    TableSchema* ts;
-    SnapInc* p;                 // versione dell'inizio dello statement, dalla prima cessione
+    bool on;                    // può cedere (SELECT della via parallela)
+    bool view;                  // vista S attiva: risolutore delle versioni private (dopo la prima cessione, o da subito
+                                // per le letture dentro una transazione e per REPEATABLE READ)
+    bool reg;                   // S registrata da questo statement (rv_register): si toglie alla fine
+    bool yielded;               // ha ceduto almeno una volta
+    bool stmt_rd;               // tiene g_stmt_rw in lettura
+    uint64_t S;                 // inizio della vista (g_chg_seq)
+    uint64_t own;               // transazione di chi legge (REPEATABLE READ): le sue modifiche si vedono come sono
+    unsigned losses;            // g_chg_losses all'inizio
     unsigned poison;
     bool failed;
+    bool sess_reg;              // S è la vista REPEATABLE READ della sessione (già registrata)
+    uint32_t noroot[32];         // radici senza versione (fuori dal catalogo, o uguali alla vista): si leggono come sono
+    int nnoroot;
 } g_ry;
+#define RY_FAIL_MSG "Query interrupted: the table changed in a way this read could not follow; run it again"
 
-static SnapInc* ry_build(void) {
+static bool rv_table_of(uint32_t root, int* dbi, TableSchema** ts) {
+    Catalog* c = g_db.catalog;
+    for (int d = 0; c && d < c->num_databases; d++)
+        for (int t = 0; t < c->databases[d].num_tables; t++)
+            if (c->databases[d].tables[t]->root_page_id == root) { *dbi = d; *ts = c->databases[d].tables[t]; return true; }
+    return false;
+}
+// versione della tabella all'istante S: le modifiche aperte in S (finite dopo, o non ancora) e tutte quelle dopo S
+static SnapInc* rv_build(int dbi, TableSchema* ts) {
     SnapInc* si = sv_try_calloc(1, sizeof(SnapInc));
     if (!si) return NULL;
-    si->dbi = g_ry.dbi;
-    si->tid = ctab_id(g_db.catalog->databases[g_ry.dbi].name, g_ry.ts->name, false);
-    si->root = g_ry.ts->root_page_id;
-    si->losses = g_chg_losses;
+    si->dbi = dbi;
+    si->ts = ts;
+    si->tid = ctab_id(g_db.catalog->databases[dbi].name, ts->name, false);
+    si->root = ts->root_page_id;
+    si->losses = g_ry.losses;
     si->priv = true;
     sv_rw_init(&si->klock);
-    if (si->tid >= 0) sinc_advance_mode(si, false);      // le modifiche aperte ora (= all'inizio: nessuno ha scritto)
+    uint64_t S = g_ry.S;
+    for (int i = 0; si->tid >= 0 && i < g_nchg && !si->bad; i++) {
+        const TxChange* c = &g_chg[i];
+        if (c->tid != (uint16_t)si->tid) continue;
+        if (c->seq <= S && (c->type == CHG_UNDO || !c->tx || (c->ended && c->end_seq <= S))) continue;   // già in S
+        if (g_ry.own && c->tx == g_ry.own && c->type != CHG_UNDO) sinc_own(si, c);   // (sue, anche annullate dopo: com'è ora)
+        else sinc_apply(si, c);
+    }
     si->seq_done = g_chg_seq;
     if (si->bad) { sinc_free(si); return NULL; }
     return si;
 }
-static bool ry_advance(SnapInc* si) {
-    if (g_chg_losses != si->losses) return false;        // modifiche non registrate nel frattempo
-    if (si->tid < 0) si->tid = ctab_id(g_db.catalog->databases[g_ry.dbi].name, g_ry.ts->name, false);
-    if (si->tid >= 0) sinc_advance_mode(si, true);
-    si->seq_done = g_chg_seq;
-    return !si->bad;
-}
-static bool ry_install(HeapScan* scan) {
-    int k = -1;
-    for (int i = 0; i < g_nsnaps; i++) if (g_snaps[i].root == g_ry.ts->root_page_id) k = i;
-    if (k < 0) { if (g_nsnaps >= 16) return false; k = g_nsnaps++; }
+static void rv_set(int k, SnapInc* si) {
     free(g_snaps[k].hide); free(g_snaps[k].repl_rid); free(g_snaps[k].repl); free(g_snaps[k].repl_len);
     free(g_snaps[k].extra); free(g_snaps[k].extra_len);
     memset(&g_snaps[k], 0, sizeof(g_snaps[k]));
-    g_snaps[k].root = g_ry.ts->root_page_id;
-    g_snaps[k].inc = g_ry.p;
+    g_snaps[k].root = si->root;
+    g_snaps[k].inc = si;
     g_snaps[k].find = sinc_find_cb;
     g_snaps[k].extra_at = sinc_extra_cb;
     g_snaps[k].key_rows = sinc_key_rows_cb;
     g_snaps[k].page_orgs = sinc_page_orgs_cb;
+}
+static bool rv_priv(int k) { return g_snaps[k].inc && ((const SnapInc*)g_snaps[k].inc)->priv; }
+// la versione privata di una tabella letta dopo una cessione (heap_set_snapshot_resolver)
+static const HeapSnapshot* rv_resolve(uint32_t root) {
+    if (!g_ry.view) return NULL;
+    for (int i = 0; i < g_ry.nnoroot; i++) if (g_ry.noroot[i] == root) return NULL;
+    int dbi = -1;
+    TableSchema* ts = NULL;
+    if (!rv_table_of(root, &dbi, &ts)) {
+        if (g_ry.nnoroot < 32) g_ry.noroot[g_ry.nnoroot++] = root;
+        return NULL;
+    }
+    SnapInc* si = g_nsnaps < SNAP_MAX ? rv_build(dbi, ts) : NULL;
+    if (!si) {                                           // (memoria, troppe tabelle): mai righe di un'altra versione
+        g_ry.on = false;
+        g_ry.failed = true;
+        sv_scan_abort(RY_FAIL_MSG);
+        return NULL;
+    }
+    // nessuna riga diversa dalla vista (nessuno l'ha toccata dopo S, nessuna modifica aperta in S, solo righe nuove
+    // proprie): la tabella si legge com'è, con gli indici (una versione attiva li esclude). Vale fino alla prossima
+    // cessione, che svuota questo elenco (gli scrittori possono cambiarla)
+    if (!si->npos && !si->norg && !si->ndel) {
+        sinc_free(si);
+        if (g_ry.nnoroot < 32) g_ry.noroot[g_ry.nnoroot++] = root;
+        return NULL;
+    }
+    int k = g_nsnaps++;
+    rv_set(k, si);
     heap_snapshot_set(g_snaps, g_nsnaps);
-    scan->snap = heap_snapshot_of(scan->hf->root_page_id);
-    return scan->snap != NULL;
+    return &g_snaps[k];
+}
+// prima cessione: la vista S si registra (le modifiche che finiranno restano; già fatto per REPEATABLE READ), le
+// versioni confermate condivise diventano private (quelle condivise si liberano a fine transazione dello scrittore),
+// il risolutore si attiva. Una vista già attiva (lettura dentro una transazione) ha già S: col motore in lettura dal
+// suo inizio nessuno ha scritto
+static bool ry_first(bool registered) {
+    if (atomic_load(&g_stmt_waiting) || !sv_rw_tryrd(&g_stmt_rw)) return false;   // uno statement non sicuro aspetta
+    g_ry.stmt_rd = true;
+    if (!g_ry.view) { g_ry.S = g_chg_seq; g_ry.losses = g_chg_losses; }
+    if (!registered && !g_ry.reg) {
+        if (!rv_register(g_ry.S)) { g_ry.on = false; return false; }
+        g_ry.reg = true;
+    }
+    g_ry.yielded = true;
+    g_ry.view = true;
+    for (int k = 0; k < g_nsnaps; k++) {
+        if (rv_priv(k)) continue;
+        int dbi = -1;
+        TableSchema* ts = NULL;
+        SnapInc* si = rv_table_of(g_snaps[k].root, &dbi, &ts) ? rv_build(dbi, ts) : NULL;
+        if (!si) { g_ry.on = false; return false; }      // (si legge senza cedere; la vista resta registrata fino alla fine)
+        rv_set(k, si);
+    }
+    heap_snapshot_set(g_snaps, g_nsnaps);
+    heap_set_snapshot_resolver(rv_resolve);
+    return true;
+}
+// dopo la ripresa: ogni versione privata avanza con le modifiche arrivate intanto
+static bool ry_advance_all(void) {
+    if (g_chg_losses != g_ry.losses || atomic_load(&g_ry_poison) != g_ry.poison) return false;
+    for (int k = 0; k < g_nsnaps; k++) {
+        if (!rv_priv(k)) return false;
+        SnapInc* si = (SnapInc*)g_snaps[k].inc;
+        if (si->tid < 0) si->tid = ctab_id(g_db.catalog->databases[si->dbi].name, si->ts->name, false);
+        if (si->tid >= 0) sinc_advance_mode(si, true);
+        si->seq_done = g_chg_seq;
+        if (si->bad) return false;
+    }
+    return true;
 }
 static void reader_yield(HeapScan* scan) {
     if (!g_ry.on || !atomic_load_explicit(&g_wr_waiting, memory_order_relaxed)) return;
-    if (!scan->hf || scan->hf->root_page_id != g_ry.ts->root_page_id) return;
-    if (!g_ry.p && !(g_ry.p = ry_build())) { g_ry.on = false; return; }   // (memoria: si legge senza cedere)
+    if (!g_ry.yielded && !ry_first(g_ry.sess_reg)) return;
     sv_rw_rdunlock(&g_db_rw);
     atomic_fetch_add(&g_rd_waiting, 1);                  // (lo scrittore entra prima: il lock dà la precedenza a loro)
     sv_rw_rd(&g_db_rw);
     atomic_fetch_sub(&g_rd_waiting, 1);
     atomic_fetch_add_explicit(&g_reader_yields, 1, memory_order_relaxed);
-    if (atomic_load(&g_ry_poison) != g_ry.poison || !ry_advance(g_ry.p) || !ry_install(scan)) {
+    g_ry.nnoroot = 0;                                    // (tabelle uguali alla vista: gli scrittori le hanno forse cambiate)
+    bool adv = ry_advance_all();
+    scan->snap = adv ? heap_snapshot_of(scan->hf->root_page_id) : NULL;   // (NULL: la tabella è uguale alla vista)
+    if (!adv || g_ry.failed) {
         g_ry.on = false;
         g_ry.failed = true;
-        sv_scan_abort("Query interrupted: the table changed in a way this read could not follow; run it again");
+        sv_scan_abort(RY_FAIL_MSG);
     }
+}
+// fine dello statement (col motore ancora in lettura)
+static void ry_end(void) {
+    heap_set_page_hook(NULL);
+    heap_set_snapshot_resolver(NULL);
+    for (int k = 0; k < g_nsnaps; k++) if (rv_priv(k)) { sinc_free((SnapInc*)g_snaps[k].inc); g_snaps[k].inc = NULL; }
+    if (g_ry.reg) rv_unregister(g_ry.S);
+    if (g_ry.stmt_rd) sv_rw_rdunlock(&g_stmt_rw);
+    memset(&g_ry, 0, sizeof(g_ry));
+}
+
+// ── REPEATABLE READ come MVCC (P1.19) ──────────────────────────────────────────────────────────────────────────────
+// La prima SELECT semplice di una transazione REPEATABLE READ prende la vista S (registrata: le modifiche che
+// finiscono dopo restano finché la transazione è aperta); ogni SELECT semplice dopo legge ogni tabella com'era in S,
+// con le modifiche della transazione stessa come sono (sinc_own). Versioni private costruite per statement dalle voci
+// (rv_resolve con own); nessun lock S tenuto fino a COMMIT. Uno statement non sicuro passato intanto (g_unsafe_epoch:
+// DDL, VACUUM, ...) o modifiche non registrate rinnovano la vista (come InnoDB, una DDL non è dentro le viste)
+static struct { bool on; uint64_t S; unsigned epoch, losses; } g_rr;   // della sessione attiva (session_save / load)
+static bool stmt_safe(const ASTNode* st, const TokenList* tokens);
+static void rr_end(void) {
+    if (g_rr.on) rv_unregister(g_rr.S);
+    memset(&g_rr, 0, sizeof(g_rr));
+}
+// la SELECT semplice st della transazione va letta nella vista? (niente funzioni dell'utente: possono scrivere)
+static bool rr_wanted(bool plain, const ASTNode* st, const TokenList* tokens) {
+    return plain && g_db.exec_ctx.tx_id && cur_iso() == 2 && st && st->type == NODE_SELECT && stmt_safe(st, tokens);
+}
+static bool rr_install(void) {
+    if (g_rr.on && (g_rr.epoch != atomic_load(&g_unsafe_epoch) || g_rr.losses != g_chg_losses)) rr_end();
+    if (!g_rr.on) {
+        if (!rv_register(g_chg_seq)) return false;       // (troppe viste: la lettura vede l'ultima versione)
+        g_rr.on = true;
+        g_rr.S = g_chg_seq;
+        g_rr.epoch = atomic_load(&g_unsafe_epoch);
+        g_rr.losses = g_chg_losses;
+    }
+    snapshot_clear();
+    memset(&g_ry, 0, sizeof(g_ry));
+    g_ry.view = true;                                    // (vista attiva per il risolutore; nessuna cessione qui)
+    g_ry.S = g_rr.S;
+    g_ry.losses = g_chg_losses;
+    g_ry.own = g_db.exec_ctx.tx_id;
+    heap_set_snapshot_resolver(rv_resolve);
+    return true;
+}
+static void rr_uninstall(void) {
+    heap_set_snapshot_resolver(NULL);
+    for (int k = 0; k < g_nsnaps; k++) if (rv_priv(k)) { sinc_free((SnapInc*)g_snaps[k].inc); g_snaps[k].inc = NULL; }
+    snapshot_clear();
+    memset(&g_ry, 0, sizeof(g_ry));
 }
 
 // versione confermata della tabella (db, table) rispetto alla transazione tx
 // tx != 0: le modifiche di quella transazione; tx == 0 (P1.18, più transazioni scrivono righe diverse della
 // tabella): quelle di tutte le transazioni aperte tranne except (chi legge vede le sue)
 static bool snapshot_build(uint64_t tx, uint64_t except, int dbi, const char* table, HeapSnapshot* out) {
-    if (dbi < 0 || dbi >= g_db.catalog->num_databases || g_nsnaps >= 16) return false;
+    if (dbi < 0 || dbi >= g_db.catalog->num_databases || g_nsnaps >= SNAP_MAX) return false;
     Database* d = &g_db.catalog->databases[dbi];
     TableSchema* ts = catalog_get_table(g_db.catalog, d->name, table);
     if (!ts) return false;
@@ -3069,13 +3312,17 @@ static QueryResult* db_execute_impl(const char* sql) {
         else {
             // passo B: uno statement non sicuro aspetta le letture sospese. Senza letture che possono cedere si prende il
             // cancello e basta (un trylock libero: niente da classificare)
-            if (!atomic_load(&g_ry_live) || !stmt_safe(parsed->statements[0], tokens)) stmt_gate();
+            bool live0 = atomic_load(&g_ry_live) > 0;          // viste vive prima dello statement (UNSAFE_BUMP)
+            if (!live0 || !stmt_safe(parsed->statements[0], tokens)) stmt_gate();
             stmt_locks(parsed->statements[0], tokens, ls, g_db.catalog->current_db);
             bool snap = stmt_lock_kind(parsed->statements[0]) == 1 && !locking_read(tokens) && !reads_hold_locks();
             uint8_t prior[MAX_STMT_LOCKS];
             if (snap) lk_modes(lock_owner(), ls->r, ls->n, prior);
             int why = acquire_locks(ls, snap);
+            bool rr = (why == 0 || why == 3) && rr_wanted(snap, parsed->statements[0], tokens) && rr_install();
             result = why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_tracked(parsed->statements[0]);
+            if (rr) rr_uninstall();
+            if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();   // (non sicuro, eseguito: le viste si rinnovano)
             if (why == 3) snapshot_clear();
             if (snap) release_plain_read(ls, prior);
             release_if_autocommit();
@@ -3137,7 +3384,9 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
             if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
             why = acquire_locks(ls, plain);
         }
+        bool rr = ls && (why == 0 || why == 3) && rr_wanted(plain, parsed->statements[i], tokens) && rr_install();
         results[i] = !ls ? result_error("Out of memory") : why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_one(parsed->statements[i]);
+        if (rr) rr_uninstall();
         if (why == 3) snapshot_clear();
         if (plain) release_plain_read(ls, prior);
         release_if_autocommit();
@@ -3391,6 +3640,7 @@ static void pf_process(void) {
 
 // fine della transazione in memoria (dopo COMMIT, ROLLBACK, o un errore che li ha interrotti)
 static void tx_end(bool committed) {
+    rr_end();                              // (prima di chg_drop: senza altre viste le voci si liberano subito)
     pf_tx_end(g_db.exec_ctx.tx_id);
     if (committed) txm_commit(g_db.txm, g_db.exec_ctx.tx_id);
     else txm_abort(g_db.txm, g_db.exec_ctx.tx_id);
@@ -3448,7 +3698,7 @@ static bool db_commit_impl(void) {
 // al recupero "annullamento completo": un arresto a metà lascia una transazione che il recupero finisce
 static bool db_rollback_impl(void) {
     if (!g_db.initialized || !g_db.exec_ctx.tx_id) return false;
-    if (g_tx_ddl || g_chg_lost) stmt_gate();             // annulla una DDL / modifiche non registrate: dopo le letture sospese
+    if (g_tx_ddl || g_chg_lost) { stmt_gate(); UNSAFE_BUMP(); }   // annulla una DDL / modifiche non registrate: dopo le letture sospese
     g_tx_err[0] = '\0';
     // il log si legge dal BEGIN della transazione, non dall'inizio (O(transazione), non O(log))
     // (P1.1) sulle pagine della cache: CLR nel buffer del log, nessun flush, nessun fsync. L'ABORT non deve essere
@@ -3503,7 +3753,7 @@ static bool db_savepoint_impl(const char* name) {
 
 static bool db_rollback_to_impl(const char* name) {
     if (!g_db.initialized || !g_db.exec_ctx.tx_id) return false;
-    if (g_tx_ddl || g_chg_lost) stmt_gate();
+    if (g_tx_ddl || g_chg_lost) { stmt_gate(); UNSAFE_BUMP(); }
     int sp_idx = -1;
     for (int i = g_num_savepoints - 1; i >= 0; i--) {
         if (strcmp(g_savepoints[i].name, name) == 0) { sp_idx = i; break; }
@@ -3739,6 +3989,11 @@ static void db_shutdown_impl(void) {
     g_nended = 0;
     g_nctab = 0;
     g_ctab_last = -1;
+    sv_rw_wr(&g_rv_lock);                       // (viste di lettura: nessuna sopravvive al riavvio)
+    g_rv_n = 0;
+    atomic_store(&g_ry_live, 0);
+    sv_rw_wrunlock(&g_rv_lock);
+    memset(&g_rr, 0, sizeof(g_rr));
     lk_reset();
     bp_destroy(g_db.bp);
     txm_destroy(g_db.txm);
@@ -3918,7 +4173,8 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
     ASTNode* st = p->parsed->statements[0];
     QueryResult* result;
     LockSet* ls = sv_malloc(sizeof(LockSet));
-    if (!atomic_load(&g_ry_live) || !stmt_safe(st, p->tokens)) stmt_gate();
+    bool live0 = atomic_load(&g_ry_live) > 0;
+    if (!live0 || !stmt_safe(st, p->tokens)) stmt_gate();
     if (!ls) result = result_error("Out of memory");
     else {
         stmt_locks(st, p->tokens, ls, g_db.catalog->current_db);
@@ -3926,7 +4182,10 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         uint8_t prior[MAX_STMT_LOCKS];
         if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
         int why = acquire_locks(ls, plain);
+        bool rr = (why == 0 || why == 3) && rr_wanted(plain, st, p->tokens) && rr_install();
         result = why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_tracked(st);
+        if (rr) rr_uninstall();
+        if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();
         if (why == 3) snapshot_clear();
         if (plain) release_plain_read(ls, prior);
         release_if_autocommit();
@@ -3949,6 +4208,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
 
 QueryResult** db_execute_multi(const char* sql, int* out_count) {
     db_lock();
+    UNSAFE_BUMP();                                       // (più statement, anche DDL: non si classificano)
     QueryResult** r = db_execute_multi_impl(sql, out_count);
     db_unlock();
     return r;
@@ -4113,6 +4373,7 @@ static void session_save(DbSession* s) {
     s->iso_next_p1 = g_iso_next + 1;
     s->nsp = g_num_savepoints;
     memcpy(s->sp, g_savepoints, sizeof(s->sp));
+    s->rr_on = g_rr.on; s->rr_S = g_rr.S; s->rr_epoch = g_rr.epoch; s->rr_losses = g_rr.losses;
     sv_strlcpy(s->user, sizeof(s->user), g_session_user);
 }
 
@@ -4131,6 +4392,7 @@ static void session_load(const DbSession* s) {
     g_iso_next_fresh = false;
     g_num_savepoints = same ? s->nsp : 0;
     memcpy(g_savepoints, s->sp, sizeof(g_savepoints));
+    g_rr.on = same && s->rr_on; g_rr.S = s->rr_S; g_rr.epoch = s->rr_epoch; g_rr.losses = s->rr_losses;
     sv_strlcpy(g_session_user, sizeof(g_session_user), s->user);
 }
 
@@ -4224,6 +4486,8 @@ void db_session_end(DbSession* s) {
     lk_release_all(s);                          // anche i lock di letture senza transazione
     lk_named_release_all(s);                    // e i lock con nome (GET_LOCK), come alla chiusura di una connessione
     DB_LOCK_SAFE();
+    if (s->rr_on && s->gen == g_engine_gen) rv_unregister(s->rr_S);   // (vista REPEATABLE READ rimasta: transazione non annullata)
+    s->rr_on = false;
     if (g_active != s) executor_uservars_free(s->uvars);   // (se attiva, le libera session_save al prossimo cambio)
     else { executor_set_uservars(NULL); executor_uservars_free(s->uvars); }
     db_unlock();
@@ -4316,30 +4580,8 @@ bool db_statement_is_read(const char* sql) {
 // in scrittura in una transazione aperta, o questo thread ha già il lock esclusivo.
 #define READ_DB_DEFAULT (-100)
 // il nucleo, col lock in lettura già preso, su uno statement già analizzato (testo o prepared statement)
-// la SELECT può cedere il motore? Una tabella sola (niente join, subquery, tabelle derivate, viste, UNION, CTE)
-static TableSchema* ry_table(const ASTNode* st, const TokenList* tokens, const LockSet* rls, int* dbi) {
-    if (!st || st->type != NODE_SELECT || !rls) return NULL;
-    const LkReq* q = NULL;                               // l'unica tabella (le voci senza database: lock globali)
-    for (int i = 0; i < rls->n; i++) {
-        if (rls->r[i].db < 0) continue;
-        if (q || strchr(rls->r[i].table, '\x1f')) return NULL;
-        q = &rls->r[i];
-    }
-    if (!q) return NULL;
-    if (st->select_stmt.num_joins || st->select_stmt.from_sub || st->select_stmt.from_tf || st->select_stmt.set_next ||
-        st->select_stmt.num_ctes || !st->select_stmt.table_name[0]) return NULL;
-    int nsel = 0;
-    for (int i = 0; tokens && i < tokens->count; i++) if (tokens->tokens[i].type == TOK_SELECT) nsel++;
-    if (nsel != 1 || locking_read(tokens)) return NULL;
-    if (q->db >= g_db.catalog->num_databases || strcasecmp(q->table, st->select_stmt.table_name)) return NULL;
-    TableSchema* ts = catalog_get_table(g_db.catalog, g_db.catalog->databases[q->db].name, q->table);
-    if (!ts) return NULL;
-    *dbi = q->db;
-    return ts;
-}
-
 static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const char* dbname, int sess_db, const char* user,
-                                 int timeout_ms, DbRowSink* sink, bool* refused, double t0) {
+                                 int timeout_ms, DbRowSink* sink, bool* refused, double t0, DbSession* sess) {
     QueryResult* r = NULL;
     // database della richiesta, altrimenti quello della sessione (predefinita: non di una sessione attiva)
     int idx = sess_db != READ_DB_DEFAULT ? sess_db : g_active ? g_default_session.cur_db : g_db.catalog->current_db;
@@ -4373,6 +4615,18 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         else if (q < 0) ok = false;                          // l'errore lo dà la via normale
         else idx = q;
     }
+    // P1.17: lettura dentro una transazione della sessione (non attiva: la usa solo il thread della sua connessione).
+    // READ COMMITTED: vista dell'inizio dello statement; REPEATABLE READ: quella della transazione (presa alla prima
+    // lettura); in tutte e due le modifiche della transazione si vedono come sono. SERIALIZABLE, letture con lock,
+    // information_schema, una transazione di prima di un riavvio: via normale
+    int txiso = -1;
+    if (ok && sess && sess->tx_id) {
+        txiso = sess->iso_next_p1 > 0 ? sess->iso_next_p1 - 1 : sess->iso_p1 ? sess->iso_p1 - 1 : 1;
+        if (txiso >= 3 || infos || sess->gen != g_engine_gen || locking_read(tokens) || !stmt_safe(parsed->statements[0], tokens)) {
+            ok = false;
+            *refused = true;
+        }
+    }
     // le tabelle lette non devono essere in scrittura in una transazione aperta (niente letture sporche): altrimenti
     // la via normale (che legge la versione confermata o aspetta). Basta controllare, senza prendere lock S: col
     // motore in lettura nessuna scrittura gira e nessun titolare nuovo compare (si aggiungono solo col motore in
@@ -4394,7 +4648,11 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
             int nh = q->mode == LK_S && q->db >= 0 && !locking_read(tokens) ? lk_holders(q->db, q->table, NULL, LK_S, hs, 16) : 0;
             bool snap_ok = nh > 0 && nh <= 16;
             for (int h = 0; snap_ok && h < nh; h++) if (!owner_tx(hs[h])) snap_ok = false;   // statement senza transazione
-            if (snap_ok && g_nsnaps >= 16) snap_ok = false;
+            if (txiso >= 0) {                                // (dentro una transazione: la vista, con le versioni private)
+                if (!snap_ok) { ok = false; *refused = true; }
+                continue;
+            }
+            if (snap_ok && g_nsnaps >= SNAP_MAX) snap_ok = false;
             if (snap_ok) snap_ok = sinc_snapshot(nh == 1 ? owner_tx(hs[0]) : 0, 0, q->db, q->table, &g_snaps[g_nsnaps]);   // (incrementale)
             if (snap_ok) g_nsnaps++;
             else { ok = false; *refused = true; }
@@ -4402,23 +4660,35 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         if (ok && g_nsnaps) heap_snapshot_set(g_snaps, g_nsnaps);
         else if (g_nsnaps) snapshot_clear();
     }
-    // passo B: una scansione di una tabella sola può cedere il motore agli scrittori (g_stmt_rw in lettura fino alla
-    // fine: gli statement non sicuri aspettano). Senza attese: col motore in lettura uno scrittore non sicuro può
-    // aspettare g_stmt_rw prima del motore, e la lettura non deve mettersi in mezzo
-    bool ry = false;
-    if (ok && !infos) {
-        int rdbi = -1;
-        TableSchema* rts = ry_table(parsed->statements[0], tokens, rls, &rdbi);
-        if (rts && !atomic_load(&g_stmt_waiting) && sv_rw_tryrd(&g_stmt_rw)) {
-            ry = true;
-            atomic_fetch_add(&g_ry_live, 1);
-            memset(&g_ry, 0, sizeof(g_ry));
-            g_ry.on = true;
-            g_ry.dbi = rdbi;
-            g_ry.ts = rts;
-            g_ry.poison = atomic_load(&g_ry_poison);
-            heap_set_page_hook(reader_yield);
+    // una lettura lunga può cedere il motore agli scrittori fra le pagine delle scansioni della query principale
+    // (reader_yield). Niente costa finché non cede: vista, g_stmt_rw e risolutore si prendono alla prima cessione
+    bool ry = ok && !infos;
+    if (ry) {
+        memset(&g_ry, 0, sizeof(g_ry));
+        g_ry.on = true;
+        g_ry.poison = atomic_load(&g_ry_poison);
+        if (txiso >= 0) {                                    // lettura dentro una transazione: vista da subito
+            g_ry.view = true;
+            g_ry.own = sess->tx_id;
+            g_ry.losses = g_chg_losses;
+            g_ry.S = g_chg_seq;
+            if (txiso == 2) {                                // REPEATABLE READ: la vista della transazione (rr_install)
+                if (sess->rr_on && (sess->rr_epoch != atomic_load(&g_unsafe_epoch) || sess->rr_losses != g_chg_losses)) {
+                    rv_unregister(sess->rr_S);
+                    sess->rr_on = false;
+                }
+                if (!sess->rr_on && rv_register(g_chg_seq)) {
+                    sess->rr_on = true;
+                    sess->rr_S = g_chg_seq;
+                    sess->rr_epoch = atomic_load(&g_unsafe_epoch);
+                    sess->rr_losses = g_chg_losses;
+                }
+                if (sess->rr_on) { g_ry.S = sess->rr_S; g_ry.sess_reg = true; }
+                else { memset(&g_ry, 0, sizeof(g_ry)); ok = ry = false; *refused = true; }   // (troppe viste: via normale)
+            }
+            if (g_ry.view) heap_set_snapshot_resolver(rv_resolve);
         }
+        if (ry) heap_set_page_hook(reader_yield);
     }
     if (ok) {
         const char* dn = idx >= 0 ? g_db.catalog->databases[idx].name : "";
@@ -4453,24 +4723,18 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         }
         if (r) r->exec_time_ms = get_time_ms() - t0;
     } else *refused = true;
-    if (ry) heap_set_page_hook(NULL);
     if (ry && g_ry.failed && r && r->success) {          // (l'errore di solito lo dà già la scansione fermata)
         db_result_free(r);
-        r = result_error("Query interrupted: the table changed in a way this read could not follow; run it again");
+        r = result_error(RY_FAIL_MSG);
     }
+    if (ry) ry_end();                                    // (prima di snapshot_clear: libera le versioni private)
     if (g_nsnaps) snapshot_clear();
-    if (ry) {
-        sinc_free(g_ry.p);
-        memset(&g_ry, 0, sizeof(g_ry));
-        atomic_fetch_sub(&g_ry_live, 1);
-        sv_rw_rdunlock(&g_stmt_rw);
-    }
     free(rls);
     return r;
 }
 
 static QueryResult* readonly_exec(const char* sql, const char* dbname, int sess_db, const char* user, int timeout_ms,
-                                  DbRowSink* sink, bool* refused) {
+                                  DbRowSink* sink, bool* refused, DbSession* sess) {
     *refused = false;
     if (!g_db.initialized || !sql) { *refused = true; return NULL; }
     double t0 = get_time_ms();
@@ -4479,7 +4743,7 @@ static QueryResult* readonly_exec(const char* sql, const char* dbname, int sess_
     db_rd_lock();
     TokenList* tokens = lexer_tokenize(sql);
     ParseResult* parsed = tokens ? parser_parse(tokens) : NULL;
-    QueryResult* r = readonly_run(tokens, parsed, dbname, sess_db, user, timeout_ms, sink, refused, t0);
+    QueryResult* r = readonly_run(tokens, parsed, dbname, sess_db, user, timeout_ms, sink, refused, t0, sess);
     if (parsed) parse_result_free(parsed);
     if (tokens) lexer_free(tokens);
     db_rd_unlock(true);
@@ -4487,7 +4751,7 @@ static QueryResult* readonly_exec(const char* sql, const char* dbname, int sess_
 }
 
 QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char* user, int timeout_ms, bool* refused) {
-    return readonly_exec(sql, dbname, READ_DB_DEFAULT, user, timeout_ms, NULL, refused);
+    return readonly_exec(sql, dbname, READ_DB_DEFAULT, user, timeout_ms, NULL, refused, NULL);
 }
 
 // P1.17: una SELECT di una sessione (protocollo MySQL) senza entrare nel motore in esclusiva, accanto alle
@@ -4496,14 +4760,14 @@ QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char
 // quelli della sessione, e FOUND_ROWS() dopo la SELECT cambia come nella via normale. La sessione non deve essere
 // attiva (db_session_enter): la usa solo il thread della sua connessione.
 QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, int timeout_ms, DbRowSink* sink, bool* refused) {
-    if (!s || s->tx_id) {
+    if (!s) {
         *refused = true;
         return NULL;
     }
     ExecSessionState saved;
     executor_session_state(&saved);
     executor_set_session_state(&s->ex);
-    QueryResult* r = readonly_exec(sql, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, sink, refused);
+    QueryResult* r = readonly_exec(sql, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, sink, refused, s);
     if (!*refused) executor_session_state(&s->ex);
     executor_set_session_state(&saved);
     return r;
@@ -4524,7 +4788,7 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
 QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* const* lits, int n, const char* user,
                                       int timeout_ms, bool* refused) {
     *refused = true;
-    if (!s || s->tx_id || !p || p->broken || !g_db.initialized || g_lock_depth || g_rd_depth) return NULL;
+    if (!s || !p || p->broken || !g_db.initialized || g_lock_depth || g_rd_depth) return NULL;
     double t0 = get_time_ms();
     db_rd_lock();
     QueryResult* r = NULL;
@@ -4540,7 +4804,7 @@ QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* c
         executor_session_state(&saved);
         executor_set_session_state(&s->ex);
         *refused = false;
-        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, NULL, refused, t0);
+        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, NULL, refused, t0, s);
         if (r && !r->success && strstr(r->error, "placeholders work only in prepared statements")) {   // via normale
             db_result_free(r);
             r = NULL;
@@ -5113,6 +5377,7 @@ bool db_backup(const char* dir, char* err, size_t errn) {
 
 bool db_restore(const char* dir, char* err, size_t errn) {
     db_lock();
+    UNSAFE_BUMP();
     bool r = db_restore_impl(dir, err, errn);
     db_unlock();
     return r;

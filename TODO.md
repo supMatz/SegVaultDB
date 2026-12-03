@@ -12,6 +12,14 @@ avanti in ogni scenario tranne i commit limitati dall'fsync, pari entro il rumor
 processo restano sotto caricamento (×0,61), ROLLBACK (×0,57), intervalli (×0,90), prima ricerca dopo la riapertura
 (×0,81).
 
+**Dove restiamo sotto i competitor (2026-12-03, dopo lettura multipla e REPEATABLE READ con MVCC):** contro SQLite nel
+processo caricamento ×0,61, ROLLBACK ×0,57, intervalli ×0,90, prima ricerca dopo la riapertura ×0,81, 16 lettori
+×0,98; contro MariaDB solo pari entro il rumore sui commit limitati dall'fsync. Funzioni che MySQL / MariaDB hanno e noi
+no: una DDL (anche `CREATE TABLE` di una tabella nuova) aspetta ogni transazione aperta di ogni sessione (lock globale
+S tenuto fino al COMMIT; MySQL usa metadata lock per tabella); lock di riga solo con chiave primaria di una colonna (niente chiavi composte, niente `FOR UPDATE`
+per righe: la coda dei job di Laravel resta in fila); niente binlog / replica (P4.4); alberi degli indici non
+mantenuti su disco (P1.15).
+
 Per la produzione con dati grandi e molti utenti restano (dopo P1.17 fase 2): P1.18 (lock di riga in tutti i casi,
 `REPEATABLE READ` con snapshot), P1.15 (alberi degli indici mantenuti su disco), P4.4 (binlog, replica, ripristino a
 un istante), prove di scala (100 M righe, ore di carico, centinaia di connessioni), P3.13 (client oltre a PHP).
@@ -295,6 +303,30 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     lettura lunga cede pagina per pagina, quindi con scritture continue rallenta (le scritture hanno il motore per la
     maggior parte del tempo: un solo scrittore alla volta). Dopo: più scrittori insieme su tabelle diverse (latch per
     pagina) per il throughput; letture lunghe con join / indici che cedono.
+  - **Lettura multipla fatta (2026-12-03): ogni SELECT della via parallela cede, non solo quelle su una tabella.**
+    Fra una pagina e l'altra di una scansione della query principale o di una sorgente materializzata mentre la si
+    prepara (vista, tabella derivata, WITH, rami di UNION: `SelectPlan.may_yield`, `heap_scan_allow_yield`; mai le
+    subquery nelle espressioni o laterali, che girano dentro una riga), se uno scrittore aspetta. Dopo la prima
+    cessione ogni tabella letta dallo statement, in qualunque punto (join, subquery, viste), ha una versione privata
+    all'inizio S, costruita quando la si legge (`heap_set_snapshot_resolver` → `rv_resolve` / `rv_build`: modifiche
+    aperte in S più tutte quelle dopo, con `TxChange.end_seq` = istante della fine). Le modifiche finite si liberano
+    appena nessuna vista viva le può chiedere (`rv_register` / `rv_horizon`: orizzonte della vista più vecchia; prima
+    restavano finché c'era una lettura sospesa qualunque, cioè per sempre con letture continue); `g_stmt_rw` e la
+    registrazione si prendono solo alla prima cessione (niente costa a chi non cede). Trovato per strada:
+    `chg_append_undo` leggeva la voce da annullare dopo aver riallocato `g_chg` (uso dopo free, ASan). Misura
+    (`tests/test_sessions.c`, 2 × 20 000 righe, 2 lettori continui, 1 scrittore che sposta importi fra le tabelle,
+    0,7 s per forma): JOIN 5 555 scritture, UNION 7 703, JOIN con vista 3 936, subquery scalare 4 782, UNION in tabella
+    derivata 5 513 (prima 29: aspettava la fine di ogni lettura), WITH 5 463, LEFT JOIN derivato 5 323, GROUP BY su
+    join 4 894, subquery correlata per riga 1 971; ogni lettura ha il totale di un commit (9 forme, 0 errori). TSan e
+    ASan puliti. **Anche dentro una transazione** (stesso giorno): una SELECT semplice di una sessione con una
+    transazione aperta va per la via parallela (`db_session_read` / `_prepared`, e il server MySQL la manda lì con lo
+    stato "in transazione"): vista attiva da subito (`g_ry.view`, risolutore), con le modifiche della transazione come
+    sono (`sinc_own`); READ COMMITTED vede l'inizio dello statement, REPEATABLE READ la vista della transazione, la
+    stessa della via normale (campi `rr_*` della sessione). SERIALIZABLE, `FOR UPDATE` / `FOR SHARE`, funzioni
+    dell'utente, information_schema: via normale. Una tabella senza righe diverse dalla vista si legge senza versione
+    privata, quindi con gli indici (REPEATABLE READ: intervallo 5 µs, chiave 3 µs, come READ COMMITTED).
+    **Resta:** dopo una cessione gli indici ordinati e gli alberi non si usano per le tabelle cambiate (intervalli →
+    scansione).
   - **Done when:** the probe (4 parallel 300 ms `SELECT`s) finishes in < 0.45 s on ≥ 4 cores and `SELECT 1` during a long write answers in < 5 ms; a new `tests/test_server.c` case with 8 concurrent MySQL connections; `make bench` gains wire scenarios (P3.14) with `mysql_readers_8` ≥ 5× `mysql_readers_1`; `make test-tsan` clean.
 
 - [ ] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
@@ -345,6 +377,19 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Do:** (1) now: one shared system-variable table; report `READ-COMMITTED`; `SET [SESSION | GLOBAL] TRANSACTION ISOLATION LEVEL` / `transaction_isolation = …` either takes effect or leaves a warning (`SHOW WARNINGS`); (2) REPEATABLE READ as snapshot isolation: take the committed-version snapshot at the transaction's first read and keep it to COMMIT (today `try_snapshot` is per statement); writes and `FOR UPDATE` read the latest committed row under row locks (InnoDB semantics); make it the default like MySQL once benchmarked. Rejected: true SERIALIZABLE with predicate / gap locks (cost; rarely used by MySQL applications).
   - **Done when:** the probe returns `0` twice under REPEATABLE READ and `0` then `9` under READ COMMITTED; `@@transaction_isolation` follows `SET`; cases in `tests/test_sessions.c` and, over the wire, `tests/test_mysql.c`.
   - **Fixed (2026-11-28):** per-session level in `db_api.c` (`g_iso`, saved with the session; `SET TRANSACTION` without `SESSION` = next transaction only, `GLOBAL` = new sessions, error inside an open transaction or for a bad value); `@@transaction_isolation` / `@@tx_isolation` / `SHOW VARIABLES` / `information_schema.SESSION_VARIABLES` report it (default `READ-COMMITTED`, both variable tables). REPEATABLE READ and SERIALIZABLE keep a transaction's S locks to COMMIT and skip committed-version reads (`reads_hold_locks`): the probe reads `0` twice while the writer waits; READ COMMITTED reads `0` then `9`. Not done: REPEATABLE READ as snapshot isolation (needs committed version history, not only the undo of open transactions) — the lock-based level is stronger, with less concurrency, documented in `docs/FORMATS.md`. Found on the way: the lexer dropped `global.` from `@@global.x`, so `SELECT @@global.v` read the session value and `SET @@global.v` set the session. Tests: `tests/test_sessions.c`, over the wire `tests/test_server.c`.
+  - **REPEATABLE READ come InnoDB (2026-12-03):** le SELECT semplici di una transazione REPEATABLE READ leggono la vista
+    presa alla prima di loro (`rr_install`, registrata come le viste delle letture che cedono: le modifiche finite dopo
+    restano finché la transazione è aperta), con le modifiche della transazione stessa come sono (`sinc_own`: la
+    posizione e l'origine che le davano una versione vecchia spariscono; una riga propria nello slot di una riga della
+    vista cancellata da altri si legge insieme a quella, `HeapOrg.keep_cur`; `ROLLBACK TO` le rimette dal diario).
+    Nessun lock S tenuto fino a COMMIT: chi scrive non aspetta più chi legge. UPDATE / DELETE / `FOR UPDATE` /
+    `FOR SHARE` leggono l'ultima versione sotto lock, come InnoDB; SERIALIZABLE resta coi lock. Uno statement non sicuro
+    eseguito durante la transazione (scrittura su tabelle con trigger, VACUUM, ...) rinnova la vista
+    (`g_unsafe_epoch`, contato solo dopo l'esecuzione e solo con viste già vive); le DDL aspettano comunque la
+    transazione aperta (lock globale). Test (`tests/test_sessions.c`, `rr_test`): somma e conteggio invariati mentre
+    un'altra sessione aggiorna, cancella, inserisce e sposta righe, ricerche per chiave, join e subquery nella vista,
+    UPDATE proprio sull'ultima versione, INSERT / DELETE propri, ROLLBACK TO, slot riusato, rinnovo. Il livello
+    predefinito resta READ COMMITTED (MySQL / MariaDB: REPEATABLE READ): da decidere.
 
 - [ ] **P1.20 `[PERF]` No group commit: a `synchronous = FULL` COMMIT fsyncs the log while holding the engine's exclusive lock** — `[code]` · **Size:** `M` · **Deps:** `P1.17`
   - **Where:** `src/bridge/db_api.c:2596-2600` (`db_commit` holds `db_lock`, exclusive `g_db_rw`), `:2066-2070` (COMMIT record + `wal_flush`), `src/tx/wal.c:162-174` (`wal_flush` → one `sv_fsync` per commit).

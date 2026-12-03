@@ -4307,13 +4307,12 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
     free(ranges);
 }
 
-// P1.17: una sola SELECT fuori da una transazione, senza prendere il motore in esclusiva: in parallelo con le
+// P1.17: una sola SELECT, anche dentro una transazione, senza prendere il motore in esclusiva: in parallelo con le
 // letture delle altre connessioni (prima ogni comando di ogni connessione aspettava tutti gli altri). false = non
-// adatta (più istruzioni, non una SELECT semplice, una tabella in scrittura in una transazione aperta...): o resta
-// vuoto e il chiamante usa la via normale.
+// adatta (più istruzioni, non una SELECT semplice, FOR UPDATE, SERIALIZABLE...): o resta vuoto e il chiamante usa la
+// via normale.
 static bool my_query_ro(SvServer* s, Conn* c, MwOut* o, char* sql, const char* user, DbSession* ds, bool autocommit, bool binary,
                         DbPrepared* prep, char* const* lits, int nlits) {
-    if (db_session_in_transaction(ds)) return false;
     const char* p = sql;
     while (isspace((unsigned char)*p)) p++;
     if (strncasecmp(p, "SELECT", 6) || !(isspace((unsigned char)p[6]) || p[6] == '(')) return false;
@@ -4321,7 +4320,8 @@ static bool my_query_ro(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
     int len = (int)strlen(sql), nst = sql_split(sql, len, rg, 2), ncode = 0;
     for (int k = 0; k < nst; k++) if (rg[k].has_code) ncode++;
     if (nst >= 2 && ncode != 1) return false;                // più istruzioni: via normale (una dopo l'altra)
-    unsigned st = autocommit ? MW_STATUS_AUTOCOMMIT : 0;
+    // anche dentro una transazione (P1.17): la SELECT legge la vista della transazione accanto alle altre letture
+    unsigned st = (db_session_in_transaction(ds) ? MW_STATUS_IN_TRANS : 0) | (autocommit ? MW_STATUS_AUTOCOMMIT : 0);
     if (mw_client_noise(o, sql, st)) return true;           // SELECT @@variabili; azzera anche gli avvisi dei SET
     char dbn[128];
     db_session_db(ds, dbn, sizeof(dbn));
