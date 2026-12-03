@@ -423,9 +423,15 @@ static void service_switch(ServerPanel* p, int* setting, bool on, SvService svc)
     char e[400];
     p->error[0] = '\0';
     if (!sv_server_service(p->srv, svc, on, e, sizeof(e))) {
-        if (strstr(e, "no php-cgi configured")) {     // PHP non era pronto all'avvio (cartella web scelta dopo): riavvio
-            server_panel_stop(p);
-            server_panel_start(p);
+        if (strstr(e, "no php-cgi configured")) {
+            if (!p->web_dir[0] && p->n_sites == 0) {     // nessuna cartella web: niente da eseguire, il server resta com'è
+                snprintf(p->error, sizeof(p->error), "PHP runs the files of the web folder: choose a web folder below, then turn PHP on");
+                *setting = 0;
+                save_settings(p);
+                return;
+            }
+            server_panel_stop(p);                        // PHP non era pronto all'avvio (cartella web scelta dopo): riavvio;
+            server_panel_start(p);                       // senza php-cgi il server riparte senza PHP e lo dice
             return;
         }
         snprintf(p->error, sizeof(p->error), "%s%s", e, strstr(e, "is in use") ? ". Stop that program or change the port in Settings > Server" : "");
@@ -462,16 +468,17 @@ bool server_panel_start(ServerPanel* p) {
     if (p->php_cgi[0]) snprintf(php, sizeof(php), "%s", p->php_cgi);
     else if (!fcgi_find_php_cgi(php, sizeof(php))) php[0] = '\0';
     if (!web[0] && p->n_sites == 0) php[0] = '\0';
-    if (g_settings.server_php) {
-        if (!web[0] && p->n_sites == 0) {
-            snprintf(p->error, sizeof(p->error), "PHP runs the files of the web folder: choose one below (or turn PHP off)");
-            return false;
-        }
-        if (!php[0]) {
-            snprintf(p->error, sizeof(p->error), "php-cgi not found: put PHP in a php folder next to SegVault, install it "
+    // PHP acceso ma non utilizzabile: il server parte lo stesso senza PHP (prima non partiva affatto, e accendere PHP
+    // dal pannello spegneva web, MySQL, posta e HTTPS), l'interruttore torna su Off e il motivo resta in vista
+    char php_note[400] = "";
+    if (g_settings.server_php && ((!web[0] && p->n_sites == 0) || !php[0])) {
+        if (!web[0] && p->n_sites == 0)
+            snprintf(php_note, sizeof(php_note), "PHP is off: it runs the files of the web folder. Choose a web folder below, then turn PHP on");
+        else
+            snprintf(php_note, sizeof(php_note), "PHP is off: php-cgi not found. Put PHP in a php folder next to SegVault, install it "
                      "(e.g. XAMPP, or php-cgi on Linux), or write php_cgi=PATH in server.ini");
-            return false;
-        }
+        g_settings.server_php = 0;
+        save_settings(p);
     }
     // P4.7: le altre versioni di PHP installate (php/8.3/ accanto a SegVault, php-cgi8.3 sul PATH): un sito usa quella
     // del suo file .php-version
@@ -535,6 +542,7 @@ bool server_panel_start(ServerPanel* p) {
     p->nlog = 0;
     p->log_cleared = 0;
     p->last_poll = 0;
+    if (php_note[0]) snprintf(p->error, sizeof(p->error), "%s", php_note);   // (il server è partito, PHP no: perché)
     return true;
 }
 
