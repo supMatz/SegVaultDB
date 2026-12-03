@@ -20,7 +20,16 @@ typedef struct {
     const char* name;
     const char* target;       // cartella del sito, oppure "http://host:porta" / "porta" (reverse proxy verso
                               // un dev server: Vite, Next.js, Express, Django, ...; WebSocket compresi)
+    const char* php;          // P4.7: versione di PHP del sito ("8.3"); NULL = quella scritta nel file .php-version
+                              // della cartella (o di quella sopra public/), altrimenti la predefinita
 } SvSite;
+
+// P4.7: una versione di PHP installata accanto a quella predefinita (php_cgi), avviata alla prima richiesta di un
+// sito che la chiede
+typedef struct {
+    const char* version;      // "8.3" o "8.3.12" (si confrontano maggiore e minore)
+    const char* php_cgi;      // percorso del suo php-cgi
+} SvPhpVersion;
 
 typedef struct {
     const char* bind_addr;    // indirizzo IPv4 (default 127.0.0.1)
@@ -54,6 +63,8 @@ typedef struct {
     const char* php_cgi;      // percorso di php-cgi: SegVault avvia e sorveglia php_workers processi
     const char* php_fcgi;     // oppure un backend già avviato: "host:porta" o "unix:/percorso.sock" (php-fpm)
     int         php_workers;  // processi php-cgi (0 = 4): richieste PHP eseguite insieme
+    const SvPhpVersion* php_versions;   // P4.7: altre versioni (vedi fcgi_find_php_versions), solo con php_cgi
+    int         n_php_versions;
     bool        php_start_off;// PHP configurato ma spento all'avvio (si accende con sv_server_service)
     const char* api_prefix;   // dove sta l'API HTTP (NULL = "/api/v1"; "none" = spenta, resta il protocollo MySQL).
                               // Con PHP le richieste sotto il prefisso che non sono dell'API vanno al sito

@@ -29,7 +29,7 @@ static bool path_option(const char* a) {
 static bool value_option(const char* a) {
     static const char* const V[] = { "-p", "--port", "-b", "--bind", "-d", "--database", "--cors",
                                      "--php-fcgi", "--php-workers", "--api-prefix", "--max-body", "--timeout",
-                                     "--mysql-port", "--backup-every", "--backup-keep", "--mail-port", "--https-port" };
+                                     "--mysql-port", "--backup-every", "--backup-keep", "--mail-port", "--https-port", "--site-php" };
     for (size_t i = 0; i < sizeof(V) / sizeof(V[0]); i++) if (!strcmp(a, V[i])) return true;
     return false;
 }
@@ -71,13 +71,18 @@ static int build_args(int argc, char** argv, char* buf, size_t bufsz, char** out
         char tmp[4096];
         if (!strcmp(a, "--install-service") || !strcmp(a, "--uninstall-service") || !strcmp(a, "--background")) continue;
         if ((!strcmp(a, "-t") || !strcmp(a, "--token")) && i + 1 < argc) { snprintf(token, tokn, "%s", argv[++i]); continue; }
-        if ((path_option(a) || !strcmp(a, "--php") || !strcmp(a, "--site")) && i + 1 < argc) {
+        if ((path_option(a) || !strcmp(a, "--php") || !strcmp(a, "--site") || !strcmp(a, "--php-version")) && i + 1 < argc) {
             if (used + strlen(a) + 1 > bufsz) break;
             out[n++] = strcpy(buf + used, a);
             used += strlen(a) + 1;
             const char* v = argv[++i];
             if (!strcmp(a, "--php") && !strcmp(v, "auto")) snprintf(tmp, sizeof(tmp), "auto");
-            else if (!strcmp(a, "--site")) {
+            else if (!strcmp(a, "--php-version")) {              // VERSIONE=percorso di php-cgi
+                const char* eq = strchr(v, '=');
+                char ab[3000];
+                if (eq) { absolute(eq + 1, ab, sizeof(ab)); snprintf(tmp, sizeof(tmp), "%.*s=%s", (int)(eq - v), v, ab); }
+                else snprintf(tmp, sizeof(tmp), "%s", v);
+            } else if (!strcmp(a, "--site")) {
                 const char* eq = strchr(v, '=');
                 const char* tg = eq ? eq + 1 : "";
                 if (eq && strncmp(tg, "http", 4) && strspn(tg, "0123456789") != strlen(tg)) {
@@ -105,7 +110,8 @@ static int build_args(int argc, char** argv, char* buf, size_t bufsz, char** out
 static void data_dir_of(char** args, int n, char* out, size_t sz) {
     snprintf(out, sz, "data");
     for (int i = 0; i < n; i++) {
-        if (path_option(args[i]) || value_option(args[i]) || !strcmp(args[i], "--php") || !strcmp(args[i], "--site")) { i++; continue; }
+        if (path_option(args[i]) || value_option(args[i]) || !strcmp(args[i], "--php") || !strcmp(args[i], "--site") ||
+            !strcmp(args[i], "--php-version")) { i++; continue; }
         if (args[i][0] != '-') snprintf(out, sz, "%s", args[i]);
     }
 }

@@ -297,7 +297,7 @@ static void web_path(ServerPanel* p, char* out, size_t n) {
 }
 
 static void sites_free(ServerPanel* p) {
-    for (int i = 0; i < p->n_sites; i++) { free((char*)p->sites[i].name); free((char*)p->sites[i].target); }
+    for (int i = 0; i < p->n_sites; i++) { free((char*)p->sites[i].name); free((char*)p->sites[i].target); free((char*)p->sites[i].php); }
     free(p->sites);
     p->sites = NULL;
     p->n_sites = 0;
@@ -329,6 +329,7 @@ static void web_load(ServerPanel* p) {
     char* buf = web_read(path, &too_big);
     if (!buf) return;
     int cap = 0;
+    size_t buf_len = strlen(buf);                         // (prima che le righe vengano spezzate)
     for (char* line = buf; line && *line; ) {
         char* nl = strchr(line, '\n');
         if (nl) *nl = '\0';
@@ -351,9 +352,22 @@ static void web_load(ServerPanel* p) {
             name[eq - line - 5] = '\0';
             p->sites[p->n_sites].name = name;
             p->sites[p->n_sites].target = target;
+            p->sites[p->n_sites].php = NULL;
             p->n_sites++;             // nome e indirizzo li controlla il server (errore visibile all'avvio)
         }
         line = nl ? nl + 1 : NULL;
+    }
+    // P4.7: site_php.NOME=8.3, versione di PHP di un sito (dopo i siti: l'ordine delle righe non conta). Non
+    // "site.NOME.php", che sarebbe un sito chiamato NOME.php. La versione la controlla il server
+    for (char* line = buf; line < buf + buf_len; line += strlen(line) + 1) {
+        char* eq = strchr(line, '=');
+        if (strncmp(line, "site_php.", 9) || !eq || eq - line <= 9 || !eq[1]) continue;
+        size_t nl = (size_t)(eq - line - 9);
+        for (int i = 0; i < p->n_sites; i++)
+            if (nl == strlen(p->sites[i].name) && !strncasecmp(p->sites[i].name, line + 9, nl)) {
+                free((char*)p->sites[i].php);
+                p->sites[i].php = strdup(eq + 1);
+            }
     }
     free(buf);
 }
@@ -459,6 +473,12 @@ bool server_panel_start(ServerPanel* p) {
             return false;
         }
     }
+    // P4.7: le altre versioni di PHP installate (php/8.3/ accanto a SegVault, php-cgi8.3 sul PATH): un sito usa quella
+    // del suo file .php-version
+    static FcgiPhpVersion found[8];
+    static SvPhpVersion vers[8];
+    int nv = php[0] ? fcgi_find_php_versions(found, 8) : 0;
+    for (int i = 0; i < nv; i++) { vers[i].version = found[i].version; vers[i].php_cgi = found[i].path; }
     char mail_dir[600], cert_dir[600];
     snprintf(cert_dir, sizeof(cert_dir), "%s%scerts", p->data_dir, p->data_dir[0] ? "/" : "");
     snprintf(mail_dir, sizeof(mail_dir), "%s%smail", p->data_dir, p->data_dir[0] ? "/" : "");
@@ -475,6 +495,8 @@ bool server_panel_start(ServerPanel* p) {
         .cert_dir    = cert_dir,
         .http2       = true,
         .php_cgi     = php[0] ? php : NULL,
+        .php_versions = vers,
+        .n_php_versions = nv,
         .php_start_off = !g_settings.server_php,
         .static_dir  = web[0] ? web : NULL,
         .bind_addr   = g_settings.server_lan ? "0.0.0.0" : "127.0.0.1",
