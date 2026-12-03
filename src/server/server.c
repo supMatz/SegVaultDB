@@ -161,7 +161,8 @@ struct SvServer {
     struct { char ver[24]; char* path; FcgiPool* pool; bool failed; char err[200]; } pv[PHP_VERS];
     int            npv;
     sv_mutex       pv_mx;
-    char           php_ver[24];         // versione della predefinita (dal percorso; "" = non nota)
+    char           php_ver[24];         // versione della predefinita (dal percorso o da php-cgi -v; "" = non nota)
+    bool           php_probed;          // php-cgi -v già chiesto (php_probe_version)
     char           pv_warned[PHP_VERS][24];   // versioni chieste e non installate, già segnalate nel log
     sock_t         to_close[8];         // socket in ascolto di servizi fermati: li chiude il ciclo di accept
     int            n_to_close;
@@ -2138,22 +2139,51 @@ static void url_esc(JsonBuf* b, const char* t) {
     }
 }
 
+// CSS delle pagine del server (cruscotto, elenco dei file, errori del proxy): nello stile di Bootstrap 5 (stessi nomi
+// di classe: card, badge, table-hover, btn), incorporato e piccolo. Niente CDN: le pagine funzionano offline e non
+// fanno richieste fuori dal computer
 static const char* const PAGE_CSS =
-    ":root{--bg:#f6f7f9;--fg:#1d2330;--mut:#667085;--card:#fff;--line:#e4e7ec;--acc:#2563eb;--ok:#16a34a;--off:#9aa1ad}"
-    "@media(prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e6e8ec;--mut:#98a2b3;--card:#1a1d24;--line:#2a2f3a;--acc:#60a5fa;--ok:#4ade80;--off:#6b7280}}"
-    "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}"
-    "main{max-width:1000px;margin:0 auto;padding:28px 16px}h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 10px;color:var(--mut);"
-    "text-transform:uppercase;letter-spacing:.06em}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}"
-    ".sub{color:var(--mut);margin:0 0 20px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}"
-    ".card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}.card b{display:block;font-size:13px;color:var(--mut);font-weight:500}"
-    ".card span{font-size:16px;word-break:break-all}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--off)}"
-    ".dot.on{background:var(--ok)}table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}"
-    "th,td{text-align:left;padding:9px 14px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:13px;color:var(--mut);font-weight:500}"
-    "tr:last-child td{border-bottom:0}td.n{text-align:right;white-space:nowrap;color:var(--mut)}.tag{font-size:12px;border:1px solid var(--line);border-radius:99px;padding:1px 8px;color:var(--mut);white-space:nowrap}"
-    ".path{color:var(--mut);font-size:13px;word-break:break-all}.wrap{overflow-x:auto}code{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}";
+    ":root{--bg:#f5f6f8;--fg:#212529;--mut:#5c6670;--card:#fff;--line:#dee2e6;--head:#f8f9fa;--acc:#0d6efd;--acc-bg:#e7f1ff;"
+    "--ok:#198754;--ok-bg:#d1e7dd;--off:#6c757d;--off-bg:#e9ecef;--bad:#dc3545;--bad-bg:#f8d7da;--code:#f1f3f5;--shadow:0 1px 2px rgba(0,0,0,.05)}"
+    "@media(prefers-color-scheme:dark){:root{--bg:#121417;--fg:#dee2e6;--mut:#9aa4ae;--card:#1b1f24;--line:#2f353c;--head:#22272e;--acc:#6ea8fe;"
+    "--acc-bg:#1d2a3d;--ok:#75b798;--ok-bg:#13291f;--off:#adb5bd;--off-bg:#2b3035;--bad:#ea868f;--bad-bg:#2c1416;--code:#22272e;--shadow:none}}"
+    "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,"
+    "'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}"
+    "main,.container{max-width:1140px;margin:0 auto;padding:0 20px}main{padding-top:24px;padding-bottom:40px}"
+    "h1{font-size:1.6rem;font-weight:600;margin:0 0 4px}h2{font-size:1.05rem;font-weight:600;margin:32px 0 12px;display:flex;align-items:center;gap:8px}main>h2:first-child{margin-top:0}"
+    ".sub{color:var(--mut);margin:0 0 20px}p{margin:0 0 12px}"
+    "code,.mono{font:13.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace}"
+    "code{background:var(--code);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}"
+    ".topbar{background:var(--card);border-bottom:1px solid var(--line)}.topbar .container{display:flex;align-items:center;gap:12px;height:56px}"
+    ".brand{font-weight:700;font-size:1.15rem;color:var(--fg)}.topbar nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}"
+    ".btn{display:inline-block;font-size:.875rem;line-height:1.5;padding:4px 12px;border-radius:6px;border:1px solid var(--line);color:var(--fg);"
+    "background:var(--card);white-space:nowrap}.btn:hover{background:var(--head);text-decoration:none}"
+    ".btn-primary{background:var(--acc);border-color:var(--acc);color:#fff}.btn-primary:hover{background:var(--acc);filter:brightness(1.1)}"
+    ".badge{display:inline-block;font-size:.75rem;font-weight:600;line-height:1;padding:.35em .65em;border-radius:50rem;white-space:nowrap;"
+    "background:var(--off-bg);color:var(--off)}.badge.on{background:var(--ok-bg);color:var(--ok)}.badge.bad{background:var(--bad-bg);color:var(--bad)}"
+    ".badge.acc{background:var(--acc-bg);color:var(--acc)}.badge.count{font-weight:500}"
+    ".cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}"
+    ".card{background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);display:flex;flex-direction:column;min-width:0}"
+    ".card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);"
+    "background:var(--head);border-radius:8px 8px 0 0;font-weight:600}.card-body{padding:14px 16px;display:flex;flex-direction:column;gap:6px;flex:1}"
+    ".card-body .main{font-size:1rem;overflow-wrap:anywhere}.hint{color:var(--mut);font-size:.85rem;overflow-wrap:anywhere}"
+    ".card-body .btn{align-self:flex-start;margin-top:auto}"
+    ".wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow)}"
+    "table{width:100%;border-collapse:separate;border-spacing:0}th,td{text-align:left;padding:10px 16px;border-bottom:1px solid var(--line);vertical-align:middle}"
+    "th{font-size:.8rem;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;background:var(--head)}"
+    "tr:last-child td{border-bottom:0}tbody tr:hover td{background:var(--head)}td.n,th.n{text-align:right;white-space:nowrap}td.n{color:var(--mut)}"
+    ".site{font-weight:600}.links{display:flex;gap:10px;flex-wrap:wrap;font-size:.85rem}"
+    ".path{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left;color:var(--mut)}"
+    ".cmd{margin:2px 0 4px;padding:8px 10px;background:var(--code);border-radius:6px;white-space:pre-wrap;overflow-wrap:normal;"
+    "font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;color:var(--fg)}"
+    "@media(min-width:820px){.card.wide{grid-column:span 2}}"
+    ".empty{background:var(--card);border:1px dashed var(--line);border-radius:8px;padding:20px;color:var(--mut)}"
+    "footer{color:var(--mut);font-size:.85rem;margin-top:32px}"
+    "@media(max-width:640px){.path{max-width:180px}th:nth-child(4),td:nth-child(4){display:none}}";
 
 static void page_start(JsonBuf* b, const char* title) {
-    jb_lit(b, "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>");
+    jb_lit(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+              "<meta name=\"color-scheme\" content=\"light dark\"><title>");
     html_esc(b, title);
     jb_lit(b, "</title><style>");
     jb_raw(b, PAGE_CSS, strlen(PAGE_CSS));
@@ -2235,7 +2265,7 @@ static void dir_listing(const Request* rq, Response* rs, const char* full) {
     html_esc(b, rq->path);
     jb_lit(b, "</h1><p class=\"sub\">");
     html_esc(b, rq->site[0] ? rq->site : "localhost");
-    jb_lit(b, "</p><div class=\"wrap\"><table><tr><th>Name</th><th>Size</th><th>Modified</th></tr>");
+    jb_lit(b, "</p><div class=\"wrap\"><table><tr><th>Name</th><th class=\"n\">Size</th><th class=\"n\">Modified</th></tr>");
     if (strcmp(rq->path, "/")) jb_lit(b, "<tr><td><a href=\"../\">../</a></td><td></td><td></td></tr>");
     for (int i = 0; i < n; i++) {
         jb_lit(b, "<tr><td><a href=\"");
@@ -2267,61 +2297,213 @@ static void dir_listing(const Request* rq, Response* rs, const char* full) {
     rs->extra_headers = "Cache-Control: no-store\r\n";
 }
 
-static void dash_site_row(SvServer* s, JsonBuf* b, const char* name, const char* kind, const char* where, bool link) {
+static void php_site_version(SvServer* s, const char* name, const char* root, char* out, size_t n);
+static bool php_installed(SvServer* s, const char* ver);
+// riga di un sito nel cruscotto: indirizzo (anche HTTPS), tipo di progetto, versione di PHP (P4.7), cartella
+static void dash_site_row(SvServer* s, JsonBuf* b, const char* name, const char* kind, const char* where, bool link,
+                          const char* php, bool php_ok, const char* php_def) {
     jb_lit(b, "<tr><td>");
     if (link) {
-        jb_lit(b, "<a href=\"http://");
+        jb_lit(b, "<a class=\"site\" href=\"http://");
         html_esc(b, name);
         jb_printf(b, ".localhost:%d/\">", s->port);
         html_esc(b, name);
-        jb_printf(b, ".localhost:%d</a>", s->port);
-    } else html_esc(b, name);
-    jb_lit(b, "</td><td><span class=\"tag\">");
+        jb_lit(b, ".localhost</a>");
+        jb_printf(b, "<div class=\"links\"><span class=\"hint\">:%d</span>", s->port);
+        if (s->https_fd != BAD_SOCK) {
+            jb_lit(b, "<a href=\"https://");
+            html_esc(b, name);
+            jb_printf(b, ".localhost:%d/\">https</a>", s->https_port);
+        }
+        jb_lit(b, "</div>");
+    } else { jb_lit(b, "<span class=\"site\">"); html_esc(b, name); jb_lit(b, "</span>"); }
+    bool plain = !strcmp(kind, "Static") || !strcmp(kind, "Proxy") || !strcmp(kind, "Node");
+    jb_printf(b, "</td><td><span class=\"badge%s\">", plain ? "" : " acc");
     html_esc(b, kind);
-    jb_lit(b, "</span></td><td class=\"path\">");
+    jb_lit(b, "</span></td><td>");
+    if (php && php[0]) {
+        jb_printf(b, "<span class=\"badge%s\" title=\"%s\">", php_ok ? " on" : " bad",
+                  php_ok ? "from the site setting or its .php-version file" : "not installed: the default PHP answers");
+        html_esc(b, php);
+        if (php_ok) jb_lit(b, "</span>"); else jb_lit(b, " missing</span>");
+    } else if (php_def) {
+        jb_lit(b, "<span class=\"hint\">default");
+        if (php_def[0]) { jb_lit(b, " ("); html_esc(b, php_def); jb_lit(b, ")"); }
+        jb_lit(b, "</span>");
+    } else jb_lit(b, "<span class=\"hint\">&mdash;</span>");
+    jb_lit(b, "</td><td><div class=\"path mono\" title=\"");
     html_esc(b, where);
-    jb_lit(b, "</td></tr>");
+    jb_lit(b, "\">&lrm;");
+    html_esc(b, where);
+    jb_lit(b, "&lrm;</div></td></tr>");
 }
 
-// cruscotto di SegVault (http://localhost:PORTA/ senza index, o /.segvault/): servizi e siti
+// scheda di un servizio: titolo, stato, valore principale (HTML già pronto), suggerimento, pulsante facoltativo
+static void dash_card_cls(JsonBuf* b, const char* cls, const char* title, bool on, const char* main_html, const char* hint_html,
+                          const char* btn_href, const char* btn_text) {
+    jb_printf(b, "<div class=\"card%s%s\"><div class=\"card-head\"><span>", cls ? " " : "", cls ? cls : "");
+    html_esc(b, title);
+    jb_printf(b, "</span><span class=\"badge%s\">%s</span></div><div class=\"card-body\"><div class=\"main\">%s</div>",
+              on ? " on" : "", on ? "running" : "off", main_html);
+    if (hint_html && hint_html[0]) jb_printf(b, "<div class=\"hint\">%s</div>", hint_html);
+    if (btn_href) jb_printf(b, "<a class=\"btn\" href=\"%s\">%s</a>", btn_href, btn_text);
+    jb_lit(b, "</div></div>");
+}
+static void dash_card(JsonBuf* b, const char* title, bool on, const char* main_html, const char* hint_html,
+                      const char* btn_href, const char* btn_text) {
+    dash_card_cls(b, NULL, title, on, main_html, hint_html, btn_href, btn_text);
+}
+
+// versione della predefinita chiesta a php-cgi stesso ("PHP 8.5.13 (cgi-fcgi) ..."), quando il percorso non la dice
+// (/usr/bin/php-cgi, php/php-cgi.exe). Una volta, per il cruscotto; senza shell né input di altri (il percorso è della
+// configurazione), errori scartati
+static void php_probe_version(SvServer* s) {
+#ifndef _WIN32
+    mx_lock(&s->svc_mx);
+    bool need = !s->php_ver[0] && s->php_cgi_path && !s->php_fcgi_addr && !s->php_probed;
+    s->php_probed = true;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s", s->php_cgi_path ? s->php_cgi_path : "");
+    mx_unlock(&s->svc_mx);
+    if (!need || strchr(path, '\'')) return;
+    char cmd[1200], line[256] = "";
+    snprintf(cmd, sizeof(cmd), "'%s' -n -v 2>/dev/null", path);
+    FILE* f = popen(cmd, "r");
+    if (!f) return;
+    if (!fgets(line, sizeof(line), f)) line[0] = '\0';
+    pclose(f);
+    char v[24];
+    if (strncmp(line, "PHP ", 4) || !fcgi_version_match(line + 4, line + 4)) return;
+    size_t k = 0;
+    while (k + 1 < sizeof(v) && (isdigit((unsigned char)line[4 + k]) || line[4 + k] == '.')) { v[k] = line[4 + k]; k++; }
+    v[k] = '\0';
+    mx_lock(&s->svc_mx);
+    if (!s->php_ver[0]) snprintf(s->php_ver, sizeof(s->php_ver), "%s", v);
+    mx_unlock(&s->svc_mx);
+#else
+    (void)s;
+#endif
+}
+
 static void dashboard(SvServer* s, Response* rs) {
     JsonBuf* b = &rs->body;
-    page_start(b, "SegVault");
-    jb_lit(b, "<h1>SegVault</h1><p class=\"sub\">Local development server &middot; version " SV_VERSION_STR "</p><h2>Services</h2><div class=\"grid\">");
-    jb_printf(b, "<div class=\"card\"><b><i class=\"dot on\"></i>Web</b><span>http://localhost:%d</span></div>", s->port);
-    jb_lit(b, "<div class=\"card\"><b>");
-    jb_printf(b, "<i class=\"dot%s\"></i>PHP</b><span>", s->php ? " on" : "");
-    html_esc(b, s->php ? fcgi_pool_describe(s->php) : "off (start with --php auto)");
-    jb_lit(b, "</span></div>");
-    if (s->mysql_fd != BAD_SOCK)
-        jb_printf(b, "<div class=\"card\"><b><i class=\"dot on\"></i>MySQL protocol</b><span>127.0.0.1:%d</span></div>", s->mysql_port);
-    else
-        jb_lit(b, "<div class=\"card\"><b><i class=\"dot\"></i>MySQL protocol</b><span>off (--mysql-port 3306)</span></div>");
-    if (s->tls)
-        jb_printf(b, "<div class=\"card\"><b><i class=\"dot on\"></i>HTTPS%s</b><span>https://localhost:%d</span></div>",
-                  h2_enabled() ? " + HTTP/2" : "", s->https_port);
-    else
-        jb_lit(b, "<div class=\"card\"><b><i class=\"dot\"></i>HTTPS</b><span>off (--https-port 8443)</span></div>");
-    if (s->mail)
-        jb_printf(b, "<div class=\"card\"><b><i class=\"dot on\"></i>Mail catcher</b><span>SMTP 127.0.0.1:%d &middot; "
-                     "<a href=\"/.segvault/mail/\">%d message%s</a></span></div>", s->mail_port, mail_count(s->mail), mail_count(s->mail) == 1 ? "" : "s");
-    else
-        jb_lit(b, "<div class=\"card\"><b><i class=\"dot\"></i>Mail catcher</b><span>off (--mail-port 1025)</span></div>");
-    if (s->api[0]) {
-        jb_lit(b, "<div class=\"card\"><b><i class=\"dot on\"></i>HTTP API</b><span>");
-        html_esc(b, s->api);
-        jb_lit(b, "</span></div>");
+    php_probe_version(s);
+    // stato dei servizi (i socket in ascolto dicono se un servizio è acceso: il contesto TLS esiste anche per MySQL)
+    bool web_https = s->https_fd != BAD_SOCK, mysql_on = s->mysql_fd != BAD_SOCK, mail_on = s->mail_fd != BAD_SOCK && s->mail;
+    char php_desc[400] = "", php_ver[24] = "", vers_html[1200] = "";
+    bool php_on;
+    mx_lock(&s->svc_mx);                                  // (i pool di PHP cambiano con sv_server_service)
+    php_on = s->php != NULL;
+    if (php_on) snprintf(php_desc, sizeof(php_desc), "%s", fcgi_pool_describe(s->php));
+    snprintf(php_ver, sizeof(php_ver), "%s", s->php_ver);
+    size_t vl = 0;
+    for (int i = 0; i < s->npv && vl + 120 < sizeof(vers_html); i++)
+        vl += (size_t)snprintf(vers_html + vl, sizeof(vers_html) - vl, "%s<span class=\"badge%s\" title=\"%s\">%s%s</span>",
+                               i ? " " : "", s->pv[i].pool ? " on" : s->pv[i].failed ? " bad" : "",
+                               s->pv[i].pool ? "running" : s->pv[i].failed ? "failed to start" : "starts with the first request",
+                               s->pv[i].ver, s->pv[i].failed ? " failed" : "");
+    mx_unlock(&s->svc_mx);
+
+    jb_lit(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+              "<meta name=\"color-scheme\" content=\"light dark\"><title>SegVault</title><style>");
+    jb_raw(b, PAGE_CSS, strlen(PAGE_CSS));
+    jb_lit(b, "</style></head><body><header class=\"topbar\"><div class=\"container\"><span class=\"brand\">SegVault</span>"
+              "<span class=\"badge\">" SV_VERSION_STR "</span><nav>");
+    if (mail_on) jb_lit(b, "<a class=\"btn\" href=\"/.segvault/mail/\">Mail</a>");
+    jb_lit(b, "<a class=\"btn\" href=\"/.segvault/\">Sites</a></nav></div></header><main>");
+
+    // servizi
+    jb_lit(b, "<h2>Services</h2><div class=\"cards\">");
+    char m[1600], h[1600];
+    snprintf(m, sizeof(m), "<a class=\"mono\" href=\"http://localhost:%d/\">http://localhost:%d</a>", s->port, s->port);
+    JsonBuf hb = {0};
+    if (s->static_dir && !s->cfg.no_auto_sites)
+        jb_printf(&hb, "Every folder of the web folder is a site at <code>NAME.localhost:%d</code>", s->port);
+    else jb_lit(&hb, "Static files and PHP of the web folder");
+    if (s->static_dir) {                                  // (percorso lungo: la fine, intero al passaggio del mouse)
+        jb_lit(&hb, "<div class=\"path mono\" title=\"");
+        html_esc(&hb, s->static_dir);
+        jb_lit(&hb, "\">&lrm;");
+        html_esc(&hb, s->static_dir);
+        jb_lit(&hb, "&lrm;</div>");
     }
-    jb_lit(b, "</div><h2>Sites</h2>");
+    jb_raw(&hb, "", 1);
+    dash_card(b, "Web", true, m, hb.data ? hb.data : "", NULL, NULL);
+    free(hb.data);
+
+    if (php_on) {
+        JsonBuf pm = {0};
+        if (php_ver[0]) { jb_lit(&pm, "PHP "); html_esc(&pm, php_ver); }
+        else jb_lit(&pm, "PHP");
+        jb_lit(&pm, " <span class=\"hint\">default</span>");
+        if (vers_html[0]) { jb_lit(&pm, "<div class=\"links\" style=\"margin-top:6px\">"); jb_raw(&pm, vers_html, strlen(vers_html)); jb_lit(&pm, "</div>"); }
+        jb_raw(&pm, "", 1);
+        JsonBuf ph = {0};
+        html_esc(&ph, php_desc);
+        if (vers_html[0]) jb_lit(&ph, ". A site picks its version in a <code>.php-version</code> file");
+        jb_raw(&ph, "", 1);
+        dash_card(b, "PHP", true, pm.data ? pm.data : "PHP", ph.data ? ph.data : "", NULL, NULL);
+        free(pm.data); free(ph.data);
+    } else dash_card(b, "PHP", false, "Off", s->php_cgi_path || s->php_fcgi_addr ? "Turn it on from the app" : "Start with <code>--php auto</code>", NULL, NULL);
+
+    if (mysql_on) {
+        snprintf(m, sizeof(m), "<span class=\"mono\">127.0.0.1:%d</span>", s->mysql_port);
+        snprintf(h, sizeof(h), "<code>mysql -h 127.0.0.1 -P %d -u root -p</code>", s->mysql_port);
+        dash_card(b, "MySQL protocol", true, m, h, NULL, NULL);
+    } else dash_card(b, "MySQL protocol", false, "Off", "Start with <code>--mysql-port 3306</code>", NULL, NULL);
+
+    if (web_https) {
+        snprintf(m, sizeof(m), "<a class=\"mono\" href=\"https://localhost:%d/\">https://localhost:%d</a>", s->https_port, s->https_port);
+        JsonBuf th = {0};
+        if (h2_enabled()) jb_lit(&th, "HTTP/2 &middot; ");
+        html_esc(&th, s->tls_info);
+        jb_raw(&th, "", 1);
+        dash_card(b, "HTTPS", true, m, th.data ? th.data : "", NULL, NULL);
+        free(th.data);
+    } else dash_card(b, "HTTPS", false, "Off", "Start with <code>--https-port 8443</code>", NULL, NULL);
+
+    if (mail_on) {
+        int n = mail_count(s->mail);
+        snprintf(m, sizeof(m), "%d message%s caught", n, n == 1 ? "" : "s");
+        snprintf(h, sizeof(h), "SMTP <span class=\"mono\">127.0.0.1:%d</span>; PHP <code>mail()</code> lands here", s->mail_port);
+        dash_card(b, "Mail catcher", true, m, h, "/.segvault/mail/", "Open inbox");
+    } else dash_card(b, "Mail catcher", false, "Off", "Start with <code>--mail-port 1025</code>", NULL, NULL);
+
+    // l'API HTTP è per i programmi (script, app, frontend JavaScript), non una pagina: niente link (dal browser
+    // risponderebbe col JSON dell'errore di autenticazione), un esempio da copiare
+    if (s->api[0]) {
+        JsonBuf am = {0}, ah = {0};
+        jb_lit(&am, "SQL over HTTP, for programs <span class=\"hint\">(not a page)</span>");
+        jb_raw(&am, "", 1);
+        bool auth = s->token || s->root_pw || s->cfg.require_login;
+        jb_printf(&ah, "<pre class=\"cmd\">curl http://127.0.0.1:%d", s->port);
+        html_esc(&ah, s->api);
+        jb_printf(&ah, "/query -H 'Content-Type: application/json' %s-d '{\"sql\":\"SELECT 1\"}'</pre>",
+                  auth ? "-H 'Authorization: Bearer TOKEN' " : "");
+        if (s->cfg.require_login) jb_lit(&ah, "With users: <code>-u user:password</code> instead of the token");
+        else if (s->token) jb_lit(&ah, "TOKEN: the token the server was started with");
+        else if (s->root_pw) jb_lit(&ah, "TOKEN: the root password (<code>root-password</code> in the data folder); "
+                                         "programs run by your own OS user can leave the header out");
+        jb_lit(&ah, "<br>Reference: <code>docs/API.md</code>");
+        jb_raw(&ah, "", 1);
+        dash_card_cls(b, "wide", "HTTP API", true, am.data ? am.data : "", ah.data ? ah.data : "", NULL, NULL);
+        free(am.data); free(ah.data);
+    }
+    jb_lit(b, "</div>");
+
+    // siti
     int shown = 0;
     JsonBuf rows = {0};
+    char pv[24];
     for (int i = 0; i < s->n_sites; i++) {
         const Site* st = &s->sites[i];
         char where[600];
         if (st->dir) snprintf(where, sizeof(where), "%s", st->dir);
         else snprintf(where, sizeof(where), "proxy \xe2\x86\x92 http://%s:%d", st->phost, st->pport);
         bool full = strchr(st->name, '.') != NULL;
-        dash_site_row(s, &rows, st->name, st->dir ? project_kind(st->dir) : "Proxy", where, !full);
+        if (st->dir) php_site_version(s, st->name, st->dir, pv, sizeof(pv));
+        dash_site_row(s, &rows, st->name, st->dir ? project_kind(st->dir) : "Proxy", where, !full,
+                      st->dir ? pv : NULL, st->dir && php_installed(s, pv), st->dir && php_on ? php_ver : NULL);
         shown++;
     }
     if (s->static_dir && !s->cfg.no_auto_sites) {
@@ -2332,22 +2514,24 @@ static void dashboard(SvServer* s, Response* rs) {
             char dir[4400], root[4400];
             snprintf(dir, sizeof(dir), "%s/%s", s->static_dir, v[i].name);
             auto_root(dir, root, sizeof(root));
-            dash_site_row(s, &rows, v[i].name, project_kind(dir), root, true);
+            php_site_version(s, NULL, root, pv, sizeof(pv));
+            dash_site_row(s, &rows, v[i].name, project_kind(dir), root, true, pv, php_installed(s, pv), php_on ? php_ver : NULL);
             shown++;
         }
         free(v);
     }
+    jb_printf(b, "<h2>Sites <span class=\"badge count\">%d</span></h2>", shown);
     if (shown) {
-        jb_lit(b, "<div class=\"wrap\"><table><tr><th>URL</th><th>Type</th><th>Root</th></tr>");
+        jb_lit(b, "<div class=\"wrap\"><table class=\"table-hover\"><thead><tr><th>Site</th><th>Type</th><th>PHP</th><th>Root</th></tr></thead><tbody>");
         if (rows.data) jb_raw(b, rows.data, rows.len);
-        jb_lit(b, "</table></div>");
+        jb_lit(b, "</tbody></table></div>");
     } else {
-        jb_lit(b, "<p class=\"sub\">No sites yet. Every folder in the web folder");
+        jb_lit(b, "<div class=\"empty\">No sites yet. Every folder in the web folder");
         if (s->static_dir) { jb_lit(b, " (<code>"); html_esc(b, s->static_dir); jb_lit(b, "</code>)"); }
-        jb_lit(b, " becomes <code>http://NAME.localhost</code>; a dev server becomes a site with <code>--site NAME=http://127.0.0.1:5173</code>.</p>");
+        jb_lit(b, " becomes <code>http://NAME.localhost</code>; a dev server becomes a site with <code>--site NAME=http://127.0.0.1:5173</code>.</div>");
     }
     free(rows.data);
-    jb_lit(b, "</main></body></html>");
+    jb_lit(b, "<footer>SegVault " SV_VERSION_STR " &middot; this page is visible only from this computer</footer></main></body></html>");
     rs->status = 200;
     rs->content_type = "text/html; charset=utf-8";
     rs->extra_headers = "Cache-Control: no-store\r\n";
@@ -5322,25 +5506,38 @@ static bool php_version_file(const char* path, bool tool, char* out, size_t n) {
     if (!found) out[0] = '\0';
     return found;
 }
-static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n) {
+// versione per il sito name (con nome: --site-php; NULL = cartella automatica) con radice root
+static void php_site_version(SvServer* s, const char* name, const char* root, char* out, size_t n) {
     out[0] = '\0';
-    if (rq->site[0]) {
-        const Site* st = find_site(s, rq->site, strlen(rq->site));
+    if (name && name[0]) {
+        const Site* st = find_site(s, name, strlen(name));
         if (st && st->php[0]) { snprintf(out, n, "%s", st->php); return; }
     }
-    if (!rq->root) return;
+    if (!root) return;
     char p[4200];
-    snprintf(p, sizeof(p), "%.4000s/.php-version", rq->root);
+    snprintf(p, sizeof(p), "%.4000s/.php-version", root);
     if (php_version_file(p, false, out, n)) return;
-    snprintf(p, sizeof(p), "%.4000s/.tool-versions", rq->root);
+    snprintf(p, sizeof(p), "%.4000s/.tool-versions", root);
     if (php_version_file(p, true, out, n)) return;
-    size_t rl = strlen(rq->root);
-    if (rl > 7 && !strcmp(rq->root + rl - 7, "/public")) {   // Laravel / Symfony: il progetto è la cartella sopra
-        snprintf(p, sizeof(p), "%.*s/.php-version", (int)(rl - 7), rq->root);
+    size_t rl = strlen(root);
+    if (rl > 7 && !strcmp(root + rl - 7, "/public")) {      // Laravel / Symfony: il progetto è la cartella sopra
+        snprintf(p, sizeof(p), "%.*s/.php-version", (int)(rl - 7), root);
         if (php_version_file(p, false, out, n)) return;
-        snprintf(p, sizeof(p), "%.*s/.tool-versions", (int)(rl - 7), rq->root);
+        snprintf(p, sizeof(p), "%.*s/.tool-versions", (int)(rl - 7), root);
         php_version_file(p, true, out, n);
     }
+}
+static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n) {
+    php_site_version(s, rq->site[0] ? rq->site : NULL, rq->root, out, n);
+}
+// la versione ver ha chi la esegue: la predefinita (se se ne conosce la versione) o una delle altre
+static bool php_installed(SvServer* s, const char* ver) {
+    if (!ver || !ver[0]) return false;
+    mx_lock(&s->svc_mx);
+    bool ok = s->php_ver[0] && fcgi_version_match(ver, s->php_ver);
+    for (int i = 0; i < s->npv && !ok; i++) ok = fcgi_version_match(ver, s->pv[i].ver);
+    mx_unlock(&s->svc_mx);
+    return ok;
 }
 
 static FcgiPool* php_acquire_pool(SvServer* s, FcgiPool* p) {   // con svc_mx

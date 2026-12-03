@@ -205,7 +205,7 @@ int main(void) {
     // cruscotto
     snprintf(a, sizeof(a), "https://localhost:%d/.segvault/", hp);
     o = run(a);
-    CHECK(strstr(o, "HTTPS + HTTP/2"), "dashboard: %.200s", o);
+    CHECK(strstr(o, "<span>HTTPS</span><span class=\"badge on\">running") && strstr(o, "HTTP/2 &middot;"), "dashboard: %.200s", o);
     free(o);
 
     // P2.5: carico come "h2load -c 50 -m 32": 50 client HTTP/2 con 32 stream ciascuno, 20 000 richieste;
@@ -295,6 +295,12 @@ int main(void) {
         const char* vr = strstr(ob, "Verify return code:");
         CHECK(vr && !strncmp(vr, "Verify return code: 0 (ok)", 26) && (strstr(ob, "CN=localhost") || strstr(ob, "CN = localhost")),
               "MySQL protocol over TLS, verified: %.200s", vr ? vr : ob);
+        // il contesto TLS c'è (per MySQL) ma HTTPS è spento: il cruscotto non lo deve dare acceso (prima: "https://localhost:0")
+        snprintf(cmd, sizeof(cmd), "http://localhost:%d/.segvault/", sv_server_port(s));
+        char* dash = run(cmd);
+        CHECK(strstr(dash, "<span>HTTPS</span><span class=\"badge\">off") && !strstr(dash, "https://localhost:0"),
+              "dashboard: HTTPS off while only MySQL uses TLS");
+        free(dash);
     } else {
         SvServerConfig cm = { .port = 0, .quiet = true };
         s = sv_server_start(&cm, err, sizeof(err));
