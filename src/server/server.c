@@ -2149,7 +2149,7 @@ static const char* const PAGE_CSS =
     "--acc-bg:#1d2a3d;--ok:#75b798;--ok-bg:#13291f;--off:#adb5bd;--off-bg:#2b3035;--bad:#ea868f;--bad-bg:#2c1416;--code:#22272e;--shadow:none}}"
     "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,"
     "'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}"
-    "main,.container{max-width:1140px;margin:0 auto;padding:0 20px}main{padding-top:24px;padding-bottom:40px}"
+    "main,.container{max-width:1240px;margin:0 auto;padding:0 20px}main{padding-top:24px;padding-bottom:40px}"
     "h1{font-size:1.6rem;font-weight:600;margin:0 0 4px}h2{font-size:1.05rem;font-weight:600;margin:32px 0 12px;display:flex;align-items:center;gap:8px}main>h2:first-child{margin-top:0}"
     ".sub{color:var(--mut);margin:0 0 20px}p{margin:0 0 12px}"
     "code,.mono{font:13.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace}"
@@ -2162,7 +2162,7 @@ static const char* const PAGE_CSS =
     ".badge{display:inline-block;font-size:.75rem;font-weight:600;line-height:1;padding:.35em .65em;border-radius:50rem;white-space:nowrap;"
     "background:var(--off-bg);color:var(--off)}.badge.on{background:var(--ok-bg);color:var(--ok)}.badge.bad{background:var(--bad-bg);color:var(--bad)}"
     ".badge.acc{background:var(--acc-bg);color:var(--acc)}.badge.count{font-weight:500}"
-    ".cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}"
+    ".cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));grid-auto-flow:dense;gap:16px}.card code,.card .mono,.card a.mono{white-space:nowrap}"
     ".card{background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);display:flex;flex-direction:column;min-width:0}"
     ".card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);"
     "background:var(--head);border-radius:8px 8px 0 0;font-weight:600}.card-body{padding:14px 16px;display:flex;flex-direction:column;gap:6px;flex:1}"
@@ -2176,7 +2176,7 @@ static const char* const PAGE_CSS =
     ".path{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left;color:var(--mut)}"
     ".cmd{margin:2px 0 4px;padding:8px 10px;background:var(--code);border-radius:6px;white-space:pre-wrap;overflow-wrap:normal;"
     "font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;color:var(--fg)}"
-    "@media(min-width:820px){.card.wide{grid-column:span 2}}"
+    "@media(max-width:400px){.cards{grid-template-columns:1fr}.card code{white-space:normal}}"
     ".empty{background:var(--card);border:1px dashed var(--line);border-radius:8px;padding:20px;color:var(--mut)}"
     "footer{color:var(--mut);font-size:.85rem;margin-top:32px}"
     "@media(max-width:640px){.path{max-width:180px}th:nth-child(4),td:nth-child(4){display:none}}";
@@ -2448,7 +2448,7 @@ static void dashboard(SvServer* s, Response* rs) {
 
     if (mysql_on) {
         snprintf(m, sizeof(m), "<span class=\"mono\">127.0.0.1:%d</span>", s->mysql_port);
-        snprintf(h, sizeof(h), "<code>mysql -h 127.0.0.1 -P %d -u root -p</code>", s->mysql_port);
+        snprintf(h, sizeof(h), "<pre class=\"cmd\">mysql -h 127.0.0.1 -P %d -u root -p</pre>", s->mysql_port);
         dash_card(b, "MySQL protocol", true, m, h, NULL, NULL);
     } else dash_card(b, "MySQL protocol", false, "Off", "Start with <code>--mysql-port 3306</code>", NULL, NULL);
 
@@ -2456,7 +2456,12 @@ static void dashboard(SvServer* s, Response* rs) {
         snprintf(m, sizeof(m), "<a class=\"mono\" href=\"https://localhost:%d/\">https://localhost:%d</a>", s->https_port, s->https_port);
         JsonBuf th = {0};
         if (h2_enabled()) jb_lit(&th, "HTTP/2 &middot; ");
-        html_esc(&th, s->tls_info);
+        html_esc(&th, tls_library(s->tls));
+        jb_lit(&th, "<div class=\"path mono\" title=\"");
+        html_esc(&th, tls_ca_path(s->tls));
+        jb_lit(&th, "\">&lrm;CA ");
+        html_esc(&th, tls_ca_path(s->tls));
+        jb_lit(&th, "&lrm;</div>");
         jb_raw(&th, "", 1);
         dash_card(b, "HTTPS", true, m, th.data ? th.data : "", NULL, NULL);
         free(th.data);
@@ -2482,11 +2487,11 @@ static void dashboard(SvServer* s, Response* rs) {
                   auth ? "-H 'Authorization: Bearer TOKEN' " : "");
         if (s->cfg.require_login) jb_lit(&ah, "With users: <code>-u user:password</code> instead of the token");
         else if (s->token) jb_lit(&ah, "TOKEN: the token the server was started with");
-        else if (s->root_pw) jb_lit(&ah, "TOKEN: the root password (<code>root-password</code> in the data folder); "
-                                         "programs run by your own OS user can leave the header out");
-        jb_lit(&ah, "<br>Reference: <code>docs/API.md</code>");
+        else if (s->root_pw) jb_lit(&ah, "TOKEN: the root password (file <code>root-password</code> of the data folder); "
+                                         "not needed by programs of your own OS user");
+        jb_lit(&ah, "<br>Reference: <code>docs/API.md</code>");   // (nella cartella del progetto)
         jb_raw(&ah, "", 1);
-        dash_card_cls(b, "wide", "HTTP API", true, am.data ? am.data : "", ah.data ? ah.data : "", NULL, NULL);
+        dash_card_cls(b, NULL, "HTTP API", true, am.data ? am.data : "", ah.data ? ah.data : "", NULL, NULL);
         free(am.data); free(ah.data);
     }
     jb_lit(b, "</div>");
