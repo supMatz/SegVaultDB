@@ -673,3 +673,68 @@ void gc_stats(unsigned long long* fsyncs, unsigned long long* waits) {
     *waits = g_gc_waits;
     gmx_unlock();
 }
+
+
+// ── P4.1: thread di sfondo (pianificatore degli eventi) ──
+#ifdef _WIN32
+  static SRWLOCK            g_bmx = SRWLOCK_INIT;
+  static CONDITION_VARIABLE g_bcv = CONDITION_VARIABLE_INIT;
+  static void bmx_lock(void)   { AcquireSRWLockExclusive(&g_bmx); }
+  static void bmx_unlock(void) { ReleaseSRWLockExclusive(&g_bmx); }
+  static void bcv_wait_ms(int ms) { SleepConditionVariableSRW(&g_bcv, &g_bmx, (DWORD)(ms > 0 ? ms : 0), 0); }
+  static void bcv_broadcast(void) { WakeAllConditionVariable(&g_bcv); }
+  struct BgThread { HANDLE h; void (*fn)(void*); void* arg; };
+  static DWORD WINAPI bg_entry(LPVOID p) { struct BgThread* t = p; t->fn(t->arg); return 0; }
+  BgThread* bg_thread_start(void (*fn)(void*), void* arg) {
+      struct BgThread* t = calloc(1, sizeof(*t));
+      if (!t) return NULL;
+      t->fn = fn; t->arg = arg;
+      t->h = CreateThread(NULL, 16u << 20, bg_entry, t, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+      if (!t->h) { free(t); return NULL; }
+      return t;
+  }
+  void bg_thread_join(BgThread* t) { if (!t) return; WaitForSingleObject(t->h, INFINITE); CloseHandle(t->h); free(t); }
+#else
+  static pthread_mutex_t g_bmx = PTHREAD_MUTEX_INITIALIZER;
+  static pthread_cond_t  g_bcv = PTHREAD_COND_INITIALIZER;   // (orologio di sistema: attese di un secondo al massimo)
+  static void bmx_lock(void)   { pthread_mutex_lock(&g_bmx); }
+  static void bmx_unlock(void) { pthread_mutex_unlock(&g_bmx); }
+  static void bcv_wait_ms(int ms) {
+      struct timespec ts;
+      clock_gettime(CLOCK_REALTIME, &ts);
+      ts.tv_sec  += ms / 1000;
+      ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+      if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+      pthread_cond_timedwait(&g_bcv, &g_bmx, &ts);
+  }
+  static void bcv_broadcast(void) { pthread_cond_broadcast(&g_bcv); }
+  struct BgThread { pthread_t id; void (*fn)(void*); void* arg; };
+  static void* bg_entry(void* p) { struct BgThread* t = p; t->fn(t->arg); return NULL; }
+  BgThread* bg_thread_start(void (*fn)(void*), void* arg) {
+      struct BgThread* t = calloc(1, sizeof(*t));
+      if (!t) return NULL;
+      t->fn = fn; t->arg = arg;
+      pthread_attr_t a;
+      pthread_attr_init(&a);
+      pthread_attr_setstacksize(&a, 16u << 20);           // le routine annidate usano lo stack (come i thread del server)
+      int rc = pthread_create(&t->id, &a, bg_entry, t);
+      pthread_attr_destroy(&a);
+      if (rc) { free(t); return NULL; }
+      return t;
+  }
+  void bg_thread_join(BgThread* t) { if (!t) return; pthread_join(t->id, NULL); free(t); }
+#endif
+
+static bool g_bg_pending;
+void bg_wait(int ms) {
+    bmx_lock();
+    if (!g_bg_pending && ms > 0) bcv_wait_ms(ms);
+    g_bg_pending = false;
+    bmx_unlock();
+}
+void bg_wake(void) {
+    bmx_lock();
+    g_bg_pending = true;
+    bcv_broadcast();
+    bmx_unlock();
+}

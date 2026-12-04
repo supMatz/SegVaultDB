@@ -68,11 +68,12 @@ static bool is(const Tk* t, const char* w) { return t->t == T_WORD && (int)strle
 //  - DELIMITER ;; ... ;; (procedure e trigger dei dump): le righe DELIMITER spariscono e il
 //    delimitatore scelto diventa ';' (dentro BEGIN ... END i ';' non separano comunque)
 //  - i commenti versionati di viste, trigger e procedure (/*!50001 CREATE VIEW ... */,
-//    /*!50003 TRIGGER ... */, /*!50013 DEFINER=... */) diventano testo normale: MySQL li esegue.
+//    /*!50003 TRIGGER ... */, /*!50013 DEFINER=... */, eventi: /*!50106 EVENT ... */, /*!50117 DEFINER=... */)
+//    diventano testo normale: MySQL li esegue.
 //    Gli altri (/*!40101 SET ... */, /*!80016 DEFAULT ENCRYPTION ... */) restano commenti.
 static bool versioned_ok(const char* p) {
-    static const char* const V[] = { "50001", "50003", "50013", "50017", "50020" };
-    for (int i = 0; i < 5; i++) if (!strncmp(p, V[i], 5)) return true;
+    static const char* const V[] = { "50001", "50003", "50013", "50017", "50020", "50106", "50117" };
+    for (int i = 0; i < 7; i++) if (!strncmp(p, V[i], 5)) return true;
     return false;
 }
 
@@ -135,7 +136,7 @@ static void emit(SqlStream* x, const char* s, int sn) {
     bool fkset = false;                     // SET ... FOREIGN_KEY_CHECKS = ... (anche dopo @OLD_... = @@...)
     for (int q = 0; is(&tk[0], "SET") && q + 18 <= sn; q++) if (!strncasecmp(s + q, "FOREIGN_KEY_CHECKS", 18)) { fkset = true; break; }
     if (!fkset && (is(&tk[0], "SET") || is(&tk[0], "LOCK") || is(&tk[0], "UNLOCK") ||
-                   (is(&tk[0], "ALTER") && k >= 4 && (is(&tk[3], "DISABLE") || is(&tk[3], "ENABLE"))))) { x->st.skipped++; return; }
+                   (is(&tk[0], "ALTER") && k >= 4 && is(&tk[1], "TABLE") && (is(&tk[3], "DISABLE") || is(&tk[3], "ENABLE"))))) { x->st.skipped++; return; }
     x->st.statements++;
     if (!fkset && is(&tk[0], "START") && k >= 2 && is(&tk[1], "TRANSACTION")) { if (!x->fn(x->ud, "BEGIN", 5)) x->stop = true; return; }
     // CREATE TABLE: il motore capisce il dialetto di MySQL (tipi, KEY, FULLTEXT, ENGINE=, ...): passa così com'è

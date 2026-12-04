@@ -733,6 +733,17 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     if (!db) return result_error_msg("No database selected");
     char msg[400], inner[300];
     RoutineSchema* rt = find_procedure(db, n->call.name);
+    RoutineSchema* ev_rt = NULL;                          // P4.1: CALL `\x1enome` = il corpo dell'evento (pianificatore)
+    if (!rt && n->call.name[0] == '\x1e') {
+        const EventSchema* ev = NULL;
+        for (int i = 0; i < db->num_events && !ev; i++) if (!strcasecmp(db->events[i].name, n->call.name + 1)) ev = &db->events[i];
+        if (!ev) { snprintf(msg, sizeof(msg), "Unknown event '%.64s'", n->call.name + 1); return result_error_msg(msg); }
+        if (!(ev_rt = sv_calloc(1, sizeof(RoutineSchema)))) return result_error_msg("Out of memory");
+        snprintf(ev_rt->name, sizeof(ev_rt->name), "%s", ev->name);
+        memcpy(ev_rt->body, "() ", 3);                    // (il corpo è al massimo SV_MAX_SQL_LEN - 4: ev_apply)
+        sv_strlcpy(ev_rt->body + 3, sizeof(ev_rt->body) - 3, ev->body);
+        rt = ev_rt;
+    }
     if (!rt) {
         snprintf(msg, sizeof(msg), find_routine(db, n->call.name, true) ? "'%.64s' is a function: use SELECT %.64s(...)" : "Procedure '%.64s' not found",
                  n->call.name, n->call.name);
@@ -743,7 +754,7 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     sv_strlcpy(pname, sizeof(pname), rt->name);
     TokenList* tk = NULL;
     RoutineDef* d = routine_parse(rt, &tk, msg, sizeof(msg));
-    if (!d) return result_error_msg(msg);
+    if (!d) { free(ev_rt); return result_error_msg(msg); }
     const char* fail = NULL;
     if (d->nparams != n->call.nargs) {
         snprintf(inner, sizeof(inner), "expects %d argument%s, got %d", d->nparams, d->nparams == 1 ? "" : "s", n->call.nargs);
@@ -801,7 +812,7 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     QueryResult* r;
     if (fail) {
         if (!strncmp(fail, "Procedure '", 11) || !strncmp(fail, "Function '", 10)) sv_strlcpy(msg, sizeof(msg), fail);   // dalla routine più interna
-        else snprintf(msg, sizeof(msg), "Procedure '%.64s': %.300s", pname, fail);
+        else snprintf(msg, sizeof(msg), "%s '%.64s': %.300s", ev_rt ? "Event" : "Procedure", pname, fail);
         r = result_error_msg(msg);
     } else if (sc->last) { r = sc->last; sc->last = NULL; }
     else r = result_ok_msg(sc->affected);
@@ -809,6 +820,7 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
     free(av);
     routine_def_free(d);
     lexer_free(tk);
+    free(ev_rt);
     if (outermost) rt_temps_cleanup(ctx);
     return r;
 }
@@ -930,3 +942,229 @@ const char* fire_cascaded(ExecCtx* ctx, Database* db, ChangeSet* cs, bool before
 }
 
 // api_endpoints.definer: chi ha scritto la riga, sempre l'utente della sessione ("" = root / token /
+
+
+// ── P4.1: eventi (CREATE / ALTER / DROP EVENT) ──
+
+static atomic_int g_events_gen;
+static atomic_bool g_event_sched = true;
+int  executor_events_gen(void) { return atomic_load(&g_events_gen); }
+void executor_set_event_scheduler(bool on) { atomic_store(&g_event_sched, on); atomic_fetch_add(&g_events_gen, 1); }
+bool executor_event_scheduler(void) { return atomic_load(&g_event_sched); }
+
+// passo di un intervallo: secondi fissi o mesi (MONTH, QUARTER, YEAR, YEAR_MONTH). false = non valido o non positivo
+static bool ev_step(const char* qty, const char* unit, long long* secs, long long* months) {
+    long long v[4] = { 0, 0, 0, 0 };
+    int nv = 0;
+    bool neg = false;
+    for (const char* p = qty; *p && nv < 4; ) {
+        if (*p == '-' && nv == 0 && !(p > qty && isdigit((unsigned char)p[-1]))) { neg = true; p++; continue; }
+        if (isdigit((unsigned char)*p)) {
+            long long x = 0;
+            while (isdigit((unsigned char)*p)) { if (x < 100000000000LL) x = x * 10 + (*p - '0'); p++; }
+            v[nv++] = x;
+            if (*p == '.' && nv == 1 && !strchr(qty, ':')) break;          // EVERY 1.5 HOUR: la parte intera, come MySQL
+        } else p++;
+    }
+    if (neg || nv == 0) return false;
+    // le parti mancanti sono quelle a sinistra (MySQL: '1:30' DAY_SECOND = 1 minuto e 30 secondi)
+    static const struct { const char* u; int n; long long mul[4]; bool mon; } U[] = {
+        { "SECOND", 1, { 1 }, false }, { "MINUTE", 1, { 60 }, false }, { "HOUR", 1, { 3600 }, false },
+        { "DAY", 1, { 86400 }, false }, { "WEEK", 1, { 604800 }, false },
+        { "MONTH", 1, { 1 }, true }, { "QUARTER", 1, { 3 }, true }, { "YEAR", 1, { 12 }, true }, { "YEAR_MONTH", 2, { 12, 1 }, true },
+        { "DAY_HOUR", 2, { 86400, 3600 }, false }, { "DAY_MINUTE", 3, { 86400, 3600, 60 }, false },
+        { "DAY_SECOND", 4, { 86400, 3600, 60, 1 }, false }, { "HOUR_MINUTE", 2, { 3600, 60 }, false },
+        { "HOUR_SECOND", 3, { 3600, 60, 1 }, false }, { "MINUTE_SECOND", 2, { 60, 1 }, false },
+    };
+    for (size_t k = 0; k < sizeof(U) / sizeof(U[0]); k++) {
+        if (strcasecmp(unit, U[k].u)) continue;
+        if (nv > U[k].n) return false;
+        long long tot = 0;
+        for (int i = 0; i < nv; i++) tot += v[i] * U[k].mul[U[k].n - nv + i];
+        if (tot <= 0 || tot > 100LL * 366 * 86400) return false;
+        *secs = U[k].mon ? 0 : tot;
+        *months = U[k].mon ? tot : 0;
+        return true;
+    }
+    return false;
+}
+
+static int64_t ev_add_months(int64_t t0, long long months) {
+    time_t t = (time_t)t0;
+    struct tm tm;
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    long long m = (long long)tm.tm_year * 12 + tm.tm_mon + months;
+    int y = (int)(m / 12), mo = (int)(m % 12);
+    static const int DAYS[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int yy = y + 1900;
+    int dim = DAYS[mo] + (mo == 1 && ((yy % 4 == 0 && yy % 100) || yy % 400 == 0));
+    tm.tm_year = y; tm.tm_mon = mo;
+    if (tm.tm_mday > dim) tm.tm_mday = dim;               // 31 gennaio + 1 mese = 28/29 febbraio, come MySQL
+    tm.tm_isdst = -1;
+    return (int64_t)mktime(&tm);
+}
+
+// la prima esecuzione di un evento periodico dopo "after" (esclusa)
+static int64_t ev_occurrence_after(const EventSchema* e, int64_t after) {
+    long long secs = 0, months = 0;
+    if (!ev_step(e->interval, e->unit, &secs, &months)) return 0;
+    if (after < e->starts) return e->starts;
+    if (secs) return e->starts + ((after - e->starts) / secs + 1) * secs;
+    long long k = (after - e->starts) / (31LL * 86400);
+    while (ev_add_months(e->starts, k) <= after) k++;
+    return ev_add_months(e->starts, k);
+}
+
+long long executor_event_next(const void* event, long long since) {
+    const EventSchema* e = event;
+    if (e->status != 1) return 0;
+    if (!e->unit[0]) return e->last_executed ? -1 : e->execute_at;          // AT: una volta sola
+    int64_t base = e->created > e->altered ? e->created : e->altered;
+    if (since > base) base = since;
+    int64_t nx = ev_occurrence_after(e, e->last_executed ? e->last_executed : base - 1);
+    if (!nx) return 0;
+    if (e->ends && nx > e->ends) return -1;
+    return nx;
+}
+
+// valore di un'espressione dello schedule (costante: CURRENT_TIMESTAMP + INTERVAL 1 HOUR, '2027-01-01 00:00:00')
+static bool ev_value(ExecCtx* ctx, ASTExpr* a, char* out, size_t n, char* msg, size_t mn) {
+    BindCtx b;
+    memset(&b, 0, sizeof(b));
+    b.mode = BIND_ROW; b.clause = "ON SCHEDULE"; b.x = ctx; b.outer = ctx->trig_bind;
+    bind_expr(a, &b);
+    if (b.err[0]) { snprintf(msg, mn, "%.250s", b.err); return false; }
+    EvalCtx ec;
+    memset(&ec, 0, sizeof(ec));
+    ec.x = ctx; ec.outer = ctx->trig_eval;
+    EvalVal v;
+    eval_expr(a, &ec, &v);
+    if (ec.err[0]) { snprintf(msg, mn, "%.250s", ec.err); return false; }
+    if (v.null) { snprintf(msg, mn, "Incorrect ON SCHEDULE value: NULL"); return false; }
+    sv_strlcpy(out, n, ev_s(&v));
+    return true;
+}
+
+static bool ev_time(ExecCtx* ctx, ASTExpr* a, int64_t* out, char* msg, size_t mn) {
+    char s[80];
+    if (!ev_value(ctx, a, s, sizeof(s), msg, mn)) return false;
+    MyDT d;
+    if (!mydt_parse(s, &d) || !d.has_date) { snprintf(msg, mn, "Incorrect ON SCHEDULE value: '%.60s'", s); return false; }
+    struct tm tm;
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = d.y - 1900; tm.tm_mon = d.mo - 1; tm.tm_mday = d.d;
+    tm.tm_hour = d.h; tm.tm_min = d.mi; tm.tm_sec = d.s; tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    if (t == (time_t)-1 || d.y < 1970 || d.y > 2037 + 1000) { snprintf(msg, mn, "Incorrect ON SCHEDULE value: '%.60s'", s); return false; }
+    *out = (int64_t)t;
+    return true;
+}
+
+static EventSchema* find_event(Database* db, const char* name) {
+    for (int i = 0; db && i < db->num_events; i++) if (!strcasecmp(db->events[i].name, name)) return &db->events[i];
+    return NULL;
+}
+
+// schedule, ON COMPLETION, stato, commento e corpo di n su e (CREATE parte da un evento vuoto)
+static const char* ev_apply(ExecCtx* ctx, ASTNode* n, EventSchema* e, int64_t now, char* msg, size_t mn) {
+    if (n->event.has_schedule) {
+        if (n->event.at) {
+            int64_t t;
+            if (!ev_time(ctx, n->event.at, &t, msg, mn)) return msg;
+            e->execute_at = t;
+            e->interval[0] = e->unit[0] = '\0';
+            e->starts = e->ends = 0;
+        } else {
+            char q[64];
+            long long secs, months;
+            if (!ev_value(ctx, n->event.every, q, sizeof(q), msg, mn)) return msg;
+            if (!ev_step(q, n->event.unit, &secs, &months)) return "INTERVAL is either not positive or too big";
+            snprintf(e->interval, sizeof(e->interval), "%.31s", q);
+            snprintf(e->unit, sizeof(e->unit), "%s", n->event.unit);
+            e->execute_at = 0;
+            e->starts = now;
+            e->ends = 0;
+            if (n->event.starts && !ev_time(ctx, n->event.starts, &e->starts, msg, mn)) return msg;
+            if (n->event.ends && !ev_time(ctx, n->event.ends, &e->ends, msg, mn)) return msg;
+            if (e->ends && e->ends < e->starts) return "ENDS is either invalid or before STARTS";
+        }
+        e->last_executed = 0;
+    }
+    if (n->event.preserve >= 0) e->preserve = (uint8_t)n->event.preserve;
+    if (n->event.status >= 0) e->status = (uint8_t)n->event.status;
+    if (n->event.comment) snprintf(e->comment, sizeof(e->comment), "%s", n->event.comment);
+    if (n->event.body) {
+        if (strlen(n->event.body) + 4 > sizeof(e->body)) return "The statement of the event is too long";
+        snprintf(e->body, sizeof(e->body), "%s", n->event.body);
+    }
+    return NULL;
+}
+
+QueryResult* exec_event(ExecCtx* ctx, ASTNode* n) {
+    Database* db = catalog_current_db(ctx->catalog);
+    if (!db) return result_error_msg("No database selected");
+    char msg[400];
+    EventSchema* e = find_event(db, n->event.name);
+    int64_t now = (int64_t)time(NULL);
+    if (n->event.op == 2) {                               // DROP
+        if (!e) {
+            if (n->if_exists) return result_ok_msg(0);
+            snprintf(msg, sizeof(msg), "Unknown event '%.64s'", n->event.name);
+            return result_error_msg(msg);
+        }
+        int i = (int)(e - db->events);
+        memmove(&db->events[i], &db->events[i + 1], sizeof(EventSchema) * (size_t)(db->num_events - i - 1));
+        db->num_events--;
+        atomic_fetch_add(&g_events_gen, 1);
+        return result_ok_msg(0);
+    }
+    if (n->event.op == 0) {                               // CREATE
+        if (e) {
+            if (n->if_exists) return result_ok_msg(0);
+            snprintf(msg, sizeof(msg), "Event '%.64s' already exists", n->event.name);
+            return result_error_msg(msg);
+        }
+        EventSchema* t = sv_calloc(1, sizeof(EventSchema));
+        if (!t) return result_error_msg("Out of memory");
+        snprintf(t->name, sizeof(t->name), "%s", n->event.name);
+        snprintf(t->definer, sizeof(t->definer), "%s", n->event.definer);
+        t->status = 1;
+        t->created = t->altered = now;
+        const char* fail = ev_apply(ctx, n, t, now, msg, sizeof(msg));
+        if (fail) { free(t); return result_error_msg(fail); }
+        if (!t->unit[0] && t->execute_at < now) {
+            // nel passato: MySQL lo toglie subito (NOT PRESERVE, nota 1588) o lo crea disattivato
+            if (!t->preserve) { free(t); return result_ok_msg(0); }
+            t->status = 0;
+        }
+        EventSchema* slot = catalog_new_event(db);
+        if (!slot) { free(t); return result_error_msg("Out of memory"); }
+        *slot = *t;
+        free(t);
+        atomic_fetch_add(&g_events_gen, 1);
+        return result_ok_msg(0);
+    }
+    if (!e) {                                             // ALTER
+        snprintf(msg, sizeof(msg), "Unknown event '%.64s'", n->event.name);
+        return result_error_msg(msg);
+    }
+    if (n->event.rename[0] && strcasecmp(n->event.rename, e->name) && find_event(db, n->event.rename)) {
+        snprintf(msg, sizeof(msg), "Event '%.64s' already exists", n->event.rename);
+        return result_error_msg(msg);
+    }
+    EventSchema* t = sv_malloc(sizeof(EventSchema));
+    if (!t) return result_error_msg("Out of memory");
+    *t = *e;
+    const char* fail = ev_apply(ctx, n, t, now, msg, sizeof(msg));
+    if (fail) { free(t); return result_error_msg(fail); }
+    if (n->event.rename[0]) snprintf(t->name, sizeof(t->name), "%s", n->event.rename);
+    t->altered = now;
+    *e = *t;
+    free(t);
+    atomic_fetch_add(&g_events_gen, 1);
+    return result_ok_msg(0);
+}

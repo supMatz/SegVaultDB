@@ -159,6 +159,23 @@ typedef struct {
     char body[SV_MAX_SQL_LEN];
 } TriggerSchema;
 
+// ── Definizione evento (P4.1: CREATE EVENT, il pianificatore di MySQL) ──
+// Tempi in secondi Unix; si mostrano nell'ora locale, come NOW()
+typedef struct {
+    char    name[SV_MAX_NAME_LEN];
+    char    definer[SV_MAX_NAME_LEN];  // l'utente che l'ha creato: il corpo gira coi suoi permessi ("" = root)
+    char    body[SV_MAX_SQL_LEN];      // l'istruzione dopo DO (anche BEGIN ... END)
+    int64_t execute_at;                // AT (una volta sola); 0 per EVERY
+    char    interval[32];              // EVERY: quantità come scritta ("1", "1:30")
+    char    unit[16];                  // EVERY: SECOND, MINUTE, ..., HOUR_MINUTE, ...
+    int64_t starts, ends;              // EVERY: STARTS (sempre), ENDS (0 = nessuna fine)
+    uint8_t status;                    // 1 ENABLED, 0 DISABLED, 2 SLAVESIDE_DISABLED
+    uint8_t preserve;                  // ON COMPLETION PRESERVE
+    char    comment[256];
+    int64_t created, altered;
+    int64_t last_executed;             // solo in memoria (non salvato): l'ultima esecuzione da quando il motore è partito
+} EventSchema;
+
 // -- database --
 // Liste dinamiche (P1.11: prima array fissi di 256 tabelle e 64 viste / routine / trigger, 27 MB per database e
 // 1,7 GB per il catalogo intero). Ogni tabella è un'allocazione a sé: il puntatore resta valido quando se ne
@@ -173,6 +190,8 @@ typedef struct {
     int              num_routines, cap_routines;
     TriggerSchema*   triggers;
     int              num_triggers, cap_triggers;
+    EventSchema*     events;
+    int              num_events, cap_events;
     uint64_t         logsig;     // solo in memoria (catalog_delta): elenco delle tabelle, viste, routine, trigger
 } Database;
 
@@ -253,5 +272,6 @@ bool     catalog_apply_delta(Catalog* c, const uint8_t* b, size_t n);
 // ── oggetti nuovi in un database (le liste crescono) ──
 RoutineSchema* catalog_new_routine(Database* d);     // azzerata in fondo alla lista, NULL senza memoria
 TriggerSchema* catalog_new_trigger(Database* d);
+EventSchema*   catalog_new_event(Database* d);
 
 #endif 

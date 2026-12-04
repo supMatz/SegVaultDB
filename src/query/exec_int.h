@@ -554,6 +554,7 @@ void bind_expr(ASTExpr* e, BindCtx* b);
 const char* check_value(const Column* c, const char* v, char* msg, size_t n);
 void column_set_from_text(Value* v, const Column* c, const char* text);
 QueryResult* exec_call(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_event(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_create_procedure(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_create_trigger(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_drop_procedure(ExecCtx* ctx, ASTNode* n);

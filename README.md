@@ -64,7 +64,7 @@ transazioni, trigger).
 | **Ottimizzatore** | Pushdown delle selezioni, hash join (anche per `FROM a, b WHERE a.x = b.y`), accesso con indice per uguaglianza o per intervallo (scelto solo se conviene: un valore che copre più di un quarto della tabella si legge con una scansione), ordine dei join interni scelto per costo, subquery decorrelate per chiave; statistiche delle colonne con `ANALYZE TABLE` (valori distinti, NULL, istogramma); `EXPLAIN` con le stime, `EXPLAIN ANALYZE` con le righe reali, `EXPLAIN FORMAT=JSON` |
 | **Transazioni** | Write-Ahead Log con undo/redo, `BEGIN` (o `START TRANSACTION`) / `COMMIT` / `ROLLBACK`, `SAVEPOINT` (`ROLLBACK TO [SAVEPOINT]`), commit implicito prima di un DDL o di un nuovo `BEGIN` come in MySQL (le tabelle `TEMPORARY` no), recovery dopo un crash (anche con più transazioni aperte), `CHECKPOINT` (anche automatico) |
 | **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria, anche di più colonne (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave, `NOWAIT`, `SKIP LOCKED` per le code di job: i worker non si aspettano), lock di tabella a due fasi per il resto; una DDL (`CREATE` / `ALTER` / `DROP` / `TRUNCATE` di tabelle, indici, viste, trigger) aspetta solo le transazioni che hanno usato le sue tabelle (metadata lock come MySQL); deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; una scrittura lunga lascia passare le letture e una lettura lunga lascia passare le scritture, anche con join, subquery, viste e `UNION` (ognuna vede la versione del suo inizio); le `SELECT` dentro una transazione girano in parallelo con le proprie modifiche visibili; `REPEATABLE READ` come InnoDB (fotografia della transazione, chi scrive non aspetta); **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
-| **Basi di dati attive** | Trigger `BEFORE` / `AFTER`, `FOR EACH ROW` / `FOR EACH STATEMENT`, `NEW` / `OLD`, `WHEN`, `SET NEW.col`, `SIGNAL`, `IF`; stored procedure (`CREATE PROCEDURE`, `CALL`) |
+| **Basi di dati attive** | Trigger `BEFORE` / `AFTER`, `FOR EACH ROW` / `FOR EACH STATEMENT`, `NEW` / `OLD`, `WHEN`, `SET NEW.col`, `SIGNAL`, `IF`; stored procedure (`CREATE PROCEDURE`, `CALL`); eventi pianificati (`CREATE EVENT ... ON SCHEDULE EVERY 1 DAY`) |
 | **Testi e righe grandi** | Testi fino a 16 MB, righe fino a 64 MB: una riga oltre 2 KB va in pagine di overflow (anche dopo `ROLLBACK`, riavvio e crash) |
 | **Strumenti visuali** | Designer dello schema ER (notazione di Chen) / UML a trascinamento, export PNG; modulo della struttura con SQL live; modifica dei dati nella griglia; ricerca in tutto il database; panoramica; utenti e permessi; monitor del server |
 | **Piattaforme** | Linux nativo; Windows con `make windows` da Linux (MinGW-w64): `segvault.exe` e `segvault-server.exe` statici |
@@ -464,7 +464,7 @@ referenced row*) apre la riga riferita; su una chiave primaria, *Show rows that 
 mostra le righe che la riferiscono.
 
 **Export** (menu *Export*): **Excel (`.xlsx`)** con numeri veri, intestazione in grassetto e prima riga bloccata, **PDF** (tabella su pagine A4 orizzontali), CSV, TSV, JSON, Markdown, HTML o `INSERT` SQL, su file o negli appunti (`Ctrl+Shift+C` copia tutto come TSV, da incollare in un foglio di calcolo; `Ctrl+E` esporta in CSV). *Database dump* scrive in un file `.sql` le istruzioni che ricreano il database corrente (tabelle, dati, chiavi esterne, viste, trigger e procedure).
-**Import** (menu *Import*): un file CSV diventa una tabella (tipi delle colonne riconosciuti dai dati); *Run SQL file / MySQL dump* esegue uno script senza aprirlo. Un **dump di MySQL / MariaDB / phpMyAdmin** o uno script con `DELIMITER` viene riconosciuto e preparato: `LOCK TABLES` e i `SET` di sessione saltati, `DELIMITER` e i commenti `/*!50001 ... */` di viste, trigger e procedure risolti; il resto arriva al motore così com'è, perché SegVault capisce il dialetto di MySQL: `UNSIGNED`, `KEY` / `UNIQUE KEY` / `FULLTEXT KEY`, `ON UPDATE CURRENT_TIMESTAMP`, `ENGINE=InnoDB DEFAULT CHARSET=...`, `CHARACTER SET` / `COLLATE` sulle colonne, `CREATE SCHEMA`, `SET FOREIGN_KEY_CHECKS = 0` (tabelle e dati in qualunque ordine, controlli di nuovo attivi alla fine), tipi `SET(...)` e spaziali, letterali `0x...`, `X'...'`, `N'...'`, `_utf8mb4'...'`, `.5`, commenti `#` e `/*! ... */`. Provati per intero i database d'esempio **classicmodels**, **Northwind**, **world** e **Sakila** (tabelle, viste, trigger e tutti i dati). Stored procedure e funzioni si importano con il loro corpo (in Sakila tutte e 6, con `DECLARE`, cicli, cursori e handler); una routine che usasse un'istruzione non supportata verrebbe saltata con un avviso che la elenca, senza fermare l'import.
+**Import** (menu *Import*): un file CSV diventa una tabella (tipi delle colonne riconosciuti dai dati); *Run SQL file / MySQL dump* esegue uno script senza aprirlo. Un **dump di MySQL / MariaDB / phpMyAdmin** o uno script con `DELIMITER` viene riconosciuto e preparato: `LOCK TABLES` e i `SET` di sessione saltati, `DELIMITER` e i commenti `/*!50001 ... */` di viste, trigger, procedure ed eventi (`mysqldump --events`) risolti; il resto arriva al motore così com'è, perché SegVault capisce il dialetto di MySQL: `UNSIGNED`, `KEY` / `UNIQUE KEY` / `FULLTEXT KEY`, `ON UPDATE CURRENT_TIMESTAMP`, `ENGINE=InnoDB DEFAULT CHARSET=...`, `CHARACTER SET` / `COLLATE` sulle colonne, `CREATE SCHEMA`, `SET FOREIGN_KEY_CHECKS = 0` (tabelle e dati in qualunque ordine, controlli di nuovo attivi alla fine), tipi `SET(...)` e spaziali, letterali `0x...`, `X'...'`, `N'...'`, `_utf8mb4'...'`, `.5`, commenti `#` e `/*! ... */`. Provati per intero i database d'esempio **classicmodels**, **Northwind**, **world** e **Sakila** (tabelle, viste, trigger e tutti i dati). Stored procedure e funzioni si importano con il loro corpo (in Sakila tutte e 6, con `DECLARE`, cicli, cursori e handler); una routine che usasse un'istruzione non supportata verrebbe saltata con un avviso che la elenca, senza fermare l'import.
 
 **File grandi** (dump da centinaia di MB o GB, WordPress / WooCommerce / Magento): oltre i 16 MB il file non si carica, si legge a blocchi da 1 MB ed ogni statement si esegue appena completo, con l'avanzamento in MB nel riquadro d'attesa (Esc annulla; le righe importate fino a lì restano, come con `mysql < dump.sql`). Gli `INSERT` senza transazioni del file vanno in transazioni da 1 000 statement (o 16 MB): niente fsync per riga. Dalla riga di comando, anche con il server spento:
 
@@ -822,6 +822,32 @@ si usa in qualunque espressione; le variabili della routine valgono come costant
 routine compaiono nell'albero a sinistra e nel *Database dump*; i dump di MySQL con procedure e
 funzioni (Sakila) si importano per intero.
 
+### Eventi pianificati
+
+```sql
+CREATE EVENT pulisci_sessioni ON SCHEDULE EVERY 1 HOUR
+    DO DELETE FROM sessioni WHERE scadenza < NOW();
+CREATE EVENT promemoria ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 DAY
+    DO INSERT INTO avvisi (testo) VALUES ('fine prova');          -- una volta, poi si toglie da solo
+CREATE EVENT report ON SCHEDULE EVERY 1 MONTH STARTS '2027-01-31 06:00:00' ENDS '2027-12-31 23:59:59'
+    ON COMPLETION PRESERVE COMMENT 'fine mese'
+    DO BEGIN INSERT INTO storico SELECT * FROM conti; DELETE FROM conti WHERE chiuso = 1; END;
+
+ALTER EVENT report DISABLE;   ALTER EVENT report RENAME TO report_mensile ENABLE;   DROP EVENT [IF EXISTS] promemoria;
+SHOW EVENTS;   SHOW CREATE EVENT report_mensile;   SELECT * FROM information_schema.EVENTS;
+SET GLOBAL event_scheduler = OFF;   -- ON di default, come MySQL 8 (solo gli amministratori lo cambiano)
+```
+
+Come in MySQL: `AT` per una volta sola, `EVERY` con `SECOND` … `YEAR` o unità composte (`'1:30' HOUR_MINUTE`),
+`STARTS` / `ENDS`, `ON COMPLETION [NOT] PRESERVE` (un evento finito si toglie, o resta disattivato), `ENABLE` /
+`DISABLE`. Gli orari sono nell'ora locale del computer, come `NOW()`. Un thread del motore (che parte solo se c'è
+almeno un evento) esegue ogni corpo come una procedura: atomico, con i lock e la transazione di una `CALL`, coi
+permessi dell'utente che ha creato l'evento (la clausola `DEFINER =` del testo non conta). Un errore nel corpo va
+sul log del server e non ferma gli altri eventi; le esecuzioni perse a SegVault spento non si recuperano. Gli eventi
+vanno nel *Database dump* e si importano dai dump fatti con `mysqldump --events`. Dentro un corpo (di eventi,
+procedure e trigger) le tabelle di un altro database si leggono (`SELECT ... FROM altro.t`) ma non si modificano
+ancora.
+
 ### Tipi di dato
 
 | Tipo | Descrizione |
@@ -863,7 +889,7 @@ funzioni (Sakila) si importano per intero.
 
 ### Non supportato
 
-Eventi pianificati (`CREATE EVENT`), colonne calcolate `VIRTUAL` (si accettano e vengono salvate come `STORED`), frame `RANGE` con `INTERVAL` di mesi o anni (giorni, ore, minuti, secondi e settimane sì).
+Colonne calcolate `VIRTUAL` (si accettano e vengono salvate come `STORED`), frame `RANGE` con `INTERVAL` di mesi o anni (giorni, ore, minuti, secondi e settimane sì).
 
 ---
 
@@ -1472,7 +1498,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 |---|---:|---|
 | `test_btree` | 40 011 | B+Tree sotto stress contro un modello di riferimento: inserimenti, aggiornamenti, cancellazioni e scansioni ordinate, con un buffer pool piccolo che costringe a riscrivere e rileggere le pagine |
 | `test_engine` | 131 | Motore: pagine, heap, catalogo, WAL e recovery, import CSV |
-| `test_sql` | 2 315 | SQL dall'inizio alla fine: risultati attesi, errori, vincoli, trigger, procedure, viste, transazioni, crash e recovery, testi lunghi, JSON, full-text, 100 transazioni di fila |
+| `test_sql` | 3 673 | SQL dall'inizio alla fine: risultati attesi, errori, vincoli, trigger, procedure, eventi (con un orologio finto e il thread vero), viste, transazioni, crash e recovery, testi lunghi, JSON, full-text, 100 transazioni di fila |
 | `test_mysql` | 177 | Compatibilità con MySQL: il dialetto delle applicazioni PHP (WordPress, Laravel, ...), funzioni di testo, date, JSON e `REGEXP`, `information_schema` per gli strumenti di amministrazione, funzioni con molti argomenti |
 | `test_examples` | 166 | Ogni istruzione di `examples/` si comporta come scritto nei commenti (anche gli errori attesi) |
 | `test_server` | 306 | Il server su socket reali, endpoint salvati compresi: JSON, parametri, transazioni, token, CORS, origini non ammesse, keep-alive e pipelining, timeout, concorrenza, file statici, utenti e permessi, audit, protocollo MySQL (login, permessi, errori, più istruzioni, transazioni, livello di isolamento), budget di connessioni separati |
@@ -1486,10 +1512,10 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_schema_model` | 52 | Diagramma dello schema: relazioni dal catalogo, SQL delle azioni eseguito sul motore, posizioni e layout |
 | `test_db_tools` | 19 | Ricerca in tutto il database e panoramica delle tabelle |
 | `test_png` | 12 | Encoder PNG: il flusso deflate si decomprime e ridà i dati, chunk e CRC corretti |
-| `test_auth` | 119 | Utenti e permessi: istruzioni di gestione, controllo degli statement, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |
+| `test_auth` | 132 | Utenti e permessi: istruzioni di gestione, controllo degli statement, eventi coi permessi di chi li crea, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |
 | `test_sessions` | 340 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, DDL che aspettano solo chi ha usato le loro tabelle (anche deadlock incrociati), livelli di isolamento (REPEATABLE READ con fotografia), letture lunghe su più tabelle che cedono il motore, letture parallele dentro una transazione, recupero dopo un crash |
 | `test_parallel` | 31 | Letture parallele: correttezza, scalabilità, lettori a freddo dopo un riavvio, sottoquery annidate con 512 KB di stack |
-| `test_mysql_import` | 59 | Import di un dump di MySQL: traduzione, lettura in streaming (a pezzi da 1 byte = tutto insieme), import da file con errori, `--force` e annullamento, dump e reimport |
+| `test_mysql_import` | 62 | Import di un dump di MySQL (anche `--events`): traduzione, lettura in streaming (a pezzi da 1 byte = tutto insieme), import da file con errori, `--force` e annullamento, dump e reimport |
 | `test_overflow` | 58 | Righe grandi: pagine di overflow (fino a 64 MB per riga, 16 MB per testo), transazioni, riavvio, crash |
 | `test_backup` | 39 | `BACKUP TO`, apertura della copia, ripristino sui dati in uso (con i dati precedenti conservati), righe grandi, viste, procedure e utenti |
 | `test_export` | 9 | Export XLSX (zip con CRC giusti, parti XML complete, numeri, testo con caratteri speciali, NULL) e PDF (xref, pagine, testo WinAnsi) |
@@ -1861,8 +1887,7 @@ thread; correzioni di sicurezza trovate dall'audit dei moduli del server (chiavi
 
 Prossimi passi:
 
-1. **SQL** — eventi pianificati (`CREATE EVENT`), colonne calcolate `VIRTUAL` (oggi salvate come `STORED`),
-   frame `RANGE` con `INTERVAL` di mesi e anni.
+1. **SQL** — colonne calcolate `VIRTUAL` (oggi salvate come `STORED`), frame `RANGE` con `INTERVAL` di mesi e anni.
 2. **Motore** — indici B+tree su disco (oggi in memoria, ricostruiti al primo uso); esecuzione in streaming
    senza copiare in memoria ogni riga letta; lock sulle righe; indice full-text.
 3. **Sviluppo** — installazione di versioni ed estensioni di PHP dal pannello, Node.js e Python gestiti dal pannello, terminale integrato (piano in

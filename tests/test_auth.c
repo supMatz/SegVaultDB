@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "harness.h"
 
 
@@ -127,6 +128,26 @@ int main(void) {
     CHECK(rows("SELECT p.nome FROM shop.prodotto p JOIN ordine o ON o.prodotto = p.id") == 2, "qualified own database: %s", g_err);
     CHECK(rows("SHOW DATABASES") == 1 && has_row("SHOW DATABASES", "shop"), "SHOW DATABASES lists only allowed databases");
     CHECK(ok("USE shop") && ok("BEGIN") && ok("ROLLBACK"), "use, transactions");
+
+    // ── P4.1: eventi. Servono CREATE / DROP; il corpo gira coi permessi di chi l'ha creato, non di root ──
+    db_set_user("anna");
+    CHECK(denied("CREATE EVENT e_anna ON SCHEDULE EVERY 1 HOUR DO SELECT 1"), "event needs CREATE: %s", g_err);
+    CHECK(denied("SET GLOBAL event_scheduler = OFF"), "only admins switch the scheduler: %s", g_err);
+    db_set_user(NULL);
+    CHECK(ok("SET GLOBAL event_scheduler = OFF") && ok("GRANT CREATE ON shop.* TO bob"), "grant create: %s", g_err);
+    db_set_user("bob");
+    CHECK(ok("CREATE DEFINER = `root`@`localhost` EVENT e_bob ON SCHEDULE EVERY 1 HOUR STARTS '2030-01-01 00:00:00' "
+             "DO INSERT INTO segreto VALUES (99, 'bob')"), "bob creates an event: %s", g_err);
+    db_set_user(NULL);
+    CHECK(has_row("SHOW EVENTS FROM shop", "bob@%"), "definer is the session user, not the DEFINER clause");
+    {
+        struct tm tm;
+        memset(&tm, 0, sizeof(tm));
+        tm.tm_year = 130; tm.tm_mon = 0; tm.tm_mday = 1; tm.tm_isdst = -1;
+        CHECK(db_events_run((long long)mktime(&tm)) == 0, "bob's event body is denied");
+    }
+    CHECK(rows("SELECT * FROM segreto WHERE id = 99") == 0, "event did not write with root's rights");
+    CHECK(ok("DROP EVENT e_bob") && ok("REVOKE CREATE ON shop.* FROM bob") && ok("SET GLOBAL event_scheduler = ON"), "cleanup: %s", g_err);
 
     // ── bob: solo SELECT su shop.prodotto: le tabelle nascoste anche in subquery, join, CTE, UNION ──
     db_set_user("bob");

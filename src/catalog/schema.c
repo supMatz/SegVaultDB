@@ -216,6 +216,7 @@ static void db_clear(Database* d) {
     free(d->views);
     free(d->routines);
     free(d->triggers);
+    free(d->events);
     memset(d, 0, sizeof(*d));
 }
 
@@ -224,6 +225,13 @@ RoutineSchema* catalog_new_routine(Database* d) {
     RoutineSchema* r = &d->routines[d->num_routines++];
     memset(r, 0, sizeof(*r));
     return r;
+}
+
+EventSchema* catalog_new_event(Database* d) {
+    if (!d || !grow((void**)&d->events, &d->cap_events, d->num_events + 1, sizeof(EventSchema))) return NULL;
+    EventSchema* e = &d->events[d->num_events++];
+    memset(e, 0, sizeof(*e));
+    return e;
 }
 
 TriggerSchema* catalog_new_trigger(Database* d) {
@@ -276,12 +284,13 @@ void catalog_free(Catalog* c) {
 // salvataggio le riscrive nel formato v6.
 
 #define CAT_MAGIC   "SVCAT2\0\0"
-#define CAT_VERSION 8u   // v3: il flag "nullable" delle colonne è significativo (NOT NULL applicato)
+#define CAT_VERSION 9u   // v3: il flag "nullable" delle colonne è significativo (NOT NULL applicato)
                          // v4: vincoli (PRIMARY KEY composta, UNIQUE, FOREIGN KEY, CHECK) in coda a TableSchema
                          // v5: tipo SQL originale e flag delle colonne, colonne degli indici, collation
                          // v6: codifica esplicita, liste dinamiche (più di 64 colonne / 256 tabelle / 64 database)
                          // v7: indici su disco (B+tree scritti al checkpoint) in coda a ogni tabella
                          // v8: ultima pagina della catena (e sua radice) in coda a ogni tabella
+                         // v9: eventi (CREATE EVENT) dopo i trigger di ogni database
 
 // ── formati precedenti ──
 // Index e Constraint come erano su disco fino alla v7 (8 colonne di chiave): solo per leggere i formati fissi v4 / v5
@@ -512,6 +521,11 @@ static void db_sane(Database* db) {
         nul_end(g->name, sizeof(g->name)); nul_end(g->table_name, sizeof(g->table_name));
         nul_end(g->event, sizeof(g->event)); nul_end(g->body, sizeof(g->body));
     }
+    for (int i = 0; i < db->num_events; i++) {
+        EventSchema* e = &db->events[i];
+        nul_end(e->name, sizeof(e->name)); nul_end(e->definer, sizeof(e->definer)); nul_end(e->body, sizeof(e->body));
+        nul_end(e->interval, sizeof(e->interval)); nul_end(e->unit, sizeof(e->unit)); nul_end(e->comment, sizeof(e->comment));
+    }
 }
 
 static bool read_i32(int fd, int32_t* v) { return read_all(fd, v, sizeof(*v)); }
@@ -682,6 +696,15 @@ static void w_db_objs(WBuf* w, const Database* d) {
         const TriggerSchema* g = &d->triggers[i];
         wb_str(w, g->name); wb_str(w, g->table_name); wb_u8(w, g->before ? 1 : 0); wb_str(w, g->event); wb_str(w, g->body);
     }
+    wb_u32(w, (uint32_t)d->num_events);                   // v9 (last_executed no: solo in memoria)
+    for (int i = 0; i < d->num_events; i++) {
+        const EventSchema* e = &d->events[i];
+        wb_str(w, e->name); wb_str(w, e->definer); wb_str(w, e->body);
+        wb_u64(w, (uint64_t)e->execute_at); wb_str(w, e->interval); wb_str(w, e->unit);
+        wb_u64(w, (uint64_t)e->starts); wb_u64(w, (uint64_t)e->ends);
+        wb_u8(w, e->status); wb_u8(w, e->preserve); wb_str(w, e->comment);
+        wb_u64(w, (uint64_t)e->created); wb_u64(w, (uint64_t)e->altered);
+    }
 }
 
 static void w_db(WBuf* w, const Database* d) {
@@ -711,6 +734,23 @@ static bool r_db_objs(RBuf* r, Database* d) {
         rb_str(r, g->event, sizeof(g->event)); rb_str(r, g->body, sizeof(g->body));
     }
     d->num_triggers = (int)ng;
+    if (g_rd_ver < 9) { d->num_events = 0; return !r->bad; }
+    uint32_t ne = rb_u32(r);
+    if (r->bad || ne > (1u << 20) || !grow((void**)&d->events, &d->cap_events, (int)ne, sizeof(EventSchema))) return false;
+    for (uint32_t i = 0; i < ne; i++) {
+        EventSchema* e = &d->events[i];
+        int64_t keep = i < (uint32_t)d->num_events ? e->last_executed : 0;   // record del log: l'evento c'era già
+        char keep_name[SV_MAX_NAME_LEN];
+        sv_strlcpy(keep_name, sizeof(keep_name), i < (uint32_t)d->num_events ? e->name : "");
+        memset(e, 0, sizeof(*e));
+        rb_str(r, e->name, sizeof(e->name)); rb_str(r, e->definer, sizeof(e->definer)); rb_str(r, e->body, sizeof(e->body));
+        e->execute_at = (int64_t)rb_u64(r); rb_str(r, e->interval, sizeof(e->interval)); rb_str(r, e->unit, sizeof(e->unit));
+        e->starts = (int64_t)rb_u64(r); e->ends = (int64_t)rb_u64(r);
+        e->status = rb_u8(r); e->preserve = rb_u8(r); rb_str(r, e->comment, sizeof(e->comment));
+        e->created = (int64_t)rb_u64(r); e->altered = (int64_t)rb_u64(r);
+        if (!strcmp(keep_name, e->name)) e->last_executed = keep;
+    }
+    d->num_events = (int)ne;
     return !r->bad;
 }
 
@@ -951,7 +991,7 @@ int catalog_save(Catalog* c, const char* path) {
 // viste, routine e trigger, CD_TABLE riempie la tabella con quel nome. Ogni operazione porta lo stato intero
 // dell'oggetto, non un cambiamento: rifarle due volte (log non ancora accorciato dopo un checkpoint) dà lo stesso
 // catalogo.
-#define CD_VERSION 3      // 3: tabelle nel formato v8; 2 (v7) e 1 (SegVault 1.4.0-1.4.2, v6) si leggono ancora
+#define CD_VERSION 4      // 4: eventi (v9); 3: tabelle nel formato v8; 2 (v7) e 1 (SegVault 1.4.0-1.4.2, v6) si leggono ancora
 #define CD_HDR     1
 #define CD_DB      2
 #define CD_TABLE   3
@@ -1126,7 +1166,7 @@ bool catalog_apply_delta(Catalog* c, const uint8_t* b, size_t n) {
     RBuf r = { b, n, 0, false };
     uint8_t ver = rb_u8(&r);
     if (ver < 1 || ver > CD_VERSION) return false;
-    g_rd_ver = ver == 1 ? 6 : ver == 2 ? 7 : CAT_VERSION;
+    g_rd_ver = ver == 1 ? 6 : ver == 2 ? 7 : ver == 3 ? 8 : CAT_VERSION;
     while (!r.bad && r.at < n) {
         uint8_t kind = rb_u8(&r);
         uint32_t len = rb_u32(&r);

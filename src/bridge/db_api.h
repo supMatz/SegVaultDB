@@ -262,7 +262,7 @@ const char* db_current_database(void);   // copia del thread (4 buffer a rotazio
 char* db_get_create_statement(const char* db_name, const char* table); // genera lo script CREATE TABLE di una tabella (per "Copy as SQL")
 char* db_get_create_statement_nofk(const char* db_name, const char* table); // CREATE TABLE senza le FOREIGN KEY (dump)
 char* db_get_foreign_keys(const char* db_name, const char* table);         // ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY (dump)
-// 0 = CREATE VIEW, 1 = CREATE TRIGGER, 2 = CREATE PROCEDURE di tutto il database (dump); da liberare con db_free_string
+// 0 = CREATE VIEW, 1 = CREATE TRIGGER, 2 = CREATE PROCEDURE, 3 = CREATE EVENT di tutto il database (dump); da liberare con db_free_string
 char* db_get_objects_sql(const char* db_name, int what);
 // copia coerente di tutti i dati in dir (cartella nuova o vuota); anche con l'istruzione BACKUP TO 'dir'
 bool db_backup(const char* dir, char* err, size_t errn);
@@ -377,6 +377,10 @@ bool db_engine_stats(DbEngineStats* out);
 #define DB_PRIV_ALTER  0x40u
 #define DB_PRIV_ALL    0x7Fu
 typedef struct { char name[64]; bool admin; } DbUserInfo;
+// P4.1: una passata del pianificatore degli eventi all'ora now (secondi Unix): esegue gli eventi dovuti, toglie o
+// disattiva quelli finiti (ON COMPLETION). Torna quanti ne ha eseguiti. Il thread del motore la chiama da solo con
+// l'ora vera (finché event_scheduler è ON); i test la chiamano con un'ora finta
+int         db_events_run(long long now);
 bool        db_set_user(const char* name);        // utente della sessione: NULL / "" = root (tutto permesso)
 const char* db_session_user(void);
 bool        db_login(const char* name, const char* password);   // credenziali giuste?

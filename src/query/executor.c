@@ -4057,6 +4057,7 @@ static QueryResult* executor_run_impl(ExecCtx* ctx, ASTNode* stmt) {
         case NODE_CREATE_PROCEDURE: return exec_create_procedure(ctx, stmt);
         case NODE_DROP_PROCEDURE: return exec_drop_procedure(ctx, stmt);
         case NODE_CALL: return exec_call(ctx, stmt);
+        case NODE_EVENT: return exec_event(ctx, stmt);
         case NODE_MERGE: return exec_merge(ctx, stmt);
         case NODE_SEQUENCE: return exec_sequence(ctx, stmt);
         case NODE_CHECKPOINT:   return result_ok_msg(0);

@@ -90,8 +90,8 @@ bool sql_dump_database(const char* dbname, const char* path, SqlDumpStats* st, c
         if (fk && fk[0]) dout(&o, fk);
         db_free_string(fk);
     }
-    // viste dopo le tabelle; trigger dopo i dati (non devono scattare durante il ripristino); procedure
-    for (int w = 0; w < 3 && !st->failed[0] && !o.err; w++) {
+    // viste dopo le tabelle; trigger dopo i dati (non devono scattare durante il ripristino); procedure; eventi
+    for (int w = 0; w < 4 && !st->failed[0] && !o.err; w++) {
         char* objs = db_get_objects_sql(dbname, w);
         if (!objs) oom = true;
         if (objs && objs[0]) { dout(&o, "\n"); dout(&o, objs); }

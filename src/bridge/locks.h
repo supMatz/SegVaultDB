@@ -84,4 +84,12 @@ void     gc_release(int fd, int64_t pos);
 bool     gc_wait(int64_t target, uint64_t epoch, int (*sync_fn)(int fd));
 void     gc_stats(unsigned long long* fsyncs, unsigned long long* waits);
 
+// P4.1: un thread di sfondo del motore (il pianificatore degli eventi) e la sua attesa: bg_wait dorme fino a ms o a
+// bg_wake (un bg_wake arrivato prima dell'attesa non si perde)
+typedef struct BgThread BgThread;
+BgThread* bg_thread_start(void (*fn)(void* arg), void* arg);   // NULL se non riesce
+void      bg_thread_join(BgThread* t);                          // attende la fine e libera
+void      bg_wait(int ms);
+void      bg_wake(void);
+
 #endif
