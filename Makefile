@@ -139,7 +139,7 @@ SQL_TEST_SRCS = tests/test_sql.c $(ENGINE_SRCS)
 
 EXAMPLES_TEST_SRCS = tests/test_examples.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
-test: test_engine test_btree test_sql test_mysql test_examples test_server test_web test_mail test_tls test_php test_grid_edit test_table_design test_schema_model test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_export test_durability test_h2 test_decimal test_platform test_strbuf
+test: test_engine test_btree test_sql test_mysql test_examples test_server test_web test_mail test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_export test_durability test_h2 test_decimal test_platform test_strbuf
 	./test_btree
 	./test_engine
 	./test_sql
@@ -150,6 +150,7 @@ test: test_engine test_btree test_sql test_mysql test_examples test_server test_
 	./test_mail
 	./test_tls
 	./test_php
+	./test_textbox
 	./test_grid_edit
 	./test_table_design
 	./test_schema_model
@@ -169,6 +170,11 @@ test: test_engine test_btree test_sql test_mysql test_examples test_server test_
 	./test_strbuf
 
 # piattaforma X11 (metodo di input, scala): senza display si salta da solo
+# l'editor SQL senza finestra (piattaforma finta nel test): dump grandi, limite di 16 MB, annulla, tempo di disegno
+TEST_TEXTBOX_SRCS = tests/test_textbox.c src/widgets/textbox.c src/widgets/sql_text.c src/widgets/widget.c src/widgets/theme.c
+test_textbox: $(TEST_TEXTBOX_SRCS) src/widgets/textbox.h
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_textbox $(TEST_TEXTBOX_SRCS) -lm
+
 test_strbuf: tests/test_strbuf.c include/sv_strbuf.h
 	$(CC) $(CFLAGS) -o test_strbuf tests/test_strbuf.c
 
@@ -445,7 +451,7 @@ build-win/%.o: %.c
 
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
-	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_db_tools test_db_tools_asan test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv libnetguard.so
+	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_db_tools test_db_tools_asan test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv libnetguard.so
 	$(RM) -r obj build-win build-server build-dist dist
 
 -include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d)

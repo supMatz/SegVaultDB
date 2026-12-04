@@ -22,11 +22,15 @@ SCOPO: Widget di input testo multilinea per l'editor SQL.
 #include "widget.h"
 #include "platform_compat.h"
 
-#define TEXTBOX_MAX_LEN   SV_MAX_SQL_LEN  // lunghezza massima del testo (64 KB)
+// lunghezza massima del testo: 16 MB, come la soglia oltre cui la GUI importa i file SQL in streaming. Prima 64 KB:
+// un dump di 15 000 righe si apriva troncato (e salvarlo troncava il file) e oltre il limite Invio non scriveva niente
+#define TEXTBOX_MAX_LEN   (16 * 1024 * 1024)
 #define TEXTBOX_UNDO_CAP  256             // passi di annulla memorizzati
+#define TEXTBOX_UNDO_BYTES (64LL << 20)   // e memoria delle loro copie del testo: oltre, si scartano i più vecchi
 
 typedef struct {
     char* text;
+    int   len;
     int   cursor;
     int   anchor;
 } TextSnapshot;
@@ -123,9 +127,16 @@ typedef struct {
 
     PlatformWindow* win;   // per appunti e misura del testo
 
+    // cache del disegno (un testo di molti MB non si rianalizza a ogni frame): valide finché edit_seq non cambia
+    unsigned edit_seq;      // cresce a ogni modifica del testo
+    unsigned lex_seq;  int lex_pos;  int lex_state;      // stato del lessico all'inizio della riga lex_pos
+    unsigned st_seq;   int st_cursor; int st_l0, st_l1;  // righe dello statement corrente per st_cursor
+
+
     // -- callback --
     void (*on_change)(const char* text, void* user_data);
     void (*on_execute)(const char* text, void* user_data); // Ctrl+Enter: testo da eseguire
+    void (*on_limit)(void* user_data);   // una modifica rifiutata perché il testo supererebbe TEXTBOX_MAX_LEN
 } TextBox;
 
 TextBox* textbox_create(int x, int y, int w, int h); // editor SQL
