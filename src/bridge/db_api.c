@@ -2505,6 +2505,13 @@ static bool share_read(const TokenList* tl) {
     return false;
 }
 
+static bool skip_locked_tokens(const TokenList* tl) {
+    for (int i = 0; tl && i + 1 < tl->count; i++)
+        if (tl->tokens[i].text && !strcasecmp(tl->tokens[i].text, "SKIP") && tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "LOCKED"))
+            return true;
+    return false;
+}
+
 static bool locking_read(const TokenList* tl) {
     for (int i = 0; tl && i + 1 < tl->count; i++) {
         const Token* t = &tl->tokens[i];
@@ -2548,6 +2555,11 @@ typedef struct {
     int   n;
     bool  overflow;               // troppe tabelle: si usa il lock globale esclusivo
     bool  nowait;                 // FOR UPDATE / FOR SHARE NOWAIT: un lock occupato è subito un errore (3572)
+    // FOR UPDATE SKIP LOCKED (P1.18): IX sulla tabella, poi le righe del risultato prese una a una senza aspettare
+    bool  skip;
+    int   skip_db;
+    char  skip_table[64];         // in minuscolo, come le voci dei lock
+    char  skip_pk[SV_MAX_NAME_LEN];
 } LockSet;
 
 static void ls_add(LockSet* ls, int db, const char* name, uint8_t mode) {
@@ -2689,6 +2701,31 @@ static bool row_key_text(const Column* col, const ASTExpr* v, char* out, size_t 
         char* t = sv_malloc(l + 1);
         if (!t) return false;
         memcpy(t, v->str_val, l);
+        t[l] = '\0';
+        snprintf(out, n, "s%016llx", (unsigned long long)u8_ci_hash(t));
+        free(t);
+        return true;
+    }
+    return false;
+}
+
+// la stessa chiave di row_key_text dal testo di una cella del risultato (SKIP LOCKED)
+static bool row_key_of_value(const Column* col, const char* v, char* out, size_t n) {
+    if (!v) return false;
+    if (col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) {
+        char* end;
+        errno = 0;
+        long long x = strtoll(v, &end, 10);
+        if (!v[0] || *end || errno) return false;
+        snprintf(out, n, "i%lld", x);
+        return true;
+    }
+    if (col->type == SV_TYPE_VARCHAR || col->type == SV_TYPE_CHAR || col->type == SV_TYPE_TEXT) {
+        size_t l = strlen(v);
+        while (l && v[l - 1] == ' ') l--;
+        char* t = sv_malloc(l + 1);
+        if (!t) return false;
+        memcpy(t, v, l);
         t[l] = '\0';
         snprintf(out, n, "s%016llx", (unsigned long long)u8_ci_hash(t));
         free(t);
@@ -3035,6 +3072,82 @@ static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls)
     free(keys);
 }
 
+// P1.18: SKIP LOCKED possibile? Una sola tabella (niente join, sottoquery da tabella, UNION, CTE, GROUP BY), chiave
+// primaria di una colonna intera o di testo, e il risultato la riporta (SELECT * o la colonna): IX sulla tabella
+static bool skip_locked_prepare(const ASTNode* st, LockSet* ls) {
+    if (ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_X) return false;
+    if (st->type != NODE_SELECT || st->select_stmt.num_joins || st->select_stmt.from_sub || st->select_stmt.set_next ||
+        st->select_stmt.from_tf || st->select_stmt.num_ctes || st->select_stmt.num_group || st->select_stmt.distinct) return false;
+    if (ls->r[0].db >= g_db.catalog->num_databases) return false;
+    Database* d = &g_db.catalog->databases[ls->r[0].db];
+    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, st->select_stmt.table_name);
+    if (!ts || strcasecmp(ts->name, ls->r[0].table)) return false;
+    int pk = -1, npk = 0;
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+    for (int k = 0; k < ts->num_constraints; k++)
+        if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; if (npk == 1) pk = ts->constraints[k].cols[0]; }
+    if (npk != 1 || pk < 0) return false;
+    int t = ts->columns[pk].type;
+    if (t != SV_TYPE_INT && t != SV_TYPE_BIGINT && t != SV_TYPE_VARCHAR && t != SV_TYPE_CHAR && t != SV_TYPE_TEXT) return false;
+    bool has = false;
+    for (int i = 0; i < st->select_stmt.num_cols && !has; i++) {
+        const ASTExpr* e = st->select_stmt.columns[i];
+        has = e && (e->type == EXPR_STAR || (e->type == EXPR_COLUMN && !strcasecmp(e->col_name, ts->columns[pk].name) && !e->alias[0]));
+    }
+    if (!has) return false;
+    ls->r[0].mode = LK_IX;
+    ls->skip = true;
+    ls->skip_db = ls->r[0].db;
+    sv_strlcpy(ls->skip_table, sizeof(ls->skip_table), ls->r[0].table);
+    sv_strlcpy(ls->skip_pk, sizeof(ls->skip_pk), ts->columns[pk].name);
+    g_row_stmts++;
+    return true;
+}
+
+static QueryResult* exec_tracked(ASTNode* st);
+// P1.18: esegue la SELECT ... FOR UPDATE SKIP LOCKED senza LIMIT / OFFSET, poi tiene nell'ordine le righe di cui prende
+// il lock X senza aspettare, fino al LIMIT. Le righe bloccate da altri non escono (come InnoDB)
+static QueryResult* skip_locked_rows(ASTNode* st, const LockSet* ls) {
+    bool had = st->select_stmt.has_limit;
+    int lim = st->select_stmt.limit, off = st->select_stmt.offset;
+    st->select_stmt.has_limit = false;
+    st->select_stmt.offset = 0;
+    QueryResult* r = exec_tracked(st);
+    st->select_stmt.has_limit = had;
+    st->select_stmt.limit = lim;
+    st->select_stmt.offset = off;
+    if (!r || !r->success) return r;
+    int pc = -1;
+    for (int c = 0; c < r->num_cols && pc < 0; c++) {
+        const char* nm = r->col_names[c];
+        const char* dot = nm ? strrchr(nm, '.') : NULL;
+        if (nm && (!strcasecmp(nm, ls->skip_pk) || (dot && !strcasecmp(dot + 1, ls->skip_pk)))) pc = c;
+    }
+    TableSchema* ts = ls->skip_db < g_db.catalog->num_databases ? catalog_get_table(g_db.catalog, g_db.catalog->databases[ls->skip_db].name, ls->skip_table) : NULL;
+    int ci = ts ? catalog_get_col_index(ts, ls->skip_pk) : -1;
+    if (pc < 0 || ci < 0) { db_result_free(r); return result_error("SKIP LOCKED: the primary key is not in the result"); }
+    const void* owner = lock_owner();
+    long long want = had ? (long long)off + lim : -1;
+    int kept = 0, seen = 0;
+    for (int i = 0; i < r->num_rows; i++) {
+        bool keep = false;
+        if (want < 0 || seen < want) {
+            char key[24];
+            LkReq q;
+            q.db = ls->skip_db;
+            q.mode = LK_X;
+            if (!r->rows[i].cells[pc].is_null && row_key_of_value(&ts->columns[ci], r->rows[i].cells[pc].value, key, sizeof(key))) {
+                snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", ls->skip_table, key);
+                keep = lk_try(owner, &q, 1);
+            }
+        }
+        if (keep) { seen++; if (seen > off) { r->rows[kept++] = r->rows[i]; continue; } }
+        if (!r->block_cells) free(r->rows[i].cells);         // (in un blocco unico: si libera tutto con il risultato)
+    }
+    r->num_rows = kept;
+    return r;
+}
+
 // P1.22: una DDL che dice le sue tabelle (quelle del suo testo, con le chiavi esterne, viste e procedure che nomina):
 // aspetta solo le transazioni che le hanno usate. Le altre (DATABASE, VACUUM, OPTIMIZE, BACKUP, utenti, CALL che crea
 // tabelle) prendono il lock globale esclusivo come prima
@@ -3070,6 +3183,7 @@ static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int 
     ls->n = 0;
     ls->overflow = false;
     ls->nowait = false;
+    ls->skip = false;
     for (int i = 1; tl && i < tl->count; i++)                   // ... FOR UPDATE NOWAIT / FOR SHARE NOWAIT
         if (tl->tokens[i].text && !strcasecmp(tl->tokens[i].text, "NOWAIT") && tl->tokens[i - 1].text &&
             (!strcasecmp(tl->tokens[i - 1].text, "UPDATE") || !strcasecmp(tl->tokens[i - 1].text, "SHARE"))) ls->nowait = true;
@@ -3091,7 +3205,11 @@ static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int 
     // metadati delle stesse tabelle), X per il resto (in conflitto con ogni transazione aperta)
     g->mode = global_x ? LK_X : scoped ? LK_IX : LK_IS;
     if (ls->n < MAX_STMT_LOCKS) ls->n++;
-    if (kind == 2 && g_row_locks_on) row_lock_refine(st, ls);
+    // P1.18: FOR UPDATE SKIP LOCKED (le code: un worker prende il primo job libero, gli altri il successivo) su una
+    // tabella con chiave di una colonna che il risultato riporta: IX sulla tabella invece di X, poi le righe del
+    // risultato prese senza aspettare (skip_locked_rows). Le righe non confermate di altri hanno il loro lock X: saltate
+    if (for_upd && g_row_locks_on && !global_x && skip_locked_tokens(tl) && skip_locked_prepare(st, ls)) {}
+    else if (kind == 2 && g_row_locks_on) row_lock_refine(st, ls);
     else if (kind == 1 && g_row_locks_on && locking_read(tl)) row_lock_select(st, tl, ls);
     if (global_x) return;
     if (!ls_add_mdl(ls, scoped ? LK_X : LK_IS)) {      // troppe voci: come prima di P1.22 (S globale, X per la DDL)
@@ -3489,7 +3607,8 @@ static QueryResult* db_execute_impl(const char* sql) {
             if (snap) lk_modes(lock_owner(), ls->r, ls->n, prior);
             int why = acquire_locks(ls, snap);
             bool rr = (why == 0 || why == 3) && rr_wanted(snap, parsed->statements[0], tokens) && rr_install();
-            result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : exec_tracked(parsed->statements[0]);
+            result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why)
+                   : ls->skip ? skip_locked_rows(parsed->statements[0], ls) : exec_tracked(parsed->statements[0]);
             if (rr) rr_uninstall();
             if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();   // (non sicuro, eseguito: le viste si rinnovano)
             if (why == 3) snapshot_clear();
@@ -3554,7 +3673,8 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
             why = acquire_locks(ls, plain);
         }
         bool rr = ls && (why == 0 || why == 3) && rr_wanted(plain, parsed->statements[i], tokens) && rr_install();
-        results[i] = !ls ? result_error("Out of memory") : why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : exec_one(parsed->statements[i]);
+        results[i] = !ls ? result_error("Out of memory") : why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why)
+                   : ls->skip ? skip_locked_rows(parsed->statements[i], ls) : exec_one(parsed->statements[i]);
         if (rr) rr_uninstall();
         if (why == 3) snapshot_clear();
         if (plain) release_plain_read(ls, prior);
@@ -4352,7 +4472,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
         int why = acquire_locks(ls, plain);
         bool rr = (why == 0 || why == 3) && rr_wanted(plain, st, p->tokens) && rr_install();
-        result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : exec_tracked(st);
+        result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : ls->skip ? skip_locked_rows(st, ls) : exec_tracked(st);
         if (rr) rr_uninstall();
         if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();
         if (why == 3) snapshot_clear();
