@@ -1037,7 +1037,8 @@ int main(void) {
             if (pid2 == 0) {
                 struct rlimit nocore = { 0, 0 };
                 setrlimit(RLIMIT_CORE, &nocore);
-                if (!freopen("/dev/null", "w", stderr)) {}
+                if (!getenv("SV_OOM_STDERR") && !freopen("/dev/null", "w", stderr)) {}   // (SV_OOM_STDERR=1: rapporti di ASan)
+                if (getenv("SV_OOM_STDERR")) fprintf(stderr, "[oom point %ld]\n", k);
                 g_fail_alloc = k;
                 OOM_WORK();
                 _exit(3);
