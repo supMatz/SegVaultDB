@@ -81,6 +81,14 @@ int main(void) {
     CHECK(num("SELECT COUNT(*) FROM t WHERE CONCAT('k', id) REGEXP '^k[0-9]+$'") == 501 &&
           num("SELECT SUM(CONCAT('k', id % 11) REGEXP CONCAT('^k', id % 11, '$')) FROM t") == 501, "REGEXP with the per-thread cache");
     CHECK(db_login("w", "w-pass"), "user after restart");
+    {   // P4.1: il thread del pianificatore (SRWLOCK + CONDITION_VARIABLE): EVERY 1 SECOND scrive, e si ferma a db_shutdown
+        ok("CREATE TABLE beat (id INT AUTO_INCREMENT PRIMARY KEY, at DATETIME)");
+        ok("CREATE EVENT heart ON SCHEDULE EVERY 1 SECOND DO INSERT INTO beat (at) VALUES (NOW())");
+        long long beats = 0;
+        for (int i = 0; i < 40 && beats < 2; i++) { sv_sleep_ms(100); beats = num("SELECT COUNT(*) FROM beat"); }
+        CHECK(beats >= 2, "event scheduler thread on Windows: %lld runs in 4 s", beats);
+        ok("DROP EVENT heart");
+    }
     {   // P2.6: ACL protetta, solo l'utente corrente e SYSTEM (prima: quella ereditata dalla cartella sopra)
         char up[600];
         snprintf(up, sizeof(up), "%s\\users.dat", dir);

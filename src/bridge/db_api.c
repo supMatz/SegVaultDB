@@ -24,6 +24,7 @@ SCOPO: Implementazione del bridge GUI <-> DB engine.
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
+#include <time.h>
 
 // ── mutex del motore e lock della cartella dati ─────────────────
 // Il motore non è rientrante: ogni funzione pubblica che tocca catalogo, pagine o
@@ -817,6 +818,7 @@ static int qual_db_index(const ASTNode* stmt, int cur, char* err, size_t errn) {
 
 static QueryResult* exec_one_in(ASTNode* stmt);
 static void tx_end(bool committed);
+static void ev_ensure_thread(void);
 static char g_tx_err[400];
 static _Thread_local char g_see_user[64];
 static bool see_db_of_session(const char* db) { return auth_can_see_db(g_see_user[0] ? g_see_user : g_session_user, db); }
@@ -1134,6 +1136,7 @@ static bool implicit_commit_stmt(const ASTNode* s) {
         case NODE_CREATE_DB: case NODE_DROP_DB: case NODE_CREATE_INDEX: case NODE_DROP_INDEX: case NODE_CREATE_VIEW:
         case NODE_DROP_VIEW: case NODE_ALTER_TABLE: case NODE_TRUNCATE: case NODE_CREATE_TRIGGER: case NODE_DROP_TRIGGER:
         case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE: case NODE_SEQUENCE: case NODE_TABLE_MAINT: case NODE_BEGIN:
+        case NODE_EVENT:
             return true;
         default:
             return false;
@@ -1196,6 +1199,9 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
         return result_error(io_failed_msg());
     }
     g_db.exec_ctx.auth_hook = g_session_user[0] ? proc_auth : NULL;
+    // P4.1: un evento gira coi permessi di chi lo crea (DEFINER = ... del testo ignorato: darlo a un altro utente
+    // sarebbe un modo di prendersi i suoi permessi)
+    if (stmt->type == NODE_EVENT && stmt->event.op == 0) sv_strlcpy(stmt->event.definer, sizeof(stmt->event.definer), g_session_user);
     // permessi sulle tabelle, controllati dall'executor dove le apre (con information_schema
     // g_session_user è vuoto: l'utente vero è in g_see_user)
     g_db.exec_ctx.user = g_session_user[0] ? g_session_user : g_see_user[0] ? g_see_user : NULL;
@@ -1252,6 +1258,12 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
             } else g_sync_mode = stmt->set_sync;
         }
         if (stmt->set_fk_checks >= 0 && result && result->success) executor_set_fk_checks(stmt->set_fk_checks != 0);
+        if (stmt->set_evsched != -1 && result && result->success) {           // P4.1: SET GLOBAL event_scheduler
+            const char* why = stmt->set_evsched == -2 ? "event_scheduler must be ON or OFF"
+                            : g_session_user[0] && !auth_is_admin(g_session_user) ? "Access denied: only administrators can change event_scheduler" : NULL;
+            if (why) { db_result_free(result); result = result_error(why); }
+            else executor_set_event_scheduler(stmt->set_evsched == 1);
+        }
         if (stmt->set_iso != -1 && result && result->success) {                // livello di isolamento (P1.19)
             char why[160] = "";
             if (stmt->set_iso == -2)
@@ -1352,8 +1364,9 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
             case NODE_CREATE_DB: case NODE_CREATE_TABLE: case NODE_CREATE_INDEX: case NODE_CREATE_VIEW:
             case NODE_DROP_DB: case NODE_DROP_TABLE: case NODE_DROP_VIEW: case NODE_DROP_INDEX:
             case NODE_ALTER_TABLE: case NODE_TRUNCATE: case NODE_CREATE_TRIGGER: case NODE_DROP_TRIGGER:
-            case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE:
+            case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE: case NODE_EVENT:
                 pf_ddl_saved(ddl_durable());
+                if (stmt->type == NODE_EVENT) { ev_ensure_thread(); bg_wake(); }
                 break;
             default: break;
         }
@@ -2608,6 +2621,9 @@ static void ls_name(LockSet* ls, int dbi, const char* name, uint8_t mode, int de
         if (!strcasecmp(d->views[v].name, name)) { ls_scan_text(ls, dbi, d->views[v].definition, mode, depth + 1); return; }
     for (int r = 0; r < d->num_routines; r++)
         if (!strcasecmp(d->routines[r].name, name)) { ls_scan_text(ls, dbi, d->routines[r].body, LK_X, depth + 1); return; }
+    if (name[0] == '\x1e')                                    // P4.1: il corpo di un evento (CALL interna del pianificatore)
+        for (int e = 0; e < d->num_events; e++)
+            if (!strcasecmp(d->events[e].name, name + 1)) { ls_scan_text(ls, dbi, d->events[e].body, LK_X, depth + 1); return; }
 }
 
 static int db_index_of(const char* name) {
@@ -2620,6 +2636,7 @@ static void ls_scan_tokens(LockSet* ls, int dbi, const TokenList* tl, uint8_t mo
     for (int i = 0; tl && i < tl->count; i++) {
         const Token* t = &tl->tokens[i];
         if (t->type == TOK_STRING || t->type == TOK_INTEGER || t->type == TOK_FLOAT || !t->text || !t->text[0]) continue;
+        if (t->text[0] == '\x1e') { ls_name(ls, dbi, t->text, LK_X, depth); continue; }   // evento (P4.1)
         if (!isalpha((unsigned char)t->text[0]) && t->text[0] != '_' && (unsigned char)t->text[0] < 0x80) continue;
         if (i + 2 < tl->count && tl->tokens[i + 1].type == TOK_DOT && tl->tokens[i + 2].text) {   // db.tabella
             int q = db_index_of(t->text);
@@ -2656,6 +2673,9 @@ static bool call_changes_schema(const ASTNode* st, int dbi) {
     const Database* d = &g_db.catalog->databases[dbi];
     for (int r = 0; r < d->num_routines; r++)
         for (const char* p = d->routines[r].body; *p; p++)
+            if ((*p == 'T' || *p == 't') && !strncasecmp(p, "TEMPORARY", 9)) return true;
+    for (int e = 0; e < d->num_events; e++)
+        for (const char* p = d->events[e].body; *p; p++)
             if ((*p == 'T' || *p == 't') && !strncasecmp(p, "TEMPORARY", 9)) return true;
     return false;
 }
@@ -5420,7 +5440,7 @@ char* db_get_create_statement_nofk(const char* db_name, const char* table) {
     return r;
 }
 
-// viste, trigger e procedure del database come istruzioni SQL (per il dump)
+// viste, trigger, procedure ed eventi del database come istruzioni SQL (per il dump)
 // il testo SQL contiene la parola name (non dentro un'altra parola; senza distinzione maiuscole/minuscole)?
 static bool sql_mentions(const char* sql, const char* name) {
     size_t nl = strlen(name);
@@ -5461,6 +5481,34 @@ static char* db_get_objects_sql_impl(const char* db_name, int what) {
     }
     for (int i = 0; what == 2 && i < db->num_routines; i++) {
         svsb_printf(&out, "CREATE %s `%s`%s;\n", db->routines[i].is_function ? "FUNCTION" : "PROCEDURE", db->routines[i].name, db->routines[i].body);
+    }
+    for (int i = 0; what == 3 && i < db->num_events; i++) {          // P4.1: eventi, nell'ora locale (come NOW())
+        const EventSchema* e = &db->events[i];
+        char ts[3][32];
+        const int64_t T[3] = { e->unit[0] ? e->starts : e->execute_at, e->ends, 0 };
+        for (int k = 0; k < 2; k++) {
+            time_t t = (time_t)T[k];
+            struct tm tm;
+#ifdef _WIN32
+            localtime_s(&tm, &t);
+#else
+            localtime_r(&t, &tm);
+#endif
+            strftime(ts[k], sizeof(ts[k]), "%Y-%m-%d %H:%M:%S", &tm);
+        }
+        svsb_printf(&out, "CREATE EVENT `%s` ON SCHEDULE ", e->name);
+        if (e->unit[0]) {
+            svsb_printf(&out, "EVERY '%s' %s STARTS '%s'", e->interval, e->unit, ts[0]);
+            if (e->ends) svsb_printf(&out, " ENDS '%s'", ts[1]);
+        } else svsb_printf(&out, "AT '%s'", ts[0]);
+        svsb_printf(&out, " ON COMPLETION %sPRESERVE %s", e->preserve ? "" : "NOT ",
+                    e->status == 1 ? "ENABLE" : e->status == 2 ? "DISABLE ON SLAVE" : "DISABLE");
+        if (e->comment[0]) {
+            svsb_printf(&out, " COMMENT '");
+            for (const char* c = e->comment; *c; c++) svsb_printf(&out, *c == '\'' ? "''" : *c == '\\' ? "\\\\" : "%c", *c);
+            svsb_printf(&out, "'");
+        }
+        svsb_printf(&out, " DO %s;\n", e->body);
     }
     return svsb_take(&out);
 }
@@ -5702,7 +5750,158 @@ char* db_get_foreign_keys(const char* db_name, const char* table) {
     return r;
 }
 
+// ── P4.1: pianificatore degli eventi ──
+// Un thread parte con il primo evento (all'avvio se il catalogo ne ha, o alla prima CREATE EVENT): dorme fino alla
+// prossima esecuzione (al massimo un secondo per volta, senza entrare nel motore), poi in una sessione sua esegue
+// ogni corpo dovuto come CALL interna (lock, transazione, errori come una procedura) coi permessi di chi l'ha creato
+static BgThread*   g_ev_thread;
+static atomic_bool g_ev_stop;
+static long long   g_ev_since;             // avvio del motore: le esecuzioni perse da spento non si recuperano
+static atomic_llong g_ev_next;             // prossima esecuzione di tutti gli eventi (0 = nessuna)
+
+typedef struct { char db[SV_MAX_NAME_LEN]; char name[SV_MAX_NAME_LEN]; char definer[SV_MAX_NAME_LEN]; bool preserve; } EvItem;
+
+static bool ev_push(EvItem** v, int* n, int* cap, const char* db, const EventSchema* e) {
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 8;
+        EvItem* nv = sv_try_realloc(*v, sizeof(EvItem) * (size_t)nc);
+        if (!nv) return false;
+        *v = nv;
+        *cap = nc;
+    }
+    EvItem* it = &(*v)[(*n)++];
+    sv_strlcpy(it->db, sizeof(it->db), db);
+    sv_strlcpy(it->name, sizeof(it->name), e->name);
+    sv_strlcpy(it->definer, sizeof(it->definer), e->definer);
+    it->preserve = e->preserve != 0;
+    return true;
+}
+
+static EventSchema* ev_lookup(const char* db, const char* name) {
+    Database* d = catalog_get_db(g_db.catalog, db);
+    for (int i = 0; d && i < d->num_events; i++) if (!strcasecmp(d->events[i].name, name)) return &d->events[i];
+    return NULL;
+}
+
+static void ev_quote(char* out, size_t n, const char* name) {   // `nome` con i ` raddoppiati
+    size_t o = 0;
+    if (o + 1 < n) out[o++] = '`';
+    for (const char* p = name; *p && o + 3 < n; p++) { if (*p == '`') out[o++] = '`'; out[o++] = *p; }
+    if (o + 1 < n) out[o++] = '`';
+    out[o] = '\0';
+}
+
+static QueryResult* ev_sql(const char* db, const char* fmt, const char* name) {
+    char q[300], qd[140], qn[140];
+    ev_quote(qd, sizeof(qd), db);
+    ev_quote(qn, sizeof(qn), name);
+    snprintf(q, sizeof(q), "USE %s", qd);
+    QueryResult* r = db_execute(q);
+    if (!r || !r->success) return r;
+    db_result_free(r);
+    snprintf(q, sizeof(q), fmt, qn);
+    return db_execute(q);
+}
+
+int db_events_run(long long now) {
+    DbSession* s = db_session_new();
+    if (!s) return 0;
+    for (;;) {
+        unsigned long long seq = db_session_seq();
+        if (db_session_enter(s)) break;
+        if (atomic_load(&g_ev_stop)) { db_session_end(s); return 0; }
+        db_session_wait(seq, 100);
+    }
+    int ran = 0;
+    EvItem *run = NULL, *fin = NULL;
+    int nrun = 0, caprun = 0, nfin = 0, capfin = 0;
+    if (g_db.initialized && g_db.catalog) {
+        for (int d = 0; d < g_db.catalog->num_databases; d++) {
+            Database* db = &g_db.catalog->databases[d];
+            for (int i = 0; i < db->num_events; i++) {
+                long long nx = executor_event_next(&db->events[i], g_ev_since);
+                if (nx == -1) ev_push(&fin, &nfin, &capfin, db->name, &db->events[i]);
+                else if (nx > 0 && nx <= now) ev_push(&run, &nrun, &caprun, db->name, &db->events[i]);
+            }
+        }
+    }
+    for (int i = 0; i < nrun; i++) {
+        EvItem* it = &run[i];
+        if (!db_set_user(it->definer[0] ? it->definer : NULL)) {
+            fprintf(stderr, "[SegVault] event %s.%s not run: its definer '%s' no longer exists\n", it->db, it->name, it->definer);
+        } else {
+            char nm[SV_MAX_NAME_LEN + 1];
+            snprintf(nm, sizeof(nm), "\x1e%s", it->name);
+            QueryResult* r = ev_sql(it->db, "CALL %s", nm);
+            if (!r || !r->success) fprintf(stderr, "[SegVault] event %s.%s failed: %s\n", it->db, it->name, r ? r->error : "out of memory");
+            else ran++;
+            db_result_free(r);
+        }
+        db_set_user(NULL);
+        EventSchema* e = ev_lookup(it->db, it->name);
+        if (e) {
+            e->last_executed = now;
+            if (executor_event_next(e, g_ev_since) == -1) ev_push(&fin, &nfin, &capfin, it->db, e);
+        }
+    }
+    db_set_user(NULL);
+    for (int i = 0; i < nfin; i++) {                      // ON COMPLETION: NOT PRESERVE lo toglie, PRESERVE lo disattiva
+        QueryResult* r = ev_sql(fin[i].db, fin[i].preserve ? "ALTER EVENT %s DISABLE" : "DROP EVENT IF EXISTS %s", fin[i].name);
+        if (!r || !r->success) fprintf(stderr, "[SegVault] event %s.%s: %s\n", fin[i].db, fin[i].name, r ? r->error : "out of memory");
+        db_result_free(r);
+    }
+    long long next = 0;
+    for (int d = 0; g_db.initialized && g_db.catalog && d < g_db.catalog->num_databases; d++)
+        for (int i = 0; i < g_db.catalog->databases[d].num_events; i++) {
+            long long nx = executor_event_next(&g_db.catalog->databases[d].events[i], g_ev_since);
+            if (nx > 0 && (!next || nx < next)) next = nx;
+            if (nx == -1 && (!next || now < next)) next = now;   // (finito ma non tolto: un'altra passata)
+        }
+    atomic_store(&g_ev_next, next);
+    db_session_leave(s);
+    db_session_end(s);
+    free(run);
+    free(fin);
+    return ran;
+}
+
+static void ev_thread_main(void* arg) {
+    (void)arg;
+    int seen = -1;
+    while (!atomic_load(&g_ev_stop)) {
+        long long now = (long long)time(NULL), nx = atomic_load(&g_ev_next);
+        int gen = executor_events_gen();
+        if (executor_event_scheduler() && (gen != seen || (nx && nx <= now))) {
+            seen = gen;
+            db_events_run(now);
+            continue;
+        }
+        bg_wait(1000);
+    }
+}
+
+// col motore preso: il thread parte se c'è almeno un evento (nessun thread in più per chi non li usa)
+static void ev_ensure_thread(void) {
+    if (g_ev_thread || !g_db.initialized || !g_db.catalog) return;
+    bool any = false;
+    for (int d = 0; d < g_db.catalog->num_databases && !any; d++) any = g_db.catalog->databases[d].num_events > 0;
+    if (!any) return;
+    atomic_store(&g_ev_stop, false);
+    g_ev_thread = bg_thread_start(ev_thread_main, NULL);
+    if (!g_ev_thread) fprintf(stderr, "[SegVault] cannot start the event scheduler thread\n");
+}
+
+static void ev_stop_thread(void) {
+    if (!g_ev_thread) return;
+    atomic_store(&g_ev_stop, true);
+    bg_wake();
+    bg_thread_join(g_ev_thread);
+    g_ev_thread = NULL;
+    atomic_store(&g_ev_next, 0);
+}
+
 void db_shutdown(void) {
+    ev_stop_thread();                                     // P4.1: prima del motore (il thread ci entra)
     db_lock();
     db_shutdown_impl();
     executor_uservars_free(executor_uservars());          // @variabili della sessione predefinita
@@ -5714,6 +5913,7 @@ bool db_init(const char* data_directory) {
     if (!once) { db_mutex_init(); once = 1; }
     db_lock();
     bool r = db_init_impl(data_directory);
+    if (r) { g_ev_since = (long long)time(NULL); ev_ensure_thread(); }
     db_unlock();
     return r;
 }

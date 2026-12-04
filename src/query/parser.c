@@ -111,6 +111,19 @@ static Token table_tok(ParserState* ps) {
     return t;
 }
 
+// corpo salvato come testo (routine, trigger, evento): i nomi qualificati che contiene (INSERT INTO altro.t) contano
+// quando il corpo gira, non per decidere in che database si crea l'oggetto (prima CREATE PROCEDURE p() INSERT INTO
+// b.t ... creava p nel database b, e un trigger con un corpo così era rifiutato come "tabelle di database diversi")
+typedef struct { char qual_db[64]; bool plain, first; int ndbs, ntables; } QualSave;
+static void qual_save(const ParserState* ps, QualSave* q) {
+    memcpy(q->qual_db, ps->qual_db, sizeof(q->qual_db));
+    q->plain = ps->plain_table; q->first = ps->first_qualified; q->ndbs = ps->ndbs; q->ntables = ps->ntables;
+}
+static void qual_restore(ParserState* ps, const QualSave* q) {
+    memcpy(ps->qual_db, q->qual_db, sizeof(ps->qual_db));
+    ps->plain_table = q->plain; ps->first_qualified = q->first; ps->ndbs = q->ndbs; ps->ntables = q->ntables;
+}
+
 static void add_stmt(ParserState* ps, ASTNode* stmt) {
     if (ps->result->count >= ps->result->capacity) {
         ps->result->capacity = ps->result->capacity ? ps->result->capacity * 2 : 16;
@@ -1736,7 +1749,8 @@ static bool ident_is(ParserState* ps, const char* word) {
 // la parola corrente è word, anche se il lexer la considera una parola chiave (FOR, ...)
 static bool word_is(ParserState* ps, const char* word) {
     Token t = peek(ps);
-    return t.text && t.type != TOK_STRING && strcasecmp(t.text, word) == 0;
+    // (TOK_EOF porta il testo dell'ultima parola: "ALTER EVENT e DISABLE" ripeteva DISABLE all'infinito)
+    return t.text && t.type != TOK_STRING && t.type != TOK_EOF && strcasecmp(t.text, word) == 0;
 }
 
 // parole che dopo un nome di tabella non possono essere un alias
@@ -3006,6 +3020,7 @@ static bool trig_push(ParserState* ps, TrigStmt*** v, int* n, TrigStmt* t) {
 
 static ASTNode* parse_statement(ParserState* ps);
 static TrigStmt* parse_trig_stmt(ParserState* ps);
+static char* text_dup(ParserState* ps, int from, int to);
 static void parse_column_def(ParserState* ps, ASTNode* n);
 
 // istruzioni fino a una delle parole di chiusura (END, ELSE, ELSEIF), ciascuna seguita da ';'
@@ -3574,6 +3589,97 @@ RoutineDef* parser_parse_routine(TokenList* tokens, bool is_function) {
 
 // CREATE PROCEDURE nome (parametri) corpo | CREATE FUNCTION nome (parametri) RETURNS tipo corpo:
 // salvato come testo "(parametri) [RETURNS tipo] corpo"; is_function in create_trigger.before
+// P4.1: CREATE EVENT [IF NOT EXISTS] nome ON SCHEDULE {AT t | EVERY n unità [STARTS t] [ENDS t]}
+//   [ON COMPLETION [NOT] PRESERVE] [ENABLE | DISABLE | DISABLE ON SLAVE] [COMMENT 'x'] DO istruzione
+// ALTER EVENT nome [ON SCHEDULE ...] [ON COMPLETION ...] [RENAME TO nome] [ENABLE | DISABLE] [COMMENT 'x'] [DO ...]
+// DROP EVENT [IF EXISTS] nome. Il nome dopo la parola EVENT (e IF [NOT] EXISTS, già letti)
+static const char* const EVENT_UNITS[] = { "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+    "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", NULL };
+
+static void parse_event(ParserState* ps, ASTNode* n, int op) {
+    n->type = NODE_EVENT;
+    n->event.op = op;
+    n->event.preserve = n->event.status = -1;
+    if (peek(ps).type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the event name", peek(ps)); return; }
+    Token nm = table_tok(ps);                             // db.nome: lo statement gira in quel database
+    if (!ps->result->success) return;
+    copy_text(ps, n->event.name, sizeof(n->event.name), nm.text);
+    if (op == 2) return;
+    // i nomi qualificati del corpo (DO INSERT INTO altro.t) non spostano l'evento (qual_save)
+    QualSave qs;
+    qual_save(ps, &qs);
+    for (;;) {
+        if (peek(ps).type == TOK_ON && ps->pos + 1 < ps->tokens->count && ps->tokens->tokens[ps->pos + 1].text &&
+            !strcasecmp(ps->tokens->tokens[ps->pos + 1].text, "SCHEDULE")) {
+            consume(ps); consume(ps);
+            n->event.has_schedule = true;
+            if (word_is(ps, "AT")) {
+                consume(ps);
+                if (!(n->event.at = parse_expr(ps))) return;
+            } else if (word_is(ps, "EVERY")) {
+                consume(ps);
+                if (!(n->event.every = parse_expr(ps))) return;
+                Token u = consume(ps);
+                int k = 0;
+                while (EVENT_UNITS[k] && !(u.text && !strcasecmp(u.text, EVENT_UNITS[k]))) k++;
+                if (!EVENT_UNITS[k]) { parse_fail(ps, "Expected the interval unit after EVERY (SECOND, MINUTE, HOUR, DAY, ...)", u); return; }
+                snprintf(n->event.unit, sizeof(n->event.unit), "%s", EVENT_UNITS[k]);
+                if (word_is(ps, "STARTS")) { consume(ps); if (!(n->event.starts = parse_expr(ps))) return; }
+                if (word_is(ps, "ENDS")) { consume(ps); if (!(n->event.ends = parse_expr(ps))) return; }
+            } else { parse_fail(ps, "Expected AT or EVERY after ON SCHEDULE", peek(ps)); return; }
+        } else if (peek(ps).type == TOK_ON && ps->pos + 1 < ps->tokens->count && ps->tokens->tokens[ps->pos + 1].text &&
+                   !strcasecmp(ps->tokens->tokens[ps->pos + 1].text, "COMPLETION")) {
+            consume(ps); consume(ps);
+            bool not = match(ps, TOK_NOT);
+            if (!word_is(ps, "PRESERVE")) { parse_fail(ps, "Expected ON COMPLETION [NOT] PRESERVE", peek(ps)); return; }
+            consume(ps);
+            n->event.preserve = not ? 0 : 1;
+        } else if (word_is(ps, "ENABLE")) {
+            consume(ps);
+            n->event.status = 1;
+        } else if (word_is(ps, "DISABLE")) {
+            consume(ps);
+            n->event.status = 0;
+            if (peek(ps).type == TOK_ON) {                    // DISABLE ON SLAVE / ON REPLICA
+                consume(ps);
+                consume(ps);
+                n->event.status = 2;
+            }
+        } else if (word_is(ps, "COMMENT") && next_is(ps, 1, TOK_STRING)) {
+            consume(ps);
+            Token c = consume(ps);
+            free(n->event.comment);
+            n->event.comment = sv_strdup(c.text ? c.text : "");
+            if (!n->event.comment) { parse_fail(ps, "Out of memory", c); return; }
+        } else if (op == 1 && word_is(ps, "RENAME")) {
+            consume(ps);
+            if (!word_is(ps, "TO")) { parse_fail(ps, "Expected RENAME TO", peek(ps)); return; }
+            consume(ps);
+            Token rn = consume(ps);
+            if (rn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new event name", rn); return; }
+            if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) {      // RENAME TO db.nome: solo lo stesso database
+                if (strcasecmp(rn.text, qs.qual_db)) { parse_fail(ps, "Moving an event to another database is not supported", rn); return; }
+                consume(ps);
+                rn = consume(ps);
+            }
+            copy_text(ps, n->event.rename, sizeof(n->event.rename), rn.text);
+        } else break;
+    }
+    if (op == 0 && !n->event.has_schedule) { parse_fail(ps, "Expected ON SCHEDULE after the event name", peek(ps)); return; }
+    if (!word_is(ps, "DO")) {
+        if (op == 0 || (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON)) parse_fail(ps, "Expected DO and the statement of the event", peek(ps));
+        return;
+    }
+    consume(ps);
+    int start = ps->pos;
+    TrigStmt* st = parse_trig_stmt(ps);                   // come il corpo di una procedura (anche BEGIN ... END)
+    if (!st) { if (ps->result->success) parse_fail(ps, "Expected the statement of the event after DO", peek(ps)); return; }
+    trig_stmt_free(st);
+    qual_restore(ps, &qs);
+    if (!ps->result->success) return;
+    n->event.body = text_dup(ps, start, ps->pos);
+}
+
 static ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_function) {
     n->type = NODE_CREATE_PROCEDURE;
     n->create_trigger.before = is_function;
@@ -3585,7 +3691,10 @@ static ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_func
     RoutineDef* d = sv_calloc(1, sizeof(RoutineDef));
     if (!d) { parse_fail(ps, "Out of memory", peek(ps)); return n; }
     d->is_function = is_function;
+    QualSave qs;
+    qual_save(ps, &qs);
     parse_routine_def(ps, d);
+    qual_restore(ps, &qs);
     if (ps->result->success && is_function) {
         char rt[64];
         sv_strlcpy(rt, sizeof(rt), d->ret.sqltype[0] ? d->ret.sqltype : d->ret.type);
@@ -3854,7 +3963,10 @@ static ASTNode* parse_create_trigger(ParserState* ps, ASTNode* n) {
     int start = ps->pos;
     TrigProgram* prog = sv_calloc(1, sizeof(TrigProgram));
     if (!prog) { parse_fail(ps, "Out of memory", peek(ps)); return n; }
+    QualSave qs;
+    qual_save(ps, &qs);
     parse_trigger_rest(ps, prog);
+    qual_restore(ps, &qs);
     trig_program_free(prog);
     if (!ps->result->success) return n;
     int end = ps->pos;
@@ -4692,6 +4804,51 @@ static ASTNode* parse_show_mysql(ParserState* ps) {
                  "'utf8mb4_general_ci' AS `Database Collation` FROM information_schema.TRIGGERS WHERE %s%s ORDER BY ACTION_ORDER) AS r",
                  scope, like);
         if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
+    } else if (!full && ident_is(ps, "EVENTS")) {
+        // P4.1: SHOW EVENTS [FROM | IN db] [LIKE 'x' | WHERE ...] (mysqldump --events, phpMyAdmin)
+        consume(ps);
+        if (match(ps, TOK_FROM) || match(ps, TOK_IN)) {
+            Token d = consume(ps);
+            if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a database name", d); return NULL; }
+            copy_text(ps, db, sizeof(db), d.text);
+        }
+        if (!show_filter(ps, "EVENT_NAME", like, sizeof(like), where, sizeof(where))) return NULL;
+        if (db[0]) sql_quote(schema, sizeof(schema), db); else snprintf(schema, sizeof(schema), "DATABASE()");
+        snprintf(sql, sizeof(sql),
+                 "SELECT * FROM (SELECT EVENT_SCHEMA AS `Db`, EVENT_NAME AS `Name`, DEFINER AS `Definer`, TIME_ZONE AS `Time zone`, "
+                 "EVENT_TYPE AS `Type`, EXECUTE_AT AS `Execute at`, INTERVAL_VALUE AS `Interval value`, INTERVAL_FIELD AS `Interval field`, "
+                 "STARTS AS `Starts`, ENDS AS `Ends`, STATUS AS `Status`, ORIGINATOR AS `Originator`, "
+                 "CHARACTER_SET_CLIENT AS `character_set_client`, COLLATION_CONNECTION AS `collation_connection`, "
+                 "DATABASE_COLLATION AS `Database Collation` FROM information_schema.EVENTS WHERE EVENT_SCHEMA = %s%s ORDER BY EVENT_NAME) AS r",
+                 schema, like);
+        if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
+    } else if (!full && peek(ps).type == TOK_CREATE && peek2_ident(ps, "EVENT")) {
+        // P4.1: SHOW CREATE EVENT [db.]nome, nel formato di MySQL (mysqldump --events lo rimette nel dump)
+        consume(ps);
+        consume(ps);
+        Token a = consume(ps);
+        if (a.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected an event name", a); return NULL; }
+        copy_text(ps, table, sizeof(table), a.text);
+        if (match(ps, TOK_DOT)) {
+            Token b = consume(ps);
+            if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected an event name", b); return NULL; }
+            memcpy(db, table, sizeof(db));
+            copy_text(ps, table, sizeof(table), b.text);
+        }
+        if (db[0]) sql_quote(schema, sizeof(schema), db); else snprintf(schema, sizeof(schema), "DATABASE()");
+        sql_quote(tq, sizeof(tq), table);
+        snprintf(sql, sizeof(sql),
+                 "SELECT EVENT_NAME AS `Event`, SQL_MODE AS `sql_mode`, TIME_ZONE AS `time_zone`, CONCAT('CREATE DEFINER=`', "
+                 "SUBSTRING_INDEX(DEFINER, '@', 1), '`@`', SUBSTRING_INDEX(DEFINER, '@', -1), '` EVENT `', EVENT_NAME, '` ON SCHEDULE ', "
+                 "IF(EVENT_TYPE = 'ONE TIME', CONCAT('AT ''', EXECUTE_AT, ''''), CONCAT('EVERY ', "
+                 "IF(INTERVAL_FIELD IN ('SECOND', 'MINUTE', 'HOUR', 'DAY', 'WEEK', 'MONTH', 'QUARTER', 'YEAR'), INTERVAL_VALUE, "
+                 "CONCAT('''', INTERVAL_VALUE, '''')), ' ', INTERVAL_FIELD, ' STARTS ''', STARTS, '''', "
+                 "IF(ENDS IS NULL, '', CONCAT(' ENDS ''', ENDS, ''''))))," 
+                 "' ON COMPLETION ', ON_COMPLETION, IF(STATUS = 'ENABLED', ' ENABLE', IF(STATUS = 'DISABLED', ' DISABLE', ' DISABLE ON SLAVE')), "
+                 "IF(EVENT_COMMENT = '', '', CONCAT(' COMMENT ''', REPLACE(EVENT_COMMENT, '''', ''''''), '''')), ' DO ', EVENT_DEFINITION) "
+                 "AS `Create Event`, CHARACTER_SET_CLIENT AS `character_set_client`, COLLATION_CONNECTION AS `collation_connection`, "
+                 "DATABASE_COLLATION AS `Database Collation` FROM information_schema.EVENTS WHERE EVENT_SCHEMA = %s AND EVENT_NAME = %s",
+                 schema, tq);
     } else if (!full && peek(ps).type == TOK_CREATE && next_is(ps, 1, TOK_TRIGGER)) {
         // SHOW CREATE TRIGGER [db.]nome (mysqldump, per ogni trigger di SHOW TRIGGERS)
         consume(ps);
@@ -5027,7 +5184,7 @@ static ASTNode* parse_statement(ParserState* ps) {
         ((ident_is(ps, "LOCK") || ident_is(ps, "UNLOCK")) && (peek2_ident(ps, "TABLES") || peek2_ident(ps, "TABLE")))) {
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1;
+        n->set_sync = -1; n->set_evsched = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
@@ -5039,7 +5196,7 @@ static ASTNode* parse_statement(ParserState* ps) {
     if (ident_is(ps, "FLUSH") && (next_is(ps, 1, TOK_IDENTIFIER) || next_is(ps, 1, TOK_TABLE))) {
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1;
+        n->set_sync = -1; n->set_evsched = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
@@ -5134,7 +5291,7 @@ static ASTNode* parse_statement(ParserState* ps) {
             for (int g = 0; g < 4 && view_option(sub); g++) {
                 while (peek(ps).type != TOK_VIEW && peek(ps).type != TOK_TRIGGER && peek(ps).type != TOK_EOF &&
                        peek(ps).type != TOK_SEMICOLON && !ident_is(ps, "PROCEDURE") && !ident_is(ps, "FUNCTION") &&
-                       !view_option(peek(ps))) consume(ps);
+                       !ident_is(ps, "EVENT") && !view_option(peek(ps))) consume(ps);
                 sub = consume(ps);
             }
             if (or_replace && sub.type != TOK_VIEW) { parse_fail(ps, "OR REPLACE is only supported for views", sub); break; }
@@ -5149,6 +5306,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                 n->if_exists = true;
             }
             if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SEQUENCE")) { parse_sequence(ps, n, 0); return n; }
+            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "EVENT")) { parse_event(ps, n, 0); return n; }
             if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
                 return parse_create_procedure(ps, n, !strcasecmp(sub.text, "FUNCTION"));
             } else if (sub.type == TOK_DATABASE || (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SCHEMA"))) {
@@ -5214,6 +5372,10 @@ static ASTNode* parse_statement(ParserState* ps) {
         case TOK_ALTER: {
             consume(ps);
             if (ident_is(ps, "SEQUENCE")) { consume(ps); parse_sequence(ps, n, 2); break; }
+            if (ident_is(ps, "DEFINER")) {                        // ALTER DEFINER = u@h EVENT (il definer resta chi l'ha creato)
+                while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON && !ident_is(ps, "EVENT") && peek(ps).type != TOK_VIEW) consume(ps);
+            }
+            if (ident_is(ps, "EVENT")) { consume(ps); parse_event(ps, n, 1); break; }
             if (match(ps, TOK_VIEW)) {                            // ALTER VIEW v [(colonne)] AS SELECT ...
                 n->create_view.alter = true;
                 parse_view_def(ps, n);
@@ -5261,6 +5423,7 @@ static ASTNode* parse_statement(ParserState* ps) {
                 if (!match(ps, TOK_EXISTS)) { parse_fail(ps, "Expected IF EXISTS", peek(ps)); break; }
                 n->if_exists = true;
             }
+            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "EVENT")) { parse_event(ps, n, 2); break; }
             if (sub.type == TOK_DATABASE || (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SCHEMA"))) {
                 n->type = NODE_DROP_DB;
                 Token dn = consume(ps);
@@ -5310,7 +5473,7 @@ static ASTNode* parse_statement(ParserState* ps) {
             consume(ps);
             n->type = NODE_SET;
             n->set_fk_checks = -1;
-            n->set_sync = -1;
+            n->set_sync = -1; n->set_evsched = -1;
             n->set_cache_mb = -1;
             n->set_iso = -1;
             int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
@@ -5404,6 +5567,13 @@ static ASTNode* parse_statement(ParserState* ps) {
                         Token v = consume(ps);
                         long mb = v.type == TOK_INTEGER ? atol(v.text) : -2;
                         n->set_cache_mb = mb >= 1 ? mb : -2;
+                        continue;
+                    }
+                    if (!strcasecmp(nm, "event_scheduler") && match(ps, TOK_EQ)) {   // P4.1
+                        Token v = consume(ps);
+                        const char* vt = v.text ? v.text : "";
+                        n->set_evsched = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
+                                         !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") || !strcasecmp(vt, "DISABLED") ? 0 : -2;
                         continue;
                     }
                     if (!strcasecmp(nm, "synchronous") && match(ps, TOK_EQ)) {
@@ -5824,6 +5994,11 @@ static void free_node(ASTNode* n) {
             break;
         case NODE_TABLE_MAINT:
             free(n->maint.tables);
+            break;
+        case NODE_EVENT:
+            ast_expr_free(n->event.at); ast_expr_free(n->event.every);
+            ast_expr_free(n->event.starts); ast_expr_free(n->event.ends);
+            free(n->event.comment); free(n->event.body);
             break;
         default:
             break;

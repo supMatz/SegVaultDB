@@ -246,6 +246,11 @@ static bool eval_internal(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         bool glob = !strncasecmp(vn, "global.", 7);      // @@global.x (il lexer toglie session. e local.)
         if (glob) vn += 7;
         if (!strcasecmp(vn, "foreign_key_checks")) { ev_int(out, executor_fk_checks()); return true; }
+        if (!strcasecmp(vn, "event_scheduler")) {
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;
+            out->str = executor_event_scheduler() ? "ON" : "OFF";
+            return true;
+        }
         if (!strcasecmp(vn, "cache_size")) { ev_int(out, db_cache_size()); return true; }
         if (!strcasecmp(vn, "synchronous")) {
             out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = db_synchronous();

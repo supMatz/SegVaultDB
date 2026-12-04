@@ -114,6 +114,161 @@ static void crash_recovery_test(void) {
     if (system("rm -rf sv_crash_test") != 0) { /* nulla */ }
 }
 
+// ora locale -> secondi Unix (gli eventi si scrivono nell'ora locale, come NOW())
+static long long lt(int y, int mo, int d, int h, int mi, int s) {
+    struct tm tm;
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = y - 1900; tm.tm_mon = mo - 1; tm.tm_mday = d; tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = s; tm.tm_isdst = -1;
+    return (long long)mktime(&tm);
+}
+
+static void runs(long long now, int expect) {
+    tests++;
+    int got = db_events_run(now);
+    if (got != expect) { failed++; printf("FAIL %d: db_events_run(%lld) ran %d events, expected %d\n", tests, now, got, expect); }
+}
+
+// P4.1: CREATE / ALTER / DROP EVENT e il pianificatore (con un'ora finta: il thread vero resta fermo)
+static void events_test(void) {
+    t("SET GLOBAL event_scheduler = OFF", "OK:0");
+    t("SELECT @@event_scheduler, @@global.event_scheduler", "OFF|OFF");
+    t("SET GLOBAL event_scheduler = maybe", "ERR:must be ON or OFF");
+    t("CREATE DATABASE evdb", "OK:0");
+    t("USE evdb", "OK:0");
+    t("CREATE TABLE evlog (id INT AUTO_INCREMENT PRIMARY KEY, what VARCHAR(20))", "OK:0");
+    t("CREATE EVENT tick ON SCHEDULE EVERY 1 HOUR STARTS '2030-01-01 00:00:00' DO INSERT INTO evlog (what) VALUES ('tick')", "OK:0");
+    t("CREATE EVENT tick ON SCHEDULE EVERY 1 HOUR DO SELECT 1", "ERR:already exists");
+    t("CREATE EVENT IF NOT EXISTS tick ON SCHEDULE EVERY 1 HOUR DO SELECT 1", "OK:0");
+    t("CREATE EVENT once ON SCHEDULE AT '2030-01-01 00:30:00' DO INSERT INTO evlog (what) VALUES ('once')", "OK:0");
+    t("CREATE EVENT gone ON SCHEDULE AT '2001-01-01 00:00:00' DO SELECT 1", "OK:0");           // passato: tolto subito
+    t("CREATE EVENT kept ON SCHEDULE AT '2001-01-01 00:00:00' ON COMPLETION PRESERVE DO SELECT 1", "OK:0");
+    t("CREATE EVENT bad ON SCHEDULE EVERY 0 MINUTE DO SELECT 1", "ERR:not positive");
+    t("CREATE EVENT bad ON SCHEDULE EVERY 1 FORTNIGHT DO SELECT 1", "ERR:interval unit");
+    t("CREATE EVENT bad ON SCHEDULE EVERY 1 DAY STARTS '2030-02-01' ENDS '2030-01-01' DO SELECT 1", "ERR:before STARTS");
+    t("CREATE EVENT bad DO SELECT 1", "ERR:ON SCHEDULE");
+    t("CREATE EVENT multi ON SCHEDULE AT '2030-03-01 00:00:00' DO BEGIN INSERT INTO evlog (what) VALUES ('m1'); "
+      "INSERT INTO evlog (what) VALUES ('m2'); END", "OK:0");
+    t("CREATE DEFINER = `root`@`localhost` EVENT broken ON SCHEDULE AT '2030-03-01 00:00:00' DO INSERT INTO nowhere VALUES (1)", "OK:0");
+    t("SELECT EVENT_NAME, EVENT_TYPE, EXECUTE_AT, INTERVAL_VALUE, INTERVAL_FIELD, STARTS, ENDS, STATUS, ON_COMPLETION "
+      "FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'evdb' ORDER BY 1",
+      "broken|ONE TIME|2030-03-01 00:00:00|NULL|NULL|NULL|NULL|ENABLED|NOT PRESERVE;"
+      "kept|ONE TIME|2001-01-01 00:00:00|NULL|NULL|NULL|NULL|DISABLED|PRESERVE;"
+      "multi|ONE TIME|2030-03-01 00:00:00|NULL|NULL|NULL|NULL|ENABLED|NOT PRESERVE;"
+      "once|ONE TIME|2030-01-01 00:30:00|NULL|NULL|NULL|NULL|ENABLED|NOT PRESERVE;"
+      "tick|RECURRING|NULL|1|HOUR|2030-01-01 00:00:00|NULL|ENABLED|NOT PRESERVE");
+    t("SHOW EVENTS LIKE 't%'", "evdb|tick|root@localhost|SYSTEM|RECURRING|NULL|1|HOUR|2030-01-01 00:00:00|NULL|ENABLED|1|"
+      "utf8mb4|utf8mb4_general_ci|utf8mb4_general_ci");
+    t("SHOW EVENTS FROM evdb WHERE `Name` = 'once'", "#1");
+    t("SHOW CREATE EVENT tick", "tick||SYSTEM|CREATE DEFINER=`root`@`localhost` EVENT `tick` ON SCHEDULE EVERY 1 HOUR "
+      "STARTS '2030-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE DO INSERT INTO evlog(what) VALUES ('tick')|"
+      "utf8mb4|utf8mb4_general_ci|utf8mb4_general_ci");
+    t("SHOW CREATE EVENT evdb.multi", "#1");
+
+    // esecuzioni: alla partenza, poi ogni ora; quelle perse non si recuperano (come MySQL)
+    runs(lt(2029, 12, 31, 23, 59, 59), 0);
+    runs(lt(2030, 1, 1, 0, 0, 0), 1);
+    runs(lt(2030, 1, 1, 0, 0, 1), 0);
+    runs(lt(2030, 1, 1, 0, 30, 0), 1);                                  // once, poi tolto (NOT PRESERVE)
+    t("SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_NAME = 'once'", "0");
+    runs(lt(2030, 1, 1, 1, 0, 2), 1);
+    runs(lt(2030, 1, 1, 5, 10, 0), 1);
+    runs(lt(2030, 1, 1, 5, 59, 59), 0);
+    t("SELECT what, COUNT(*) FROM evlog GROUP BY what ORDER BY what", "once|1;tick|3");
+    t("SELECT LAST_EXECUTED IS NOT NULL FROM information_schema.EVENTS WHERE EVENT_NAME = 'tick'", "1");
+    t("ALTER EVENT tick DISABLE", "OK:0");
+    runs(lt(2030, 1, 1, 7, 0, 0), 0);
+    t("ALTER EVENT tick RENAME TO tock ENABLE COMMENT 'it''s me'", "OK:0");
+    t("ALTER EVENT tick ENABLE", "ERR:Unknown event");
+    t("SELECT EVENT_NAME, STATUS, EVENT_COMMENT FROM information_schema.EVENTS WHERE EVENT_NAME LIKE 't%'", "tock|ENABLED|it's me");
+    runs(lt(2030, 1, 1, 8, 0, 0), 1);
+    t("ALTER EVENT tock DO INSERT INTO evlog (what) VALUES ('tock')", "OK:0");
+    runs(lt(2030, 1, 1, 9, 0, 0), 1);
+    t("SELECT what FROM evlog ORDER BY id DESC LIMIT 2", "tock;tick");
+    t("DROP EVENT tock", "OK:0");
+    t("DROP EVENT tock", "ERR:Unknown event");
+    t("DROP EVENT IF EXISTS tock", "OK:0");
+
+    // BEGIN ... END e un corpo che fallisce (l'errore va sul log; l'evento AT è comunque finito)
+    runs(lt(2030, 3, 1, 0, 0, 0), 1);
+    t("SELECT what FROM evlog WHERE what LIKE 'm%' ORDER BY id", "m1;m2");
+    t("SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'evdb' ORDER BY 1", "kept");
+
+    // ENDS con ON COMPLETION PRESERVE: dopo l'ultima esecuzione resta, disattivato
+    t("CREATE EVENT shortlived ON SCHEDULE EVERY 1 MINUTE STARTS '2030-04-01 00:00:00' ENDS '2030-04-01 00:01:00' "
+      "ON COMPLETION PRESERVE DO INSERT INTO evlog (what) VALUES ('short')", "OK:0");
+    runs(lt(2030, 4, 1, 0, 0, 0), 1);
+    runs(lt(2030, 4, 1, 0, 1, 0), 1);
+    t("SELECT STATUS FROM information_schema.EVENTS WHERE EVENT_NAME = 'shortlived'", "DISABLED");
+    runs(lt(2030, 4, 1, 0, 2, 0), 0);
+    // mesi: dal 31 gennaio il mese dopo è l'ultimo giorno di febbraio, poi di nuovo il 31
+    t("CREATE EVENT monthly ON SCHEDULE EVERY 1 MONTH STARTS '2031-01-31 10:00:00' DO INSERT INTO evlog (what) VALUES ('month')", "OK:0");
+    runs(lt(2031, 1, 31, 10, 0, 0), 1);
+    runs(lt(2031, 2, 27, 10, 0, 0), 0);
+    runs(lt(2031, 2, 28, 10, 0, 0), 1);
+    runs(lt(2031, 3, 30, 10, 0, 0), 0);
+    runs(lt(2031, 3, 31, 10, 0, 0), 1);
+    t("CREATE EVENT mixed ON SCHEDULE EVERY '1:30' HOUR_MINUTE STARTS '2032-01-01 00:00:00' DO SELECT 1", "OK:0");
+    runs(lt(2032, 1, 1, 0, 0, 0), 2);                                   // (anche monthly: una volta, non le 9 perse)
+    runs(lt(2032, 1, 1, 1, 29, 59), 0);
+    runs(lt(2032, 1, 1, 1, 30, 0), 1);
+    t("SHOW CREATE EVENT mixed", "mixed||SYSTEM|CREATE DEFINER=`root`@`localhost` EVENT `mixed` ON SCHEDULE EVERY '1:30' HOUR_MINUTE "
+      "STARTS '2032-01-01 00:00:00' ON COMPLETION NOT PRESERVE ENABLE DO SELECT 1|utf8mb4|utf8mb4_general_ci|utf8mb4_general_ci");
+
+    // gli eventi sopravvivono al riavvio (catalogo e log)
+    db_shutdown();
+    if (!db_init("sv_sql_test")) { printf("FAIL: reopen (events)\n"); failed++; return; }
+    t("SET GLOBAL event_scheduler = OFF", "OK:0");
+    t("USE evdb", "OK:0");
+    t("SELECT EVENT_NAME, STATUS, INTERVAL_VALUE, INTERVAL_FIELD FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'evdb' ORDER BY 1",
+      "kept|DISABLED|NULL|NULL;mixed|ENABLED|1:30|HOUR_MINUTE;monthly|ENABLED|1|MONTH;shortlived|DISABLED|1|MINUTE");
+    // nomi qualificati: il database dell'evento è quello del nome, non quello delle tabelle del corpo
+    t("DROP EVENT mixed", "OK:0");
+    t("DROP EVENT monthly", "OK:0");
+    t("CREATE DATABASE evother", "OK:0");
+    t("CREATE TABLE evother.t (x INT)", "OK:0");
+    t("CREATE EVENT evq ON SCHEDULE EVERY 1 HOUR STARTS '2040-01-01 00:00:00' DO INSERT INTO evlog (what) VALUES ('q')", "OK:0");
+    t("CREATE EVENT evq2 ON SCHEDULE EVERY 1 HOUR STARTS '2040-01-01 00:00:00' DO INSERT INTO evother.t VALUES (1)", "OK:0");
+    // (lo stesso per procedure e trigger: prima CREATE PROCEDURE p() ... evother.t creava p in evother)
+    t("CREATE PROCEDURE evp() SELECT COUNT(*) FROM evother.t", "OK:0");
+    t("CREATE TRIGGER evtr AFTER INSERT ON evlog FOR EACH ROW SET @evtr = (SELECT COUNT(*) FROM evother.t)", "OK:0");
+    t("SELECT ROUTINE_SCHEMA FROM information_schema.ROUTINES WHERE ROUTINE_NAME = 'evp'", "evdb");
+    t("SELECT TRIGGER_SCHEMA FROM information_schema.TRIGGERS WHERE TRIGGER_NAME = 'evtr'", "evdb");
+    t("CALL evp()", "0");
+    t("DROP PROCEDURE evp", "OK:0");
+    t("DROP TRIGGER evtr", "OK:0");
+    t("CREATE EVENT evother.evr ON SCHEDULE EVERY 1 HOUR STARTS '2040-01-01 00:00:00' DO INSERT INTO t VALUES (2)", "OK:0");
+    t("SELECT DATABASE()", "evdb");
+    t("SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_NAME LIKE 'ev%' ORDER BY 2", "evdb|evq;evdb|evq2;evother|evr");
+    t("DROP EVENT evq2", "OK:0");      // (INSERT / UPDATE / DELETE su altro.t dentro un corpo non sono ancora supportati)
+    t("ALTER EVENT evother.evr RENAME TO evdb.evr", "ERR:another database");
+    t("ALTER EVENT evother.evr COMMENT 'altro'", "OK:0");
+    t("SHOW CREATE EVENT evother.evr", "#1");
+    runs(lt(2040, 1, 1, 0, 0, 0), 2);
+    t("SELECT x FROM evother.t", "2");
+    t("SELECT COUNT(*) FROM evlog WHERE what = 'q'", "1");
+    t("DROP EVENT evother.evr", "OK:0");
+    t("DROP EVENT evq", "OK:0");
+    t("DROP DATABASE evother", "OK:0");
+    t("SELECT DATABASE()", "evdb");
+
+    // il thread vero, con l'orologio vero: EVERY 1 SECOND scrive almeno due volte in 3 secondi
+    t("SET GLOBAL event_scheduler = ON", "OK:0");
+    t("CREATE TABLE beat (id INT AUTO_INCREMENT PRIMARY KEY, at DATETIME)", "OK:0");
+    t("CREATE EVENT heart ON SCHEDULE EVERY 1 SECOND DO INSERT INTO beat (at) VALUES (NOW())", "OK:0");
+    int beats = 0;
+    for (int i = 0; i < 40 && beats < 2; i++) {
+        usleep(100000);
+        QueryResult* r = db_execute("SELECT COUNT(*) FROM beat");
+        if (r && r->success && r->num_rows == 1) beats = atoi(r->rows[0].cells[0].value);
+        db_result_free(r);
+    }
+    tests++;
+    if (beats < 2) { failed++; printf("FAIL %d: the event scheduler thread ran heart %d times in 4 s\n", tests, beats); }
+    t("SET GLOBAL event_scheduler = OFF", "OK:0");
+    t("DROP DATABASE evdb", "OK:0");
+    t("SET GLOBAL event_scheduler = ON", "OK:0");
+}
+
 // testo lungo: n caratteri 'a'..'z' ripetuti, poi il suffisso (stringhe che differiscono solo alla fine)
 static char* longtext(int n, const char* suffix) {
     size_t sl = strlen(suffix);
@@ -2577,6 +2732,7 @@ int main(void) {
         db_result_free(r);
     }
 
+    events_test();
     db_shutdown();
     crash_recovery_test();
     if (system("rm -rf sv_sql_test") != 0) { /* nulla */ }

@@ -104,6 +104,13 @@ void executor_set_change_hook(ExecChangeHook hook);
 
 // SET FOREIGN_KEY_CHECKS = 0 / 1 (dei dump di MySQL): con i controlli spenti una riga può riferire una
 // riga che non c'è ancora (i dati arrivano in qualunque ordine), come in MySQL
+// P4.1: eventi. Prossima esecuzione di un evento (secondi Unix): 0 = nessuna (disattivato), -1 = finito (va tolto o
+// disattivato: ON COMPLETION). since = da quando il pianificatore guarda (avvio del motore): le esecuzioni perse da
+// spento non si recuperano, come MySQL
+long long executor_event_next(const void* event, long long since);
+int       executor_events_gen(void);                 // cambia a ogni CREATE / ALTER / DROP EVENT
+void      executor_set_event_scheduler(bool on);     // SET GLOBAL event_scheduler (default ON, come MySQL 8)
+bool      executor_event_scheduler(void);
 void executor_set_fk_checks(bool on);
 bool executor_fk_checks(void);
 

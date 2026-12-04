@@ -52,7 +52,7 @@ parallelo, C alla fine.
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
 ### Dopo (nicchia o qualità del codice)
-- Compatibilità SQL: P4.1 (EVENT), P4.2 (spaziale), P4.3 (FULLTEXT con indice e ranking), P4.5 (information_schema),
+- Compatibilità SQL: ~~P4.1 (EVENT)~~ fatto il 2026-12-04, P4.2 (spaziale), P4.3 (FULLTEXT con indice e ranking), P4.5 (information_schema),
   P3.12 (limiti), CR-B10 (differenze da MySQL).
 - Codice: CR-M2 (funzioni cercate per nome a ogni riga), CR-M6 (`select.c`, `server.c`, `window.c` oltre le 3 000
   righe), CR-M11 (confine GUI / logica), P3.9 (audit dei moduli rimasti), P3.11 (limiti fissi che scartano dati).
@@ -1068,7 +1068,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — FK cascades / triggers / routines / CTE / window / JSON | ✓ (probed: cascades, trigger recursion guard, CTE guard) | ✓ | ✓ | ✓ |
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | ✗ type accepted, no `ST_*` (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
-| DB — EVENT scheduler | ✗ (P4.1) | ✓ | ✓ | ✓ |
+| DB — EVENT scheduler | ✓ `CREATE` / `ALTER` / `DROP EVENT`, `event_scheduler`, `SHOW EVENTS`, dump / import (P4.1) | ✓ | ✓ | ✓ |
 | DB — binlog / point-in-time recovery | ✗ (P4.4) | ✓ | ✓ | ✓ |
 | DB — MySQL-size limits | Partial: 61 joins / 64 indexes / 16 key parts ✓; 32 function args, 63-byte names (P3.12) | ✓ | ✓ | ✓ |
 | DB — default connection budget | 64 shared with HTTP + SMTP (P2.16) | 151 [not-verified] | 151 [not-verified] | 151 [not-verified] |
@@ -1112,11 +1112,32 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 
 ### Items
 
-- [ ] **P4.1 `[COMPAT]` No EVENT scheduler (`CREATE EVENT`, `SHOW EVENTS`, `@@event_scheduler`)** — `[reproduced]` · **Size:** `M` · **Deps:** `P1.17`
+- [x] **P4.1 `[COMPAT]` No EVENT scheduler (`CREATE EVENT`, `SHOW EVENTS`, `@@event_scheduler`)** — `[reproduced]` · **Size:** `M` · **Deps:** `P1.17`
   - **Where:** missing — `src/query/parser.c:5100` (`SHOW` rejects `EVENTS`), the `CREATE` dispatch in `parser.c` has no `EVENT` branch; `information_schema.EVENTS` exists only as an empty 3-column stub (`src/query/executor.c:6374`); planned in `README.md:817,1671`.
   - **Why:** probe `eng.c`: `CREATE EVENT e1 ON SCHEDULE EVERY 1 MINUTE DO …` → "Unexpected token: e1"; `SHOW EVENTS` → parse error; `SELECT @@event_scheduler` → unknown variable. MariaDB and MySQL schedule SQL with `CREATE EVENT` and the `event_scheduler` variable (mariadb.com/kb/en/events/); dumps made with `mysqldump --events` and apps that purge old rows with events (WordPress plugins, Matomo [not-verified]) fail on import or silently stop cleaning up.
   - **Do:** catalog object (name, `AT` / `EVERY` + `STARTS` / `ENDS`, `ON COMPLETION [NOT] PRESERVE`, `ENABLE` / `DISABLE`, definer, body stored like a routine); one scheduler thread in the engine sleeping until the next due time, running each body as its definer in its own session (needs P1.17 to not block clients); `event_scheduler` ON / OFF; `ALTER` / `DROP EVENT`, `SHOW EVENTS`, `SHOW CREATE EVENT`, full `information_schema.EVENTS`; dump / import (`/*!50106 CREATE EVENT … */`). Rejected: delegating to OS cron / Task Scheduler (not portable, no SQL semantics, breaks the single-binary model).
   - **Done when:** `tests/test_sql.c` with an injectable clock: an `EVERY 1 SECOND` event inserts rows, `AT` + `ON COMPLETION NOT PRESERVE` drops itself, events survive a restart; a mysqldump with `--events` imports (`tests/test_mysql_import.c`).
+  - **Fatto il 2026-12-04.** Catalogo v9 (`EventSchema` dopo i trigger, log del catalogo `CD_VERSION` 4): nome, definer,
+    corpo, `AT` o `EVERY` (anche `'1:30' HOUR_MINUTE`, mesi con l'ultimo giorno del mese come MySQL) + `STARTS` / `ENDS`,
+    `ON COMPLETION [NOT] PRESERVE`, `ENABLE` / `DISABLE` / `DISABLE ON SLAVE`, `COMMENT`. `ALTER EVENT` (anche
+    `RENAME TO`, `DO`), `DROP EVENT [IF EXISTS]`, `SHOW EVENTS`, `SHOW CREATE EVENT`, `information_schema.EVENTS`
+    completa, `@@event_scheduler` / `SET GLOBAL event_scheduler` (solo amministratori). Un thread del motore
+    (`bg_thread_start` in `locks.c`, parte solo se esiste almeno un evento) dorme fino alla prossima esecuzione e
+    esegue ogni corpo come CALL interna in una sessione sua, coi permessi di chi l'ha creato (la clausola `DEFINER =`
+    del testo è ignorata: darsi il definer di un altro sarebbe un modo di prendere i suoi permessi). Le esecuzioni
+    perse a motore spento non si recuperano (come MySQL). Dump di SegVault con gli eventi; import di
+    `mysqldump --events` (`/*!50106 ... */`, `/*!50117 DEFINER ... */`). Test: `tests/test_sql.c` (ora finta con
+    `db_events_run(now)` e il thread vero con `EVERY 1 SECOND`), `tests/test_auth.c` (permessi del definer),
+    `tests/test_mysql_import.c` (dump e reimport), `tests/test_win.c` (thread su Windows, wine).
+    **Trovato e corretto lungo la strada:** `word_is` riconosceva il token di fine testo (porta il testo dell'ultima
+    parola: `ALTER EVENT e DISABLE` girava all'infinito); `CREATE PROCEDURE p() INSERT INTO b.t ...` creava `p` nel
+    database `b` invece che in quello corrente, e un trigger con un corpo così era rifiutato (ora `qual_save` /
+    `qual_restore` nel parser: i nomi qualificati del corpo non decidono dove si crea l'oggetto); l'import dei dump
+    scartava ogni `ALTER x y DISABLE`, non solo `ALTER TABLE ... DISABLE KEYS`.
+    **Resta:** `INSERT` / `UPDATE` / `DELETE` su una tabella di un altro database dentro un corpo (procedura, trigger,
+    evento) danno "Table not found" (le `SELECT` qualificate funzionano): serve il cambio di database per istruzione
+    nell'esecutore delle routine. Il testo del corpo è ricostruito dai token (`evlog (what)` torna `evlog(what)`),
+    come per procedure e trigger.
 
 - [ ] **P4.2 `[COMPAT]` Spatial types are accepted but have no functions or indexes (`POINT` column OK, `ST_*` unknown, `SPATIAL KEY` dropped)** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
   - **Where:** `src/query/parser.c:4270` (`SPATIAL` keys discarded: "SPATIAL: ignorato"); no geometry type or `ST_*` function in `src/query/executor.c`.

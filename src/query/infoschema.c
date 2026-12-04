@@ -203,7 +203,10 @@ bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t
         { "PLUGINS", "PLUGIN_NAME:s,PLUGIN_VERSION:s,PLUGIN_STATUS:s,PLUGIN_TYPE:s" },
         { "USER_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
         { "PARAMETERS", "SPECIFIC_CATALOG:s,SPECIFIC_SCHEMA:s,SPECIFIC_NAME:s,ORDINAL_POSITION:i,PARAMETER_MODE:s,PARAMETER_NAME:s,DATA_TYPE:s" },
-        { "EVENTS", "EVENT_CATALOG:s,EVENT_SCHEMA:s,EVENT_NAME:s" },
+        { "EVENTS", "EVENT_CATALOG:s,EVENT_SCHEMA:s,EVENT_NAME:s,DEFINER:s,TIME_ZONE:s,EVENT_BODY:s,EVENT_DEFINITION:s,EVENT_TYPE:s,"
+                    "EXECUTE_AT:s,INTERVAL_VALUE:s,INTERVAL_FIELD:s,SQL_MODE:s,STARTS:s,ENDS:s,STATUS:s,ON_COMPLETION:s,CREATED:s,"
+                    "LAST_ALTERED:s,LAST_EXECUTED:s,EVENT_COMMENT:s,ORIGINATOR:i,CHARACTER_SET_CLIENT:s,COLLATION_CONNECTION:s,"
+                    "DATABASE_COLLATION:s" },
         { "PARTITIONS", "TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,PARTITION_NAME:s,TABLE_ROWS:i" },
         { "SESSION_VARIABLES", "VARIABLE_NAME:s,VARIABLE_VALUE:s" },
         { "SEQUENCES", "SEQUENCE_CATALOG:s,SEQUENCE_SCHEMA:s,SEQUENCE_NAME:s,DATA_TYPE:s,START_VALUE:i,MINIMUM_VALUE:i,MAXIMUM_VALUE:i,"
@@ -422,6 +425,47 @@ bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t
                 }
                 isb_s(&b, sch); isb_s(&b, tg->table_name); isb_i(&b, g + 1); isb_null(&b); isb_s(&b, act); isb_s(&b, "ROW");
                 isb_s(&b, tg->before ? "BEFORE" : "AFTER"); isb_null(&b); isb_s(&b, ""); isb_s(&b, "root@localhost"); isb_end(&b);
+            }
+        if (!strcmp(T[ti].name, "EVENTS"))                           // P4.1
+            for (int e = 0; e < db->num_events && b.ok; e++) {
+                const EventSchema* ev = &db->events[e];
+                char dfn[140];
+                if (ev->definer[0]) snprintf(dfn, sizeof(dfn), "%.63s@%%", ev->definer); else snprintf(dfn, sizeof(dfn), "root@localhost");
+                isb_row(&b); isb_s(&b, "def"); isb_s(&b, sch); isb_s(&b, ev->name); isb_s(&b, dfn); isb_s(&b, "SYSTEM");
+                isb_s(&b, "SQL"); isb_s(&b, ev->body); isb_s(&b, ev->unit[0] ? "RECURRING" : "ONE TIME");
+                const int64_t T6[6] = { ev->unit[0] ? 0 : ev->execute_at, 0, 0, 0, ev->unit[0] ? ev->starts : 0, ev->ends };
+                for (int k = 0; k < 6; k++) {
+                    if (k == 1) { if (ev->unit[0]) isb_s(&b, ev->interval); else isb_null(&b); continue; }
+                    if (k == 2) { if (ev->unit[0]) isb_s(&b, ev->unit); else isb_null(&b); continue; }
+                    if (k == 3) { isb_s(&b, ""); continue; }                       // SQL_MODE (dopo INTERVAL_FIELD)
+                    if (!T6[k]) { isb_null(&b); continue; }
+                    time_t t = (time_t)T6[k];
+                    struct tm tm;
+#ifdef _WIN32
+                    localtime_s(&tm, &t);
+#else
+                    localtime_r(&t, &tm);
+#endif
+                    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+                    isb_s(&b, buf);
+                }
+                isb_s(&b, ev->status == 1 ? "ENABLED" : ev->status == 2 ? "SLAVESIDE_DISABLED" : "DISABLED");
+                isb_s(&b, ev->preserve ? "PRESERVE" : "NOT PRESERVE");
+                const int64_t T3[3] = { ev->created, ev->altered, ev->last_executed };
+                for (int k = 0; k < 3; k++) {
+                    if (!T3[k]) { isb_null(&b); continue; }
+                    time_t t = (time_t)T3[k];
+                    struct tm tm;
+#ifdef _WIN32
+                    localtime_s(&tm, &t);
+#else
+                    localtime_r(&t, &tm);
+#endif
+                    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
+                    isb_s(&b, buf);
+                }
+                isb_s(&b, ev->comment); isb_i(&b, 1); isb_s(&b, "utf8mb4"); isb_s(&b, "utf8mb4_general_ci"); isb_s(&b, "utf8mb4_general_ci");
+                isb_end(&b);
             }
         if (ti == 10)                                                // ROUTINES
             for (int r = 0; r < db->num_routines && b.ok; r++) {

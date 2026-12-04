@@ -21,6 +21,7 @@ typedef enum {
     NODE_MERGE,        // MERGE INTO t USING s ON ... WHEN [NOT] MATCHED THEN ...
     NODE_SEQUENCE,     // CREATE / ALTER / DROP SEQUENCE
     NODE_SET,          // SET @x = ..., SET NAMES ..., SET FOREIGN_KEY_CHECKS = 0, ... (variabili di MySQL)
+    NODE_EVENT,        // P4.1: CREATE / ALTER / DROP EVENT (event.op)
 } StmtType;
 
 typedef enum { JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_CROSS, JOIN_FULL } JoinType;
@@ -246,6 +247,7 @@ typedef struct ASTNode {
     char   (*qual_dbs)[64];         // database nominati dallo statement (heap, NULL se nessuno; permessi)
     int      nqual_dbs;
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
+    int      set_evsched;      // NODE_SET: event_scheduler = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato)
     int      set_sync;         // NODE_SET: synchronous = OFF 0 / NORMAL 1 / FULL 2 (-1 = non nominato, -2 = valore sbagliato)
     long     set_cache_mb;     // NODE_SET: cache_size = MB (-1 = non nominato, -2 = valore sbagliato)
     // NODE_SET: livello di isolamento (SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x, transaction_isolation = 'x'):
@@ -448,6 +450,22 @@ typedef struct ASTNode {
         struct {
             char       path[512];
         } backup;
+        struct {
+            int        op;             // 0 CREATE, 1 ALTER, 2 DROP
+            char       name[64];
+            char       rename[64];     // ALTER EVENT ... RENAME TO nome ("" = no)
+            bool       has_schedule;
+            struct ASTExpr* at;        // ON SCHEDULE AT espressione (una volta)
+            struct ASTExpr* every;     // ON SCHEDULE EVERY quantità unità [STARTS ...] [ENDS ...]
+            char       unit[16];
+            struct ASTExpr* starts;
+            struct ASTExpr* ends;
+            int        preserve;       // -1 = non detto, 0 = NOT PRESERVE, 1 = PRESERVE
+            int        status;         // -1 = non detto, 0 DISABLE, 1 ENABLE, 2 DISABLE ON SLAVE
+            char*      comment;        // NULL = non detto
+            char*      body;           // l'istruzione dopo DO (NULL = non detta: ALTER)
+            char       definer[64];    // messo da db_api: l'utente della sessione ("" = root)
+        } event;
         struct {
             char       op[12];         // CHECK, ANALYZE, OPTIMIZE, REPAIR
             char     (*tables)[64];   // heap

@@ -78,6 +78,24 @@ static const char* DUMP =
 "  SELECT COUNT(*) FROM cliente WHERE tipo = t;\n"
 "END ;;\n"
 "DELIMITER ;\n"
+"--\n-- Dumping events for database 'shop'\n--\n"
+"/*!50106 SET @save_time_zone= @@TIME_ZONE */ ;\n"
+"/*!50106 DROP EVENT IF EXISTS `pulizia` */;\n"
+"DELIMITER ;;\n"
+"/*!50003 SET @saved_cs_client      = @@character_set_client */ ;;\n"
+"/*!50003 SET character_set_client  = utf8mb4 */ ;;\n"
+"/*!50003 SET collation_connection  = utf8mb4_0900_ai_ci */ ;;\n"
+"/*!50003 SET @saved_sql_mode       = @@sql_mode */ ;;\n"
+"/*!50003 SET sql_mode              = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE' */ ;;\n"
+"/*!50003 SET @saved_time_zone      = @@time_zone */ ;;\n"
+"/*!50003 SET time_zone             = 'SYSTEM' */ ;;\n"
+"/*!50106 CREATE*/ /*!50117 DEFINER=`root`@`localhost`*/ /*!50106 EVENT `pulizia` ON SCHEDULE EVERY 1 DAY STARTS '2024-03-01 03:00:00' "
+"ON COMPLETION NOT PRESERVE ENABLE COMMENT 'ogni notte' DO DELETE FROM ordine WHERE id < 0 */ ;;\n"
+"/*!50003 SET time_zone             = @saved_time_zone */ ;;\n"
+"/*!50003 SET sql_mode              = @saved_sql_mode */ ;;\n"
+"/*!50003 SET character_set_client  = @saved_cs_client */ ;;\n"
+"DELIMITER ;\n"
+"/*!50106 SET TIME_ZONE= @save_time_zone */ ;\n"
 "--\n-- Final view structure for view `vista`\n--\n"
 "/*!50001 DROP VIEW IF EXISTS `vista`*/;\n"
 "/*!50001 SET @saved_cs_client          = @@character_set_client */;\n"
@@ -222,6 +240,10 @@ static void streaming_tests(void) {
     db_result_free(q2);
     q2 = db_execute("ALTER TABLE imp.t ADD COLUMN w INT");
     db_result_free(q2);
+    q2 = db_execute("CREATE EVENT imp.pulisci ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 03:00:00' ON COMPLETION PRESERVE DISABLE "
+                    "COMMENT 'l''ultimo \\\\ giro' DO BEGIN DELETE FROM log WHERE n < 0; DELETE FROM log WHERE n > 1000000000; END");
+    CHECK(q2 && q2->success, "event for the dump: %s", q2 ? q2->error : "");
+    db_result_free(q2);
     SqlDumpStats ds;
     char derr[300];
     CHECK(sql_dump_database("imp", "imp_dump.sql", &ds, derr, sizeof(derr)), "dump written: %s", derr);
@@ -241,6 +263,10 @@ static void streaming_tests(void) {
     q2 = db_execute("INSERT INTO imp.t (id, v) VALUES (999999, 'z')");
     db_result_free(q2);
     CHECK(!strcmp(scalar("SELECT COUNT(*) FROM imp.log WHERE n = 999999"), "1"), "trigger restored by the dump: %s", scalar("SELECT COUNT(*) FROM imp.log WHERE n = 999999"));
+    CHECK(!strcmp(scalar("SELECT CONCAT(INTERVAL_VALUE, ' ', INTERVAL_FIELD, ' ', STARTS, ' ', STATUS, ' ', ON_COMPLETION, ' ', EVENT_COMMENT, ' / ', "
+                         "EVENT_DEFINITION) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'imp'"),
+                  "1 DAY 2030-01-01 03:00:00 DISABLED PRESERVE l'ultimo \\ giro / BEGIN DELETE FROM log WHERE n < 0; DELETE FROM log WHERE n > 1000000000; END"),
+          "event restored by the dump: %s", scalar("SELECT CONCAT(STATUS, EVENT_COMMENT, ' / ', EVENT_DEFINITION) FROM information_schema.EVENTS"));
     // un dump che non si può scrivere non tocca il file di prima
     CHECK(!sql_dump_database("nessuno", "imp_dump.sql", &ds, derr, sizeof(derr)) || ds.tables == 0, "missing database");
     remove("imp_dump.sql");
@@ -286,6 +312,10 @@ int main(void) {
     CHECK(!strcmp(scalar("SELECT stato FROM ordine WHERE id = 10"), "nuovo,pagato"), "set value kept");
     CHECK(!strcmp(scalar("SELECT COUNT(*) FROM vista"), "2"), "view from the dump: %s", scalar("SELECT COUNT(*) FROM vista"));
     CHECK(!strcmp(scalar("CALL clienti_di('privato')"), "2"), "procedure from the dump: %s", scalar("CALL clienti_di('privato')"));
+    CHECK(!strcmp(scalar("SELECT CONCAT(EVENT_TYPE, ' ', INTERVAL_VALUE, ' ', INTERVAL_FIELD, ' ', STARTS, ' ', EVENT_COMMENT, ' / ', "
+                         "EVENT_DEFINITION) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = 'shop'"),
+                  "RECURRING 1 DAY 2024-03-01 03:00:00 ogni notte / DELETE FROM ordine WHERE id < 0"),
+          "event from the dump (mysqldump --events): %s", scalar("SELECT EVENT_DEFINITION FROM information_schema.EVENTS"));
     CHECK(strstr(scalar("INSERT INTO ordine (id, cliente_id) VALUES (-1, 1)"), "id negativo"), "trigger from the dump: %s", scalar("INSERT INTO ordine (id, cliente_id) VALUES (-1, 1)"));
     q = db_execute("INSERT INTO cliente (nome, email) VALUES ('X', 'anna@x.it')");
     CHECK(q && !q->success, "unique email enforced");
