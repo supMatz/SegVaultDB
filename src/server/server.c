@@ -5414,6 +5414,7 @@ static bool svc_mail_start(SvServer* s, char* err, size_t errsz) {
         s->mail = mail_store_open(s->mail_dir ? s->mail_dir : "mail", merr, sizeof(merr));
         if (!s->mail) { snprintf(err, errsz, "mail: %s", merr); return false; }
         mail_set_notify(s->mail, mail_logged, s);
+        mail_set_limits(s->mail, 0, (long long)s->cfg.mail_max_mb << 20);
     }
     int port;
     sock_t fd = listen_tcp(s->cfg.bind_addr, s->cfg.mail_port, &port);

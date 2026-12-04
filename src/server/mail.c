@@ -63,6 +63,7 @@ SCOPO: cattura delle email di sviluppo (vedi mail.h).
 
 #define MAIL_MAX_SIZE   (32u << 20)      // un messaggio (con gli allegati)
 #define MAIL_MAX_KEEP   2000             // messaggi tenuti: oltre, si cancellano i più vecchi
+#define MAIL_MAX_BYTES  (512LL << 20)    // e spazio occupato (P4.14): oltre, idem (l'ultimo arrivato resta sempre)
 #define SMTP_IDLE_MS    (120 * 1000)
 #define MAX_RCPT        200
 
@@ -84,6 +85,9 @@ struct MailStore {
     MailNotify notify;
     void*    notify_ud;
     atomic_long seq;                     // cresce a ogni messaggio salvato o cancellato (flusso di eventi, P4.14)
+    int       max_keep;                  // limiti della conservazione (mail_set_limits)
+    long long max_bytes;
+    long long total;                     // byte dei messaggi tenuti
 };
 
 long mail_seq(MailStore* m) { return atomic_load(&m->seq); }
@@ -433,6 +437,7 @@ static void add_entry(MailStore* m, const MailEnt* e) {
     while (i > 0 && m->v[i - 1].id > e->id) { m->v[i] = m->v[i - 1]; i--; }
     m->v[i] = *e;
     m->n++;
+    m->total += e->size;
 }
 
 MailStore* mail_store_open(const char* dir, char* err, size_t errsz) {
@@ -443,6 +448,8 @@ MailStore* mail_store_open(const char* dir, char* err, size_t errsz) {
     while (l > 1 && (m->dir[l - 1] == '/' || m->dir[l - 1] == '\\')) m->dir[--l] = '\0';
     mx_init(&m->mx);
     m->next_id = 1;
+    m->max_keep = MAIL_MAX_KEEP;
+    m->max_bytes = MAIL_MAX_BYTES;
     struct stat st;
     if (stat(m->dir, &st) != 0) mkdir_p(m->dir);
     DIR* d = opendir(m->dir);
@@ -490,8 +497,29 @@ static void remove_at(MailStore* m, int i) {
     char path[1200];
     eml_path(m, m->v[i].id, path, sizeof(path));
     remove(path);
+    m->total -= m->v[i].size;
     memmove(m->v + i, m->v + i + 1, sizeof(MailEnt) * (size_t)(m->n - i - 1));
     m->n--;
+}
+
+// i più vecchi se ce ne sono troppi o occupano troppo (con m->mx); il più recente resta, anche se da solo è oltre
+static void prune(MailStore* m) {
+    while (m->n > 1 && (m->n > m->max_keep || m->total > m->max_bytes)) remove_at(m, 0);
+}
+
+void mail_set_limits(MailStore* m, int max_count, long long max_bytes) {
+    mx_lock(&m->mx);
+    m->max_keep = max_count > 0 ? max_count : MAIL_MAX_KEEP;
+    m->max_bytes = max_bytes > 0 ? max_bytes : MAIL_MAX_BYTES;
+    prune(m);
+    mx_unlock(&m->mx);
+}
+
+long long mail_bytes(MailStore* m) {
+    mx_lock(&m->mx);
+    long long b = m->total;
+    mx_unlock(&m->mx);
+    return b;
 }
 
 // salva un messaggio arrivato; ritorna l'id (0 se non si è potuto scrivere)
@@ -517,7 +545,7 @@ static long store_message(MailStore* m, const char* client, const char* from, ch
         e.size = (long long)f.len;
         summarize(&e, f.data, f.len);
         add_entry(m, &e);
-        while (m->n > MAIL_MAX_KEEP) remove_at(m, 0);
+        prune(m);
         atomic_fetch_add(&m->seq, 1);
     } else remove(path);
     mx_unlock(&m->mx);
