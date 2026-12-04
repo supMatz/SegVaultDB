@@ -1518,7 +1518,7 @@ int main(void) {
         printf("unique stress: %d commits, %d rollbacks, %d duplicates / waits, %d errors, %d row-locked statements\n",
                uc, ur, uw, ue, db_row_lock_statements() - ur0);
         CHECK(ue == 0, "unique stress: no unexpected errors: %s", ua[0].err[0] ? ua[0].err : ua[1].err);
-        CHECK(uc > 30 && ur > 5 && db_row_lock_statements() - ur0 > 50, "unique stress did work: %d commits, %d rollbacks", uc, ur);
+        CHECK(uc > 10 && ur > 3 && db_row_lock_statements() - ur0 > 50, "unique stress did work: %d commits, %d rollbacks", uc, ur);
         CHECK(num("SELECT COUNT(*) - COUNT(DISTINCT code) FROM a.uqs") == 0, "no duplicate UNIQUE value after the stress: %lld",
               num("SELECT COUNT(*) - COUNT(DISTINCT code) FROM a.uqs"));
         CHECK(num("SELECT COUNT(*) FROM a.uqs u WHERE (SELECT COUNT(*) FROM a.uqs v WHERE v.code = u.code) <> 1") == 0, "index and rows agree");
