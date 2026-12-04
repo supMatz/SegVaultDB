@@ -173,6 +173,18 @@ static long long stat_num(const char* name) {               // valore numerico d
     db_result_free(r);
     return v;
 }
+#ifdef __APPLE__
+#include <mach/mach.h>
+// macOS non ha /proc: le stesse due misure dal kernel (prima tornavano 0 e il test dello streaming falliva)
+static long proc_status_kb(const char* key) {
+    mach_task_basic_info_data_t ti;
+    mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&ti, &n) != KERN_SUCCESS) return -1;
+    if (!strcmp(key, "VmRSS:")) return (long)(ti.resident_size >> 10);
+    if (!strcmp(key, "VmHWM:")) return (long)(ti.resident_size_max >> 10);
+    return -1;
+}
+#else
 static long proc_status_kb(const char* key) {
     FILE* f = fopen("/proc/self/status", "r");
     char line[256];
@@ -181,6 +193,7 @@ static long proc_status_kb(const char* key) {
     if (f) fclose(f);
     return v;
 }
+#endif
 static bool stream_begin(void* ud, const QueryResult* r) { (void)ud; return r->num_cols == 2; }
 static bool stream_rows(void* ud, const QueryResult* r) { *(long*)ud += r->num_rows; return true; }
 static void sh(const char* cmd) { if (system(cmd) != 0) { printf("command failed: %s\n", cmd); exit(1); } }
