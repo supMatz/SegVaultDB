@@ -221,7 +221,8 @@ I messaggi tenuti sono al massimo 2 000 e 512 MB (`--mail-max-mb N`): oltre, si 
 Per provare un messaggio su una casella vera (come appare in Gmail o Outlook), *release* nella pagina lo manda
 attraverso un server SMTP vero dato con `--mail-relay smtp://utente:password@smtp.esempio.it:587` (STARTTLS
 obbligatorio: senza, la password non parte), `smtps://...:465` o `smtp+plain://127.0.0.1:25` (senza TLS, solo
-in locale con una password); il certificato del server viene verificato con le CA del sistema (`--mail-relay-ca
+in locale con una password); meglio lasciare la password fuori dall'indirizzo e metterla nella variabile
+`SEGVAULT_MAIL_RELAY_PASSWORD`, perché gli altri utenti del computer vedono la riga di comando; il certificato del server viene verificato con le CA del sistema (`--mail-relay-ca
 FILE` per usare solo quelle di un file). Dall'API: `POST /.segvault/mail/api/messages/ID/release?to=a@x.it,b@y.it`
 (senza `to`: i destinatari originali); il mittente della busta resta quello del messaggio, le intestazioni
 aggiunte da SegVault no.
@@ -923,7 +924,8 @@ rispondono insieme. Una versione chiesta e non installata usa la predefinita (co
 l'estensione *Xdebug helper* del browser, PhpStorm e VS Code) o con `?XDEBUG_SESSION_START=...` /
 `?XDEBUG_TRIGGER` nell'indirizzo vanno a un secondo gruppo di processi della stessa versione, avviato alla prima
 che lo chiede, con `xdebug.mode=debug,develop` e `xdebug.start_with_request=trigger`; tutte le altre restano sui
-processi senza Xdebug, che non rallentano. Non c'è niente da accendere: SegVault trova `php_xdebug-*.dll` /
+processi senza Xdebug, che non rallentano (solo per le richieste di questo computer: con l'accesso dalla rete
+locale gli altri non fermano l'IDE). Non c'è niente da accendere: SegVault trova `php_xdebug-*.dll` /
 `xdebug.so` nella cartella `ext/` accanto a `php-cgi` (la DLL di [xdebug.org](https://xdebug.org/download) va
 copiata lì), oppure chiede a `php-cgi -m` se il PHP di sistema lo carica (Debian / Ubuntu: `apt install
 php8.3-xdebug`). L'IDE ascolta sulla porta 9003 di `localhost`, il valore predefinito di Xdebug 3 (si cambia con
@@ -1060,6 +1062,10 @@ Regole da ricordare, valide per tutti i linguaggi:
 - Una pagina web di un'altra origine può chiamare il server solo se è ammessa (`--cors`, o
   *Web apps: Any origin* nel pannello); le altre ricevono 403 senza che nulla venga eseguito
   (protezione dai siti malevoli aperti nel browser). Curl, Python, C#, Java e Node non ne sono toccati.
+- Il cruscotto (`/.segvault/`) e la posta catturata (`/.segvault/mail/`, con l'inoltro) rispondono solo da questo
+  computer, a un indirizzo locale (`localhost`, `127.0.0.1`) e non sugli host dei siti (`blog.localhost`, `*.test`):
+  una pagina con un dominio che punta a 127.0.0.1 (DNS rebinding) o il codice di terzi di un sito (plugin, pacchetti
+  npm) non leggono le email catturate. Anche Xdebug si attiva solo per le richieste di questo computer.
 - Tipi in JSON: `INT`/`FLOAT` → numero, `BOOL` → booleano, `NULL` → `null`, il resto (anche
   `DATE`, `AAAA-MM-GG`) → stringa.
 - Con colonne qualificate (`p.nome`) la chiave JSON è `"p.nome"`: usa un alias (`p.nome AS nome`).

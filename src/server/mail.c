@@ -864,6 +864,9 @@ bool mail_set_relay(MailStore* m, const char* url, const char* ca_file, char* er
         if (colon) pct_decode(colon + 1, (size_t)(at - colon - 1), pass, sizeof(pass));
         p = at + 1;
     }
+    // la password fuori dalla riga di comando (che gli altri utenti del computer vedono con ps)
+    const char* envp = getenv("SEGVAULT_MAIL_RELAY_PASSWORD");
+    if (user[0] && !pass[0] && envp) snprintf(pass, sizeof(pass), "%s", envp);
     size_t hl = strcspn(p, ":/");
     if (!hl || hl >= sizeof(host)) { snprintf(err, errsz, "mail relay: no host in the address"); return false; }
     memcpy(host, p, hl);
@@ -1021,6 +1024,9 @@ static int relay_message(MailStore* m, long id, const char* rcpt_list, char* err
         } else if (strncasecmp(l, "X-SegVault-Rcpt:", 16)) break;
         start += ll + (l[ll] == '\n');
     }
+    // il mittente arriva dal client SMTP che ha mandato il messaggio: niente che cambi il comando MAIL FROM
+    for (const char* c = from; *c; c++)
+        if ((unsigned char)*c <= ' ' || *c == '<' || *c == '>' || *c == 0x7f) { free(msg); snprintf(err, errsz, "the message has an invalid sender address"); return -1; }
     char rcpt[MAX_RCPT][256];
     int nr = 0;
     const char* list = rcpt_list && rcpt_list[0] ? rcpt_list : e.to;
@@ -1028,7 +1034,9 @@ static int relay_message(MailStore* m, long id, const char* rcpt_list, char* err
         while (*p == ' ' || *p == ',' || *p == ';') p++;
         size_t l = strcspn(p, ",;");
         while (l && p[l - 1] == ' ') l--;
-        if (l && l < 256 && memchr(p, '@', l) && !memchr(p, '<', l) && !memchr(p, '\r', l) && !memchr(p, '\n', l)) {
+        bool clean = true;                              // niente spazi, < >, caratteri di controllo: un solo indirizzo
+        for (size_t q = 0; q < l && clean; q++) clean = (unsigned char)p[q] > ' ' && p[q] != '<' && p[q] != '>' && p[q] != 0x7f;
+        if (l && l < 256 && memchr(p, '@', l) && clean) {
             memcpy(rcpt[nr], p, l);
             rcpt[nr++][l] = '\0';
         }
