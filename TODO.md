@@ -37,7 +37,7 @@ parallelo, C alla fine.
 ### Fase B — prodotto
 - [ ] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
 - [ ] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
-- [ ] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
+- [x] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
 - [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
       `get-php.cmd` con hash
 - [ ] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
@@ -457,6 +457,14 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     lock della tabella. 189 verifiche, TSan pulito.
   - **Resta:** chiavi primarie di più colonne; UNIQUE secondari per DELETE; `SELECT … FOR UPDATE` per righe (oggi X
     sulla tabella: la coda dei job di Laravel resta in fila).
+  - **2026-12-04:** chiavi primarie di più colonne (`row_where_keys_multi`, `row_key_combine`: hash dei testi canonici
+    delle colonne nell'ordine della chiave; WHERE con tutte le colonne in AND, anche più gruppi in OR; INSERT con tutte
+    le colonne; DELETE solo senza UNIQUE oltre la chiave, `table_has_unique_beyond_pk`), anche per `FOR UPDATE`.
+    `NOWAIT` ora vale (errore 3572 invece di aspettare; prima ignorato). **Trovato e corretto:** `SELECT … FOR UPDATE`
+    senza chiave nella condizione prendeva S sulla tabella come una lettura: due worker della coda di Laravel leggevano
+    lo stesso job e all'UPDATE uno finiva in deadlock; ora X sulla tabella (attesa al SELECT, come MySQL). Test in
+    `tests/test_sessions.c` (331). **Resta:** `SKIP LOCKED` (oggi aspetta: risultati giusti, worker in fila), UNIQUE
+    secondari per DELETE.
 
 - [x] **P1.19 `[ENGINE]` Isolation level is misreported (`@@transaction_isolation` = SERIALIZABLE) and `SET … ISOLATION LEVEL` is silently ignored; transactions only get READ COMMITTED** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.18` (locking reads)
   - **Where:** `src/query/executor.c:2779-2780` and `src/server/mysql_wire.c:379` (two hand-kept copies of the variable table, both `"transaction_isolation", "SERIALIZABLE"`); `src/query/parser.c:5014-5016` (every `SET` is accepted: "Si accettano tutte"); READ COMMITTED since P1.7 (plain `SELECT` releases its S locks at statement end; committed-version snapshot per statement).
@@ -1311,7 +1319,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 
 ---
 
-- [ ] **P4.24 `[PHP]` Il pool di PHP si sceglie solo per versione: niente estensioni o ini diversi per sito, niente manifest del progetto** — `[code]` · **Size:** `M` · **Deps:** `P4.7`
+- [x] **P4.24 `[PHP]` Il pool di PHP si sceglie solo per versione: niente estensioni o ini diversi per sito, niente manifest del progetto** — `[code]` · **Size:** `M` · **Deps:** `P4.7`
   - **Dove:** `src/server/server.c` (`php_acquire`: un pool per versione, `php_ini_build` uguale per tutti).
   - **Perché:** un progetto vuole Xdebug, un altro `memory_limit = 1G`, un terzo l'estensione redis; oggi si cambia il
     php.ini globale e cambia per tutti. FlyEnv ed EnvKit lo fanno per progetto. Piano in `docs/rfc-servizi-e-php.md`
@@ -1322,6 +1330,12 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     versione generato in `DATA/php/<versione>/`.
   - **Fatto quando:** `tests/test_php.c`: due siti sulla stessa versione con ini diversi ricevono `-d` diversi (il finto
     php-cgi li riporta); un pool fermo si chiude dopo il tempo e riparte alla richiesta seguente.
+  - **Fatto il 2026-12-04:** `php_manifest` (lettura e validazione di `segvault.json`, anche sopra `public/`; chiavi e
+    nomi `[A-Za-z0-9_.]`, valori senza a capo, `opcache` / `xdebug` come `zend_extension`), `php_cfg_swap` (un pool per
+    chiave = php-cgi + righe -d ordinate, al più 16, avviato alla prima richiesta), `php_cfg_reap` nel ciclo del server
+    (fermo dopo `php_idle_ms`, 10 minuti). Versione: `--site-php` > `segvault.json` > `.php-version`. Test in
+    `tests/test_php.c` (167). **Restano:** `extra.segvault` di `composer.json`, `procs` (con P4.10), `php.ini` per
+    versione in `DATA/php/<versione>/`, Xdebug sui pool dei progetti (oggi solo sui pool di versione).
 
 ## Code review 2026-11-26 — voci ancora aperte
 

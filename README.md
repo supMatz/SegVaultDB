@@ -63,7 +63,7 @@ transazioni, trigger).
 | **Buffer pool** | 1/8 della RAM (4-512 MB, `--cache-size` / `SET GLOBAL cache_size`), tabella hash per la ricerca, sostituzione **CLOCK**; statistiche con `SHOW STATUS` |
 | **Ottimizzatore** | Pushdown delle selezioni, hash join (anche per `FROM a, b WHERE a.x = b.y`), accesso con indice per uguaglianza o per intervallo (scelto solo se conviene: un valore che copre più di un quarto della tabella si legge con una scansione), ordine dei join interni scelto per costo, subquery decorrelate per chiave; statistiche delle colonne con `ANALYZE TABLE` (valori distinti, NULL, istogramma); `EXPLAIN` con le stime, `EXPLAIN ANALYZE` con le righe reali, `EXPLAIN FORMAT=JSON` |
 | **Transazioni** | Write-Ahead Log con undo/redo, `BEGIN` (o `START TRANSACTION`) / `COMMIT` / `ROLLBACK`, `SAVEPOINT` (`ROLLBACK TO [SAVEPOINT]`), commit implicito prima di un DDL o di un nuovo `BEGIN` come in MySQL (le tabelle `TEMPORARY` no), recovery dopo un crash (anche con più transazioni aperte), `CHECKPOINT` (anche automatico) |
-| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave), lock di tabella a due fasi per il resto; una DDL (`CREATE` / `ALTER` / `DROP` / `TRUNCATE` di tabelle, indici, viste, trigger) aspetta solo le transazioni che hanno usato le sue tabelle (metadata lock come MySQL); deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; una scrittura lunga lascia passare le letture e una lettura lunga lascia passare le scritture, anche con join, subquery, viste e `UNION` (ognuna vede la versione del suo inizio); le `SELECT` dentro una transazione girano in parallelo con le proprie modifiche visibili; `REPEATABLE READ` come InnoDB (fotografia della transazione, chi scrive non aspetta); **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
+| **Concorrenza** | Più transazioni aperte insieme (sessioni HTTP, connessioni MySQL, editor): **lock per riga** per le scritture per chiave primaria, anche di più colonne (`UPDATE` / `DELETE … WHERE id = …`, `INSERT … VALUES`, anche nelle tabelle figlie di chiavi esterne, `SELECT … FOR UPDATE` per chiave, `NOWAIT`), lock di tabella a due fasi per il resto; una DDL (`CREATE` / `ALTER` / `DROP` / `TRUNCATE` di tabelle, indici, viste, trigger) aspetta solo le transazioni che hanno usato le sue tabelle (metadata lock come MySQL); deadlock riconosciuti (errore MySQL 1213), timeout (1205); le letture non aspettano le transazioni aperte (MVCC: versione confermata, anche con gli indici) e le `SELECT` di connessioni diverse girano in parallelo; una scrittura lunga lascia passare le letture e una lettura lunga lascia passare le scritture, anche con join, subquery, viste e `UNION` (ognuna vede la versione del suo inizio); le `SELECT` dentro una transazione girano in parallelo con le proprie modifiche visibili; `REPEATABLE READ` come InnoDB (fotografia della transazione, chi scrive non aspetta); **group commit** (un fsync per tutti i COMMIT arrivati insieme) |
 | **Basi di dati attive** | Trigger `BEFORE` / `AFTER`, `FOR EACH ROW` / `FOR EACH STATEMENT`, `NEW` / `OLD`, `WHEN`, `SET NEW.col`, `SIGNAL`, `IF`; stored procedure (`CREATE PROCEDURE`, `CALL`) |
 | **Testi e righe grandi** | Testi fino a 16 MB, righe fino a 64 MB: una riga oltre 2 KB va in pagine di overflow (anche dopo `ROLLBACK`, riavvio e crash) |
 | **Strumenti visuali** | Designer dello schema ER (notazione di Chen) / UML a trascinamento, export PNG; modulo della struttura con SQL live; modifica dei dati nella griglia; ricerca in tutto il database; panoramica; utenti e permessi; monitor del server |
@@ -920,6 +920,18 @@ data con `--site-php NOME=8.3`; altrimenti la predefinita. Ogni versione ha i su
 richiesta che la vuole (circa 20 ms) con le stesse impostazioni della predefinita; due siti su versioni diverse
 rispondono insieme. Una versione chiesta e non installata usa la predefinita (con una riga nel log).
 
+**Impostazioni per progetto (`segvault.json`).** Un file `segvault.json` nella cartella del sito (o in quella sopra
+`public/`, per Laravel e Symfony) sceglie la versione di PHP ed estensioni e impostazioni `php.ini` solo per quel
+progetto, senza toccare il `php.ini` degli altri:
+
+```json
+{ "php": "8.3", "extensions": ["redis", "intl"], "ini": { "memory_limit": "1G", "display_errors": false } }
+```
+
+Ogni combinazione diversa ha i suoi processi, avviati alla prima richiesta e fermati dopo 10 minuti senza richieste
+(ripartono alla seguente). La versione di `segvault.json` vale prima di `.php-version` e dopo `--site-php`. Nomi di
+estensioni e chiavi solo con lettere, cifre, `_` e `.`; il resto si salta.
+
 **Xdebug solo quando serve.** Le richieste con il cookie `XDEBUG_SESSION` o `XDEBUG_TRIGGER` (quello che mettono
 l'estensione *Xdebug helper* del browser, PhpStorm e VS Code) o con `?XDEBUG_SESSION_START=...` /
 `?XDEBUG_TRIGGER` nell'indirizzo vanno a un secondo gruppo di processi della stessa versione, avviato alla prima
@@ -1461,7 +1473,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_db_tools` | 19 | Ricerca in tutto il database e panoramica delle tabelle |
 | `test_png` | 12 | Encoder PNG: il flusso deflate si decomprime e ridà i dati, chunk e CRC corretti |
 | `test_auth` | 119 | Utenti e permessi: istruzioni di gestione, controllo degli statement, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |
-| `test_sessions` | 306 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, DDL che aspettano solo chi ha usato le loro tabelle (anche deadlock incrociati), livelli di isolamento (REPEATABLE READ con fotografia), letture lunghe su più tabelle che cedono il motore, letture parallele dentro una transazione, recupero dopo un crash |
+| `test_sessions` | 331 | Sessioni: stato separato (database, utente, transazione, savepoint, `LAST_INSERT_ID()`), un solo proprietario delle transazioni, lock con nome (`GET_LOCK`) fra sessioni e thread, DDL che aspettano solo chi ha usato le loro tabelle (anche deadlock incrociati), livelli di isolamento (REPEATABLE READ con fotografia), letture lunghe su più tabelle che cedono il motore, letture parallele dentro una transazione, recupero dopo un crash |
 | `test_parallel` | 31 | Letture parallele: correttezza, scalabilità, lettori a freddo dopo un riavvio, sottoquery annidate con 512 KB di stack |
 | `test_mysql_import` | 59 | Import di un dump di MySQL: traduzione, lettura in streaming (a pezzi da 1 byte = tutto insieme), import da file con errori, `--force` e annullamento, dump e reimport |
 | `test_overflow` | 58 | Righe grandi: pagine di overflow (fino a 64 MB per riga, 16 MB per testo), transazioni, riavvio, crash |
