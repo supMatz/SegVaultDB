@@ -61,6 +61,7 @@ static bool is_word_char(char c) {
 }
 
 static void rebuild_lines(TextBox* tb) {
+    tb->edit_seq++;                                     // (dopo ogni modifica del testo: le cache del disegno scadono)
     tb->num_lines = 0;
     int need = 1;
     for (int i = 0; i < tb->text_len; i++) if (tb->text[i] == '\n') need++;
@@ -178,6 +179,7 @@ static TextSnapshot snapshot_take(const TextBox* tb) {
     TextSnapshot s;
     s.text = malloc(tb->text_len + 1);
     if (s.text) memcpy(s.text, tb->text, tb->text_len + 1);
+    s.len = tb->text_len;
     s.cursor = tb->cursor_pos;
     s.anchor = tb->sel_anchor;
     return s;
@@ -188,13 +190,20 @@ static void clear_redo(TextBox* tb) {
     tb->redo_count = 0;
 }
 
+static void stack_drop_oldest(TextSnapshot* stack, int* count) {
+    free(stack[0].text);
+    memmove(stack, stack + 1, (size_t)(*count - 1) * sizeof(TextSnapshot));
+    (*count)--;
+}
+
 static void stack_push(TextSnapshot* stack, int* count, TextSnapshot s) {
     if (!s.text) return;                           // istantanea non riuscita (memoria): passo non registrato
-    if (*count == TEXTBOX_UNDO_CAP) {
-        free(stack[0].text);
-        memmove(stack, stack + 1, (TEXTBOX_UNDO_CAP - 1) * sizeof(TextSnapshot));
-        (*count)--;
-    }
+    if (*count == TEXTBOX_UNDO_CAP) stack_drop_oldest(stack, count);
+    // ogni passo è una copia intera del testo: con un file di molti MB 256 passi sarebbero gigabyte. Si tengono i più
+    // recenti entro TEXTBOX_UNDO_BYTES (almeno uno: il passo appena fatto si annulla sempre)
+    long long bytes = s.len;
+    for (int i = 0; i < *count; i++) bytes += stack[i].len;
+    while (*count > 0 && bytes > TEXTBOX_UNDO_BYTES) { bytes -= stack[0].len; stack_drop_oldest(stack, count); }
     stack[(*count)++] = s;
 }
 
@@ -256,10 +265,21 @@ static void do_redo(TextBox* tb) {
 //  Modifica del testo (tutte le modifiche passano da replace_range)
 // ═════════════════════════════════════════════════════════════════
 
+// la modifica [start, end) -> slen byte resta entro TEXTBOX_MAX_LEN? Altrimenti on_limit (la finestra lo dice)
+static bool edit_fits(TextBox* tb, int start, int end, long long slen) {
+    start = SV_CLAMP(start, 0, tb->text_len);
+    end   = SV_CLAMP(end, start, tb->text_len);
+    if ((long long)tb->text_len - (end - start) + slen <= TEXTBOX_MAX_LEN - 1) return true;
+    if (tb->on_limit) tb->on_limit(tb->base.user_data);
+    return false;
+}
+
 static void replace_range(TextBox* tb, int start, int end, const char* s, int slen) {
     if (slen < 0) slen = (int)strlen(s);
     start = SV_CLAMP(start, 0, tb->text_len);
     end   = SV_CLAMP(end, start, tb->text_len);
+    // oltre il limite niente (né metà testo né il cursore spostato: prima Invio andava a capo senza scrivere la riga)
+    if (!edit_fits(tb, start, end, slen)) return;
 
     // s potrebbe puntare dentro tb->text: copia di sicurezza
     char* tmp = NULL;
@@ -271,12 +291,6 @@ static void replace_range(TextBox* tb, int start, int end, const char* s, int sl
     }
 
     int new_len = tb->text_len - (end - start) + slen;
-    if (new_len > TEXTBOX_MAX_LEN - 1) {
-        slen -= new_len - (TEXTBOX_MAX_LEN - 1);
-        while (slen > 0 && is_cont(s[slen])) slen--;
-        if (slen < 0) { free(tmp); return; }
-        new_len = tb->text_len - (end - start) + slen;
-    }
     if (new_len + 1 > tb->text_cap) {
         int cap = SV_MAX(tb->text_cap * 2, new_len + 1024);
         char* nt = realloc(tb->text, cap);
@@ -305,7 +319,9 @@ static void replace_range(TextBox* tb, int start, int end, const char* s, int sl
 
 // inserisce testo "pulito" (niente \r, tab convertiti in spazi) al posto della selezione
 static void insert_text(TextBox* tb, const char* s, int kind) {
-    int len = (int)strlen(s);
+    size_t sl = strlen(s);
+    if (sl >= (size_t)TEXTBOX_MAX_LEN) { if (tb->on_limit) tb->on_limit(tb->base.user_data); return; }   // (prima della copia)
+    int len = (int)sl;
     char* clean = malloc(len * INDENT + 1);
     if (!clean) return;
     int j = 0;
@@ -318,6 +334,7 @@ static void insert_text(TextBox* tb, const char* s, int kind) {
 
     int a, b;
     sel_range(tb, &a, &b);
+    if (!edit_fits(tb, a, b, j)) { free(clean); return; }   // (nessun passo di annulla per una modifica rifiutata)
     undo_push(tb, kind);
     replace_range(tb, a, b, clean, j);
     free(clean);
@@ -1330,10 +1347,9 @@ static bool search_match_at(const TextBox* tb, int i);
 typedef enum { LX_NORMAL, LX_BLOCK_COMMENT, LX_STRING_SQ, LX_STRING_DQ, LX_STRING_BT } LexState;
 
 // stato del lexer all'inizio dell'offset `upto` (commenti /* */ e stringhe su più righe)
-static LexState lex_state_at(const TextBox* tb, int upto) {
-    LexState st = LX_NORMAL;
+static LexState lex_state_from(const TextBox* tb, int from, LexState st, int upto) {
     const char* s = tb->text;
-    for (int i = 0; i < upto; i++) {
+    for (int i = from; i < upto; i++) {
         char c = s[i];
         switch (st) {
             case LX_NORMAL:
@@ -1353,6 +1369,20 @@ static LexState lex_state_at(const TextBox* tb, int upto) {
             case LX_STRING_BT: if (c == '`') st = LX_NORMAL; break;
         }
     }
+    return st;
+}
+static LexState lex_state_at(const TextBox* tb, int upto) { return lex_state_from(tb, 0, LX_NORMAL, upto); }
+
+// stato all'inizio della riga che parte da upto, dalla cache se il testo non è cambiato: scorrendo verso il basso si
+// analizza solo il tratto nuovo (prima, a ogni frame, tutto il testo fino alla prima riga visibile). upto è sempre un
+// inizio di riga, quindi nessun simbolo di due caratteri resta a cavallo del punto in cui si riprende
+static LexState lex_state_cached(TextBox* tb, int upto) {
+    LexState st;
+    if (tb->lex_seq == tb->edit_seq && tb->lex_pos <= upto) st = lex_state_from(tb, tb->lex_pos, (LexState)tb->lex_state, upto);
+    else st = lex_state_at(tb, upto);
+    tb->lex_seq = tb->edit_seq;
+    tb->lex_pos = upto;
+    tb->lex_state = (int)st;
     return st;
 }
 
@@ -1537,11 +1567,19 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
     // statement corrente (quello che Ctrl+Enter eseguirebbe)
     int st_l0 = -1, st_l1 = -1;
     if (!sel) {
-        SqlRange r;
-        if (sql_statement_at(tb->text, tb->text_len, tb->cursor_pos, &r)) {
-            st_l0 = line_of(tb, r.code_start);
-            st_l1 = line_of(tb, SV_MAX(r.code_start, r.end_semi - 1));
+        // (divide tutto il testo in statement: solo quando testo o cursore cambiano, non a ogni frame)
+        if (tb->st_seq != tb->edit_seq || tb->st_cursor != tb->cursor_pos) {
+            SqlRange r;
+            tb->st_l0 = tb->st_l1 = -1;
+            if (sql_statement_at(tb->text, tb->text_len, tb->cursor_pos, &r)) {
+                tb->st_l0 = line_of(tb, r.code_start);
+                tb->st_l1 = line_of(tb, SV_MAX(r.code_start, r.end_semi - 1));
+            }
+            tb->st_seq = tb->edit_seq;
+            tb->st_cursor = tb->cursor_pos;
         }
+        st_l0 = tb->st_l0;
+        st_l1 = tb->st_l1;
     } else {
         st_l0 = line_of(tb, sa);
         st_l1 = line_of(tb, se > sa ? se - 1 : se);
@@ -1572,7 +1610,7 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
         }
     }
 
-    LexState st = lex_state_at(tb, line_start(tb, first));
+    LexState st = lex_state_cached(tb, line_start(tb, first));
 
     for (int l = first; l < last; l++) {
         int y  = b.y + tb->pad_top + (l - first) * tb->line_height;
@@ -1741,6 +1779,7 @@ TextBox* textbox_create(int x, int y, int w, int h) {
 
 void textbox_set_text(TextBox* tb, const char* text) {
     if (!tb || !text) return;
+    if (!edit_fits(tb, 0, tb->text_len, (long long)strlen(text))) return;
     if (tb->text_len > 0) undo_push(tb, EDIT_OTHER);
     tb->sel_anchor = -1;
     replace_range(tb, 0, tb->text_len, text, -1);
@@ -1769,6 +1808,7 @@ void textbox_replace_text(TextBox* tb, int start, int end, const char* text, boo
     start = SV_CLAMP(start, 0, tb->text_len);
     end   = SV_CLAMP(end, start, tb->text_len);
     int top = tb->scroll_y;
+    if (!edit_fits(tb, start, end, (long long)strlen(text))) return;
     undo_push(tb, EDIT_OTHER);
     replace_range(tb, start, end, text, -1);
     if (select) {

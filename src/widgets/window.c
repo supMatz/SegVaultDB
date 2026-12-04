@@ -209,12 +209,13 @@ static void select_result_tab(AppWindow* app, int i) {
 
 // ── file ─────────────────────────────────────────────────────────
 
-// legge un file di testo (max SV_MAX_SQL_LEN - 1 byte); malloc'd o NULL
+// legge un file di testo (al più quanto ne tiene l'editor, TEXTBOX_MAX_LEN - 1 byte; *truncated se è più lungo);
+// malloc'd o NULL
 static char* read_text_file(const char* path, bool* truncated) {
     if (truncated) *truncated = false;
     FILE* f = fopen(path, "rb" SV_FE);
     if (!f) return NULL;
-    size_t cap = SV_MAX_SQL_LEN;
+    size_t cap = TEXTBOX_MAX_LEN;
     char* buf = malloc(cap);
     if (!buf) { fclose(f); return NULL; }
     size_t n = fread(buf, 1, cap - 1, f);
@@ -318,11 +319,18 @@ static bool open_from(AppWindow* app, const char* path) {
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
+    // più grande di quanto tiene l'editor: non si apre (prima si apriva troncato, e salvarlo troncava il file vero)
+    if (trunc) {
+        free(text);
+        snprintf(msg, sizeof(msg), "%s is larger than %d MB, the most the editor holds", path, TEXTBOX_MAX_LEN >> 20);
+        set_status(app, STATUS_ERROR, msg, "File > Run SQL file runs or imports a script of any size without opening it");
+        return false;
+    }
     editor_load_text(app, text);
     free(text);
     snprintf(app->file_path, sizeof(app->file_path), "%s", path);
-    snprintf(msg, sizeof(msg), trunc ? "Opened %s (truncated to 64 KB)" : "Opened %s", path);
-    set_status(app, trunc ? STATUS_INFO : STATUS_OK, msg, "Ctrl+Z restores the previous text");
+    snprintf(msg, sizeof(msg), "Opened %s", path);
+    set_status(app, STATUS_OK, msg, "Ctrl+Z restores the previous text");
     return true;
 }
 
@@ -713,6 +721,13 @@ static void on_refresh_click(void* ud) {
 static void on_editor_change(const char* text, void* ud) {
     (void)text;
     ((AppWindow*)ud)->modified = true;
+}
+
+// una modifica che porterebbe il testo oltre il limite dell'editor è stata rifiutata: si dice perché
+static void on_editor_limit(void* ud) {
+    char msg[160];
+    snprintf(msg, sizeof(msg), "The editor holds up to %d MB of text: that change was not made", TEXTBOX_MAX_LEN >> 20);
+    set_status((AppWindow*)ud, STATUS_ERROR, msg, "File > Run SQL file runs a bigger script without opening it");
 }
 
 static void on_editor_execute(const char* text, void* ud) {
@@ -4951,6 +4966,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
     app->editor->scroll_x = app->editor->scroll_y = 0;
     textbox_focus(app->editor, true);
     app->editor->on_change = on_editor_change;
+    app->editor->on_limit = on_editor_limit;
     app->modified = false;
 
     app->editor_scroll = scrollbar_create(0, 0, 0, 0, SCROLLBAR_VERTICAL);
@@ -6271,6 +6287,31 @@ void app_window_set_data_dir(AppWindow* app, const char* dir) {
         }
         fclose(f);
     }
+    // il file collegato: se la sessione ne ha solo l'inizio (le versioni con il limite di 64 KB aprivano così i file
+    // grandi), un Ctrl+S lo troncherebbe. Senza modifiche si ricarica dal disco (intero, se l'editor lo tiene); con
+    // modifiche, o se è troppo grande, il testo resta ma il file non si ricollega
+    const char* restore_note = "";
+    if (app->file_path[0]) {
+        bool trunc = false;
+        char* disk = read_text_file(app->file_path, &trunc);
+        size_t dl = disk ? strlen(disk) : 0;
+        bool prefix_only = disk && (trunc || dl > (size_t)tb->text_len) && !strncmp(disk, tb->text, (size_t)tb->text_len);
+        if (disk && trunc) {                            // più grande di quanto tiene l'editor: il testo non può essere tutto
+            app->file_path[0] = '\0';
+            restore_note = " (its file is larger than the editor holds: not linked to it, so saving cannot shorten it)";
+        } else if (prefix_only && !modified) {
+            textbox_replace_text(tb, 0, tb->text_len, disk, false);
+            for (int i = 0; i < tb->undo_count; i++) free(tb->undo[i].text);
+            tb->undo_count = 0;
+            restore_note = " (the whole file reloaded from disk)";
+        } else if (prefix_only && tb->text_len >= 65528 && tb->text_len <= 65535) {
+            // (con modifiche: solo se è lungo come i file troncati dal vecchio limite, 64 KB meno BOM e un carattere
+            // UTF-8 spezzato; chi ha solo tolto le ultime righe resta collegato al suo file)
+            app->file_path[0] = '\0';
+            restore_note = " (only the start of the file: not linked to it, so saving cannot shorten it)";
+        }
+        free(disk);
+    }
     tb->cursor_pos = SV_CLAMP(cursor, 0, tb->text_len);
     tb->sel_anchor = -1;
     tb->cursor_line = textbox_line_of_offset(tb, tb->cursor_pos);
@@ -6282,7 +6323,9 @@ void app_window_set_data_dir(AppWindow* app, const char* dir) {
     tb->scroll_y = SV_MAX(0, tb->cursor_line - 5);
     app->modified = modified != 0;
     if (!have_settings) settings_store(app);   // prima esecuzione con Settings: crea il file
-    set_status(app, STATUS_IDLE, "Previous session restored", "");
+    char note[300];
+    snprintf(note, sizeof(note), "Previous session restored%s", restore_note);
+    set_status(app, restore_note[0] ? STATUS_INFO : STATUS_IDLE, note, "");
 }
 
 // ── modalità: editor SQL / server API ────────────────────────────

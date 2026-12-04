@@ -851,7 +851,7 @@ funzioni (Sakila) si importano per intero.
 | Savepoint per transazione / livelli di trigger | 64 / 16 |
 | Passi di `WITH RECURSIVE` | 1000 (al massimo 1 000 000 di righe) |
 | Connessioni contemporanee | HTTP 64 (256 con HTTPS), MySQL 151, SMTP 16 (`--max-http-connections`, `--max-connections`) |
-| Testo nell'editor | 64 KB per script (i file più grandi si eseguono con *Run SQL file*) |
+| Testo nell'editor | 16 MB per script (un file più grande non si apre: si esegue o si importa con *Run SQL file*, in streaming) |
 
 ### Non supportato
 

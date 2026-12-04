@@ -1,0 +1,128 @@
+// Test dell'editor SQL (src/widgets/textbox.c) senza finestra: le funzioni della piattaforma sono finte (misure fisse,
+// disegno che non fa niente). Dump grandi caricati per intero, Invio in fondo, limite di 16 MB, memoria dell'annulla,
+// tempo di disegno con un testo di molti MB.
+//   make test_textbox && ./test_textbox
+#include "src/widgets/textbox.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "harness.h"
+
+// ── piattaforma finta ──
+uint64_t platform_time_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
+void platform_fill_rect(PlatformWindow* w, Rect r, Color c) { (void)w; (void)r; (void)c; }
+void platform_fill_rect_rounded(PlatformWindow* w, Rect r, Color c, int rad) { (void)w; (void)r; (void)c; (void)rad; }
+void platform_set_clip(PlatformWindow* w, Rect r) { (void)w; (void)r; }
+void platform_reset_clip(PlatformWindow* w) { (void)w; }
+int platform_draw_text_ex(PlatformWindow* w, const char* t, int len, Point p, Color c, int size, FontStyle st) {
+    (void)w; (void)p; (void)c; (void)size; (void)st;
+    return 8 * (len < 0 ? (int)strlen(t) : len);
+}
+int platform_measure_text_ex(PlatformWindow* w, const char* t, int len, int size, FontStyle st) {
+    (void)w; (void)size; (void)st;
+    return 8 * (len < 0 ? (int)strlen(t) : len);
+}
+int platform_text_height(PlatformWindow* w, int size, FontStyle st) { (void)w; (void)st; return size + 4; }
+void platform_set_clipboard(PlatformWindow* w, const char* t) { (void)w; (void)t; }
+char* platform_get_clipboard(PlatformWindow* w) { (void)w; return NULL; }
+
+static int g_limit_calls;
+static void on_limit(void* ud) { (void)ud; g_limit_calls++; }
+
+// un dump come quelli di mysqldump: intestazione, commenti a blocchi, una INSERT per riga
+static char* make_dump(int rows, size_t* len) {
+    size_t cap = (size_t)rows * 80 + 4096, n = 0;
+    char* s = malloc(cap);
+    n += (size_t)snprintf(s + n, cap - n, "/*!40101 SET NAMES utf8mb4 */;\n-- dump\nCREATE TABLE t (\n  id int NOT NULL,\n  name varchar(40),\n  PRIMARY KEY (id)\n);\n");
+    for (int i = 0; i < rows; i++) n += (size_t)snprintf(s + n, cap - n, "INSERT INTO t VALUES (%d, 'nome %d; con punto e virgola', 12.50);\n", i, i);
+    *len = n;
+    return s;
+}
+
+static long long undo_bytes(const TextBox* tb) {
+    long long b = 0;
+    for (int i = 0; i < tb->undo_count; i++) b += tb->undo[i].len;
+    return b;
+}
+
+static double ms_since(uint64_t t0) { return (double)(platform_time_ms() - t0); }
+
+int main(void) {
+    TextBox* tb = textbox_create(0, 0, 1200, 800);
+    CHECK(tb != NULL, "textbox created");
+    tb->on_limit = on_limit;
+    PlatformWindow* win = (PlatformWindow*)tb;          // (le funzioni finte non la usano)
+
+    // 1. un dump di 20 000 righe (circa 1,3 MB) entra per intero: prima si fermava a 64 KB, circa 700 righe
+    size_t dl;
+    char* dump = make_dump(20000, &dl);
+    textbox_set_text(tb, dump);
+    CHECK(tb->text_len == (int)dl && !strcmp(textbox_get_text(tb), dump), "20000-line dump loaded whole: %d of %zu bytes", tb->text_len, dl);
+    CHECK(tb->num_lines == 20008, "all the lines are there: %d", tb->num_lines);
+
+    // 2. Invio in fondo aggiunge una riga (prima: il cursore andava a capo e la riga non c'era)
+    textbox_focus(tb, true);
+    tb->cursor_pos = tb->text_len;
+    tb->sel_anchor = -1;
+    int lines0 = tb->num_lines, len0 = tb->text_len;
+    sEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EVT_KEY_DOWN;
+    ev.key = KEY_ENTER;
+    tb->base.handle_event((Widget*)tb, &ev);
+    CHECK(tb->num_lines == lines0 + 1 && tb->text_len > len0 && tb->text[tb->text_len - 1] == '\n' && tb->cursor_pos == tb->text_len,
+          "Enter at the end adds a line: %d -> %d lines, %d -> %d bytes", lines0, tb->num_lines, len0, tb->text_len);
+    textbox_insert(tb, "SELECT COUNT(*) FROM t;");
+    CHECK(strstr(textbox_get_text(tb) + len0, "SELECT COUNT(*) FROM t;") != NULL, "typing after the dump works");
+
+    // 3. il disegno con un testo grande: le analisi di tutto il testo non si rifanno a ogni frame
+    uint64_t t0 = platform_time_ms();
+    for (int f = 0; f < 200; f++) tb->base.draw((Widget*)tb, win);
+    double per_frame = ms_since(t0) / 200;
+    CHECK(per_frame < 5, "200 frames of a %d-line text: %.2f ms each", tb->num_lines, per_frame);
+    tb->scroll_y = tb->num_lines - 10;                   // in fondo, e poi su e giù
+    t0 = platform_time_ms();
+    for (int f = 0; f < 200; f++) { tb->scroll_y = tb->num_lines - 10 - (f % 50); tb->base.draw((Widget*)tb, win); }
+    CHECK(ms_since(t0) / 200 < 10, "scrolling at the end of the text: %.2f ms per frame", ms_since(t0) / 200);
+
+    // 4. il limite: 16 MB. Oltre, la modifica non si fa per niente (né metà testo né il cursore spostato)
+    size_t big = (size_t)TEXTBOX_MAX_LEN - 100;
+    char* huge = malloc(big + 1);
+    for (size_t i = 0; i < big; i++) huge[i] = (i % 80 == 79) ? '\n' : 'x';
+    huge[big] = '\0';
+    textbox_set_text(tb, huge);
+    CHECK(tb->text_len == (int)big, "a text just under 16 MB is accepted: %d", tb->text_len);
+    tb->cursor_pos = tb->text_len;
+    int before_len = tb->text_len, before_cur = tb->cursor_pos, calls = g_limit_calls;
+    char add[300];
+    memset(add, 'y', sizeof(add) - 1);
+    add[sizeof(add) - 1] = '\0';
+    textbox_insert(tb, add);
+    CHECK(tb->text_len == before_len && tb->cursor_pos == before_cur && g_limit_calls == calls + 1,
+          "an edit past the limit is refused whole and reported: %d bytes, cursor %d, %d reports", tb->text_len, tb->cursor_pos, g_limit_calls - calls);
+    textbox_insert(tb, "\n");
+    CHECK(tb->text_len == before_len + 1, "a small edit within the limit still works: %d", tb->text_len);
+    char* over = malloc((size_t)TEXTBOX_MAX_LEN + 10);
+    memset(over, 'z', (size_t)TEXTBOX_MAX_LEN + 9);
+    over[TEXTBOX_MAX_LEN + 9] = '\0';
+    calls = g_limit_calls;
+    textbox_set_text(tb, over);
+    CHECK(tb->text_len == before_len + 1 && g_limit_calls == calls + 1, "a text over 16 MB is not loaded (not truncated): %d", tb->text_len);
+    free(over);
+
+    // 5. annulla: le copie del testo restano entro TEXTBOX_UNDO_BYTES, e l'ultimo passo si annulla sempre
+    for (int i = 0; i < 12; i++) textbox_replace_text(tb, 0, 1, i % 2 ? "a" : "b", false);
+    CHECK(undo_bytes(tb) <= TEXTBOX_UNDO_BYTES && tb->undo_count >= 1, "undo copies of a 16 MB text stay within budget: %lld MB in %d steps",
+          undo_bytes(tb) >> 20, tb->undo_count);
+    textbox_set_text(tb, "SELECT 1;");
+    textbox_replace_text(tb, 0, 6, "UPDATE", false);
+    CHECK(!strcmp(textbox_get_text(tb), "UPDATE 1;"), "small edits: %s", textbox_get_text(tb));
+
+    free(huge);
+    free(dump);
+    widget_destroy((Widget*)tb);
+    if (g_fail) { printf("textbox tests: %d of %d checks FAILED\n", g_fail, g_tests); return 1; }
+    printf("OK: %d/%d textbox checks passed\n", g_tests, g_tests);
+    return 0;
+}

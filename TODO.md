@@ -72,6 +72,18 @@ parallelo, C alla fine.
       solo per le pagine di amministrazione (per esempio `segvault.localhost`, o una porta a parte) e `localhost`
       lasciato al sito, con un reindirizzamento dalle vecchie URL. Cambia indirizzi documentati: da decidere.
 
+### Editor (segnalato il 2026-12-04)
+- [x] Un dump di 15 000 righe si apriva troncato a 64 KB (circa 700 righe), Invio in fondo spostava il cursore senza
+      scrivere la riga, e salvare troncava il file vero (il percorso restava collegato, anche nella sessione). Ora 16 MB
+      (`TEXTBOX_MAX_LEN`), una modifica oltre il limite è rifiutata per intero con un messaggio, un file più grande non
+      si apre (suggerisce *Run SQL file*), la sessione non ricollega un file che l'editor non può tenere o di cui ha solo
+      l'inizio, l'annulla resta entro 64 MB, e le analisi di tutto il testo non si rifanno a ogni frame. Test senza
+      finestra: `tests/test_textbox.c`. Misurato con 16 MB: un tasto più il disegno 33 ms.
+- [ ] Oltre 16 MB l'editor diventa lento (indice delle righe e lessico rifatti per intero a ogni tasto): servirebbero un
+      indice delle righe incrementale e punti di ripresa del lessico. Per ora i file più grandi vanno con *Run SQL file*.
+- [ ] Non riprodotto: "non si riesce più a chiudere". Con l'icona di notifica attiva e il server acceso la X nasconde
+      la finestra (voluto); se succede anche senza, serve sapere come.
+
 ### Decisioni da prendere (dell'utente)
 - [ ] Livello predefinito `REPEATABLE READ` come MySQL / MariaDB (ora che non blocca chi scrive) o resta `READ COMMITTED`.
 - [ ] Certificato per firmare gli eseguibili (costo annuo) — blocca P4.18 e quindi P4.19.
