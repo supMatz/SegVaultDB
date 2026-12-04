@@ -89,6 +89,11 @@ typedef struct {
     bool        mail;
     int         mail_port;    // porta SMTP (0 = libera scelta dal sistema; vedi sv_server_mail_port)
     const char* mail_dir;     // cartella dei messaggi (.eml)
+    // P4.11: Redis compatibile (vedi resp.h) sempre e solo su 127.0.0.1: accetta qualsiasi password, come un Redis
+    // senza requirepass, quindi non va mai sulla rete anche con l'accesso dalla rete locale
+    bool        redis;
+    int         redis_port;   // 0 = libera scelta dal sistema (vedi sv_server_redis_port); 6379 è quella di Redis
+    int         redis_max_mb; // memoria massima dei dati (0 = 256 MB): oltre, le scritture sono rifiutate (OOM)
     int         mail_max_mb;  // spazio massimo dei messaggi tenuti, poi si cancellano i più vecchi (0 = 512 MB)
     const char* mail_relay;   // server SMTP vero per "inoltra" (vedi mail_set_relay); NULL = spento
     const char* mail_relay_ca;   // CA con cui verificarlo (NULL = quelle del sistema)
@@ -146,12 +151,13 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz);
 int       sv_server_port(const SvServer* s);
 int       sv_server_mysql_port(const SvServer* s);   // 0 se il protocollo MySQL è spento
 int       sv_server_mail_port(const SvServer* s);    // 0 se la cattura delle email è spenta
+int       sv_server_redis_port(const SvServer* s);   // 0 se Redis è spento
 int       sv_server_mail_count(SvServer* s);         // messaggi catturati
 int       sv_server_https_port(const SvServer* s);   // 0 se HTTPS è spento
 // servizi accesi e spenti con il server in funzione, senza toccare gli altri (porte e cartelle quelle
 // della configurazione). Spegnere chiude anche le connessioni di quel servizio; con PHP le richieste in
 // corso finiscono prima che i processi php-cgi si fermino.
-typedef enum { SV_SVC_PHP = 1, SV_SVC_MYSQL, SV_SVC_MAIL, SV_SVC_HTTPS } SvService;
+typedef enum { SV_SVC_PHP = 1, SV_SVC_MYSQL, SV_SVC_MAIL, SV_SVC_HTTPS, SV_SVC_REDIS } SvService;
 bool      sv_server_service(SvServer* s, SvService svc, bool on, char* err, size_t errsz);
 bool      sv_server_service_on(const SvServer* s, SvService svc);
 const char* sv_server_tls_info(const SvServer* s);   // libreria TLS e CA ("" se spento)

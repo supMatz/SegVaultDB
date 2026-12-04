@@ -12,6 +12,7 @@ SCOPO: server HTTP/1.1 minimo (socket POSIX / Winsock) e API JSON sopra db_api.h
 #include "proxy.h"
 #include "mail.h"
 #include "procs.h"
+#include "resp.h"
 #include "rewrite.h"
 #include "tls.h"
 #include "h2.h"
@@ -156,6 +157,9 @@ struct SvServer {
     sock_t         mail_fd;             // SMTP della cattura delle email (BAD_SOCK = spenta)
     int            mail_port;
     MailStore*     mail;
+    sock_t         redis_fd;            // P4.11: Redis compatibile (BAD_SOCK = spento)
+    int            redis_port;
+    RespStore*     redis;
     ProcSup*       psup;                // P4.10: processi dei siti e dei progetti
     char*          proc_roots[64];      // cartelle di progetto già guardate per i "procs" (con svc_mx)
     int            n_proc_roots;
@@ -235,6 +239,7 @@ typedef struct {
     int       client_port;
     bool      mysql;                   // connessione col protocollo MySQL
     bool      smtp;                    // connessione SMTP (cattura delle email)
+    bool      redis;                   // connessione Redis (P4.11)
     bool      tls;                     // connessione HTTPS da decifrare (porta https)
     bool      https;                   // richieste arrivate dal ponte TLS
     TlsConn*  mytls;                   // protocollo MySQL cifrato (dopo la richiesta SSL del client)
@@ -5076,7 +5081,7 @@ static void conn_finish(Conn* c) {
 #define SV_THREAD_STACK ((size_t)8 << 20)
 
 #ifdef _WIN32
-static DWORD WINAPI conn_thread(LPVOID arg) { Conn* c = (Conn*)arg; if (c->tls) tls_serve(c->s->tls, c->fd, c->client, c->client_port, c->s->port, c->s->tls_secret, &c->s->stop); else if (c->smtp) mail_smtp_serve(c->s->mail, c->fd, c->client, &c->s->stop); else if (c->mysql) serve_mysql(c); else serve_connection(c); conn_finish(c); return 0; }
+static DWORD WINAPI conn_thread(LPVOID arg) { Conn* c = (Conn*)arg; if (c->tls) tls_serve(c->s->tls, c->fd, c->client, c->client_port, c->s->port, c->s->tls_secret, &c->s->stop); else if (c->smtp) mail_smtp_serve(c->s->mail, c->fd, c->client, &c->s->stop); else if (c->redis) resp_serve(c->s->redis, c->fd, &c->s->stop); else if (c->mysql) serve_mysql(c); else serve_connection(c); conn_finish(c); return 0; }
 static bool spawn(Conn* c) {
     HANDLE h = CreateThread(NULL, SV_THREAD_STACK, conn_thread, c, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (!h) return false;
@@ -5084,7 +5089,7 @@ static bool spawn(Conn* c) {
     return true;
 }
 #else
-static void* conn_thread(void* arg) { Conn* c = (Conn*)arg; if (c->tls) tls_serve(c->s->tls, c->fd, c->client, c->client_port, c->s->port, c->s->tls_secret, &c->s->stop); else if (c->smtp) mail_smtp_serve(c->s->mail, c->fd, c->client, &c->s->stop); else if (c->mysql) serve_mysql(c); else serve_connection(c); conn_finish(c); return NULL; }
+static void* conn_thread(void* arg) { Conn* c = (Conn*)arg; if (c->tls) tls_serve(c->s->tls, c->fd, c->client, c->client_port, c->s->port, c->s->tls_secret, &c->s->stop); else if (c->smtp) mail_smtp_serve(c->s->mail, c->fd, c->client, &c->s->stop); else if (c->redis) resp_serve(c->s->redis, c->fd, &c->s->stop); else if (c->mysql) serve_mysql(c); else serve_connection(c); conn_finish(c); return NULL; }
 static bool spawn(Conn* c) {
     pthread_t t;
     pthread_attr_t a;
@@ -5398,7 +5403,8 @@ static bool __attribute__((unused)) self_exe(char* out, size_t n) {
 
 // ── servizi: avvio e arresto uno per uno ────────────────────────
 
-enum { CK_HTTP = 0, CK_MYSQL = 1, CK_SMTP = 2, CK_TLS = 3 };
+enum { CK_HTTP = 0, CK_MYSQL = 1, CK_SMTP = 2, CK_TLS = 3, CK_REDIS = 4 };
+#define MAX_REDIS_CONNS 64           // P4.11: client Redis insieme (worker, sessioni, cache)
 
 // uno slot libero di conns[] per una connessione di quel tipo, entro il suo budget (P2.16: HTTP + HTTPS max_clients,
 // MySQL max_mysql, SMTP max_smtp) e il limite per indirizzo; -1 = nessuno. Con il budget HTTP pieno si chiude la
@@ -5406,7 +5412,7 @@ enum { CK_HTTP = 0, CK_MYSQL = 1, CK_SMTP = 2, CK_TLS = 3 };
 // aspetta che il suo thread liberi il posto. Lo chiama solo il ciclo di accept: uno slot trovato libero resta libero
 static int take_slot(SvServer* s, int kind, uint64_t akey) {
     bool web = kind == CK_HTTP || kind == CK_TLS;
-    int budget = kind == CK_MYSQL ? s->cfg.max_mysql : kind == CK_SMTP ? s->cfg.max_smtp : s->cfg.max_clients;
+    int budget = kind == CK_MYSQL ? s->cfg.max_mysql : kind == CK_SMTP ? s->cfg.max_smtp : kind == CK_REDIS ? MAX_REDIS_CONNS : s->cfg.max_clients;
     int per_addr = s->cfg.max_per_addr > 0 ? s->cfg.max_per_addr : MAX_PER_ADDR;
     for (int round = 0; round < 2; round++) {
         mx_lock(&s->conn_mx);
@@ -5474,6 +5480,18 @@ static void mail_logged(void* ud, const char* client, const char* from, const ch
     char det[200];
     snprintf(det, sizeof(det), "#%ld %s (from %s)", id, subject[0] ? subject : "(no subject)", from);
     log_entry((SvServer*)ud, client, "mail", "MAIL", to, det, "", 200, 0, 0);
+}
+
+// P4.11: Redis compatibile, solo su 127.0.0.1 (vedi server.h); i dati restano finché il server gira (anche spento e
+// riacceso), come una cache
+static bool svc_redis_start(SvServer* s, char* err, size_t errsz) {
+    if (!s->redis && !(s->redis = resp_store_new((long long)s->cfg.redis_max_mb << 20))) { snprintf(err, errsz, "redis: out of memory"); return false; }
+    int port;
+    sock_t fd = listen_tcp("127.0.0.1", s->cfg.redis_port, &port);
+    if (fd == BAD_SOCK) { svc_port_error(s, s->cfg.redis_port, "Redis", err, errsz); return false; }
+    s->redis_port = port;
+    svc_publish(s, &s->redis_fd, fd);
+    return true;
 }
 
 static bool svc_mail_start(SvServer* s, char* err, size_t errsz) {
@@ -6107,6 +6125,9 @@ bool sv_server_service(SvServer* s, SvService svc, bool on, char* err, size_t er
     case SV_SVC_HTTPS:
         if (!on) { svc_unpublish(s, &s->https_fd, CK_TLS); return true; }
         return svc_https_start(s, err, errsz);
+    case SV_SVC_REDIS:
+        if (!on) { svc_unpublish(s, &s->redis_fd, CK_REDIS); return true; }
+        return svc_redis_start(s, err, errsz);
     }
     snprintf(err, errsz, "unknown service");
     return false;
@@ -6118,6 +6139,7 @@ bool sv_server_service_on(const SvServer* s, SvService svc) {
     case SV_SVC_MYSQL: return s->mysql_fd != BAD_SOCK;
     case SV_SVC_MAIL:  return s->mail_fd != BAD_SOCK;
     case SV_SVC_HTTPS: return s->https_fd != BAD_SOCK;
+    case SV_SVC_REDIS: return s->redis_fd != BAD_SOCK;
     }
     return false;
 }
@@ -6139,6 +6161,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     s->listen_fd = BAD_SOCK;
     s->mysql_fd = BAD_SOCK;
     s->mail_fd = BAD_SOCK;
+    s->redis_fd = BAD_SOCK;
     s->https_fd = BAD_SOCK;
     s->mysql_unix_fd = BAD_SOCK;
     s->listen6_fd = BAD_SOCK;
@@ -6154,7 +6177,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     if (s->cfg.max_clients > 100000) s->cfg.max_clients = 100000;
     if (s->cfg.max_mysql > 100000) s->cfg.max_mysql = 100000;
     if (s->cfg.max_smtp > 10000) s->cfg.max_smtp = 10000;
-    s->nslots = s->cfg.max_clients + s->cfg.max_mysql + s->cfg.max_smtp;
+    s->nslots = s->cfg.max_clients + s->cfg.max_mysql + s->cfg.max_smtp + MAX_REDIS_CONNS;
     s->token      = cfg->token && cfg->token[0] ? strdup(cfg->token) : NULL;
     s->root_pw    = !s->token && cfg->root_password && cfg->root_password[0] ? strdup(cfg->root_password) : NULL;
     s->cors       = cfg->cors_origin && cfg->cors_origin[0] ? strdup(cfg->cors_origin) : NULL;
@@ -6286,6 +6309,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     for (int i = 0; i < s->n_sites; i++) if (s->sites[i].dir) db_backup_protect(s->sites[i].dir, true);
     s->bk_protected = true;
     if (cfg->mail && !svc_mail_start(s, err, errsz)) { sv_server_free(s); return NULL; }
+    if (cfg->redis && !svc_redis_start(s, err, errsz)) { sv_server_free(s); return NULL; }
     if (cfg->https && !svc_https_start(s, err, errsz)) { sv_server_free(s); return NULL; }
     if ((s->php_cgi_path || s->php_fcgi_addr) && !cfg->php_start_off && !svc_php_start(s, err, errsz)) { sv_server_free(s); return NULL; }
     {
@@ -6362,6 +6386,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
 int sv_server_mysql_port(const SvServer* s) { return s->mysql_fd != BAD_SOCK ? s->mysql_port : 0; }
 
 int sv_server_mail_port(const SvServer* s) { return s->mail_fd != BAD_SOCK ? s->mail_port : 0; }
+int sv_server_redis_port(const SvServer* s) { return s->redis_fd != BAD_SOCK ? s->redis_port : 0; }
 
 int sv_server_mail_count(SvServer* s) { return s->mail ? mail_count(s->mail) : 0; }
 
@@ -6397,12 +6422,14 @@ void sv_server_run(SvServer* s) {
         for (int i = 0; i < s->n_to_close; i++) sock_close(s->to_close[i]);
         s->n_to_close = 0;
         sock_t mysql_fd = s->mysql_fd, mail_fd = s->mail_fd, https_fd = s->https_fd, myu_fd = s->mysql_unix_fd, l6_fd = s->listen6_fd;
+        sock_t redis_fd = s->redis_fd;
         mx_unlock(&s->svc_mx);
         if (mysql_fd != BAD_SOCK) { FD_SET(mysql_fd, &rd); if (mysql_fd > top) top = mysql_fd; }
         if (myu_fd != BAD_SOCK) { FD_SET(myu_fd, &rd); if (myu_fd > top) top = myu_fd; }
         if (l6_fd != BAD_SOCK) { FD_SET(l6_fd, &rd); if (l6_fd > top) top = l6_fd; }
         if (mail_fd != BAD_SOCK) { FD_SET(mail_fd, &rd); if (mail_fd > top) top = mail_fd; }
         if (https_fd != BAD_SOCK) { FD_SET(https_fd, &rd); if (https_fd > top) top = https_fd; }
+        if (redis_fd != BAD_SOCK) { FD_SET(redis_fd, &rd); if (redis_fd > top) top = redis_fd; }
         struct timeval tv = { 0, 200000 };           // si ricontrolla stop 5 volte al secondo
         int r = select((int)top + 1, &rd, NULL, NULL, &tv);
         // watchdog: una richiesta oltre timeout_ms viene interrotta (le SELECT si fermano subito,
@@ -6424,8 +6451,9 @@ void sv_server_run(SvServer* s) {
         bool is_mysql = is_myu || (mysql_fd != BAD_SOCK && FD_ISSET(mysql_fd, &rd));
         bool is_smtp = !is_mysql && mail_fd != BAD_SOCK && FD_ISSET(mail_fd, &rd);
         bool is_tls = !is_mysql && !is_smtp && https_fd != BAD_SOCK && FD_ISSET(https_fd, &rd);
-        bool is_v6 = !is_mysql && !is_smtp && !is_tls && l6_fd != BAD_SOCK && FD_ISSET(l6_fd, &rd);
-        sock_t fd = accept(is_myu ? myu_fd : is_mysql ? mysql_fd : is_smtp ? mail_fd : is_tls ? https_fd : is_v6 ? l6_fd : s->listen_fd,
+        bool is_redis = !is_mysql && !is_smtp && !is_tls && redis_fd != BAD_SOCK && FD_ISSET(redis_fd, &rd);
+        bool is_v6 = !is_mysql && !is_smtp && !is_tls && !is_redis && l6_fd != BAD_SOCK && FD_ISSET(l6_fd, &rd);
+        sock_t fd = accept(is_myu ? myu_fd : is_mysql ? mysql_fd : is_smtp ? mail_fd : is_tls ? https_fd : is_redis ? redis_fd : is_v6 ? l6_fd : s->listen_fd,
                            (struct sockaddr*)&peer, &pl);
         if (fd == BAD_SOCK) continue;
 #ifndef _WIN32
@@ -6452,15 +6480,16 @@ void sv_server_run(SvServer* s) {
             }
             if (ab) { akey = 1469598103934665603ull; for (size_t i = 0; i < al; i++) akey = (akey ^ ab[i]) * 1099511628211ull; akey |= 1; }
         }
-        int slot = take_slot(s, is_mysql ? CK_MYSQL : is_smtp ? CK_SMTP : is_tls ? CK_TLS : CK_HTTP, akey);
+        int slot = take_slot(s, is_mysql ? CK_MYSQL : is_smtp ? CK_SMTP : is_tls ? CK_TLS : is_redis ? CK_REDIS : CK_HTTP, akey);
         mx_lock(&s->conn_mx);
         if (slot >= 0) {
-            s->conns[slot] = fd; s->conn_kind[slot] = is_mysql ? CK_MYSQL : is_smtp ? CK_SMTP : is_tls ? CK_TLS : CK_HTTP; s->active++;
+            s->conns[slot] = fd; s->conn_kind[slot] = is_mysql ? CK_MYSQL : is_smtp ? CK_SMTP : is_tls ? CK_TLS : is_redis ? CK_REDIS : CK_HTTP; s->active++;
             if (s->conn_addr) s->conn_addr[slot] = akey;
             atomic_store(&s->conn_idle[slot], 0);
         }
         mx_unlock(&s->conn_mx);
         if (slot < 0 && is_tls) { sock_close(fd); continue; }
+        if (slot < 0 && is_redis) { send_all(fd, "-ERR max number of clients reached\r\n", 36); sock_close(fd); continue; }
         if (slot < 0 && is_smtp) {
             send_all(fd, "421 4.3.2 Too many connections\r\n", 33);
             sock_close(fd);
@@ -6486,6 +6515,7 @@ void sv_server_run(SvServer* s) {
         Conn* c = malloc(sizeof(Conn));
         if (c) {
             c->s = s; c->fd = fd; c->slot = slot; c->mysql = is_mysql; c->smtp = is_smtp; c->tls = is_tls; c->https = false; c->mytls = NULL;
+            c->redis = is_redis;
             c->unix_sock = is_myu;
             if (is_myu) { snprintf(c->client, sizeof(c->client), "127.0.0.1"); c->client_port = 0; }   // socket Unix: locale
             else if (peer.ss_family == AF_INET6) {
@@ -6527,6 +6557,7 @@ void sv_server_free(SvServer* s) {
     if (s->mysql_unix_fd != BAD_SOCK) { sock_close(s->mysql_unix_fd); if (s->cfg.mysql_socket) unlink(s->cfg.mysql_socket); }
     if (s->mysql_fd != BAD_SOCK) sock_close(s->mysql_fd);
     if (s->mail_fd != BAD_SOCK) sock_close(s->mail_fd);
+    if (s->redis_fd != BAD_SOCK) sock_close(s->redis_fd);
     if (s->https_fd != BAD_SOCK) sock_close(s->https_fd);
     for (int i = 0; i < s->n_to_close; i++) sock_close(s->to_close[i]);
     if (s->inner_registered) { sv_inner_unregister(s->port); s->inner_registered = false; }   // nessuna nuova
@@ -6579,6 +6610,7 @@ void sv_server_free(SvServer* s) {
     free((void*)s->conn_idle);
     free(s->procs);
     mail_store_free(s->mail);
+    resp_store_free(s->redis);                           // P4.11 (le connessioni sono già finite)
     tls_free(s->tls);
     if (s->audit) fclose(s->audit);
     free(s);

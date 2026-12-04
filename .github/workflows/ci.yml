@@ -163,10 +163,10 @@ jobs:
       - name: Install clients
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential php-cli php-mysql python3-venv
+          sudo apt-get install -y --no-install-recommends build-essential php-cli php-mysql php-redis python3-venv
           sudo apt-get install -y --no-install-recommends default-mysql-client || sudo apt-get install -y --no-install-recommends mariadb-client
           python3 -m venv /tmp/compat-venv
-          /tmp/compat-venv/bin/pip install --quiet PyMySQL==1.2.4 mysql-connector-python==26.10.0 SQLAlchemy==2.1.9
+          /tmp/compat-venv/bin/pip install --quiet PyMySQL==1.2.4 mysql-connector-python==26.10.0 SQLAlchemy==2.1.9 redis==8.2.0
           cd tests/compat && npm ci --ignore-scripts --no-audit --no-fund
       - name: Build the server
         run: make -j"$(nproc)" server

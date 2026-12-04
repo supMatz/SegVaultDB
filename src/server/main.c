@@ -213,6 +213,9 @@ static void usage(const char* argv0) {
            "                        instead of delivering it; read them at http://localhost:PORT/.segvault/mail/\n"
            "                        (PHP mail() is routed there automatically)\n"
            "      --mail-dir DIR    where caught messages are kept (default DATA/mail)\n"
+           "      --redis-port P    a Redis-compatible cache on 127.0.0.1:P (6379 is Redis's): Laravel / Symfony cache\n"
+           "                        and sessions, WordPress object cache. In memory, no Lua scripts (EVAL)\n"
+           "      --redis-max-mb N  memory for its data (default 256): beyond, writes are refused (OOM)\n"
            "      --mail-max-mb N   space kept for caught messages; the oldest go first (default 512)\n"
            "      --mail-relay URL  a real SMTP server for the Release button of the mail page:\n"
            "                        smtp://user:password@host:587 (STARTTLS), smtps://...:465, smtp+plain://host:25\n"
@@ -368,6 +371,8 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(a, "--allow-procs")) cfg.allow_procs = true;
         else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
+        else if (ARG("--redis-port", "--redis-port")) { cfg.redis = true; cfg.redis_port = atoi(argv[++i]); }
+        else if (ARG("--redis-max-mb", "--redis-max-mb")) cfg.redis_max_mb = atoi(argv[++i]);
         else if (ARG("--mail-dir", "--mail-dir")) cfg.mail_dir = argv[++i];
         else if (ARG("--mail-max-mb", "--mail-max-mb")) cfg.mail_max_mb = atoi(argv[++i]);
         else if (ARG("--mail-relay", "--mail-relay")) cfg.mail_relay = argv[++i];
@@ -570,6 +575,8 @@ int main(int argc, char** argv) {
     }
     if (sv_server_https_port(g_server))
         printf("  https:    https://localhost:%d/  (%s; trust it once with --trust-ca)\n", sv_server_https_port(g_server), sv_server_tls_info(g_server));
+    if (sv_server_redis_port(g_server))
+        printf("  redis:    redis://127.0.0.1:%d   (Laravel REDIS_PORT, WordPress WP_REDIS_PORT; no Lua scripts)\n", sv_server_redis_port(g_server));
     if (sv_server_mail_port(g_server))
         printf("  mail:     smtp://127.0.0.1:%d  -> http://localhost:%d/.segvault/mail/  (%d messages)\n",
                sv_server_mail_port(g_server), port, sv_server_mail_count(g_server));
