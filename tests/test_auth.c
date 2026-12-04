@@ -71,6 +71,7 @@ int main(void) {
     ok("CREATE PROCEDURE leggi() SELECT nome FROM prodotto WHERE id = 1");
     ok("CREATE PROCEDURE azzera() UPDATE prodotto SET prezzo = 0");
     ok("CREATE PROCEDURE spia() BEGIN SELECT 1; SELECT x FROM segreto; END");
+    ok("CREATE PROCEDURE paga() INSERT INTO hr.stipendio VALUES (7, 100)");   // scrive in un altro database
     ok("USE hr");
     ok("CREATE TABLE stipendio (id INT PRIMARY KEY, euro INT)");
     ok("USE shop");
@@ -173,6 +174,10 @@ int main(void) {
     CHECK(rows("CALL leggi()") == 1, "bob calls a reading procedure: %s", g_err);
     CHECK(denied("CALL azzera()") && rows("SELECT * FROM prodotto WHERE prezzo = 0") == 0, "procedure cannot update for bob");
     CHECK(denied("CALL spia()"), "procedure cannot read a hidden table");
+    CHECK(denied("CALL paga()"), "procedure cannot write into another database for bob: %s", g_err);
+    db_set_user(NULL);
+    CHECK(rows("SELECT * FROM hr.stipendio") == 0, "nothing written by bob's CALL");
+    db_set_user("bob");
     CHECK(denied("CREATE PROCEDURE p2() SELECT 1") && denied("DROP PROCEDURE leggi"), "no procedure DDL");
     CHECK(rows("SELECT * FROM shop.prodotto") == 2 && denied("SELECT * FROM hr.stipendio") && denied("SELECT * FROM shop.segreto"), "qualified names");
 
