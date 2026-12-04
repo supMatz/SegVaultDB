@@ -11,6 +11,7 @@ SCOPO: server HTTP/1.1 minimo (socket POSIX / Winsock) e API JSON sopra db_api.h
 #include "fastcgi.h"
 #include "proxy.h"
 #include "mail.h"
+#include "procs.h"
 #include "rewrite.h"
 #include "tls.h"
 #include "h2.h"
@@ -105,6 +106,7 @@ typedef struct {
     char  phost[256];         // backend del proxy
     int   pport;
     char  php[24];            // versione di PHP scelta per il sito ("" = .php-version o predefinita)
+    char* proc;               // P4.10: comando tenuto in vita con il sito (NULL = nessuno)
 } Site;
 #define PHP_REFS 40           // pool di PHP con richieste in corso (la predefinita, le altre versioni e i gemelli con
                               // Xdebug, anche fermati)
@@ -154,6 +156,9 @@ struct SvServer {
     sock_t         mail_fd;             // SMTP della cattura delle email (BAD_SOCK = spenta)
     int            mail_port;
     MailStore*     mail;
+    ProcSup*       psup;                // P4.10: processi dei siti e dei progetti
+    char*          proc_roots[64];      // cartelle di progetto già guardate per i "procs" (con svc_mx)
+    int            n_proc_roots;
     TlsCtx*        tls;                 // HTTPS (NULL = spento)
     sock_t         https_fd;
     int            https_port;
@@ -2663,7 +2668,9 @@ static void no_site_page(SvServer* s, Request* rq, Response* rs) {
     snprintf(rs->detail, sizeof(rs->detail), "no site %.100s", rq->no_site);
 }
 
+static void proj_procs(SvServer* s, const char* root);
 static void handle_web(SvServer* s, Request* rq, Response* rs) {
+    proj_procs(s, rq->root);                              // P4.10: i processi del progetto, alla prima richiesta
     if (no_site_here(rq)) { no_site_page(s, rq, rs); return; }
     const char* p = rq->path;
     // niente "..", backslash o percorsi nascosti: si resta dentro static_dir
@@ -5659,9 +5666,11 @@ static bool ini_name_ok(const char* s, size_t n) {
     return true;
 }
 static int cmp_str(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
-static bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en, char* where, size_t wn) {
-    ver[0] = extra[0] = where[0] = '\0';
-    if (!root) return false;
+// segvault.json del progetto di root (nella cartella o sopra public/): l'oggetto JSON (json_free) e dove sta; NULL se
+// non c'è o non è JSON valido (detto nel log)
+static JsonVal* manifest_load(const char* root, char* where, size_t wn) {
+    where[0] = '\0';
+    if (!root) return NULL;
     char p[4200];
     FILE* f = NULL;
     size_t rl = strlen(root);
@@ -5670,15 +5679,21 @@ static bool php_manifest(const char* root, char* ver, size_t vn, char* extra, si
         snprintf(p, sizeof(p), "%.*s/segvault.json", (int)(rl - 7), root);
         f = fopen(p, "rb" SV_FE);
     }
-    if (!f) return false;
+    if (!f) return NULL;
     char buf[16384];
     size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
     buf[n] = '\0';
     char err[200];
     JsonVal* j = json_parse(buf, n, err, sizeof(err));
-    if (!j || j->type != JSON_OBJECT) { json_free(j); fprintf(stderr, "[php] %s is not valid JSON: ignored (%s)\n", p, j ? "not an object" : err); return false; }
+    if (!j || j->type != JSON_OBJECT) { json_free(j); fprintf(stderr, "[segvault.json] %s is not valid JSON: ignored (%s)\n", p, j ? "not an object" : err); return NULL; }
     snprintf(where, wn, "%s", p);
+    return j;
+}
+static bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en, char* where, size_t wn) {
+    ver[0] = extra[0] = '\0';
+    JsonVal* j = manifest_load(root, where, wn);
+    if (!j) return false;
     const JsonVal* v = json_get(j, "php");
     if (v && v->type == JSON_STRING && fcgi_version_match(v->str, v->str)) snprintf(ver, vn, "%.20s", v->str);
     else if (v && v->type == JSON_NUMBER && v->num_text) snprintf(ver, vn, "%.20s", v->num_text);   // "php": 8.3
@@ -5977,6 +5992,50 @@ static FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, co
     return p;
 }
 
+// P4.10: una riga di un processo dei siti nel registro (servizio "proc") e, senza --quiet, sullo stderr
+static void proc_logged(void* ud, const char* name, const char* line, bool event) {
+    SvServer* s = ud;
+    if (!s->cfg.quiet || event) fprintf(stderr, "[%s] %s\n", name, line);
+    log_entry(s, "", "proc", name, line, event ? "process" : "", "", event ? 200 : 0, 0, 0);
+}
+
+// P4.10: i "procs" del segvault.json del progetto di root, alla prima richiesta al sito (con --allow-procs)
+//   "procs": [ { "name": "vite", "command": "npm run dev", "port": 5173 }, "php artisan queue:work" ]
+static void proj_procs(SvServer* s, const char* root) {
+    if (!root || !s->psup) return;
+    mx_lock(&s->svc_mx);
+    bool seen = false;
+    for (int i = 0; i < s->n_proc_roots && !seen; i++) seen = !strcmp(s->proc_roots[i], root);
+    if (!seen && s->n_proc_roots < 64) s->proc_roots[s->n_proc_roots++] = strdup(root);
+    mx_unlock(&s->svc_mx);
+    if (seen) return;
+    char where[4200];
+    JsonVal* j = manifest_load(root, where, sizeof(where));
+    const JsonVal* ps = j ? json_get(j, "procs") : NULL;
+    if (ps && ps->type == JSON_ARRAY && ps->count > 0 && !s->cfg.allow_procs)
+        fprintf(stderr, "[procs] %s lists %d process(es): start the server with --allow-procs to run them\n", where, ps->count);
+    for (int i = 0; ps && ps->type == JSON_ARRAY && s->cfg.allow_procs && i < ps->count && i < 16; i++) {
+        const JsonVal* e = &ps->items[i];
+        const char* cmd = e->type == JSON_STRING ? e->str : NULL;
+        const char* nm = NULL;
+        int port = 0;
+        if (e->type == JSON_OBJECT) {
+            const JsonVal* c = json_get(e, "command"), *n = json_get(e, "name"), *pt = json_get(e, "port");
+            cmd = c && c->type == JSON_STRING ? c->str : NULL;
+            nm = n && n->type == JSON_STRING ? n->str : NULL;
+            port = pt && pt->type == JSON_NUMBER && pt->number > 0 && pt->number < 65536 ? (int)pt->number : 0;
+        }
+        if (!cmd || !cmd[0] || strchr(cmd, '\n')) continue;
+        char key[4400], cwd[4200];
+        snprintf(cwd, sizeof(cwd), "%s", where);
+        char* sl = strrchr(cwd, '/');
+        if (sl) *sl = '\0';                               // la cartella di segvault.json
+        snprintf(key, sizeof(key), "%.4100s#%d", where, i);
+        procs_ensure(s->psup, key, nm ? nm : cmd, cmd, cwd, port);
+    }
+    json_free(j);
+}
+
 // P4.24: i pool dei segvault.json senza richieste da php_idle_ms si fermano (ripartono alla richiesta seguente)
 static void php_cfg_reap(SvServer* s) {
     double idle = s->cfg.php_idle_ms > 0 ? s->cfg.php_idle_ms : 10 * 60 * 1000.0, now = now_ms();
@@ -6181,6 +6240,9 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
                 }
                 snprintf(st->php, sizeof(st->php), "%s", pv);
             }
+            if (cfg->sites[i].proc && cfg->sites[i].proc[0] && !(st->proc = strdup(cfg->sites[i].proc))) {
+                snprintf(err, errsz, "out of memory"); sv_server_free(s); return NULL;
+            }
             if (!strncasecmp(tg, "http", 4) || strspn(tg, "0123456789") == strlen(tg) || (strchr(tg, ':') && !path_is(tg, S_IFDIR))) {
                 if (!px_parse_target(tg, st->phost, sizeof(st->phost), &st->pport)) {
                     snprintf(err, errsz, "site %.100s: invalid address '%.200s' (e.g. http://127.0.0.1:5173)", nm, tg);
@@ -6197,6 +6259,14 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
         }
     }
     s->cfg.sites = NULL;
+    // P4.10: i processi dei siti partono con il server
+    s->psup = procs_create(proc_logged, s);
+    for (int i = 0; s->psup && i < s->n_sites; i++)
+        if (s->sites[i].proc) {
+            char key[160];
+            snprintf(key, sizeof(key), "site:%s", s->sites[i].name);
+            procs_ensure(s->psup, key, s->sites[i].name, s->sites[i].proc, s->sites[i].dir, s->sites[i].dir ? 0 : s->sites[i].pport);
+        }
     // cartella del sito in forma assoluta (DOCUMENT_ROOT di PHP)
     if (s->static_dir) {
         char abs[4096] = "";
@@ -6346,6 +6416,7 @@ void sv_server_run(SvServer* s) {
         db_sync_tick();                              // synchronous = NORMAL: le scritture in autocommit su disco entro 100 ms
         audit_sync_tick(s);
         php_cfg_reap(s);                             // P4.24: pool dei segvault.json fermi da troppo
+        procs_tick(s->psup);                         // P4.10: uscita dei processi, riavvii
         if (r <= 0) continue;
         struct sockaddr_storage peer;
         socklen_t pl = sizeof(peer);
@@ -6441,6 +6512,9 @@ void sv_server_run(SvServer* s) {
 
 void sv_server_free(SvServer* s) {
     if (!s) return;
+    procs_free(s->psup);                                  // P4.10: i processi dei siti (con i loro figli), finché il registro c'è
+    s->psup = NULL;
+    if (!s) return;
     if (s->bk_protected) {
         if (s->static_dir) db_backup_protect(s->static_dir, false);
         for (int i = 0; i < s->n_sites; i++) if (s->sites[i].dir) db_backup_protect(s->sites[i].dir, false);
@@ -6487,8 +6561,9 @@ void sv_server_free(SvServer* s) {
     free(s->default_db);
     free(s->static_dir);
     free(s->doc_root);
-    for (int i = 0; i < s->n_sites; i++) free(s->sites[i].dir);
+    for (int i = 0; i < s->n_sites; i++) { free(s->sites[i].dir); free(s->sites[i].proc); }
     free(s->sites);
+    for (int i = 0; i < s->n_proc_roots; i++) free(s->proc_roots[i]);
     for (int i = 0; i < PHP_REFS; i++) if (s->php_refs[i].pool) fcgi_pool_free(s->php_refs[i].pool);   // s->php e le altre versioni
     for (int i = 0; i < s->npv; i++) free(s->pv[i].path);
     free(s->php_cgi_path);

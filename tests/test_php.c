@@ -1173,7 +1173,7 @@ int main(int argc, char** argv) {
         put(sd, "index.php", "echo\n"); put(sd, ".php-version", "php-7.4\n");
         put(sep, "index.php", "echo\n"); put(se, ".php-version", "8.2\n");
         SvPhpVersion vers[2] = { { "8.3", p83 }, { "8.2.27", p82 } };
-        SvSite named[1] = { { "n", sc, "8.3" } };
+        SvSite named[1] = { { "n", sc, "8.3", NULL } };
         SvServerConfig cfg = { .port = 0, .static_dir = vw, .quiet = true, .php_cgi = self, .php_workers = 2, .timeout_ms = 5000,
                                .php_versions = vers, .n_php_versions = 2, .sites = named, .n_sites = 1 };
         SvServer* s = start(&cfg, &th);

@@ -205,6 +205,10 @@ static void usage(const char* argv0) {
            "                        next to segvault-server, php-cgi8.3 on the PATH). A site runs the version named\n"
            "                        in its .php-version file (or .tool-versions, or the one of --site-php)\n"
            "      --site-php NAME=V PHP version of the site NAME given with --site (e.g. --site-php shop=8.3)\n"
+           "      --site-proc NAME=CMD  keep CMD running with the site NAME given with --site (e.g. --site app=5173\n"
+           "                        --site-proc app=\"npm run dev\"): restarted if it exits, stopped with the server\n"
+           "      --allow-procs     also run the \"procs\" listed in the segvault.json of a project, on its first\n"
+           "                        request (off by default: a folder copied from others must not start programs)\n"
            "      --mail-port P     catch outgoing email: an SMTP server on port P (e.g. 1025) keeps every message\n"
            "                        instead of delivering it; read them at http://localhost:PORT/.segvault/mail/\n"
            "                        (PHP mail() is routed there automatically)\n"
@@ -258,6 +262,8 @@ int main(int argc, char** argv) {
     static char php_ver_buf[16][1100];
     static char site_php_buf[64][160];
     int n_site_php = 0;
+    static char site_proc_buf[64][1100];                  // P4.10: --site-proc NOME=COMANDO
+    int n_site_proc = 0;
     bool trust_ca = false, renew_ca = false, background = false;
     // servizio dell'utente: stessa riga di comando, senza questa opzione
     for (int i = 1; i < argc; i++) {
@@ -351,6 +357,16 @@ int main(int argc, char** argv) {
             }
             snprintf(site_php_buf[n_site_php++], sizeof(site_php_buf[0]), "%s", v);
         }
+        else if (ARG("--site-proc", "--site-proc")) {
+            const char* v = argv[++i];
+            const char* eq = strchr(v, '=');
+            if (!eq || eq == v || !eq[1] || n_site_proc >= 64 || strlen(v) >= sizeof(site_proc_buf[0])) {
+                fprintf(stderr, "--site-proc NAME=COMMAND (e.g. --site-proc app=\"npm run dev\")\n");
+                return 2;
+            }
+            snprintf(site_proc_buf[n_site_proc++], sizeof(site_proc_buf[0]), "%s", v);
+        }
+        else if (!strcmp(a, "--allow-procs")) cfg.allow_procs = true;
         else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
         else if (ARG("--mail-dir", "--mail-dir")) cfg.mail_dir = argv[++i];
         else if (ARG("--mail-max-mb", "--mail-max-mb")) cfg.mail_max_mb = atoi(argv[++i]);
@@ -404,6 +420,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         sites[found].php = eq + 1;
+    }
+    for (int k = 0; k < n_site_proc; k++) {               // --site-proc NAME=COMMAND: un sito dato con --site
+        char* eq = strchr(site_proc_buf[k], '=');
+        *eq = '\0';
+        int found = -1;
+        for (int j = 0; j < cfg.n_sites; j++) if (!strcasecmp(sites[j].name, site_proc_buf[k])) found = j;
+        if (found < 0) { fprintf(stderr, "--site-proc %s: no --site with that name\n", site_proc_buf[k]); return 2; }
+        sites[found].proc = eq + 1;
     }
     if (cfg.timeout_ms < 0) cfg.timeout_ms = 0;
     if (g_bk_dir && g_bk_every <= 0) g_bk_every = 60;

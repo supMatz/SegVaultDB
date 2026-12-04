@@ -895,6 +895,8 @@ make server                                   # ./segvault-server (make windows:
 | `--php-workers N` | processi `php-cgi`, cioè richieste PHP eseguite insieme (default 4) |
 | `--php-version V=PATH` | un'altra versione di PHP oltre a `--php` (ripetibile; quelle in `php/` e sul `PATH` si trovano da sole) |
 | `--site-php NOME=V` | versione di PHP del sito `NOME` dato con `--site` (per le cartelle: file `.php-version`) |
+| `--site-proc NOME=CMD` | tiene in vita `CMD` con il sito `NOME` (es. `--site app=5173 --site-proc app="npm run dev"`): riavviato se esce, fermato con il server insieme ai suoi figli |
+| `--allow-procs` | esegue anche i `"procs"` del `segvault.json` di un progetto, alla prima richiesta (spento: una cartella copiata da altri non deve avviare programmi) |
 | `--api-prefix P` | dove sta l'API HTTP (default `/api/v1`; `none` = spenta, resta il protocollo MySQL) |
 | `--timeout S` | ferma una richiesta che dura più di `S` secondi (default 30) |
 | `--max-body MB` | corpo massimo di una richiesta (default 16) |
@@ -929,7 +931,9 @@ progetto, senza toccare il `php.ini` degli altri:
 ```
 
 Ogni combinazione diversa ha i suoi processi, avviati alla prima richiesta e fermati dopo 10 minuti senza richieste
-(ripartono alla seguente). La versione di `segvault.json` vale prima di `.php-version` e dopo `--site-php`. Nomi di
+(ripartono alla seguente). Con `--allow-procs` lo stesso file tiene in vita i processi del progetto (dev server, worker
+delle code), avviati alla prima richiesta al sito, con l'uscita nel registro (servizio `proc`), riavviati se escono e
+fermati con il server: `"procs": [ { "name": "vite", "command": "npm run dev", "port": 5173 }, "php artisan queue:work" ]`. La versione di `segvault.json` vale prima di `.php-version` e dopo `--site-php`. Nomi di
 estensioni e chiavi solo con lettere, cifre, `_` e `.`; il resto si salta.
 
 **Xdebug solo quando serve.** Le richieste con il cookie `XDEBUG_SESSION` o `XDEBUG_TRIGGER` (quello che mettono

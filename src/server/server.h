@@ -22,6 +22,9 @@ typedef struct {
                               // un dev server: Vite, Next.js, Express, Django, ...; WebSocket compresi)
     const char* php;          // P4.7: versione di PHP del sito ("8.3"); NULL = quella scritta nel file .php-version
                               // della cartella (o di quella sopra public/), altrimenti la predefinita
+    const char* proc;         // P4.10: comando tenuto in vita con il sito ("npm run dev"): parte con il server, nella
+                              // cartella del sito (per un proxy in quella del server, con PORT = la porta del proxy),
+                              // riavviato se esce, fermato con il server. NULL = nessuno
 } SvSite;
 
 // P4.7: una versione di PHP installata accanto a quella predefinita (php_cgi), avviata alla prima richiesta di un
@@ -63,6 +66,8 @@ typedef struct {
     const char* php_cgi;      // percorso di php-cgi: SegVault avvia e sorveglia php_workers processi
     const char* php_fcgi;     // oppure un backend già avviato: "host:porta" o "unix:/percorso.sock" (php-fpm)
     int         php_workers;  // processi php-cgi (0 = 4): richieste PHP eseguite insieme
+    bool        allow_procs;  // P4.10: anche i "procs" dei segvault.json dei progetti (alla prima richiesta al sito). Spento:
+                              // una cartella copiata da altri non deve poter avviare programmi solo perché è servita
     int         php_idle_ms;  // P4.24: un pool con le impostazioni di un segvault.json si ferma dopo tanto senza richieste
                               // (0 = 10 minuti); riparte alla richiesta seguente
     const SvPhpVersion* php_versions;   // P4.7: altre versioni (vedi fcgi_find_php_versions), solo con php_cgi

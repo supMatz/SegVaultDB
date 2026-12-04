@@ -16,8 +16,49 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include <errno.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
 #include "harness.h"
+
+// P4.10: un dev server finto (test_web --fake-dev PORTA FILE_PID): risponde "fake dev <pid>", /crash lo fa uscire
+static int fake_dev(int port, const char* pidfile) {
+    FILE* f = fopen(pidfile, "w");
+    if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); }
+    int l = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    if (bind(l, (struct sockaddr*)&a, sizeof(a)) || listen(l, 8)) return 1;
+    for (;;) {
+        int c = accept(l, NULL, NULL);
+        if (c < 0) continue;
+        char req[2048];
+        ssize_t g = recv(c, req, sizeof(req) - 1, 0);
+        req[g > 0 ? g : 0] = 0;
+        bool crash = strstr(req, "GET /crash") != NULL;
+        char body[64], resp[256];
+        int bl = snprintf(body, sizeof(body), "fake dev %d", (int)getpid());
+        int rl = snprintf(resp, sizeof(resp), "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", bl, body);
+        if (send(c, resp, (size_t)rl, MSG_NOSIGNAL) < 0) {}
+        close(c);
+        if (crash) return 3;
+    }
+}
+static int read_pid(const char* path) {
+    FILE* f = fopen(path, "r");
+    int v = 0;
+    if (f) { if (fscanf(f, "%d", &v) != 1) v = 0; fclose(f); }
+    return v;
+}
+static bool pid_alive(int pid) {
+    if (pid <= 0 || kill(pid, 0) != 0) return false;
+    char st[64], path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", pid);         // (uno zombie non conta)
+    FILE* f = fopen(path, "r");
+    char state = 0;
+    if (f) { if (fscanf(f, "%*d %63s %c", st, &state) != 2) state = 0; fclose(f); }
+    return state != 'Z';
+}
 
 
 static int connect_to(int port) {
@@ -232,7 +273,14 @@ static int free_port(void) {
 
 static void* run_server(void* s) { sv_server_run((SvServer*)s); return NULL; }
 
-int main(void) {
+int main(int argc, char** argv) {
+    if (argc == 4 && !strcmp(argv[1], "--fake-dev")) return fake_dev(atoi(argv[2]), argv[3]);
+    // protezione dalla ricorsione (come test_php): un figlio con argomenti inattesi non rilancia la suite
+    if (getenv("SV_TEST_WEB_CHILD")) { fprintf(stderr, "test_web: started as a child with unexpected arguments, refusing to recurse\n"); return 3; }
+    setenv("SV_TEST_WEB_CHILD", "1", 1);
+    char self[1024];
+    ssize_t sl = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    self[sl > 0 ? sl : 0] = 0;
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     char tmp[] = "/tmp/sv_web_XXXXXX";
     if (!mkdtemp(tmp)) return 1;
@@ -270,7 +318,7 @@ int main(void) {
     snprintf(other, sizeof(other), "%s/other", tmp);
     snprintf(bk, sizeof(bk), "http://127.0.0.1:%d", bport);
     snprintf(dead, sizeof(dead), "%d", free_port());
-    SvSite sites[] = { { "ext", other, NULL }, { "app", bk, NULL }, { "Shop.Example.Com", other, NULL }, { "down", dead, NULL } };
+    SvSite sites[] = { { "ext", other, NULL, NULL }, { "app", bk, NULL, NULL }, { "Shop.Example.Com", other, NULL, NULL }, { "down", dead, NULL, NULL } };
     SvServerConfig cfg = { .port = 0, .static_dir = www, .quiet = true, .dir_listing = true, .sites = sites, .n_sites = 4 };
     char err[300];
     SvServer* s = sv_server_start(&cfg, err, sizeof(err));
@@ -604,6 +652,79 @@ int main(void) {
         sv_server_free(busy);
     }
 
+    // ── P4.10: processi tenuti in vita con il sito: un dev server dietro al proxy, riavviato se esce, fermato col server ──
+    {
+        int dport = sv_next_free_port("127.0.0.1", 20000 + (int)(getpid() % 20000));
+        char pidf[400], childf[400], cmd[2000], tgt[16];
+        snprintf(pidf, sizeof(pidf), "%s/dev.pid", tmp);
+        snprintf(childf, sizeof(childf), "%s/child.pid", tmp);
+        // (anche un figlio in background: fermare il sito deve fermare tutto il gruppo)
+        snprintf(cmd, sizeof(cmd), "sleep 600 & echo $! > '%s'; exec '%s' --fake-dev %d '%s'", childf, self, dport, pidf);
+        snprintf(tgt, sizeof(tgt), "%d", dport);
+        SvSite ps[1] = { { "devapp", tgt, NULL, cmd } };
+        SvServerConfig c8 = { .port = 0, .quiet = true, .sites = ps, .n_sites = 1 };
+        SvServer* s8 = sv_server_start(&c8, err, sizeof(err));
+        CHECK(s8 != NULL, "server with a site process: %s", s8 ? "" : err);
+        pthread_t t8;
+        if (s8) pthread_create(&t8, NULL, run_server, s8);
+        int p8 = s8 ? sv_server_port(s8) : 0;
+        Resp rr = {0};
+        for (int i = 0; i < 50 && s8; i++) {                 // il dev server parte con il server
+            free(rr.body);
+            rr = get(p8, "devapp.localhost", "/");
+            if (rr.status == 200 && has(&rr, "fake dev")) break;
+            usleep(100000);
+        }
+        CHECK(rr.status == 200 && has(&rr, "fake dev"), "the proxy reaches the site's process: %d %.80s", rr.status, rr.body ? rr.body : "");
+        free(rr.body);
+        int pid1 = read_pid(pidf), child1 = read_pid(childf);
+        rr = get(p8, "devapp.localhost", "/crash");
+        free(rr.body);
+        rr = (Resp){0};
+        int pid2 = 0;
+        for (int i = 0; i < 80 && s8; i++) {                 // uscito: riavviato (dopo 2 s)
+            usleep(100000);
+            pid2 = read_pid(pidf);
+            if (pid2 && pid2 != pid1) {
+                free(rr.body);
+                rr = get(p8, "devapp.localhost", "/");
+                if (rr.status == 200) break;
+            }
+        }
+        CHECK(pid1 > 0 && pid2 > 0 && pid2 != pid1 && rr.status == 200, "a process that exits is restarted: pid %d -> %d (%d)", pid1, pid2, rr.status);
+        free(rr.body);
+        CHECK(!pid_alive(child1), "the old background child went with its process (%d)", child1);
+        int child2 = read_pid(childf);
+        if (s8) { sv_server_stop(s8); pthread_join(t8, NULL); sv_server_free(s8); }
+        usleep(200000);
+        CHECK(pid2 > 0 && !pid_alive(pid2) && child2 > 0 && !pid_alive(child2), "stopping the server stops the process and its children (%d, %d)", pid2, child2);
+
+        // segvault.json "procs": solo con --allow-procs, alla prima richiesta al sito
+        char pj[400], mk[500], js[1200];
+        snprintf(pj, sizeof(pj), "%s/projp", www); mkdir(pj, 0755);
+        snprintf(mk, sizeof(mk), "%s/worker.pid", tmp);
+        snprintf(js, sizeof(js), "{ \"procs\": [ { \"name\": \"worker\", \"command\": \"echo $$ > '%s'; exec sleep 600\" } ] }", mk);
+        snprintf(p, sizeof(p), "%s/segvault.json", pj); put(p, js);
+        snprintf(p, sizeof(p), "%s/index.html", pj); put(p, "project");
+        for (int allow = 0; allow < 2; allow++) {
+            remove(mk);
+            SvServerConfig c9 = { .port = 0, .quiet = true, .static_dir = www, .allow_procs = allow != 0 };
+            SvServer* s9 = sv_server_start(&c9, err, sizeof(err));
+            pthread_t t9;
+            if (s9) pthread_create(&t9, NULL, run_server, s9);
+            rr = s9 ? get(sv_server_port(s9), "projp.localhost", "/") : (Resp){0};
+            CHECK(rr.status == 200 && has(&rr, "project"), "project site answers (%d)", rr.status);
+            free(rr.body);
+            int wp = 0;
+            for (int i = 0; i < 30 && !wp; i++) { usleep(100000); wp = read_pid(mk); }
+            if (!allow) CHECK(wp == 0, "without --allow-procs the project's processes do not start");
+            else CHECK(wp > 0 && pid_alive(wp), "with --allow-procs the project's process starts on the first request (%d)", wp);
+            if (s9) { sv_server_stop(s9); pthread_join(t9, NULL); sv_server_free(s9); }
+            usleep(200000);
+            if (allow) CHECK(wp > 0 && !pid_alive(wp), "and stops with the server (%d)", wp);
+        }
+    }
+
     // ── programmi CGI (--cgi): sh, Perl, Python ──
     {
         char cg[400], f[500];
@@ -716,13 +837,13 @@ int main(void) {
     }
 
     // configurazioni sbagliate
-    SvSite bad1[] = { { "../x", www, NULL } };
+    SvSite bad1[] = { { "../x", www, NULL, NULL } };
     SvServerConfig c3 = { .port = 0, .quiet = true, .sites = bad1, .n_sites = 1 };
     CHECK(!sv_server_start(&c3, err, sizeof(err)) && strstr(err, "invalid site name"), "bad name: %s", err);
-    SvSite bad2[] = { { "a", "/nonexistent/folder", NULL } };
+    SvSite bad2[] = { { "a", "/nonexistent/folder", NULL, NULL } };
     c3.sites = bad2;
     CHECK(!sv_server_start(&c3, err, sizeof(err)) && strstr(err, "not found"), "bad folder: %s", err);
-    SvSite bad3[] = { { "a", "http://127.0.0.1:99999", NULL } };
+    SvSite bad3[] = { { "a", "http://127.0.0.1:99999", NULL, NULL } };
     c3.sites = bad3;
     CHECK(!sv_server_start(&c3, err, sizeof(err)) && strstr(err, "invalid address"), "bad port: %s", err);
 

@@ -36,7 +36,7 @@ parallelo, C alla fine.
 
 ### Fase B — prodotto
 - [ ] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
-- [ ] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
+- [x] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
 - [x] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
 - [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
       `get-php.cmd` con hash
@@ -1197,11 +1197,18 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Do:** recipes in a JSON file (download URL + checksum source, post-steps): WordPress (`latest.tar.gz` + checksum from the official API, `wp-config.php` with a dedicated DB user and random salts), Laravel / Symfony (`composer create-project` when Composer is present, else a verified `composer.phar`), Drupal, blank; create database + user (strong random password), write `.env`, open `https://NAME.localhost`; progress and log in the GUI. Rejected: bundling the applications (package size, stale versions).
   - **Done when:** a scripted run creates a WordPress site whose install page answers 200 and whose `wp-config.php` connects; the Laravel recipe reaches the welcome page when Composer is available.
 
-- [ ] **P4.10 `[OPS]` Dev servers and workers are not managed: `--site app=5173` proxies to a process the user must start** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [x] **P4.10 `[OPS]` Dev servers and workers are not managed: `--site app=5173` proxies to a process the user must start** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `src/server/server.c` named sites with a proxy target (`Site.phost` / `pport`, set up around `:5046-5070`); `README.md:133` (`--site app=5173` → Vite / Next.js); no process supervision besides php-cgi (`src/server/fastcgi.c`).
   - **Why:** Laravel + Vite projects need `npm run dev`, `php artisan queue:work`, `schedule:work` running next to the site; Laragon manages Node.js, Python, Ruby and Go versions (laragon.org/docs/multi-version). Today SegVault users keep extra terminals open and the proxy shows 502 when they forget.
   - **Do:** per-site `procs` (command, cwd, env, restart policy, expected port) started / stopped with the site, logs into the existing per-service log view, crash-restart with backoff, children killed with SegVault (Windows Job Objects, POSIX process groups); port auto-assignment + proxy registration. Rejected: bundling Node / Python runtimes (size; users already have nvm / pyenv).
   - **Done when:** a test supervises a fake dev server: proxy routes to it, a crash is restarted, stop kills the whole process tree (Linux and wine).
+  - **Fatto il 2026-12-04:** `src/server/procs.c` (gruppo di processi su POSIX con `PR_SET_PDEATHSIG`, Job Object con
+    KILL_ON_JOB_CLOSE su Windows; uscita nel registro come servizio `proc`; riavvio con attese 1, 2, 4 ... 30 s, di nuovo
+    1 s dopo 30 s di vita; stop: SIGTERM al gruppo, 2 s, SIGKILL). `--site-proc NOME=CMD` (parte con il server, PORT =
+    la porta del proxy) e `"procs"` di `segvault.json` (alla prima richiesta, solo con `--allow-procs`). Test in
+    `tests/test_web.c`: proxy verso il dev server finto, riavvio dopo un crash, stop che ferma anche un figlio in
+    background, procs del progetto con e senza il permesso. **Restano:** wine (il ramo Windows è solo compilato),
+    pannello della GUI (elenco, avvio / arresto a mano, interruttore per `--allow-procs`), porta assegnata da sola.
 
 - [ ] **P4.11 `[COMPAT]` No Redis-compatible cache / queue** — `[code]` · **Size:** `L` · **Deps:** `none`
   - **Where:** missing (no RESP server in `src/server/`).
