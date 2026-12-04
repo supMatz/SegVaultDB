@@ -179,6 +179,10 @@ const char* const SYSVARS[][2] = {
         { "hostname", "localhost" }, { "port", "3306" }, { "license", "MIT" }, { "warning_count", "0" }, { "error_count", "0" },
         { "foreign_key_checks", "ON" }, { "unique_checks", "ON" }, { "sql_safe_updates", "OFF" }, { "innodb_strict_mode", "ON" },
         { "explicit_defaults_for_timestamp", "ON" }, { "default_week_format", "0" }, { "div_precision_increment", "4" },
+        // letti dall'intestazione dei dump di mysqldump e dagli strumenti (P3.13): SET @OLD_SQL_NOTES=@@SQL_NOTES, ...
+        { "sql_notes", "1" }, { "sql_log_bin", "1" }, { "sql_quote_show_create", "1" }, { "sql_warnings", "0" },
+        { "gtid_mode", "OFF" }, { "enforce_gtid_consistency", "OFF" }, { "log_bin", "0" }, { "net_read_timeout", "30" },
+        { "net_write_timeout", "60" }, { "information_schema_stats_expiry", "86400" }, { "innodb_lock_wait_timeout", "50" },
         { NULL, NULL },
 };
 // sql_mode che descrive i controlli che il motore fa davvero (P4.5; prima ''): errori sui valori fuori tipo

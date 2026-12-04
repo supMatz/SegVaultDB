@@ -368,6 +368,82 @@ static void rr_test(void) {
     db_session_end(b);
 }
 
+// P1.18: lock per riga anche con chiavi primarie di più colonne (tabelle ponte, pivot di Laravel / WordPress)
+static void composite_row_lock_test(void) {
+    ok("CREATE DATABASE ck");
+    ok("USE ck");
+    ok("CREATE TABLE ol (ord INT, prod VARCHAR(20), qty INT, PRIMARY KEY (ord, prod))");
+    ok("INSERT INTO ol VALUES (1, 'mela', 1), (1, 'pera', 1), (2, 'mela', 1), (2, 'pera', 1)");
+    DbSession* a = db_session_new();
+    DbSession* b = db_session_new();
+    sok(a, "USE ck");
+    sok(b, "USE ck");
+    db_set_lock_wait_timeout(300);
+    int r0 = db_row_lock_statements();
+    CHECK(sok(a, "BEGIN") && sok(a, "UPDATE ol SET qty = 10 WHERE ord = 1 AND prod = 'mela'"), "A updates (1, mela)");
+    double t0 = now_ms();
+    CHECK(sok(b, "UPDATE ol SET qty = 20 WHERE prod = 'pera' AND ord = 1"), "B updates (1, pera) beside A (columns in the other order)");
+    CHECK(now_ms() - t0 < 100 && db_row_lock_statements() - r0 >= 2, "no wait, row locks used (%d)", db_row_lock_statements() - r0);
+    CHECK(sok(b, "DELETE FROM ol WHERE ord = 2 AND prod = 'pera'") && sok(b, "INSERT INTO ol VALUES (3, 'kiwi', 1)") &&
+          sok(b, "UPDATE ol SET qty = qty + 1 WHERE (ord = 2 AND prod = 'mela') OR (ord = 3 AND prod = 'kiwi')"),
+          "B deletes, inserts and updates two keys beside A");
+    CHECK(!sok(b, "UPDATE ol SET qty = 99 WHERE ord = 1 AND prod = 'MELA '"), "the same row in another form waits (_ci, trailing spaces)");
+    CHECK(!sok(b, "UPDATE ol SET qty = 99 WHERE ord = 1"), "half the key: the whole table, which waits for A");
+    CHECK(!sok(b, "INSERT INTO ol VALUES (1, 'mela', 5)"), "a duplicate of A's row waits for A");
+    CHECK(sok(a, "INSERT INTO ol VALUES (4, 'uva', 1)"), "A inserts (4, uva)");
+    CHECK(!sok(b, "INSERT INTO ol VALUES (4, 'uva', 2)"), "B's insert of the same new key waits for A");
+    CHECK(sok(a, "ROLLBACK"), "A rolls back");
+    CHECK(sok(b, "INSERT INTO ol VALUES (4, 'uva', 2)") && sn(b, "SELECT qty FROM ol WHERE ord = 1 AND prod = 'mela'") == 1 &&
+          sn(b, "SELECT qty FROM ol WHERE ord = 1 AND prod = 'pera'") == 20 && sn(b, "SELECT COUNT(*) FROM ol") == 5,
+          "after A's rollback: B's rows kept, A's undone (%lld rows)", sn(b, "SELECT COUNT(*) FROM ol"));
+    // FOR UPDATE per riga anche con la chiave composta; NOWAIT: un lock occupato è subito un errore (prima si aspettava)
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT qty FROM ol WHERE ord = 2 AND prod = 'mela' FOR UPDATE") == 2, "A locks (2, mela) FOR UPDATE");
+    t0 = now_ms();
+    CHECK(sok(b, "UPDATE ol SET qty = 7 WHERE ord = 1 AND prod = 'pera'") && now_ms() - t0 < 100, "B writes another row beside A's FOR UPDATE");
+    db_set_lock_wait_timeout(2000);
+    t0 = now_ms();
+    QueryResult* nw = NULL;
+    enter_wait(b);
+    nw = db_execute("SELECT qty FROM ol WHERE ord = 2 AND prod = 'mela' FOR UPDATE NOWAIT");
+    db_session_leave(b);
+    double nw_ms = now_ms() - t0;
+    CHECK(nw && !nw->success && strstr(nw->error, "NOWAIT is set") && nw_ms < 500, "NOWAIT on A's row fails at once (%.0f ms): %s", nw_ms, nw && nw->error ? nw->error : "");
+    db_result_free(nw);
+    CHECK(sn(b, "SELECT qty FROM ol WHERE ord = 1 AND prod = 'pera' FOR UPDATE NOWAIT") == 7, "NOWAIT on a free row works");
+    CHECK(sok(a, "COMMIT"), "A commits");
+    db_set_lock_wait_timeout(300);
+    // coda di job (Laravel: SELECT ... WHERE reserved ... LIMIT 1 FOR UPDATE, poi UPDATE): il secondo worker aspetta il
+    // primo e prende il job dopo. Prima FOR UPDATE senza chiave prendeva S sulla tabella: tutti e due leggevano il job 1
+    // e all'UPDATE uno finiva in deadlock
+    ok("CREATE TABLE jobs (id INT PRIMARY KEY, reserved INT)");
+    ok("INSERT INTO jobs VALUES (1, 0), (2, 0), (3, 0)");
+    db_set_lock_wait_timeout(5000);
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT id FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE") == 1, "worker A picks job 1");
+    sok(b, "BEGIN");
+    DlArg wb = { b, "SELECT id FROM ck.jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE", false, "" };
+    pthread_t tq;
+    pthread_create(&tq, NULL, dl_thread, &wb);
+    usleep(150000);
+    CHECK(!wb.ok && !wb.err[0], "worker B waits for A at the SELECT ... FOR UPDATE");
+    CHECK(sok(a, "UPDATE jobs SET reserved = 1 WHERE id = 1") && sok(a, "COMMIT"), "A reserves job 1 and commits");
+    pthread_join(tq, NULL);
+    CHECK(wb.ok, "B's FOR UPDATE went through after A: %s", wb.err);
+    CHECK(sn(b, "SELECT id FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE") == 2 && sok(b, "UPDATE jobs SET reserved = 1 WHERE id = 2") &&
+          sok(b, "COMMIT"), "B gets job 2, no deadlock");
+    CHECK(sn(a, "SELECT COUNT(*) FROM jobs WHERE reserved = 1") == 2, "two jobs reserved once each");
+    db_set_lock_wait_timeout(300);
+    // un UNIQUE oltre la chiave: DELETE resta col lock della tabella (una riga rimessa dal ROLLBACK non deve scontrarsi)
+    ok("CREATE TABLE ou (a INT, b INT, code VARCHAR(10) UNIQUE, PRIMARY KEY (a, b))");
+    ok("INSERT INTO ou VALUES (1, 1, 'x'), (1, 2, 'y')");
+    CHECK(sok(a, "BEGIN") && sok(a, "DELETE FROM ou WHERE a = 1 AND b = 1"), "A deletes from a table with another UNIQUE");
+    CHECK(!sok(b, "DELETE FROM ou WHERE a = 1 AND b = 2"), "B waits: DELETE with UNIQUE beyond the key takes the table");
+    CHECK(sok(a, "ROLLBACK") && sn(b, "SELECT COUNT(*) FROM ou") == 2, "rollback restores the row");
+    db_set_lock_wait_timeout(30000);
+    db_session_end(a);
+    db_session_end(b);
+    ok("USE a");
+}
+
 // P1.22: una DDL aspetta solo le transazioni che hanno usato le sue tabelle (metadata lock per tabella, come MySQL)
 static void ddl_mdl_test(void) {
     ok("CREATE DATABASE md");
@@ -1358,6 +1434,7 @@ int main(void) {
     rr_test();
     txread_test();
     ddl_mdl_test();
+    composite_row_lock_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

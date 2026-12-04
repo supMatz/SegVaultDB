@@ -102,6 +102,9 @@ static void fake_conn(int fd) {
         sputs(&out, "BODY="); if (in.len) sadd(&out, in.buf, in.len); sputs(&out, "\n");
         sputs(&out, "ARGV0="); sputs(&out, g_fake_argv0); sputs(&out, "\n");
         sputs(&out, "ARGS="); sputs(&out, g_fake_args); sputs(&out, "\n");
+        char pidl[32];
+        snprintf(pidl, sizeof(pidl), "PID=%d\n", (int)getpid());
+        sputs(&out, pidl);
     }
     // l'uscita in pezzi di dimensioni diverse, come fa PHP
     for (size_t i = 0; i < out.len; ) { size_t k = out.len - i > 7000 ? 7000 : out.len - i; rec(fd, 6, out.buf + i, k); i += k; }
@@ -1271,6 +1274,53 @@ int main(int argc, char** argv) {
         rfree(&r);
         stop(s, th);
         unsetenv("SV_FAKE_XDEBUG");
+
+        // ── P4.24: segvault.json del progetto: versione e impostazioni -d, un pool per configurazione, fermo se inattivo ──
+        char mw[1200], m[6][1300], mp[1400];
+        snprintf(mw, sizeof(mw), "%s/mwww", dir); mkdir(mw, 0755);
+        const char* mn[6] = { "m1", "m2", "m3", "m4", "m5", "m6" };
+        for (int i = 0; i < 6; i++) { snprintf(m[i], sizeof(m[i]), "%s/%s", mw, mn[i]); mkdir(m[i], 0755); }
+        snprintf(mp, sizeof(mp), "%s/public", m[4]); mkdir(mp, 0755);
+        for (int i = 0; i < 6; i++) put(i == 4 ? mp : m[i], "index.php", "echo\n");
+        put(m[0], "segvault.json", "{ \"extensions\": [\"redis\"], \"ini\": { \"memory_limit\": \"1G\", \"display_errors\": false } }");
+        put(m[1], "segvault.json", "{ \"ini\": { \"memory_limit\": \"256M\" } }");
+        put(m[3], "segvault.json", "{ \"php\": \"8.3\" }");
+        put(m[4], "segvault.json", "{ \"ini\": { \"memory_limit\": \"2G\", \"x y\": \"1\", \"evil\": \"a\\nb\" }, \"extensions\": [\"bad;name\", \"intl\"] }");
+        put(m[5], "segvault.json", "{ not json");
+        SvServerConfig cfg3 = { .port = 0, .static_dir = mw, .quiet = true, .php_cgi = self, .php_workers = 1, .timeout_ms = 5000,
+                                .php_versions = vers, .n_php_versions = 2, .php_idle_ms = 400 };
+        s = start(&cfg3, &th);
+        port = sv_server_port(s);
+        struct { const char* host; const char* bin; const char* must; const char* must_not; const char* what; } mc[] = {
+            { "m1.localhost", self, "-d display_errors=Off -d extension=redis -d memory_limit=1G", NULL, "extensions and ini of segvault.json, sorted" },
+            { "m2.localhost", self, "memory_limit=256M", "memory_limit=1G", "another project on the same version: its own -d" },
+            { "m3.localhost", self, NULL, "memory_limit", "no segvault.json: the plain pool" },
+            { "m4.localhost", p83, NULL, "memory_limit=1G", "\"php\": \"8.3\" chooses the version" },
+            { "m5.localhost", self, "-d extension=intl -d memory_limit=2G", "bad", "segvault.json above public/; bad names and values skipped" },
+            { "m6.localhost", self, NULL, "memory_limit", "invalid JSON: ignored" },
+        };
+        char pid_m1[40] = "", pid_m3[40] = "";
+        for (size_t i = 0; i < sizeof(mc) / sizeof(mc[0]); i++) {
+            char h[200];
+            snprintf(h, sizeof(h), "Host: %s\r\n", mc[i].host);
+            r = req(port, "GET", "/index.php", h, NULL);
+            snprintf(want, sizeof(want), "ARGV0=%s\n", mc[i].bin);
+            const char* args = r.body ? strstr(r.body, "ARGS=") : NULL;
+            bool good = r.status == 200 && has(&r, want) && args && (!mc[i].must || strstr(args, mc[i].must)) && (!mc[i].must_not || !strstr(args, mc[i].must_not));
+            CHECK(good, "%s (%d): %.300s", mc[i].what, r.status, args ? args : r.body);
+            const char* pp = r.body ? strstr(r.body, "PID=") : NULL;
+            if (i == 0 && pp) snprintf(pid_m1, sizeof(pid_m1), "%.*s", (int)strcspn(pp, "\n"), pp);
+            if (i == 2 && pp) snprintf(pid_m3, sizeof(pid_m3), "%.*s", (int)strcspn(pp, "\n"), pp);
+            rfree(&r);
+        }
+        usleep(1300 * 1000);                             // oltre php_idle_ms: il pool di m1 si ferma, quello di base no
+        r = req(port, "GET", "/index.php", "Host: m1.localhost\r\n", NULL);
+        CHECK(r.status == 200 && pid_m1[0] && !has(&r, pid_m1) && has(&r, "memory_limit=1G"), "an idle segvault.json pool stops and starts again: %s", pid_m1);
+        rfree(&r);
+        r = req(port, "GET", "/index.php", "Host: m3.localhost\r\n", NULL);
+        CHECK(r.status == 200 && pid_m3[0] && has(&r, pid_m3), "the plain pool is not stopped for being idle");
+        rfree(&r);
+        stop(s, th);
     }
     db_shutdown();
     char cmd[64];

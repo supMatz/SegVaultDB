@@ -2495,6 +2495,16 @@ static bool snapshot_build(uint64_t tx, uint64_t except, int dbi, const char* ta
 }
 
 // SELECT ... FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE: aspetta come in MySQL (niente versione confermata)
+// FOR SHARE / LOCK IN SHARE MODE (letture con lock condiviso); il resto delle letture con lock è FOR UPDATE
+static bool share_read(const TokenList* tl) {
+    for (int i = 0; tl && i + 1 < tl->count; i++) {
+        const Token* t = &tl->tokens[i];
+        if (t->type == TOK_FOR && tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "SHARE")) return true;
+        if (t->text && !strcasecmp(t->text, "LOCK") && tl->tokens[i + 1].type == TOK_IN) return true;
+    }
+    return false;
+}
+
 static bool locking_read(const TokenList* tl) {
     for (int i = 0; tl && i + 1 < tl->count; i++) {
         const Token* t = &tl->tokens[i];
@@ -2537,6 +2547,7 @@ typedef struct {
     LkReq r[MAX_STMT_LOCKS];
     int   n;
     bool  overflow;               // troppe tabelle: si usa il lock globale esclusivo
+    bool  nowait;                 // FOR UPDATE / FOR SHARE NOWAIT: un lock occupato è subito un errore (3572)
 } LockSet;
 
 static void ls_add(LockSet* ls, int db, const char* name, uint8_t mode) {
@@ -2733,6 +2744,77 @@ static bool table_has_other_unique(const TableSchema* ts, int pk) {
     return false;
 }
 
+// ── chiavi primarie di più colonne (P1.18) ──
+// La chiave di una riga è l'hash dei testi canonici delle sue colonne (row_key_text), nell'ordine della chiave
+// primaria: stesso valore per ogni forma con cui il motore troverebbe la riga. Una collisione fa solo aspettare
+static void row_key_combine(char parts[][24], int np, char* out, size_t n) {
+    unsigned long long h = 1469598103934665603ULL;           // FNV-1a
+    for (int i = 0; i < np; i++) {
+        for (const char* p = parts[i]; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ULL; }
+        h ^= 0x1e; h *= 1099511628211ULL;                     // (separatore: "1|23" e "12|3" diversi)
+    }
+    snprintf(out, n, "c%016llx", h);
+}
+
+// le colonne di un vincolo / indice (posizioni o nomi) sono esattamente quelle della chiave primaria?
+static bool same_cols_as_pk(const TableSchema* ts, const int* pkc, int npk, char (*names)[SV_MAX_NAME_LEN], const uint8_t* idx, int n) {
+    if (n != npk) return false;
+    for (int i = 0; i < npk; i++) {
+        bool found = false;
+        for (int j = 0; j < n && !found; j++)
+            found = names ? !strcasecmp(names[j], ts->columns[pkc[i]].name) : idx[j] == pkc[i];
+        if (!found) return false;
+    }
+    return true;
+}
+// UNIQUE oltre la chiave primaria pkc[0..npk) (DELETE con lock per riga: vedi sopra); uno che è la chiave non conta
+static bool table_has_unique_beyond_pk(const TableSchema* ts, const int* pkc, int npk) {
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].unique) return true;
+    for (int k = 0; k < ts->num_constraints; k++)
+        if (ts->constraints[k].kind == CONS_UNIQUE && !same_cols_as_pk(ts, pkc, npk, NULL, ts->constraints[k].cols, ts->constraints[k].ncols)) return true;
+    for (int k = 0; k < ts->num_indexes; k++) {
+        const Index* ix = &ts->indexes[k];
+        if (!ix->unique) continue;
+        if (ix->ncols > 0 ? !same_cols_as_pk(ts, pkc, npk, (char (*)[SV_MAX_NAME_LEN])ix->cols, NULL, ix->ncols)
+                          : !(npk == 1 && !strcasecmp(ix->col_name, ts->columns[pkc[0]].name))) return true;
+    }
+    return false;
+}
+
+// uguaglianze in AND (appiattite) di e: per ogni colonna della chiave il suo testo canonico; false se non si sa
+static bool row_and_eqs(const ASTExpr* e, const TableSchema* ts, const int* pkc, int npk, char parts[][24], bool* have) {
+    if (!e || e->type != EXPR_BINARY) return true;              // (altre condizioni in AND restringono soltanto)
+    if (e->op == OP_AND) return row_and_eqs(e->left, ts, pkc, npk, parts, have) && row_and_eqs(e->right, ts, pkc, npk, parts, have);
+    if (e->op != OP_EQ) return true;
+    for (int i = 0; i < npk; i++) {
+        const Column* col = &ts->columns[pkc[i]];
+        const ASTExpr* c = e->left, *v = e->right;
+        if (!row_is_pk(c, col->name, ts->name)) { c = e->right; v = e->left; }
+        if (!row_is_pk(c, col->name, ts->name)) continue;
+        char t[24];
+        if (!row_key_text(col, v, t, sizeof(t))) return false;
+        if (have[i] && strcmp(parts[i], t)) return false;       // a = 1 AND a = 2: nessuna riga, ma non si complica
+        memcpy(parts[i], t, sizeof(t));
+        have[i] = true;
+    }
+    return true;
+}
+// chiavi composte della condizione: OR di gruppi, ognuno un AND che fissa tutte le colonne della chiave; -1 = non si sa
+static int row_where_keys_multi(const ASTExpr* e, const TableSchema* ts, const int* pkc, int npk, char (*keys)[24], int n) {
+    if (!e) return -1;
+    if (e->type == EXPR_BINARY && e->op == OP_OR) {
+        int a = row_where_keys_multi(e->left, ts, pkc, npk, keys, n);
+        return a < 0 ? -1 : row_where_keys_multi(e->right, ts, pkc, npk, keys, a);
+    }
+    if (n >= ROW_LOCK_MAX || npk > 16) return -1;
+    char parts[16][24];
+    bool have[16] = { false };
+    if (!row_and_eqs(e, ts, pkc, npk, parts, have)) return -1;
+    for (int i = 0; i < npk; i++) if (!have[i]) return -1;
+    row_key_combine(parts, npk, keys[n], sizeof(keys[n]));
+    return n + 1;
+}
+
 static int g_row_stmts;                    // statement eseguiti con i lock per riga (diagnostica, test)
 int db_row_lock_statements(void) { return g_row_stmts; }
 
@@ -2769,25 +2851,32 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
         if (!parent) return;
     }
     int pk = -1, npk = 0;
-    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+    int pkc[16];                                                // colonne della chiave, nell'ordine della chiave
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; if (npk < 16) pkc[npk] = c; npk++; }
     for (int k = 0; k < ts->num_constraints; k++)
-        if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; if (npk == 1) pk = ts->constraints[k].cols[0]; }
+        if (ts->constraints[k].kind == CONS_PRIMARY) {
+            npk = ts->constraints[k].ncols;
+            for (int j = 0; j < npk && j < 16; j++) pkc[j] = ts->constraints[k].cols[j];
+            if (npk == 1) pk = ts->constraints[k].cols[0];
+        }
+    if (npk > 16) return;                                       // (non succede: resta la tabella intera)
     char (*keys)[24] = sv_malloc(sizeof(*keys) * ROW_LOCK_MAX);
     if (!keys) return;
     int nk = -1;
     if (st->type == NODE_UPDATE || st->type == NODE_DELETE) {
-        if (npk != 1 || pk < 0) { free(keys); return; }
-        const Column* pkc = &ts->columns[pk];
+        if (npk < 1 || (npk == 1 && pk < 0)) { free(keys); return; }
         if (st->type == NODE_UPDATE) {
             if (st->update_stmt.multi_from) { free(keys); return; }
             for (int k = 0; k < st->update_stmt.num_sets; k++) {
                 int ci = catalog_get_col_index(ts, st->update_stmt.set_cols[k]);
-                if (ci < 0 || col_is_unique(ts, ci)) { free(keys); return; }
+                if (ci < 0 || col_is_unique(ts, ci)) { free(keys); return; }   // (anche una colonna della chiave)
             }
-            nk = row_where_keys(st->update_stmt.where, pkc, ts->name, keys, 0);
+            nk = npk == 1 ? row_where_keys(st->update_stmt.where, &ts->columns[pk], ts->name, keys, 0)
+                          : row_where_keys_multi(st->update_stmt.where, ts, pkc, npk, keys, 0);
         } else {
-            if (st->delete_stmt.multi_from || table_has_other_unique(ts, pk)) { free(keys); return; }
-            nk = row_where_keys(st->delete_stmt.where, pkc, ts->name, keys, 0);
+            if (st->delete_stmt.multi_from || (npk == 1 ? table_has_other_unique(ts, pk) : table_has_unique_beyond_pk(ts, pkc, npk))) { free(keys); return; }
+            nk = npk == 1 ? row_where_keys(st->delete_stmt.where, &ts->columns[pk], ts->name, keys, 0)
+                          : row_where_keys_multi(st->delete_stmt.where, ts, pkc, npk, keys, 0);
         }
     } else if (st->type == NODE_INSERT) {
         const ASTNode* n = st;
@@ -2805,7 +2894,26 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
                 if (nk >= ROW_LOCK_MAX || !row_key_text(&ts->columns[pk], v, keys[nk], sizeof(keys[nk]))) nk = -1;
                 else nk++;
             }
-        } else if (npk > 1) nk = -1;                             // chiave di più colonne: la tabella intera
+        } else if (npk > 1) {                                   // chiave di più colonne: ogni riga deve darle tutte
+            int at[16];
+            for (int i = 0; i < npk && nk >= 0; i++) {
+                at[i] = -1;
+                if (n->insert_stmt.num_cols == 0) at[i] = pkc[i];
+                else for (int k = 0; k < n->insert_stmt.num_cols; k++) if (!strcasecmp(n->insert_stmt.columns[k], ts->columns[pkc[i]].name)) at[i] = k;
+                if (at[i] < 0 || ts->columns[pkc[i]].auto_increment) nk = -1;   // dal DEFAULT o generata: non si sa
+            }
+            for (int r = 0; r < n->insert_stmt.num_rows && nk >= 0; r++) {
+                char parts[16][24];
+                for (int i = 0; i < npk && nk >= 0; i++) {
+                    const ASTExpr* v = at[i] < n->insert_stmt.num_values ? n->insert_stmt.values[r * n->insert_stmt.num_values + at[i]] : NULL;
+                    if (!row_key_text(&ts->columns[pkc[i]], v, parts[i], sizeof(parts[i]))) nk = -1;
+                }
+                if (nk < 0) break;
+                if (nk >= ROW_LOCK_MAX) { nk = -1; break; }
+                row_key_combine(parts, npk, keys[nk], sizeof(keys[nk]));
+                nk++;
+            }
+        }
     }
     // padri: la chiave riferita da ogni riga inserita (valore letterale, sulla chiave primaria di una colonna del padre)
     LkReq* par = NULL;
@@ -2876,7 +2984,7 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
 // lock S sulla tabella fino al COMMIT: due transazioni che leggevano con FOR UPDATE righe diverse e poi le aggiornavano
 // (il carrello di un negozio) convertivano entrambe S -> X e una finiva in deadlock (1213)
 static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls) {
-    if (g_chg_lost || ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_S) return;
+    if (g_chg_lost || ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || (ls->r[0].mode != LK_S && ls->r[0].mode != LK_X)) return;
     if (st->type != NODE_SELECT || st->select_stmt.num_joins || st->select_stmt.from_sub || st->select_stmt.set_next ||
         st->select_stmt.from_tf || st->select_stmt.num_ctes || !st->select_stmt.where) return;
     const char* tname = st->select_stmt.table_name;
@@ -2885,10 +2993,15 @@ static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls)
     TableSchema* ts = catalog_get_table(g_db.catalog, d->name, tname);
     if (!ts) return;
     int pk = -1, npk = 0;
-    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+    int pkc[16];                                                // (anche chiavi di più colonne, come row_lock_refine)
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; if (npk < 16) pkc[npk] = c; npk++; }
     for (int k = 0; k < ts->num_constraints; k++)
-        if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; if (npk == 1) pk = ts->constraints[k].cols[0]; }
-    if (npk != 1 || pk < 0) return;
+        if (ts->constraints[k].kind == CONS_PRIMARY) {
+            npk = ts->constraints[k].ncols;
+            for (int j = 0; j < npk && j < 16; j++) pkc[j] = ts->constraints[k].cols[j];
+            if (npk == 1) pk = ts->constraints[k].cols[0];
+        }
+    if (npk < 1 || npk > 16 || (npk == 1 && pk < 0)) return;
     bool share = false;
     for (int i = 0; tl && i + 1 < tl->count; i++) {
         const Token* t = &tl->tokens[i];
@@ -2898,8 +3011,11 @@ static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls)
     char (*keys)[24] = sv_malloc(sizeof(*keys) * ROW_LOCK_MAX);
     if (!keys) return;
     const char* alias = st->select_stmt.table_alias[0] ? st->select_stmt.table_alias : ts->name;
-    int nk = row_where_keys(st->select_stmt.where, &ts->columns[pk], alias, keys, 0);
-    if (nk < 0 && strcasecmp(alias, ts->name)) nk = row_where_keys(st->select_stmt.where, &ts->columns[pk], ts->name, keys, 0);
+    int nk;
+    if (npk == 1) {
+        nk = row_where_keys(st->select_stmt.where, &ts->columns[pk], alias, keys, 0);
+        if (nk < 0 && strcasecmp(alias, ts->name)) nk = row_where_keys(st->select_stmt.where, &ts->columns[pk], ts->name, keys, 0);
+    } else nk = strcasecmp(alias, ts->name) ? -1 : row_where_keys_multi(st->select_stmt.where, ts, pkc, npk, keys, 0);   // (alias: la tabella)
     if (nk < 0 || nk + 2 > MAX_STMT_LOCKS) { free(keys); return; }
     LkReq tab = ls->r[0], glob = ls->r[1];
     tab.mode = share ? LK_IS : LK_IX;
@@ -2953,11 +3069,19 @@ static bool ls_add_mdl(LockSet* ls, uint8_t mode) {
 static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
     ls->n = 0;
     ls->overflow = false;
+    ls->nowait = false;
+    for (int i = 1; tl && i < tl->count; i++)                   // ... FOR UPDATE NOWAIT / FOR SHARE NOWAIT
+        if (tl->tokens[i].text && !strcasecmp(tl->tokens[i].text, "NOWAIT") && tl->tokens[i - 1].text &&
+            (!strcasecmp(tl->tokens[i - 1].text, "UPDATE") || !strcasecmp(tl->tokens[i - 1].text, "SHARE"))) ls->nowait = true;
     int kind = stmt_lock_kind(st);
     if (kind == 2 && call_changes_schema(st, dbi)) kind = 3;
     if (kind == 0) return;
     bool scoped = kind == 3 && ddl_table_scoped(st);
-    if (kind != 3 || scoped) ls_scan_tokens(ls, dbi, tl, kind == 1 ? LK_S : LK_X, 0);
+    // SELECT ... FOR UPDATE: X sulle tabelle (prima S, come una lettura: due transazioni leggevano la stessa riga "per
+    // aggiornarla" e poi andavano in deadlock all'UPDATE, la coda dei job di Laravel con due worker). row_lock_select
+    // lo riduce a IX + X sulle righe quando la condizione dice le chiavi
+    bool for_upd = kind == 1 && locking_read(tl) && !share_read(tl);
+    if (kind != 3 || scoped) ls_scan_tokens(ls, dbi, tl, kind == 1 && !for_upd ? LK_S : LK_X, 0);
     bool global_x = (kind == 3 && !scoped) || ls->overflow;
     if (global_x) ls->n = 0;
     LkReq* g = &ls->r[ls->n < MAX_STMT_LOCKS ? ls->n : MAX_STMT_LOCKS - 1];
@@ -3107,6 +3231,7 @@ static int acquire_locks(const LockSet* ls, bool allow_snapshot) {
         if (r == LK_GRANTED) return 0;
         if (r == LK_DEADLOCK) return 1;
         if (allow_snapshot && try_snapshot(ls)) return 3;     // SELECT: la versione confermata, subito
+        if (ls->nowait) { lk_cancel_wait(owner); return 5; }  // NOWAIT: niente attesa (prima veniva ignorato)
         if (sv_thread_cancelled()) { lk_cancel_wait(owner); return 4; }   // KILL QUERY / Annulla della GUI
         if (get_time_ms() - t0 > g_lock_wait_ms || g_lock_depth != TOP_DEPTH) { lk_cancel_wait(owner); return 2; }
         wait_outside_engine(seq, t0 + g_lock_wait_ms);
@@ -3122,6 +3247,7 @@ static QueryResult* lock_error(int why) {
         return result_error("Deadlock found when trying to get lock; try restarting transaction");
     }
     if (why == 4) return result_error("Query cancelled while waiting for a lock held by another session");
+    if (why == 5) return result_error("Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.");
     return result_error("Lock wait timeout exceeded; try restarting transaction (a table is in use by another session's open transaction)");
 }
 
@@ -3363,7 +3489,7 @@ static QueryResult* db_execute_impl(const char* sql) {
             if (snap) lk_modes(lock_owner(), ls->r, ls->n, prior);
             int why = acquire_locks(ls, snap);
             bool rr = (why == 0 || why == 3) && rr_wanted(snap, parsed->statements[0], tokens) && rr_install();
-            result = why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_tracked(parsed->statements[0]);
+            result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : exec_tracked(parsed->statements[0]);
             if (rr) rr_uninstall();
             if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();   // (non sicuro, eseguito: le viste si rinnovano)
             if (why == 3) snapshot_clear();
@@ -3428,7 +3554,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
             why = acquire_locks(ls, plain);
         }
         bool rr = ls && (why == 0 || why == 3) && rr_wanted(plain, parsed->statements[i], tokens) && rr_install();
-        results[i] = !ls ? result_error("Out of memory") : why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_one(parsed->statements[i]);
+        results[i] = !ls ? result_error("Out of memory") : why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : exec_one(parsed->statements[i]);
         if (rr) rr_uninstall();
         if (why == 3) snapshot_clear();
         if (plain) release_plain_read(ls, prior);
@@ -4226,7 +4352,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
         int why = acquire_locks(ls, plain);
         bool rr = (why == 0 || why == 3) && rr_wanted(plain, st, p->tokens) && rr_install();
-        result = why == 1 || why == 2 || why == 4 ? lock_error(why) : exec_tracked(st);
+        result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : exec_tracked(st);
         if (rr) rr_uninstall();
         if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();
         if (why == 3) snapshot_clear();

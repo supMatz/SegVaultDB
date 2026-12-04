@@ -1527,6 +1527,9 @@ int main(void) {
     t("SELECT COLUMN_NAME, JSON_EXTRACT(HISTOGRAM, '$.\"number-of-buckets-specified\"') FROM information_schema.COLUMN_STATISTICS "
       "WHERE SCHEMA_NAME = 'x' AND TABLE_NAME = 't'", "#0");   // (la query di mysqldump 8: nessun istogramma)
     t("FLUSH /*!40101 LOCAL */ TABLES", "OK:0");
+    t("/*!40000 ALTER TABLE conto DISABLE KEYS */", "OK:0");   // (in ogni dump di mysqldump)
+    t("/*!40000 ALTER TABLE conto ENABLE KEYS */", "OK:0");
+    t("SELECT @@SQL_NOTES, @@sql_log_bin, @@gtid_mode", "1|1|OFF");
     t("FLUSH PRIVILEGES", "OK:0");
     t("FLUSH TABLES WITH READ LOCK", "ERR:CONSISTENT SNAPSHOT");
     t("SHOW MASTER STATUS", "#0");

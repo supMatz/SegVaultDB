@@ -63,6 +63,8 @@ typedef struct {
     const char* php_cgi;      // percorso di php-cgi: SegVault avvia e sorveglia php_workers processi
     const char* php_fcgi;     // oppure un backend già avviato: "host:porta" o "unix:/percorso.sock" (php-fpm)
     int         php_workers;  // processi php-cgi (0 = 4): richieste PHP eseguite insieme
+    int         php_idle_ms;  // P4.24: un pool con le impostazioni di un segvault.json si ferma dopo tanto senza richieste
+                              // (0 = 10 minuti); riparte alla richiesta seguente
     const SvPhpVersion* php_versions;   // P4.7: altre versioni (vedi fcgi_find_php_versions), solo con php_cgi
     int         n_php_versions;
     bool        php_start_off;// PHP configurato ma spento all'avvio (si accende con sv_server_service)

@@ -113,6 +113,10 @@ typedef struct {
 // XDEBUG_TRIGGER (le altre restano sul pool veloce). Avviato alla prima che lo chiede; state: 0 da provare,
 // 1 avviato, -1 Xdebug non installato per quella versione o non parte (con svc_mx)
 typedef struct { FcgiPool* pool; int state; } PhpXd;
+// P4.24: pool di una versione con le impostazioni in più del segvault.json di un progetto (estensioni, ini). key:
+// percorso di php-cgi + "\x1f" + righe -d ordinate; last: ultimo uso (per fermarlo dopo php_idle_ms)
+#define PHP_CFG 16
+typedef struct { char* key; FcgiPool* pool; double last; bool failed; } PhpCfg;
 
 typedef struct {
     char       id[33];
@@ -168,6 +172,8 @@ struct SvServer {
     struct { char ver[24]; char* path; FcgiPool* pool; bool failed; char err[200]; PhpXd xd; } pv[PHP_VERS];
     int            npv;
     PhpXd          php_xd;              // P4.8: gemello con Xdebug della predefinita
+    PhpCfg         pcfg[PHP_CFG];       // P4.24: pool con le impostazioni dei progetti (con svc_mx)
+    bool           pcfg_full_warned;
     sv_mutex       pv_mx;
     char           php_ver[24];         // versione della predefinita (dal percorso o da php-cgi -v; "" = non nota)
     bool           php_probed;          // php-cgi -v già chiesto (php_probe_version)
@@ -1826,6 +1832,9 @@ static bool php_on_output(void* ctx, JsonBuf* out) {
 
 static FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t un, char* err, size_t errsz);
 static FcgiPool* php_xd_swap(SvServer* s, FcgiPool* base, const char* ver);
+static FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, const char* ver, const char* where);
+static bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en, char* where, size_t wn);
+static const Site* find_site(SvServer* s, const char* name, size_t n);
 static bool php_xdebug_trigger(const Request* rq);
 static bool client_is_local(const Request* rq);
 static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n);
@@ -1936,8 +1945,15 @@ static void run_php(SvServer* s, Request* rq, Response* rs, const char* script, 
     rs->svc = "php";
     char want[24], used[24];
     php_wanted(s, rq, want, sizeof(want));                // P4.7: versione del sito
+    // P4.24: segvault.json del progetto: la sua versione (dopo --site-php, prima di .php-version) e le sue impostazioni
+    char mver[24], mextra[2048], mwhere[4200];
+    if (php_manifest(rq->root, mver, sizeof(mver), mextra, sizeof(mextra), mwhere, sizeof(mwhere)) && mver[0]) {
+        const Site* mst = rq->site[0] ? find_site(s, rq->site, strlen(rq->site)) : NULL;
+        if (!(mst && mst->php[0])) snprintf(want, sizeof(want), "%s", mver);
+    }
     err[0] = '\0';
     FcgiPool* pool = php_acquire(s, want, used, sizeof(used), err, sizeof(err));
+    if (pool && mextra[0]) pool = php_cfg_swap(s, pool, mextra, used, mwhere);
     // P4.8: la richiesta vuole il debugger. Solo da questo computer: con l'accesso dalla rete locale chiunque altro
     // potrebbe fermare l'IDE sui breakpoint o avere le pagine d'errore di xdebug.mode=develop (valori delle variabili)
     if (pool && client_is_local(rq) && php_xdebug_trigger(rq)) pool = php_xd_swap(s, pool, used);
@@ -4057,6 +4073,7 @@ static unsigned my_errcode(const char* m, const char** state) {
     if (strstr(m, "Access denied")) { *state = "42000"; return 1142; }
     if (strstr(m, "Deadlock found")) { *state = "40001"; return 1213; }
     if (strstr(m, "Lock wait timeout")) { *state = "HY000"; return 1205; }
+    if (strstr(m, "NOWAIT is set")) { *state = "HY000"; return 3572; }   // (ER_LOCK_NOWAIT)
     if (strstr(m, "Duplicate") || strstr(m, "duplicate") || strstr(m, "UNIQUE")) { *state = "23000"; return 1062; }
     if (strstr(m, "FOREIGN KEY") || strstr(m, "foreign key")) { *state = "23000"; return 1452; }
     if (strstr(m, "cannot be NULL") || strstr(m, "NOT NULL")) { *state = "23000"; return 1048; }
@@ -5631,6 +5648,77 @@ static void php_site_version(SvServer* s, const char* name, const char* root, ch
         php_version_file(p, true, out, n);
     }
 }
+// P4.24: segvault.json del progetto (nella cartella del sito o, se è public/, in quella sopra): versione di PHP e
+// impostazioni -d in più ("extension=redis\nmemory_limit=1G", ordinate: la chiave del pool). false se non c'è
+//   { "php": "8.3", "extensions": ["redis", "intl"], "ini": { "memory_limit": "1G", "display_errors": false } }
+// Nomi di estensioni e chiavi solo [A-Za-z0-9_.], valori senza a capo (vanno a php-cgi come argomenti, senza shell):
+// il resto si salta. Niente di più di quello che il codice del sito può già fare
+static bool ini_name_ok(const char* s, size_t n) {
+    if (!n || n > 64) return false;
+    for (size_t i = 0; i < n; i++) if (!isalnum((unsigned char)s[i]) && s[i] != '_' && s[i] != '.') return false;
+    return true;
+}
+static int cmp_str(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
+static bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en, char* where, size_t wn) {
+    ver[0] = extra[0] = where[0] = '\0';
+    if (!root) return false;
+    char p[4200];
+    FILE* f = NULL;
+    size_t rl = strlen(root);
+    snprintf(p, sizeof(p), "%.4000s/segvault.json", root);
+    if (!(f = fopen(p, "rb" SV_FE)) && rl > 7 && !strcmp(root + rl - 7, "/public")) {
+        snprintf(p, sizeof(p), "%.*s/segvault.json", (int)(rl - 7), root);
+        f = fopen(p, "rb" SV_FE);
+    }
+    if (!f) return false;
+    char buf[16384];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    char err[200];
+    JsonVal* j = json_parse(buf, n, err, sizeof(err));
+    if (!j || j->type != JSON_OBJECT) { json_free(j); fprintf(stderr, "[php] %s is not valid JSON: ignored (%s)\n", p, j ? "not an object" : err); return false; }
+    snprintf(where, wn, "%s", p);
+    const JsonVal* v = json_get(j, "php");
+    if (v && v->type == JSON_STRING && fcgi_version_match(v->str, v->str)) snprintf(ver, vn, "%.20s", v->str);
+    else if (v && v->type == JSON_NUMBER && v->num_text) snprintf(ver, vn, "%.20s", v->num_text);   // "php": 8.3
+    char* lines[80];
+    int nl = 0;
+    const JsonVal* ex = json_get(j, "extensions");
+    for (int i = 0; ex && ex->type == JSON_ARRAY && i < ex->count && nl < 40; i++) {
+        const JsonVal* e = &ex->items[i];
+        if (e->type != JSON_STRING || !ini_name_ok(e->str, e->len)) continue;
+        bool zend = !strcmp(e->str, "opcache") || !strcmp(e->str, "xdebug");   // estensioni Zend
+        size_t l = e->len + 20;
+        if ((lines[nl] = malloc(l))) { snprintf(lines[nl], l, "%s=%s", zend ? "zend_extension" : "extension", e->str); nl++; }
+    }
+    const JsonVal* ini = json_get(j, "ini");
+    for (int i = 0; ini && ini->type == JSON_OBJECT && i < ini->count && nl < 80; i++) {
+        const char* k = ini->keys[i];
+        const JsonVal* x = &ini->items[i];
+        char val[520];
+        if (x->type == JSON_STRING && x->len < 500 && !memchr(x->str, '\n', x->len) && !memchr(x->str, '\r', x->len) && strlen(x->str) == x->len)
+            snprintf(val, sizeof(val), "%s", x->str);
+        else if (x->type == JSON_NUMBER && x->num_text) snprintf(val, sizeof(val), "%.500s", x->num_text);
+        else if (x->type == JSON_BOOL) snprintf(val, sizeof(val), "%s", x->boolean ? "On" : "Off");
+        else continue;
+        if (!ini_name_ok(k, strlen(k))) continue;
+        size_t l = strlen(k) + strlen(val) + 2;
+        if ((lines[nl] = malloc(l))) { snprintf(lines[nl], l, "%s=%s", k, val); nl++; }
+    }
+    json_free(j);
+    qsort(lines, (size_t)nl, sizeof(char*), cmp_str);
+    size_t at = 0;
+    for (int i = 0; i < nl; i++) {
+        size_t l = strlen(lines[i]);
+        if (at + l + 2 < en) { memcpy(extra + at, lines[i], l); at += l; extra[at++] = '\n'; }
+        free(lines[i]);
+    }
+    if (at) at--;                                          // (senza l'ultimo a capo)
+    extra[at] = '\0';
+    return true;
+}
+
 static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n) {
     php_site_version(s, rq->site[0] ? rq->site : NULL, rq->root, out, n);
 }
@@ -5819,6 +5907,97 @@ static FcgiPool* php_xd_swap(SvServer* s, FcgiPool* base, const char* ver) {
     return p;
 }
 
+// P4.24: il pool della versione di base con le impostazioni extra (righe "k=v" separate da a capo), avviato qui alla
+// prima richiesta che le vuole. Torna quello da usare (base viene lasciato) o base stesso se non si può
+static FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, const char* ver, const char* where) {
+    if (s->php_fcgi_addr) return base;                    // backend esterno: le sue impostazioni sono sue
+    mx_lock(&s->svc_mx);
+    const char* path = base == s->php ? s->php_cgi_path : NULL;
+    for (int k = 0; !path && k < s->npv; k++) if (base == s->pv[k].pool) path = s->pv[k].path;
+    char key[2200];
+    snprintf(key, sizeof(key), "%.1000s\x1f%s", path ? path : "", extra);
+    int slot = -1, free_slot = -1;
+    for (int i = 0; i < PHP_CFG; i++) {
+        if (s->pcfg[i].key && !strcmp(s->pcfg[i].key, key)) slot = i;
+        else if (!s->pcfg[i].key && free_slot < 0) free_slot = i;
+    }
+    FcgiPool* p = slot >= 0 ? php_acquire_pool(s, s->pcfg[slot].pool) : NULL;
+    bool failed = slot >= 0 && s->pcfg[slot].failed;
+    if (p) s->pcfg[slot].last = now_ms();
+    bool warn_full = slot < 0 && free_slot < 0 && !s->pcfg_full_warned;
+    if (warn_full) s->pcfg_full_warned = true;
+    mx_unlock(&s->svc_mx);
+    if (p) { php_release(s, base); return p; }
+    if (failed || !path) return base;
+    if (warn_full) { fprintf(stderr, "[php] more than %d different segvault.json settings at once: %s runs with the plain PHP\n", PHP_CFG, where); return base; }
+    if (slot < 0 && free_slot < 0) return base;
+    mx_lock(&s->pv_mx);                                   // un avvio alla volta (come le versioni e Xdebug)
+    mx_lock(&s->svc_mx);
+    for (int i = 0; i < PHP_CFG && slot < 0; i++) if (s->pcfg[i].key && !strcmp(s->pcfg[i].key, key)) slot = i;
+    p = slot >= 0 ? php_acquire_pool(s, s->pcfg[slot].pool) : NULL;
+    failed = slot >= 0 && s->pcfg[slot].failed;
+    FcgiPool* def = s->php;
+    mx_unlock(&s->svc_mx);
+    if (!p && !failed) {
+        char (*buf)[1400] = malloc(36 * 1400);
+        const char* ini[36 + 80];
+        char* ex = strdup(extra);
+        char perr[300] = "out of memory";
+        FcgiPool* np = NULL;
+        if (buf && ex) {
+            int n = php_ini_build(s, path, ini, buf);
+            for (char* l = strtok(ex, "\n"); l && n < 36 + 80; l = strtok(NULL, "\n")) ini[n++] = l;   // (dopo: vincono le loro)
+            np = fcgi_pool_spawn(path, s->cfg.php_workers, ini, n, perr, sizeof(perr));
+        }
+        free(buf);
+        free(ex);
+        mx_lock(&s->svc_mx);
+        if (s->php == def && def) {                       // (PHP non è stato fermato nel frattempo)
+            if (slot < 0) for (int i = 0; i < PHP_CFG && slot < 0; i++) if (!s->pcfg[i].key) slot = i;
+            if (slot >= 0) {
+                if (!s->pcfg[slot].key) s->pcfg[slot].key = strdup(key);
+                if (np) {
+                    for (int i = 0; i < PHP_REFS; i++)
+                        if (!s->php_refs[i].pool) { s->php_refs[i].pool = np; s->php_refs[i].refs = 0; s->php_refs[i].retired = false; break; }
+                    s->pcfg[slot].pool = np;
+                    s->pcfg[slot].last = now_ms();
+                    p = php_acquire_pool(s, np);
+                    np = NULL;
+                } else s->pcfg[slot].failed = true;
+            }
+        }
+        mx_unlock(&s->svc_mx);
+        fcgi_pool_free(np);
+        if (p && !s->cfg.quiet) fprintf(stderr, "[php] started PHP %s with the settings of %s\n", ver && ver[0] ? ver : "", where);
+        else if (!p) fprintf(stderr, "[php] PHP with the settings of %s does not start: %s (served by the plain PHP)\n", where, perr);
+    }
+    mx_unlock(&s->pv_mx);
+    if (!p) return base;
+    php_release(s, base);
+    return p;
+}
+
+// P4.24: i pool dei segvault.json senza richieste da php_idle_ms si fermano (ripartono alla richiesta seguente)
+static void php_cfg_reap(SvServer* s) {
+    double idle = s->cfg.php_idle_ms > 0 ? s->cfg.php_idle_ms : 10 * 60 * 1000.0, now = now_ms();
+    FcgiPool* dead[PHP_CFG];
+    int nd = 0;
+    mx_lock(&s->svc_mx);
+    for (int i = 0; i < PHP_CFG; i++) {
+        PhpCfg* c = &s->pcfg[i];
+        if (!c->key || !c->pool || now - c->last < idle) continue;
+        for (int r = 0; r < PHP_REFS; r++)
+            if (s->php_refs[r].pool == c->pool && !s->php_refs[r].retired) {
+                s->php_refs[r].retired = true;
+                if (s->php_refs[r].refs <= 0) { dead[nd++] = c->pool; s->php_refs[r].pool = NULL; }
+            }
+        free(c->key);
+        memset(c, 0, sizeof(*c));
+    }
+    mx_unlock(&s->svc_mx);
+    for (int i = 0; i < nd; i++) fcgi_pool_free(dead[i]);
+}
+
 // ferma la predefinita e le altre versioni (con richieste in corso: alla fine dell'ultima)
 static void svc_php_stop(SvServer* s) {
     FcgiPool* dead[PHP_REFS];
@@ -5829,6 +6008,7 @@ static void svc_php_stop(SvServer* s) {
         if (!p || s->php_refs[i].retired) continue;
         bool ours = p == s->php || p == s->php_xd.pool;
         for (int k = 0; k < s->npv && !ours; k++) ours = p == s->pv[k].pool || p == s->pv[k].xd.pool;
+        for (int k = 0; k < PHP_CFG && !ours; k++) ours = p == s->pcfg[k].pool;
         if (!ours) continue;
         s->php_refs[i].retired = true;
         if (s->php_refs[i].refs <= 0) { dead[nd++] = p; s->php_refs[i].pool = NULL; }
@@ -5836,6 +6016,8 @@ static void svc_php_stop(SvServer* s) {
     s->php = NULL;
     for (int k = 0; k < s->npv; k++) { s->pv[k].pool = NULL; s->pv[k].failed = false; memset(&s->pv[k].xd, 0, sizeof(PhpXd)); }
     memset(&s->php_xd, 0, sizeof(s->php_xd));          // (Xdebug installato nel frattempo: si riprova)
+    for (int k = 0; k < PHP_CFG; k++) { free(s->pcfg[k].key); memset(&s->pcfg[k], 0, sizeof(s->pcfg[k])); }
+    s->pcfg_full_warned = false;
     memset(s->pv_warned, 0, sizeof(s->pv_warned));
     mx_unlock(&s->svc_mx);
     for (int i = 0; i < nd; i++) fcgi_pool_free(dead[i]);
@@ -6163,6 +6345,7 @@ void sv_server_run(SvServer* s) {
         mx_unlock(&s->conn_mx);
         db_sync_tick();                              // synchronous = NORMAL: le scritture in autocommit su disco entro 100 ms
         audit_sync_tick(s);
+        php_cfg_reap(s);                             // P4.24: pool dei segvault.json fermi da troppo
         if (r <= 0) continue;
         struct sockaddr_storage peer;
         socklen_t pl = sizeof(peer);
@@ -6313,6 +6496,7 @@ void sv_server_free(SvServer* s) {
     free(s->mail_dir);
     free(s->mail_relay);
     free(s->mail_relay_ca);
+    for (int k = 0; k < PHP_CFG; k++) free(s->pcfg[k].key);
     free(s->cert_dir);
     free(s->self_exe_path);
     free(s->conn_kind);

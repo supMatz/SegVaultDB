@@ -4816,6 +4816,14 @@ static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
 
 // un'operazione di ALTER TABLE (dopo il nome della tabella)
 static void parse_alter_op(ParserState* ps, ASTNode* n) {
+            // ALTER TABLE t DISABLE / ENABLE KEYS (ogni tabella di un dump di mysqldump): in MySQL vale solo per MyISAM,
+            // InnoDB lo ignora; qui nessun effetto (gli indici si aggiornano a ogni riga)
+            if ((ident_is(ps, "DISABLE") || ident_is(ps, "ENABLE")) && peek2_ident(ps, "KEYS")) {
+                consume(ps);
+                consume(ps);
+                n->alter_table.noop = true;
+                return;
+            }
             // MySQL: CHANGE [COLUMN] vecchio nuovo tipo [attributi]: RENAME COLUMN (se il nome cambia) + tipo
             if (ident_is(ps, "CHANGE")) {
                 consume(ps);
