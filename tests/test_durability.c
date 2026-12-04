@@ -401,7 +401,11 @@ int main(void) {
                 bool good = db_init(WORK);
                 struct rusage ru;
                 getrusage(RUSAGE_SELF, &ru);
+#ifdef __APPLE__
+                long v = good ? (long)(ru.ru_maxrss / 1024) : -1;   // macOS: in byte (Linux: in KB)
+#else
                 long v = good ? ru.ru_maxrss : -1;
+#endif
                 if (write(pfd[1], &v, sizeof(v)) < 0) {}
                 _exit(0);
             }
