@@ -41,7 +41,7 @@ parallelo, C alla fine.
 - [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
       `get-php.cmd` con hash
 - [ ] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
-- [ ] **P4.12** tunnel pubblico per webhook e telefono
+- [x] **P4.12** tunnel pubblico per webhook e telefono
 - [ ] **P4.13** migrazione da XAMPP / Laragon / UniServerZ
 
 ### Fase C — distribuzione
@@ -1222,11 +1222,18 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     ASan e TSan). **Restano:** Lua (`EVAL`: le code di Laravel su Redis lo usano, quindi non vanno: si usa il driver
     database), salvataggio alla chiusura, phpredis / Predis nel job compat, interruttore nel pannello della GUI.
 
-- [ ] **P4.12 `[NET]` No public sharing (tunnel) for webhooks and phone testing** — `[competitor: laragon.org/docs/quick-share]` · **Size:** `S` · **Deps:** `P4.10`
+- [x] **P4.12 `[NET]` No public sharing (tunnel) for webhooks and phone testing** — `[competitor: laragon.org/docs/quick-share]` · **Size:** `S` · **Deps:** `P4.10`
   - **Where:** missing.
   - **Why:** Laragon's Quick share exposes a project through ngrok ("Menu > www > Share", own authtoken, region choice, QR code; laragon.org/docs/quick-share). Payment / OAuth webhooks and mobile testing need a public URL.
   - **Do:** manage `cloudflared` quick tunnels (no account) or ngrok (authtoken) as supervised processes (P4.10), rewrite the `Host` header to `NAME.localhost`, force a token on the API while shared, optional basic auth, a visible "shared" banner and one-click stop. Rejected: running our own relay service (infrastructure and abuse handling).
   - **Done when:** "Share site" yields a public URL that serves the site while `/api/v1/*` answers 401 without the token.
+  - **Fatto il 2026-12-04:** `--share NOME`: cloudflared (PATH o `SEGVAULT_CLOUDFLARED`) come processo del supervisore
+    (P4.10), `--url http://127.0.0.1:PORTA --http-host-header NOME.localhost`, indirizzo letto dall'uscita
+    (`sv_server_share_url`). **Sicurezza:** una richiesta con `Cf-Connecting-Ip` / `Cf-Ray` o `X-Forwarded-For` con un
+    indirizzo esterno è `tunneled`: `client_is_local` falso (niente cruscotto, posta, Xdebug) e `route()` risponde 403
+    all'API e a `/.segvault` (403, non 401 col token: da un tunnel l'API non passa mai). Test in `tests/test_web.c` con
+    un cloudflared finto; senza il riconoscimento API e cruscotto passavano. **Restano:** ngrok (authtoken), pulsante
+    "Share site" e codice QR nel pannello, autenticazione base facoltativa sul sito condiviso.
 
 - [ ] **P4.13 `[UX]` No migration from XAMPP / Laragon / UniServerZ (sites, virtual hosts, PHP settings, databases)** — `[code]` · **Size:** `L` · **Deps:** `P4.6`, `P3.13`
   - **Where:** missing; only PHP auto-detection looks at `C:\xampp\php` and `C:\UniServerZ\core\php83` (`src/server/fastcgi.c:714`).

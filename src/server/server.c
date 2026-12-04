@@ -161,6 +161,8 @@ struct SvServer {
     int            redis_port;
     RespStore*     redis;
     ProcSup*       psup;                // P4.10: processi dei siti e dei progetti
+    char           share_url[200];      // P4.12: indirizzo pubblico del tunnel (con svc_mx)
+    char           share_host[160];     // il sito condiviso (NOME.localhost)
     char*          proc_roots[64];      // cartelle di progetto già guardate per i "procs" (con svc_mx)
     int            n_proc_roots;
     TlsCtx*        tls;                 // HTTPS (NULL = spento)
@@ -262,6 +264,8 @@ typedef struct {
     char   auth[4096];                  // token lunghi (JWT, OAuth): mai troncati, oltre si risponde 431
     char   user[64];                    // utente autenticato (Basic) o "" (root: token o nessun login)
     char   session[80];                 // header X-SegVault-Session
+    bool   tunneled;                    // P4.12: arrivata da un tunnel pubblico (Cloudflare, ngrok, ...): non è di questo
+                                        // computer anche se la connessione viene da 127.0.0.1 (vedi client_is_local)
     char   origin[256];
     char   host[256];
     char*  body;                        // NUL-terminato
@@ -2162,7 +2166,7 @@ static void resolve_site(SvServer* s, Request* rq) {
 }
 
 static bool client_is_local(const Request* rq) {
-    return rq->client && (!strncmp(rq->client, "127.", 4) || !strcmp(rq->client, "::1"));
+    return !rq->tunneled && rq->client && (!strncmp(rq->client, "127.", 4) || !strcmp(rq->client, "::1"));
 }
 static bool admin_request(const Request* rq);
 
@@ -3159,6 +3163,11 @@ static void route(SvServer* s, Request* rq, Response* rs) {
     const char* sub = api ? rq->path + apl : NULL;
     // con un sito PHP, /api/v1/utenti di Laravel è del sito: solo i percorsi dell'API restano a SegVault
     if (api && s->php && !api_route(sub)) { api = false; sub = NULL; }
+    // P4.12: da un tunnel pubblico solo il sito: né l'API del database né le pagine di amministrazione
+    if (rq->tunneled && (api || !strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11))) {
+        json_error(rs, 403, "not available through a public share (only the site is shared)");
+        return;
+    }
     if (api) rs->svc = "api";
 
     // endpoint salvato: va cercato prima dei controlli (uno pubblico non chiede token né origine)
@@ -3447,6 +3456,15 @@ static int parse_head(SvServer* s, char* head, Request* rq) {
             else if (!strcasecmp(p, "If-None-Match")) header_value(v, rq->if_none_match, sizeof(rq->if_none_match));   // solo cache: tagliato = nessuna corrispondenza
             else if (!strcasecmp(p, "If-Modified-Since")) header_value(v, rq->if_modified_since, sizeof(rq->if_modified_since));
             else if (!strcasecmp(p, "Accept-Encoding")) rq->accept_gzip = accepts_gzip(val);
+            // P4.12: un tunnel pubblico entra da 127.0.0.1 (cloudflared, ngrok sullo stesso computer): le sue richieste
+            // sono di Internet. Cloudflare aggiunge Cf-Connecting-Ip / Cf-Ray; ngrok e gli altri X-Forwarded-For con
+            // l'indirizzo del visitatore. Falsificarle da qui fa solo perdere accesso
+            else if (!strcasecmp(p, "Cf-Connecting-Ip") || !strcasecmp(p, "Cf-Ray")) rq->tunneled = true;
+            else if (!strcasecmp(p, "X-Forwarded-For")) {
+                const char* f = val;
+                while (*f == ' ') f++;
+                if (*f && strncmp(f, "127.", 4) && strncmp(f, "::1", 3) && strncasecmp(f, "localhost", 9)) rq->tunneled = true;
+            }
         }
         p = e + 2;
     }
@@ -6013,6 +6031,17 @@ static FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, co
 // P4.10: una riga di un processo dei siti nel registro (servizio "proc") e, senza --quiet, sullo stderr
 static void proc_logged(void* ud, const char* name, const char* line, bool event) {
     SvServer* s = ud;
+    // P4.12: cloudflared scrive l'indirizzo del tunnel quick in un riquadro: "|  https://a-b-c.trycloudflare.com  |"
+    const char* u = !event && !strcmp(name, "share") ? strstr(line, "https://") : NULL;
+    if (u && strstr(u, ".trycloudflare.com")) {
+        size_t ul = strcspn(u, " |\t");
+        mx_lock(&s->svc_mx);
+        bool fresh = strncmp(s->share_url, u, ul) || s->share_url[ul];
+        if (fresh) snprintf(s->share_url, sizeof(s->share_url), "%.*s", (int)(ul < 190 ? ul : 190), u);
+        mx_unlock(&s->svc_mx);
+        if (fresh) fprintf(stderr, "[share] %s is public at %.*s (only the site: the API and the admin pages answer 403)\n",
+                           s->share_host, (int)(ul < 190 ? ul : 190), u);
+    }
     if (!s->cfg.quiet || event) fprintf(stderr, "[%s] %s\n", name, line);
     log_entry(s, "", "proc", name, line, event ? "process" : "", "", event ? 200 : 0, 0, 0);
 }
@@ -6356,6 +6385,47 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     socklen_t al = sizeof(addr);
     getsockname(s->listen_fd, (struct sockaddr*)&addr, &al);
     s->port = ntohs(addr.sin_port);
+    if (cfg->share && cfg->share[0] && s->psup) {         // P4.12: il tunnel pubblico (serve la porta: qui)
+        const char* nm = cfg->share;
+        bool ok = strlen(nm) < 100;
+        for (const char* q = nm; *q && ok; q++) ok = isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == '.';
+        if (!ok) { snprintf(err, errsz, "--share: invalid site name '%.100s'", nm); sv_server_free(s); return NULL; }
+        char cf[1024] = "";
+        const char* env = getenv("SEGVAULT_CLOUDFLARED");
+        if (env && env[0]) { if (path_is(env, S_IFREG)) snprintf(cf, sizeof(cf), "%s", env); }
+        else {
+#ifdef _WIN32
+            const char* exe_name = "cloudflared.exe";
+            char sep = ';';
+#else
+            const char* exe_name = "cloudflared";
+            char sep = ':';
+#endif
+            const char* path = getenv("PATH");
+            while (path && *path && !cf[0]) {
+                const char* e = strchr(path, sep);
+                size_t l = e ? (size_t)(e - path) : strlen(path);
+                char cand[1024];
+                snprintf(cand, sizeof(cand), "%.*s/%s", (int)(l < 900 ? l : 900), path, exe_name);
+                if (l && path_is(cand, S_IFREG)) snprintf(cf, sizeof(cf), "%s", cand);
+                path = e ? e + 1 : NULL;
+            }
+        }
+        if (!cf[0] || strchr(cf, '\'') || strchr(cf, '"')) {
+            snprintf(err, errsz, "--share needs cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) on the PATH");
+            sv_server_free(s);
+            return NULL;
+        }
+        snprintf(s->share_host, sizeof(s->share_host), "%s%s", nm, strchr(nm, '.') ? "" : ".localhost");
+        if (!strcmp(nm, "localhost")) snprintf(s->share_host, sizeof(s->share_host), "localhost");
+        char cmd[1600];
+#ifdef _WIN32
+        snprintf(cmd, sizeof(cmd), "\"%s\" tunnel --no-autoupdate --url http://127.0.0.1:%d --http-host-header %s", cf, s->port, s->share_host);
+#else
+        snprintf(cmd, sizeof(cmd), "'%s' tunnel --no-autoupdate --url http://127.0.0.1:%d --http-host-header %s", cf, s->port, s->share_host);
+#endif
+        procs_ensure(s->psup, "share", "share", cmd, NULL, 0);
+    }
 #ifndef _WIN32
     sv_inner_register(s->port, inner_connect, s);      // ponte TLS e stream HTTP/2 in memoria (anche se HTTPS parte dopo)
     s->inner_registered = true;
@@ -6387,6 +6457,11 @@ int sv_server_mysql_port(const SvServer* s) { return s->mysql_fd != BAD_SOCK ? s
 
 int sv_server_mail_port(const SvServer* s) { return s->mail_fd != BAD_SOCK ? s->mail_port : 0; }
 int sv_server_redis_port(const SvServer* s) { return s->redis_fd != BAD_SOCK ? s->redis_port : 0; }
+void sv_server_share_url(SvServer* s, char* out, size_t n) {
+    mx_lock(&s->svc_mx);
+    snprintf(out, n, "%s", s->share_url);
+    mx_unlock(&s->svc_mx);
+}
 
 int sv_server_mail_count(SvServer* s) { return s->mail ? mail_count(s->mail) : 0; }
 

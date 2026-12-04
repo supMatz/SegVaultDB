@@ -153,6 +153,19 @@ static Resp get(int port, const char* host, const char* path) {
 
 static bool has(const Resp* r, const char* s) { return r->body && strstr(r->body, s); }
 
+// come get, con intestazioni in più (righe "Nome: valore\r\n")
+static Resp get_h(int port, const char* host, const char* path, const char* extra) {
+    Resp r = {0};
+    int fd = connect_to(port);
+    char q[2048];
+    int n = snprintf(q, sizeof(q), "GET %s HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n", path, host, extra);
+    wr(fd, q, (size_t)n);
+    if (!read_resp(fd, &r, false)) r.status = -1;
+    close(fd);
+    if (!r.body) { r.body = malloc(1); r.body[0] = 0; }
+    return r;
+}
+
 static void put(const char* path, const char* content) {
     FILE* f = fopen(path, "wb");
     fputs(content, f);
@@ -723,6 +736,58 @@ int main(int argc, char** argv) {
             usleep(200000);
             if (allow) CHECK(wp > 0 && !pid_alive(wp), "and stops with the server (%d)", wp);
         }
+    }
+
+    // ── P4.12: condivisione con un tunnel (cloudflared finto): solo il sito, mai l'API né le pagine di amministrazione ──
+    {
+        char cf[400], argsf[400], sc[1200];
+        snprintf(cf, sizeof(cf), "%s/cloudflared", tmp);
+        snprintf(argsf, sizeof(argsf), "%s/cf.args", tmp);
+        snprintf(sc, sizeof(sc), "#!/bin/sh\necho \"$*\" > '%s'\necho '2026-12-04T10:00:00Z INF +--------------------------------------------+'\n"
+                 "echo '2026-12-04T10:00:00Z INF |  https://fake-share-abc.trycloudflare.com  |'\nexec sleep 600\n", argsf);
+        put(cf, sc);
+        chmod(cf, 0755);
+        setenv("SEGVAULT_CLOUDFLARED", cf, 1);
+        SvServerConfig c10 = { .port = 0, .quiet = true, .static_dir = www, .share = "blog" };
+        SvServer* s10 = sv_server_start(&c10, err, sizeof(err));
+        unsetenv("SEGVAULT_CLOUDFLARED");
+        CHECK(s10 != NULL, "server with --share: %s", s10 ? "" : err);
+        pthread_t t10;
+        if (s10) pthread_create(&t10, NULL, run_server, s10);
+        int p10 = s10 ? sv_server_port(s10) : 0;
+        char url[200] = "";
+        for (int i = 0; i < 50 && s10 && !url[0]; i++) { usleep(100000); sv_server_share_url(s10, url, sizeof(url)); }
+        CHECK(!strcmp(url, "https://fake-share-abc.trycloudflare.com"), "public address read from cloudflared: '%s'", url);
+        char args[600] = "", want_url[80];
+        FILE* af = fopen(argsf, "r");
+        if (af) { if (!fgets(args, sizeof(args), af)) args[0] = 0; fclose(af); }
+        snprintf(want_url, sizeof(want_url), "--url http://127.0.0.1:%d", p10);
+        CHECK(strstr(args, want_url) && strstr(args, "--http-host-header blog.localhost"), "tunnel to this server, Host rewritten to the site: %s", args);
+        // richieste come le passa il tunnel: da 127.0.0.1, con le intestazioni di Cloudflare
+        r = get_h(p10, "blog.localhost", "/", "Cf-Ray: 8f00-FRA\r\nCf-Connecting-Ip: 203.0.113.9\r\n");
+        CHECK(r.status == 200 && has(&r, "blog home"), "the shared site answers through the tunnel: %d", r.status);
+        free(r.body);
+        r = get_h(p10, "blog.localhost", "/api/v1/health", "Cf-Ray: 8f00-FRA\r\n");
+        CHECK(r.status == 403 && has(&r, "public share"), "the database API is not shared: %d %.80s", r.status, r.body);
+        free(r.body);
+        r = get_h(p10, "localhost", "/.segvault/", "Cf-Connecting-Ip: 203.0.113.9\r\n");
+        CHECK(r.status == 403 && !has(&r, "Services"), "the dashboard is not shared: %d", r.status);
+        free(r.body);
+        r = get_h(p10, "localhost", "/", "X-Forwarded-For: 198.51.100.7\r\n");
+        CHECK(!has(&r, "Services"), "a request forwarded by another tunnel (X-Forwarded-For) is not local either: %d", r.status);
+        free(r.body);
+        r = get_h(p10, "localhost", "/api/v1/health", "X-Forwarded-For: 127.0.0.1\r\n");
+        CHECK(r.status == 200, "a local proxy (X-Forwarded-For: 127.0.0.1) still reaches the API: %d", r.status);
+        free(r.body);
+        if (s10) { sv_server_stop(s10); pthread_join(t10, NULL); sv_server_free(s10); }
+        SvServerConfig c11 = { .port = 0, .quiet = true, .static_dir = www, .share = "blog" };
+        setenv("SEGVAULT_CLOUDFLARED", "/nonexistent/cloudflared", 1);
+        setenv("PATH", "/nonexistent", 1);
+        SvServer* s11 = sv_server_start(&c11, err, sizeof(err));
+        CHECK(!s11 && strstr(err, "cloudflared"), "without cloudflared --share says what to install: %s", err);
+        if (s11) sv_server_free(s11);
+        unsetenv("SEGVAULT_CLOUDFLARED");
+        setenv("PATH", "/usr/local/bin:/usr/bin:/bin", 1);
     }
 
     // ── programmi CGI (--cgi): sh, Perl, Python ──

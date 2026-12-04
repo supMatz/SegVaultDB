@@ -903,6 +903,7 @@ make server                                   # ./segvault-server (make windows:
 | `--php-version V=PATH` | un'altra versione di PHP oltre a `--php` (ripetibile; quelle in `php/` e sul `PATH` si trovano da sole) |
 | `--site-php NOME=V` | versione di PHP del sito `NOME` dato con `--site` (per le cartelle: file `.php-version`) |
 | `--site-proc NOME=CMD` | tiene in vita `CMD` con il sito `NOME` (es. `--site app=5173 --site-proc app="npm run dev"`): riavviato se esce, fermato con il server insieme ai suoi figli |
+| `--share NOME` | mette il sito `NOME` (o `localhost`) su Internet con un tunnel *quick* di [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (niente account), per i webhook (pagamenti, OAuth) e il telefono: l'indirizzo `https://...trycloudflare.com` compare nel registro. Passa solo il sito: l'API del database e le pagine di amministrazione rispondono 403 alle richieste del tunnel |
 | `--allow-procs` | esegue anche i `"procs"` del `segvault.json` di un progetto, alla prima richiesta (spento: una cartella copiata da altri non deve avviare programmi) |
 | `--api-prefix P` | dove sta l'API HTTP (default `/api/v1`; `none` = spenta, resta il protocollo MySQL) |
 | `--timeout S` | ferma una richiesta che dura più di `S` secondi (default 30) |
@@ -1519,7 +1520,9 @@ servizio esterno. Le uniche connessioni in uscita sono quelle che configuri tu (
 app=5173` verso il tuo dev server, un backend `--php-fcgi`, l'inoltro della posta catturata a `--mail-relay` quando
 premi *release*) e, su Windows, `get-php.cmd` quando lo lanci per scaricare PHP. I programmi che fai partire tu
 (il codice PHP dei siti, i processi di `--site-proc` e di `segvault.json`) fanno quello che fanno: sono tuoi, non di
-SegVault. Redis e la posta catturata ascoltano solo sul computer. È verificato, non solo dichiarato: `make test-offline` esegue le suite del server (HTTP, HTTPS e
+SegVault. Con `--share` il sito scelto passa da Cloudflare finché il server gira; le richieste che arrivano da un tunnel
+(intestazioni `Cf-Connecting-Ip` / `Cf-Ray`, o `X-Forwarded-For` con un indirizzo esterno) non sono mai trattate come
+locali, anche se entrano da 127.0.0.1. Redis e la posta catturata ascoltano solo sul computer. È verificato, non solo dichiarato: `make test-offline` esegue le suite del server (HTTP, HTTPS e
 HTTP/2, MySQL, SMTP, PHP, sessioni) con una guardia di rete ([`tests/netguard.c`](tests/netguard.c), in
 `LD_PRELOAD`) che rifiuta e registra ogni `connect` / `sendto` / `sendmsg` verso un indirizzo che non sia loopback
 o un socket Unix, anche dei processi figli (php-cgi), e fallisce se il registro non è vuoto. La CI lo esegue a ogni
