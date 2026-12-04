@@ -3020,6 +3020,7 @@ static bool trig_push(ParserState* ps, TrigStmt*** v, int* n, TrigStmt* t) {
 
 static ASTNode* parse_statement(ParserState* ps);
 static TrigStmt* parse_trig_stmt(ParserState* ps);
+static bool stmt_take_quals(ParserState* ps, ASTNode* stmt);
 static char* text_dup(ParserState* ps, int from, int to);
 static void parse_column_def(ParserState* ps, ASTNode* n);
 
@@ -3412,7 +3413,14 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
         return NULL;
     }
     t->kind = TS_SQL;
+    // i nomi qualificati di ogni istruzione del corpo valgono per lei (INSERT INTO altro.t: gira in altro, rt_exec)
+    QualSave qs;
+    qual_save(ps, &qs);
+    ps->qual_db[0] = '\0'; ps->plain_table = false; ps->first_qualified = false; ps->ndbs = 0; ps->ntables = 0;
     t->sql = parse_statement(ps);
+    bool quals = !t->sql || stmt_take_quals(ps, t->sql);
+    qual_restore(ps, &qs);
+    if (!quals) parse_fail(ps, "Out of memory", peek(ps));
     if (!t->sql || !ps->result->success) { trig_stmt_free(t); return NULL; }
     return t;
 }
@@ -5770,6 +5778,35 @@ static ASTNode* parse_statement(ParserState* ps) {
     return n;
 }
 
+// database dello statement dai nomi qualificati letti (ps->qual_db, ps->dbs): lo statement gira in quel database
+// (db_api: exec_one; dentro una routine: rt_exec). false = memoria esaurita
+static bool stmt_take_quals(ParserState* ps, ASTNode* stmt) {
+    memcpy(stmt->qual_db, ps->qual_db, sizeof(stmt->qual_db));
+    stmt->qual_mixed = ps->qual_db[0] && ps->plain_table;
+    free(stmt->qual_dbs);
+    stmt->qual_dbs = NULL;
+    stmt->nqual_dbs = 0;
+    if (ps->ndbs > 0) {
+        stmt->qual_dbs = sv_malloc(sizeof(ps->dbs[0]) * (size_t)ps->ndbs);
+        if (!stmt->qual_dbs) return false;
+        memcpy(stmt->qual_dbs, ps->dbs, sizeof(ps->dbs[0]) * (size_t)ps->ndbs);
+    }
+    stmt->nqual_dbs = ps->ndbs;
+    // SELECT con tabelle qualificate (non information_schema): ogni sorgente usa il suo database,
+    // quelle senza database il corrente (come MySQL); niente cambio di database per lo statement
+    if (stmt->type == NODE_SELECT && ps->ndbs > 0 && strcasecmp(ps->qual_db, "information_schema")) {
+        stmt->qual_db[0] = '\0';
+        stmt->qual_mixed = false;
+    }
+    // INSERT / UPDATE / DELETE su una tabella del database corrente con sorgenti qualificate: nessun cambio
+    if ((stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE) && ps->ndbs > 0 &&
+        !ps->first_qualified && strcasecmp(ps->qual_db, "information_schema")) {
+        stmt->qual_db[0] = '\0';
+        stmt->qual_mixed = false;
+    }
+    return true;
+}
+
 ParseResult* parser_parse(TokenList* tokens) {
     ParseResult* r = sv_calloc(1, sizeof(ParseResult));
     if (!r) return NULL;
@@ -5805,30 +5842,11 @@ ParseResult* parser_parse(TokenList* tokens) {
         ps.first_qualified = false;
         ASTNode* stmt = parse_statement(&ps);
         if (stmt) {
-            memcpy(stmt->qual_db, ps.qual_db, sizeof(stmt->qual_db));
-            stmt->qual_mixed = ps.qual_db[0] && ps.plain_table;
-            if (ps.ndbs > 0) {
-                stmt->qual_dbs = sv_malloc(sizeof(ps.dbs[0]) * (size_t)ps.ndbs);
-                if (!stmt->qual_dbs) {                      // senza l'elenco i permessi non si verificano: errore
-                    free_node(stmt);
-                    snprintf(r->error, sizeof(r->error), "Out of memory");
-                    r->success = false;
-                    return r;
-                }
-                memcpy(stmt->qual_dbs, ps.dbs, sizeof(ps.dbs[0]) * (size_t)ps.ndbs);
-            }
-            stmt->nqual_dbs = ps.ndbs;
-            // SELECT con tabelle qualificate (non information_schema): ogni sorgente usa il suo database,
-            // quelle senza database il corrente (come MySQL); niente cambio di database per lo statement
-            if (stmt->type == NODE_SELECT && ps.ndbs > 0 && strcasecmp(ps.qual_db, "information_schema")) {
-                stmt->qual_db[0] = '\0';
-                stmt->qual_mixed = false;
-            }
-            // INSERT / UPDATE / DELETE su una tabella del database corrente con sorgenti qualificate: nessun cambio
-            if ((stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE) && ps.ndbs > 0 &&
-                !ps.first_qualified && strcasecmp(ps.qual_db, "information_schema")) {
-                stmt->qual_db[0] = '\0';
-                stmt->qual_mixed = false;
+            if (!stmt_take_quals(&ps, stmt)) {              // senza l'elenco i permessi non si verificano: errore
+                free_node(stmt);
+                snprintf(r->error, sizeof(r->error), "Out of memory");
+                r->success = false;
+                return r;
             }
             add_stmt(&ps, stmt);
         }

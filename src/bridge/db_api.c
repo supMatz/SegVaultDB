@@ -159,7 +159,13 @@ static void db_unlock(void) {
     }
 }
 // ingresso di chi fa solo cose sicure per le letture sospese, o le controlla statement per statement (db_execute_impl)
-#define DB_LOCK_SAFE() do { g_lock_safe++; db_lock(); g_lock_safe--; } while (0)
+#define DB_LOCK_RAW() do { g_lock_safe++; db_lock(); g_lock_safe--; } while (0)
+// le chiamate dell'API (la sessione predefinita: l'editor della GUI) aspettano che esca la sessione attiva di un altro
+// thread: una sessione entrata senza tenere il motore (l'endpoint SQL via HTTP: db_session_enter, più istruzioni,
+// db_session_leave) lascia il motore libero fra un'istruzione e l'altra, e prima una query della GUI girava lì con lo
+// stato della richiesta (il suo database, il suo utente, la sua transazione). Le funzioni delle sessioni usano DB_LOCK_RAW
+static void db_lock_api(void);
+#define DB_LOCK_SAFE() db_lock_api()
 // lock del motore in lettura su questo thread (letture in parallelo). Il lock dà la precedenza agli scrittori e
 // non è rientrante: un thread che lo ha già non lo riprende (con uno scrittore in coda resterebbe fermo per
 // sempre: le colonne del risultato MySQL chiedono i flag delle colonne mentre la lettura è in corso)
@@ -819,6 +825,13 @@ static int qual_db_index(const ASTNode* stmt, int cur, char* err, size_t errn) {
 static QueryResult* exec_one_in(ASTNode* stmt);
 static void tx_end(bool committed);
 static void ev_ensure_thread(void);
+// P1.18: DELETE con lock per riga su una tabella con UNIQUE oltre la chiave: dopo l'esecuzione (motore ancora preso)
+// lock X sui valori UNIQUE delle righe cancellate (uq_lock_deleted), così chi reinserisce quei valori aspetta l'esito
+typedef struct { bool on; int db; char lk_table[64]; char table[SV_MAX_NAME_LEN]; char dbname[SV_MAX_NAME_LEN]; } UqPending;
+static _Thread_local UqPending g_uq;   // (per thread: mentre aspetta un lock altre sessioni preparano i loro)
+static uint64_t chg_seq_now(void);
+static bool uq_lock_deleted(uint64_t after);
+static bool db_rollback_impl(void);
 static char g_tx_err[400];
 static _Thread_local char g_see_user[64];
 static bool see_db_of_session(const char* db) { return auth_can_see_db(g_see_user[0] ? g_see_user : g_session_user, db); }
@@ -1322,8 +1335,15 @@ static QueryResult* exec_one_in(ASTNode* stmt) {
         // scrivere (la scansione annullata fa fallire lo statement)
         atomic_store(&g_read_running, 1);
         if (atomic_load(&g_cancel_requested)) atomic_store(&g_sv_scan_cancel, 1);
+        uint64_t uq_after = chg_seq_now();
         result = exec_atomic(stmt);
         atomic_store(&g_read_running, 0);
+        if (g_uq.on && stmt->type == NODE_DELETE && result && result->success && g_db.exec_ctx.tx_id && !uq_lock_deleted(uq_after)) {
+            db_result_free(result);                       // (non succede: vedi uq_lock_deleted)
+            db_rollback_impl();
+            result = result_error("Deadlock found when trying to get lock; try restarting transaction");
+        }
+        g_uq.on = false;
     }
     // DDL (o procedure, che possono contenerne) dentro una transazione: il suo ROLLBACK invalida tutta la cache
     if (g_db.exec_ctx.tx_id && stmt->type != NODE_SELECT && stmt->type != NODE_INSERT && stmt->type != NODE_UPDATE &&
@@ -2838,6 +2858,70 @@ static bool table_has_unique_beyond_pk(const TableSchema* ts, const int* pkc, in
     return false;
 }
 
+// ── valori UNIQUE oltre la chiave (P1.18) ──
+// Un gruppo è l'insieme delle colonne di un vincolo / indice UNIQUE (in ordine crescente: due dichiarazioni delle
+// stesse colonne danno lo stesso lock). Il lock di un valore è tabella\x1fu<hash del gruppo e dei testi canonici>:
+// lo prendono X un INSERT (i valori che scrive) e un DELETE (i valori delle righe che toglie, dopo averle tolte). Un
+// INSERT dello stesso valore aspetta il COMMIT / ROLLBACK di chi l'ha tolto o inserito: il ROLLBACK di un DELETE non
+// rimette mai un valore che un'altra transazione ha già confermato
+#define UQ_MAX_GROUPS 16
+typedef struct { int n; int c[16]; } UqGroup;
+static bool uq_add_group(UqGroup* g, int* ng, const int* cols, int n, const TableSchema* ts, const int* pkc, int npk) {
+    if (n < 1 || n > 16) return false;
+    UqGroup x = { n, { 0 } };
+    for (int i = 0; i < n; i++) x.c[i] = cols[i];
+    for (int i = 1; i < n; i++) for (int j = i; j > 0 && x.c[j - 1] > x.c[j]; j--) { int t = x.c[j]; x.c[j] = x.c[j - 1]; x.c[j - 1] = t; }
+    if (n == npk) {                                          // la chiave primaria stessa: già coperta dai lock di riga
+        bool same = true;
+        for (int i = 0; i < n && same; i++) { same = false; for (int j = 0; j < npk; j++) if (pkc[j] == x.c[i]) same = true; }
+        if (same) return true;
+    }
+    for (int i = 0; i < n; i++) {                             // solo tipi con un testo canonico (row_key_text)
+        DataType t = ts->columns[x.c[i]].type;
+        if (t != SV_TYPE_INT && t != SV_TYPE_BIGINT && t != SV_TYPE_VARCHAR && t != SV_TYPE_CHAR && t != SV_TYPE_TEXT) return false;
+    }
+    for (int k = 0; k < *ng; k++) if (g[k].n == x.n && !memcmp(g[k].c, x.c, sizeof(int) * (size_t)n)) return true;
+    if (*ng >= UQ_MAX_GROUPS) return false;
+    g[(*ng)++] = x;
+    return true;
+}
+// i gruppi UNIQUE oltre la chiave primaria; false = non si sa farne i lock (tipo senza testo canonico, troppi gruppi)
+static bool uq_groups(const TableSchema* ts, const int* pkc, int npk, UqGroup* g, int* ng) {
+    *ng = 0;
+    for (int c = 0; c < ts->num_columns; c++)
+        if (ts->columns[c].unique && !uq_add_group(g, ng, &c, 1, ts, pkc, npk)) return false;
+    for (int k = 0; k < ts->num_constraints; k++) {
+        const Constraint* c = &ts->constraints[k];
+        if (c->kind != CONS_UNIQUE) continue;
+        int cols[16];
+        if (c->ncols > 16) return false;
+        for (int j = 0; j < c->ncols; j++) cols[j] = c->cols[j];
+        if (!uq_add_group(g, ng, cols, c->ncols, ts, pkc, npk)) return false;
+    }
+    for (int k = 0; k < ts->num_indexes; k++) {
+        const Index* ix = &ts->indexes[k];
+        if (!ix->unique) continue;
+        int cols[16], n = 0;
+        if (ix->ncols > 16) return false;
+        if (ix->ncols > 0) for (int j = 0; j < ix->ncols; j++) cols[n++] = catalog_get_col_index((TableSchema*)ts, ix->cols[j]);
+        else cols[n++] = catalog_get_col_index((TableSchema*)ts, ix->col_name);
+        for (int j = 0; j < n; j++) if (cols[j] < 0) return false;   // (indice su un'espressione: non si sa)
+        if (!uq_add_group(g, ng, cols, n, ts, pkc, npk)) return false;
+    }
+    return true;
+}
+// chiave del lock di un valore del gruppo g: parts = testi canonici delle sue colonne, nell'ordine di g->c
+static void uq_key(const UqGroup* g, char parts[][24], char* out, size_t n) {
+    char all[17][24];
+    int k = 0;
+    char* p = all[k++];
+    size_t o = (size_t)snprintf(p, 24, "g");
+    for (int i = 0; i < g->n && o < 20; i++) o += (size_t)snprintf(p + o, 24 - o, "%d,", g->c[i]);
+    for (int i = 0; i < g->n; i++) memcpy(all[k++], parts[i], 24);
+    row_key_combine(all, k, out, n);
+    out[0] = 'u';
+}
+
 // uguaglianze in AND (appiattite) di e: per ogni colonna della chiave il suo testo canonico; false se non si sa
 static bool row_and_eqs(const ASTExpr* e, const TableSchema* ts, const int* pkc, int npk, char parts[][24], bool* have) {
     if (!e || e->type != EXPR_BINARY) return true;              // (altre condizioni in AND restringono soltanto)
@@ -2920,6 +3004,9 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
     char (*keys)[24] = sv_malloc(sizeof(*keys) * ROW_LOCK_MAX);
     if (!keys) return;
     int nk = -1;
+    UqGroup ug[UQ_MAX_GROUPS];
+    int nug = 0;
+    bool uq_delete = false;
     if (st->type == NODE_UPDATE || st->type == NODE_DELETE) {
         if (npk < 1 || (npk == 1 && pk < 0)) { free(keys); return; }
         if (st->type == NODE_UPDATE) {
@@ -2931,7 +3018,11 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
             nk = npk == 1 ? row_where_keys(st->update_stmt.where, &ts->columns[pk], ts->name, keys, 0)
                           : row_where_keys_multi(st->update_stmt.where, ts, pkc, npk, keys, 0);
         } else {
-            if (st->delete_stmt.multi_from || (npk == 1 ? table_has_other_unique(ts, pk) : table_has_unique_beyond_pk(ts, pkc, npk))) { free(keys); return; }
+            if (st->delete_stmt.multi_from) { free(keys); return; }
+            if (npk == 1 ? table_has_other_unique(ts, pk) : table_has_unique_beyond_pk(ts, pkc, npk)) {
+                if (!uq_groups(ts, pkc, npk, ug, &nug)) { free(keys); return; }
+                uq_delete = nug > 0;                             // i valori dopo l'esecuzione (uq_lock_deleted)
+            }
             nk = npk == 1 ? row_where_keys(st->delete_stmt.where, &ts->columns[pk], ts->name, keys, 0)
                           : row_where_keys_multi(st->delete_stmt.where, ts, pkc, npk, keys, 0);
         }
@@ -2968,6 +3059,38 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
                 if (nk < 0) break;
                 if (nk >= ROW_LOCK_MAX) { nk = -1; break; }
                 row_key_combine(parts, npk, keys[nk], sizeof(keys[nk]));
+                nk++;
+            }
+        }
+    }
+    // INSERT in una tabella con UNIQUE oltre la chiave: X su ogni valore scritto (NULL: nessun conflitto, nessun lock).
+    // Un valore che non si conosce prima di eseguire (espressione, DEFAULT non NULL, AUTO_INCREMENT): la tabella intera
+    if (nk >= 0 && st->type == NODE_INSERT && (npk == 1 && pk >= 0 ? table_has_other_unique(ts, pk) : table_has_unique_beyond_pk(ts, pkc, npk))) {
+        const ASTNode* n = st;
+        if (!uq_groups(ts, pkc, npk, ug, &nug)) nk = -1;
+        for (int g = 0; g < nug && nk >= 0; g++) {
+            int at[16];
+            bool omitted_null = true;                            // colonne omesse: solo se il DEFAULT è NULL
+            for (int i = 0; i < ug[g].n; i++) {
+                const Column* col = &ts->columns[ug[g].c[i]];
+                at[i] = -1;
+                if (n->insert_stmt.num_cols == 0) at[i] = ug[g].c[i];
+                else for (int k = 0; k < n->insert_stmt.num_cols; k++) if (!strcasecmp(n->insert_stmt.columns[k], col->name)) at[i] = k;
+                if (at[i] < 0 && (col->auto_increment || (col->has_default && strcasecmp(col->default_val, "NULL")))) omitted_null = false;
+            }
+            if (!omitted_null) { nk = -1; break; }
+            for (int r = 0; r < n->insert_stmt.num_rows && nk >= 0; r++) {
+                char parts[16][24];
+                bool null = false;
+                for (int i = 0; i < ug[g].n && nk >= 0 && !null; i++) {
+                    const Column* col = &ts->columns[ug[g].c[i]];
+                    const ASTExpr* v = at[i] < 0 ? NULL : at[i] < n->insert_stmt.num_values ? n->insert_stmt.values[r * n->insert_stmt.num_values + at[i]] : NULL;
+                    if (at[i] < 0 || (v && v->type == EXPR_NULL)) { null = true; break; }
+                    if (col->auto_increment || !row_key_text(col, v, parts[i], sizeof(parts[i]))) nk = -1;
+                }
+                if (nk < 0 || null) continue;
+                if (nk >= ROW_LOCK_MAX) { nk = -1; break; }
+                uq_key(&ug[g], parts, keys[nk], sizeof(keys[nk]));
                 nk++;
             }
         }
@@ -3035,7 +3158,68 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
     ls->r[ls->n++] = glob;
     g_row_stmts++;
     free(keys);
+    if (uq_delete) {
+        g_uq.on = true;
+        g_uq.db = tab.db;
+        sv_strlcpy(g_uq.lk_table, sizeof(g_uq.lk_table), tab.table);
+        sv_strlcpy(g_uq.table, sizeof(g_uq.table), ts->name);
+        sv_strlcpy(g_uq.dbname, sizeof(g_uq.dbname), d->name);
+    }
 }
+
+// dopo un DELETE con lock per riga (g_uq): X sui valori UNIQUE delle righe che ha tolto (le immagini nelle voci delle
+// modifiche, seq > after). Senza attese: lo statement tiene ancora il motore, e nessun altro può tenere quei valori (chi
+// li ha inseriti tiene anche la chiave della riga, che questo DELETE ha già preso). false solo per una collisione
+// dell'hash con un valore tenuto da un altro: il chiamante annulla la transazione (come un deadlock)
+static bool uq_lock_deleted(uint64_t after) {
+    TableSchema* ts = catalog_get_table(g_db.catalog, g_uq.dbname, g_uq.table);
+    int tid = ctab_id(g_uq.dbname, g_uq.table, false);
+    if (!ts || tid < 0) return true;
+    int pkc[16], npk = 0;
+    for (int c = 0; c < ts->num_columns && npk < 16; c++) if (ts->columns[c].primary_key) pkc[npk++] = c;
+    for (int k = 0; k < ts->num_constraints; k++)
+        if (ts->constraints[k].kind == CONS_PRIMARY && ts->constraints[k].ncols <= 16) {
+            npk = ts->constraints[k].ncols;
+            for (int j = 0; j < npk; j++) pkc[j] = ts->constraints[k].cols[j];
+        }
+    UqGroup ug[UQ_MAX_GROUPS];
+    int nug = 0;
+    if (!uq_groups(ts, pkc, npk, ug, &nug) || !nug) return true;
+    uint64_t tx = g_db.exec_ctx.tx_id;
+    const void* owner = lock_owner();
+    bool ok = true;
+    for (int i = g_nchg - 1; i >= 0 && g_chg[i].seq > after && ok; i--) {
+        const TxChange* c = &g_chg[i];
+        if (c->tx != tx || c->tid != (uint16_t)tid || c->type != LOG_DELETE || !c->old) continue;
+        Tuple* t = tuple_deserialize(c->old, c->ol, ts);
+        if (!t) continue;
+        for (int g = 0; g < nug && ok; g++) {
+            char parts[16][24];
+            bool skip = false;
+            for (int j = 0; j < ug[g].n && !skip; j++) {
+                int ci = ug[g].c[j];
+                Value* v = ci < t->num_values ? &t->values[ci] : NULL;
+                char txt[32];
+                if (!v || v->is_null) { skip = true; break; }
+                if (ts->columns[ci].type == SV_TYPE_INT || ts->columns[ci].type == SV_TYPE_BIGINT) {
+                    snprintf(txt, sizeof(txt), "%lld", ts->columns[ci].type == SV_TYPE_INT ? (long long)v->int_val : (long long)v->bigint_val);
+                    if (!row_key_of_value(&ts->columns[ci], txt, parts[j], sizeof(parts[j]))) skip = true;
+                } else if (!row_key_of_value(&ts->columns[ci], v->str_val ? v->str_val : "", parts[j], sizeof(parts[j]))) skip = true;
+            }
+            if (skip) continue;
+            char key[24];
+            uq_key(&ug[g], parts, key, sizeof(key));
+            LkReq q;
+            q.db = g_uq.db;
+            q.mode = LK_X;
+            snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", g_uq.lk_table, key);
+            ok = lk_try(owner, &q, 1);
+        }
+        tuple_free_with_schema(t, ts);
+    }
+    return ok;
+}
+
 
 // P1.18: SELECT ... WHERE pk = v [OR / IN ...] FOR UPDATE (FOR SHARE) su una tabella: IX + X sulle chiavi (IS + S). Prima un
 // lock S sulla tabella fino al COMMIT: due transazioni che leggevano con FOR UPDATE righe diverse e poi le aggiornavano
@@ -3200,6 +3384,7 @@ static bool ls_add_mdl(LockSet* ls, uint8_t mode) {
 }
 
 static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
+    g_uq.on = false;
     ls->n = 0;
     ls->overflow = false;
     ls->nowait = false;
@@ -3242,6 +3427,16 @@ static void session_save(DbSession* s);
 static void session_load(const DbSession* s);
 static DbSession  g_default_session;
 static DbSession* g_active;
+static _Thread_local DbSession* g_thr_sess;      // la sessione che questo thread ha reso attiva (NULL = la predefinita)
+static void db_lock_api(void) {
+    for (;;) {
+        unsigned long long seq = lk_sess_seq();
+        DB_LOCK_RAW();
+        if (g_lock_depth > 1 || !g_active || g_active == g_thr_sess) return;   // (già dentro, nessuna sessione, la mia)
+        db_unlock();
+        lk_wait_sess(seq, 200);                       // fino a db_session_leave (lk_notify) o 200 ms
+    }
+}
 
 // prende i lock; 0 = presi, 1 = deadlock, 2 = tempo scaduto. Mentre aspetta lascia il motore
 // (la sessione esce, il lock del motore si libera, l'hook del thread lascia passare gli altri)
@@ -4723,7 +4918,7 @@ DbSession* db_session_new_temp(void) {
 }
 
 bool db_session_enter(DbSession* s) {
-    DB_LOCK_SAFE();
+    DB_LOCK_RAW();
     // più sessioni possono avere una transazione aperta: le tabelle le proteggono i lock (locks.h)
     bool busy = g_active && g_active != s;
     if (!busy && s && !g_active) {
@@ -4731,13 +4926,14 @@ bool db_session_enter(DbSession* s) {
         session_load(s);
         g_active = s;
     }
+    if (!busy) g_thr_sess = s;
     db_unlock();
     return !busy;
 }
 
 bool db_session_enter_hold(DbSession* s) {
     if (g_lock_depth) return db_session_enter(s);   // (già dentro: come prima)
-    DB_LOCK_SAFE();
+    DB_LOCK_RAW();
     bool busy = g_active && g_active != s;
     if (busy) { db_unlock(); return false; }
     if (s && !g_active) {
@@ -4745,6 +4941,7 @@ bool db_session_enter_hold(DbSession* s) {
         session_load(s);
         g_active = s;
     }
+    g_thr_sess = s;
     g_hold = 1;
     return true;
 }
@@ -4758,6 +4955,7 @@ void db_session_leave_release(DbSession* s) {
         g_active = NULL;
         left = true;
     }
+    if (g_thr_sess == s) g_thr_sess = NULL;
     g_hold = 0;
     db_unlock();
     if (left) lk_notify();
@@ -4765,7 +4963,7 @@ void db_session_leave_release(DbSession* s) {
 
 void db_session_leave(DbSession* s) {
     if (!s) return;
-    DB_LOCK_SAFE();
+    DB_LOCK_RAW();
     bool left = false;
     if (g_active == s) {
         session_save(s);
@@ -4773,6 +4971,7 @@ void db_session_leave(DbSession* s) {
         g_active = NULL;
         left = true;
     }
+    if (g_thr_sess == s) g_thr_sess = NULL;
     db_unlock();
     if (left) lk_notify();                       // chi aspetta di entrare (db_session_wait) riprova subito
 }
@@ -4784,7 +4983,7 @@ void db_session_end(DbSession* s) {
     if (!s) return;
     // una sessione ancora attiva (chi l'ha usata non ha chiamato db_session_leave) esce prima: altrimenti g_active
     // resterebbe su memoria liberata, e chi rientra nel motore dopo un'attesa (lock, group commit) aspetterebbe per sempre
-    DB_LOCK_SAFE();
+    DB_LOCK_RAW();
     bool was_active = g_active == s;
     db_unlock();
     if (was_active) db_session_leave(s);
@@ -4794,7 +4993,7 @@ void db_session_end(DbSession* s) {
     }
     lk_release_all(s);                          // anche i lock di letture senza transazione
     lk_named_release_all(s);                    // e i lock con nome (GET_LOCK), come alla chiusura di una connessione
-    DB_LOCK_SAFE();
+    DB_LOCK_RAW();
     if (s->rr_on && s->gen == g_engine_gen) rv_unregister(s->rr_S);   // (vista REPEATABLE READ rimasta: transazione non annullata)
     s->rr_on = false;
     if (g_active != s) executor_uservars_free(s->uvars);   // (se attiva, le libera session_save al prossimo cambio)
@@ -5806,9 +6005,12 @@ static QueryResult* ev_sql(const char* db, const char* fmt, const char* name) {
 int db_events_run(long long now) {
     DbSession* s = db_session_new();
     if (!s) return 0;
+    // il motore resta preso per tutta la passata (enter_hold): con db_session_enter una query della sessione
+    // predefinita (la GUI) poteva entrare fra due istruzioni dell'evento e girare con lo stato di questa sessione
+    // (senza database corrente, con l'utente dell'evento). Attese dei lock e fsync escono comunque dal motore
     for (;;) {
         unsigned long long seq = db_session_seq();
-        if (db_session_enter(s)) break;
+        if (db_session_enter_hold(s)) break;
         if (atomic_load(&g_ev_stop)) { db_session_end(s); return 0; }
         db_session_wait(seq, 100);
     }
@@ -5858,7 +6060,7 @@ int db_events_run(long long now) {
             if (nx == -1 && (!next || now < next)) next = now;   // (finito ma non tolto: un'altra passata)
         }
     atomic_store(&g_ev_next, next);
-    db_session_leave(s);
+    db_session_leave_release(s);
     db_session_end(s);
     free(run);
     free(fin);

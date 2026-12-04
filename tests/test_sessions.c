@@ -172,6 +172,37 @@ static void* xfer_thread(void* p) {
     db_session_end(s);
     return NULL;
 }
+// P1.18: DELETE e INSERT di valori UNIQUE a caso con lock per riga, COMMIT e ROLLBACK a caso: un ROLLBACK che
+// rimettesse un valore già confermato da un'altra transazione lascerebbe un duplicato (controllato alla fine)
+static void* uq_thread(void* p) {
+    XferArg* a = p;
+    DbSession* s = db_session_new();
+    unsigned seed = 777u + (unsigned)a->tid * 104729u;
+    enter_wait(s); sx("USE a", NULL, 0); db_session_leave(s);
+    while (!atomic_load(a->stop)) {
+        int x = (int)(rand_r(&seed) % 60) + 1, y = (int)(rand_r(&seed) % 60) + 61, c = (int)(rand_r(&seed) % 25) + 1;
+        bool rb = rand_r(&seed) % 3 == 0;
+        char q1[96], q2[96], e[200] = "";
+        snprintf(q1, sizeof q1, "DELETE FROM uqs WHERE id = %d", x);
+        snprintf(q2, sizeof q2, "INSERT INTO uqs VALUES (%d, 'c%d')", rand_r(&seed) % 2 ? x : y, c);
+        enter_wait(s); bool ok1 = sx("BEGIN", e, sizeof e) && sx(q1, e, sizeof e); db_session_leave(s);
+        usleep(rand_r(&seed) % 300);
+        bool ok2 = false;
+        if (ok1) { enter_wait(s); ok2 = sx(q2, e, sizeof e); db_session_leave(s); }
+        enter_wait(s);
+        if (ok1 && ok2 && !rb) { if (sx("COMMIT", e, sizeof e)) a->commits++; else a->errors++; }
+        else {
+            if (db_session_in_transaction(s)) sx("ROLLBACK", NULL, 0);
+            if (ok1 && ok2) a->rollbacks++;
+            else if (strstr(e, "Deadlock") || strstr(e, "Lock wait") || strstr(e, "Duplicate") || strstr(e, "UNIQUE") || strstr(e, "unique")) a->deadlocks++;
+            else { a->errors++; if (!a->err[0]) snprintf(a->err, sizeof a->err, "%s", e); }
+        }
+        db_session_leave(s);
+        a->rounds++;
+    }
+    db_session_end(s);
+    return NULL;
+}
 // legge la somma (versione confermata) finché stop: deve essere sempre la stessa
 typedef struct { atomic_int* stop; long long expect; int reads, bad; long long seen; } SumArg;
 static void* sum_thread(void* p) {
@@ -316,6 +347,16 @@ static void long_read_test(void) {
 // subquery), con le proprie modifiche; chi scrive non aspetta; ROLLBACK TO rimette la vista com'era; una DDL rinnova
 static long long sn(DbSession* s, const char* sql) { enter_wait(s); long long v = num(sql); db_session_leave(s); return v; }
 static bool sok(DbSession* s, const char* sql) { enter_wait(s); bool g = ok(sql); db_session_leave(s); return g; }
+// lo statement aspetta un lock e scade (non fallisce per un altro motivo, per esempio un duplicato)
+static bool swaits(DbSession* s, const char* sql) {
+    enter_wait(s);
+    QueryResult* r = db_execute(sql);
+    db_session_leave(s);
+    bool w = r && !r->success && strstr(r->error, "Lock wait timeout");
+    if (!w) printf("  (%s -> %s)\n", sql, r ? (r->success ? "ok" : r->error) : "null");
+    db_result_free(r);
+    return w;
+}
 static void rr_test(void) {
     CHECK(ok("CREATE DATABASE rr") && ok("USE rr") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(300))") &&
           ok("CREATE TABLE u (id INT PRIMARY KEY, tid INT, w INT)") &&
@@ -459,15 +500,90 @@ static void composite_row_lock_test(void) {
     db_session_end(c);
     db_set_lock_wait_timeout(300);
     db_set_lock_wait_timeout(300);
-    // un UNIQUE oltre la chiave: DELETE resta col lock della tabella (una riga rimessa dal ROLLBACK non deve scontrarsi)
+    // un UNIQUE oltre la chiave: DELETE per righe, con un lock sui valori UNIQUE che toglie (preso dopo averli tolti):
+    // chi reinserisce lo stesso valore aspetta, così la riga rimessa da un ROLLBACK non si scontra mai con una confermata
     ok("CREATE TABLE ou (a INT, b INT, code VARCHAR(10) UNIQUE, PRIMARY KEY (a, b))");
     ok("INSERT INTO ou VALUES (1, 1, 'x'), (1, 2, 'y')");
+    r0 = db_row_lock_statements();
     CHECK(sok(a, "BEGIN") && sok(a, "DELETE FROM ou WHERE a = 1 AND b = 1"), "A deletes from a table with another UNIQUE");
-    CHECK(!sok(b, "DELETE FROM ou WHERE a = 1 AND b = 2"), "B waits: DELETE with UNIQUE beyond the key takes the table");
-    CHECK(sok(a, "ROLLBACK") && sn(b, "SELECT COUNT(*) FROM ou") == 2, "rollback restores the row");
+    t0 = now_ms();
+    CHECK(sok(b, "BEGIN") && sok(b, "DELETE FROM ou WHERE a = 1 AND b = 2") && now_ms() - t0 < 100 && db_row_lock_statements() - r0 >= 2,
+          "B deletes another row beside A (row locks: %d)", db_row_lock_statements() - r0);
+    CHECK(sok(b, "INSERT INTO ou VALUES (2, 2, 'y')"), "B reinserts the value it deleted itself");
+    CHECK(sok(b, "INSERT INTO ou VALUES (2, 3, 'z')"), "B inserts a new value beside A");
+    CHECK(swaits(b, "INSERT INTO ou VALUES (2, 1, 'x')"), "B's insert of the value A deleted waits for A");
+    CHECK(swaits(b, "INSERT INTO ou VALUES (2, 1, 'X ')"), "the same value in another form waits too (_ci, trailing spaces)");
+    CHECK(sok(a, "ROLLBACK"), "A rolls back: 'x' is back");
+    QueryResult* dupx = NULL;
+    enter_wait(b);
+    dupx = db_execute("INSERT INTO ou VALUES (2, 1, 'x')");
+    db_session_leave(b);
+    CHECK(dupx && !dupx->success && !strstr(dupx->error, "Lock wait"), "after A's rollback B's 'x' is a duplicate: %s", dupx ? dupx->error : "null");
+    db_result_free(dupx);
+    CHECK(sok(b, "COMMIT") && sn(a, "SELECT COUNT(*) FROM ou") == 3 && sn(a, "SELECT COUNT(*) FROM ou WHERE code = 'x' AND a = 1") == 1,
+          "B commits: (1,1,x), (2,2,y), (2,3,z)");
+    CHECK(sok(a, "BEGIN") && sok(a, "DELETE FROM ou WHERE a = 1 AND b = 1") && sok(a, "COMMIT") && sok(b, "INSERT INTO ou VALUES (3, 1, 'x')"),
+          "after A deletes 'x' and commits, B can insert it");
+    // il caso comune "DELETE ...; INSERT ..." di due transazioni sulla stessa tabella (tabelle pivot con UNIQUE): nessuna
+    // attesa e nessun deadlock se i valori sono diversi (un lock grossolano sui UNIQUE avrebbe dato 1213)
+    t0 = now_ms();
+    CHECK(sok(a, "BEGIN") && sok(b, "BEGIN") && sok(a, "DELETE FROM ou WHERE a = 2 AND b = 2") && sok(b, "DELETE FROM ou WHERE a = 2 AND b = 3") &&
+          sok(a, "INSERT INTO ou VALUES (4, 1, 'y2')") && sok(b, "INSERT INTO ou VALUES (4, 2, 'z2')") && sok(a, "COMMIT") && sok(b, "COMMIT") &&
+          now_ms() - t0 < 200, "DELETE + INSERT in two transactions side by side (%.0f ms)", now_ms() - t0);
+    // due INSERT dello stesso valore UNIQUE: il secondo aspetta l'esito del primo (prima: subito "duplicato" anche se
+    // poi il primo veniva annullato)
+    CHECK(sok(a, "BEGIN") && sok(a, "INSERT INTO ou VALUES (7, 7, 'dup')"), "A inserts 'dup'");
+    CHECK(swaits(b, "INSERT INTO ou VALUES (8, 8, 'dup')"), "B's 'dup' waits for A");
+    CHECK(sok(a, "ROLLBACK") && sok(b, "INSERT INTO ou VALUES (8, 8, 'dup')"), "after A's rollback B's 'dup' goes in");
+    // un valore UNIQUE che non si conosce prima di eseguire (espressione): la tabella intera, come prima
+    CHECK(sok(a, "BEGIN") && sok(a, "INSERT INTO ou VALUES (9, 9, CONCAT('q', 1))"), "A inserts a computed UNIQUE value");
+    CHECK(swaits(b, "INSERT INTO ou VALUES (9, 10, 'w')"), "B waits: a computed UNIQUE value takes the table");
+    CHECK(sok(a, "COMMIT") && sok(b, "INSERT INTO ou VALUES (9, 10, 'w')") && sn(a, "SELECT COUNT(*) FROM ou") == 6, "both in after A's commit");
     db_set_lock_wait_timeout(30000);
     db_session_end(a);
     db_session_end(b);
+    ok("USE a");
+}
+
+// la sessione predefinita (l'editor della GUI) e una sessione entrata senza tenere il motore (l'endpoint SQL via HTTP:
+// db_session_enter, più istruzioni, db_session_leave): una query della GUI fra due istruzioni della richiesta girava
+// con lo stato della richiesta (il suo database, il suo utente, la sua transazione)
+typedef struct { atomic_int* stop; int rounds; } IsoArg;
+static void* iso_thread(void* p) {
+    IsoArg* a = p;
+    DbSession* s = db_session_new();
+    enter_wait(s); ok("USE iso_b"); db_session_leave(s);
+    while (!atomic_load(a->stop)) {
+        enter_wait(s);
+        QueryResult* r = db_execute("SELECT 1"); db_result_free(r);
+        r = db_execute("SELECT COUNT(*) FROM t"); db_result_free(r);
+        r = db_execute("SELECT 2"); db_result_free(r);
+        db_session_leave(s);
+        a->rounds++;
+    }
+    db_session_end(s);
+    return NULL;
+}
+static void default_session_iso_test(void) {
+    ok("CREATE DATABASE iso_a"); ok("CREATE DATABASE iso_b"); ok("USE iso_b"); ok("CREATE TABLE t (id INT PRIMARY KEY)"); ok("USE iso_a");
+    atomic_int stop = 0;
+    IsoArg ia[2] = { { &stop, 0 }, { &stop, 0 } };
+    pthread_t th[2];
+    for (int i = 0; i < 2; i++) pthread_create(&th[i], NULL, iso_thread, &ia[i]);
+    int wrong = 0, total = 0;
+    char seen[96] = "";
+    double t_end = now_ms() + 1500;
+    while (now_ms() < t_end) {
+        QueryResult* r = db_execute("SELECT DATABASE()");
+        total++;
+        const char* v = r && r->success && r->num_rows == 1 && !r->rows[0].cells[0].is_null ? r->rows[0].cells[0].value : NULL;
+        if (!v || strcmp(v, "iso_a")) { if (!wrong) snprintf(seen, sizeof(seen), "%.80s", v ? v : r && !r->success ? r->error : "NULL"); wrong++; }
+        db_result_free(r);
+    }
+    atomic_store(&stop, 1);
+    for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
+    CHECK(ia[0].rounds > 10 && ia[1].rounds > 10, "the request threads worked (%d, %d rounds)", ia[0].rounds, ia[1].rounds);
+    CHECK(wrong == 0, "the default session never ran inside another session: %d of %d queries saw %s", wrong, total, seen);
     ok("USE a");
 }
 
@@ -1387,6 +1503,25 @@ int main(void) {
         CHECK(commits > 50 && rollbacks > 5, "the stress did work: %d commits, %d rollbacks", commits, rollbacks);
         CHECK(reads > 20 && bad == 0, "every read saw a consistent total: %d bad of %d (saw %lld)", bad, reads, sa2[0].seen ? sa2[0].seen : sa2[1].seen);
         CHECK(num("SELECT SUM(bal) FROM a.acc") == 40000 && num("SELECT COUNT(*) FROM a.acc") == 40, "money kept: %lld", num("SELECT SUM(bal) FROM a.acc"));
+        // stress dei valori UNIQUE (DELETE per righe + lock sui valori tolti)
+        ok("CREATE TABLE uqs (id INT PRIMARY KEY, code VARCHAR(10) UNIQUE)");
+        ok("INSERT INTO a.uqs SELECT g.n, CONCAT('c', g.n) FROM GENERATE_SERIES(1, 25) AS g(n)");
+        int ur0 = db_row_lock_statements();
+        atomic_store(&stop, 0);
+        XferArg ua[NX];
+        for (int i = 0; i < NX; i++) { memset(&ua[i], 0, sizeof ua[i]); ua[i].tid = i; ua[i].stop = &stop; pthread_create(&xt[i], NULL, uq_thread, &ua[i]); }
+        usleep(1500 * 1000);
+        atomic_store(&stop, 1);
+        for (int i = 0; i < NX; i++) pthread_join(xt[i], NULL);
+        int uc = 0, ur = 0, uw = 0, ue = 0;
+        for (int i = 0; i < NX; i++) { uc += ua[i].commits; ur += ua[i].rollbacks; uw += ua[i].deadlocks; ue += ua[i].errors; }
+        printf("unique stress: %d commits, %d rollbacks, %d duplicates / waits, %d errors, %d row-locked statements\n",
+               uc, ur, uw, ue, db_row_lock_statements() - ur0);
+        CHECK(ue == 0, "unique stress: no unexpected errors: %s", ua[0].err[0] ? ua[0].err : ua[1].err);
+        CHECK(uc > 30 && ur > 5 && db_row_lock_statements() - ur0 > 50, "unique stress did work: %d commits, %d rollbacks", uc, ur);
+        CHECK(num("SELECT COUNT(*) - COUNT(DISTINCT code) FROM a.uqs") == 0, "no duplicate UNIQUE value after the stress: %lld",
+              num("SELECT COUNT(*) - COUNT(DISTINCT code) FROM a.uqs"));
+        CHECK(num("SELECT COUNT(*) FROM a.uqs u WHERE (SELECT COUNT(*) FROM a.uqs v WHERE v.code = u.code) <> 1") == 0, "index and rows agree");
         db_session_end(ra);
         db_session_end(rb);
         db_shutdown();
@@ -1461,6 +1596,7 @@ int main(void) {
     rr_test();
     txread_test();
     ddl_mdl_test();
+    default_session_iso_test();
     composite_row_lock_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}

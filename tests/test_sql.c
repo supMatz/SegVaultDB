@@ -239,13 +239,31 @@ static void events_test(void) {
     t("CREATE EVENT evother.evr ON SCHEDULE EVERY 1 HOUR STARTS '2040-01-01 00:00:00' DO INSERT INTO t VALUES (2)", "OK:0");
     t("SELECT DATABASE()", "evdb");
     t("SELECT EVENT_SCHEMA, EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_NAME LIKE 'ev%' ORDER BY 2", "evdb|evq;evdb|evq2;evother|evr");
-    t("DROP EVENT evq2", "OK:0");      // (INSERT / UPDATE / DELETE su altro.t dentro un corpo non sono ancora supportati)
     t("ALTER EVENT evother.evr RENAME TO evdb.evr", "ERR:another database");
     t("ALTER EVENT evother.evr COMMENT 'altro'", "OK:0");
     t("SHOW CREATE EVENT evother.evr", "#1");
-    runs(lt(2040, 1, 1, 0, 0, 0), 2);
-    t("SELECT x FROM evother.t", "2");
+    runs(lt(2040, 1, 1, 0, 0, 0), 3);
+    t("SELECT x FROM evother.t ORDER BY x", "1;2");           // evq2 (in evdb) scrive in evother.t
     t("SELECT COUNT(*) FROM evlog WHERE what = 'q'", "1");
+    t("DROP EVENT evq2", "OK:0");
+    // INSERT / UPDATE / DELETE su altro.t dentro procedure e trigger: l'istruzione gira in quel database
+    t("CREATE PROCEDURE evp2() BEGIN INSERT INTO evother.t VALUES (10); UPDATE evother.t SET x = x * 10 WHERE x = 10; "
+      "DELETE FROM evother.t WHERE x = 1; END", "OK:0");
+    t("CALL evp2()", "OK:3");                                 // (righe di tutte e tre le istruzioni)
+    t("SELECT x FROM evother.t ORDER BY x", "2;100");
+    t("CREATE TRIGGER evtr2 AFTER INSERT ON evlog FOR EACH ROW INSERT INTO evother.t VALUES (NEW.id + 1000)", "OK:0");
+    t("INSERT INTO evlog (id, what) VALUES (500, 'trg')", "OK:1");
+    t("SELECT x FROM evother.t ORDER BY x", "2;100;1500");
+    t("CREATE PROCEDURE evp3() INSERT INTO evlog (what) SELECT CONCAT('n', x) FROM evother.t WHERE x = 2", "OK:0");
+    t("CALL evp3()", "OK:1");                                 // (destinazione qui, sorgente qualificata: nessun cambio)
+    t("SELECT COUNT(*) FROM evlog WHERE what = 'n2'", "1");
+    t("CREATE PROCEDURE evp4() INSERT INTO evother.t SELECT id FROM evlog", "OK:0");
+    t("CALL evp4()", "ERR:different databases");             // (come fuori da una routine)
+    t("CREATE PROCEDURE evp5() INSERT INTO nowhere.t VALUES (1)", "OK:0");
+    t("CALL evp5()", "ERR:Unknown database 'nowhere'");
+    t("SELECT DATABASE()", "evdb");
+    t("DROP TRIGGER evtr2", "OK:0");
+    t("DROP PROCEDURE evp2", "OK:0"); t("DROP PROCEDURE evp3", "OK:0"); t("DROP PROCEDURE evp4", "OK:0"); t("DROP PROCEDURE evp5", "OK:0");
     t("DROP EVENT evother.evr", "OK:0");
     t("DROP EVENT evq", "OK:0");
     t("DROP DATABASE evother", "OK:0");
@@ -264,6 +282,30 @@ static void events_test(void) {
     }
     tests++;
     if (beats < 2) { failed++; printf("FAIL %d: the event scheduler thread ran heart %d times in 4 s\n", tests, beats); }
+    // la sessione predefinita (la GUI) non vede mai lo stato della sessione del pianificatore: prima, fra un'istruzione
+    // e l'altra dell'evento, una query della GUI girava senza database corrente ("No database selected")
+    {
+        for (int i = 0; i < 30; i++) {                     // tante passate al secondo: tante finestre fra le istruzioni
+            char q[160];
+            snprintf(q, sizeof(q), "CREATE EVENT pulse%d ON SCHEDULE EVERY 1 SECOND DO INSERT INTO beat (at) VALUES (NOW())", i);
+            QueryResult* r = db_execute(q);
+            db_result_free(r);
+        }
+        int wrong = 0, total = 0;
+        char seen[128] = "";
+        double t_end = now_ms() + 2500;
+        while (now_ms() < t_end) {
+            QueryResult* r = db_execute("SELECT DATABASE()");
+            total++;
+            if (!r || !r->success || r->num_rows != 1 || r->rows[0].cells[0].is_null || strcmp(r->rows[0].cells[0].value, "evdb")) {
+                if (!wrong) snprintf(seen, sizeof(seen), "%.100s", r && !r->success ? r->error : r && r->num_rows && !r->rows[0].cells[0].is_null ? r->rows[0].cells[0].value : "NULL");
+                wrong++;
+            }
+            db_result_free(r);
+        }
+        tests++;
+        if (wrong) { failed++; printf("FAIL %d: %d of %d queries of the default session saw the scheduler's session (%s)\n", tests, wrong, total, seen); }
+    }
     t("SET GLOBAL event_scheduler = OFF", "OK:0");
     t("DROP DATABASE evdb", "OK:0");
     t("SET GLOBAL event_scheduler = ON", "OK:0");

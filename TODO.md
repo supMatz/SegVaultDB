@@ -24,7 +24,7 @@ parallelo, C alla fine.
       fallisce, release 1.8.0 senza pacchetti (nuova)
 
 ### Fase A — motore per la produzione (i 6 punti)
-- [~] **P1.18** lock di riga completi: chiavi primarie su più colonne, `FOR UPDATE` / `FOR SHARE` per righe, DELETE
+- [x] **P1.18** lock di riga completi: chiavi primarie su più colonne, `FOR UPDATE` / `FOR SHARE` per righe, DELETE
       con UNIQUE oltre la chiave
 - [ ] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
@@ -71,6 +71,16 @@ parallelo, C alla fine.
       ha la stessa origine del cruscotto e della posta: il suo JavaScript può leggerli. Soluzione vera: un'origine
       solo per le pagine di amministrazione (per esempio `segvault.localhost`, o una porta a parte) e `localhost`
       lasciato al sito, con un reindirizzamento dalle vecchie URL. Cambia indirizzi documentati: da decidere.
+
+### Concorrenza fra la GUI e le sessioni (trovato il 2026-12-04, sera)
+- [x] La sessione predefinita (l'editor della GUI e chi usa l'API senza sessione) girava **dentro** la sessione attiva di
+      un altro thread: l'endpoint SQL via HTTP entra con `db_session_enter` e lascia il motore libero fra un'istruzione e
+      l'altra, e una query della GUI in quell'intervallo usava il database, l'utente e la transazione della richiesta
+      (prova: 79 % delle query della "GUI" vedevano il database della richiesta). Lo stesso col pianificatore degli eventi
+      (un import da GUI falliva a caso con "No database selected"). Ora `DB_LOCK_SAFE` (`db_lock_api`) aspetta che esca
+      la sessione attiva di un altro thread (`g_thr_sess` per thread; le funzioni delle sessioni usano `DB_LOCK_RAW`), e
+      il pianificatore tiene il motore per tutta la passata (`db_session_enter_hold`). Test: `tests/test_sessions.c`
+      (`default_session_iso_test`), `tests/test_sql.c` (30 eventi al secondo contro un milione di query della GUI).
 
 ### Editor (segnalato il 2026-12-04)
 - [x] Un dump di 15 000 righe si apriva troncato a 64 KB (circa 700 righe), Invio in fondo spostava il cursore senza
@@ -416,7 +426,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     solo le loro tabelle (**P1.22**). Poi la voce si chiude.
   - **Done when:** the probe (4 parallel 300 ms `SELECT`s) finishes in < 0.45 s on ≥ 4 cores and `SELECT 1` during a long write answers in < 5 ms; a new `tests/test_server.c` case with 8 concurrent MySQL connections; `make bench` gains wire scenarios (P3.14) with `mysql_readers_8` ≥ 5× `mysql_readers_1`; `make test-tsan` clean.
 
-- [ ] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
+- [x] **P1.18 `[ENGINE]` Write locks are per table: two transactions changing different rows of the same table serialize (1205 after the lock timeout)** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
   - **Where:** `src/bridge/locks.c:65-70` (`LkEntry` keyed by database + table name), `:266` (`lk_acquire`), `src/bridge/db_api.c:1525-1536` (each statement acquires table locks, held to COMMIT); listed as a limit in `README.md:229-230`; P1.7 closed with "Longer term: row-level write locks".
   - **Why:** probe `/tmp/sv_audit_probe/eng.c` (two in-process sessions, `db_set_lock_wait_timeout(1000)`): A `BEGIN; UPDATE t SET v = 1 WHERE id = 1`, then B `UPDATE t SET v = 2 WHERE id = 2` waited 1 000 ms and failed with "Lock wait timeout exceeded … (a table is in use by another session's open transaction)". Web workloads write different rows of the same hot table from many requests (PHP sessions in the database, carts, WooCommerce orders, Laravel's `jobs` table polled by queue workers). InnoDB "locks only the index record found" for a unique search (dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html).
   - **Do:** row locks in the lock manager: table-level intention modes (IS / IX / S / X) plus a per-table hash of row locks keyed by primary-key value (by RID for tables without a key — `UPDATE` can move a row, `LOG_UPDATE_MOVE`); `UPDATE` / `DELETE` / `SELECT … FOR UPDATE` lock the rows they touch after the `WHERE` probe; escalate to a table X lock above ~5 000 row locks per statement; deadlock detection reuses the wait-for graph (`locks.c:215`). No gap locks under READ COMMITTED (as InnoDB); a unique check against an uncommitted insert waits on that row's lock. Rejected: page locks (every insert hits the tail page); commit-time write-write conflict detection only (PHP code does not retry transactions).
@@ -469,6 +479,18 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     nell'ordine fino al LIMIT; le righe non confermate di altri hanno il loro lock X e restano fuori. Senza la chiave
     nel risultato o con join / GROUP BY: X sulla tabella (si aspetta, come prima). Tre worker della coda di Laravel
     prendono tre job diversi senza aspettarsi (`tests/test_sessions.c`, 340; ASan e TSan).
+  - **2026-12-04, sera — chiusa:** `DELETE` per righe anche su tabelle con UNIQUE oltre la chiave. Dopo l'esecuzione,
+    col motore ancora preso, X sui valori UNIQUE delle righe tolte (`uq_lock_deleted`: le immagini delle righe nelle
+    voci delle modifiche; voce `tabella\x1fu<hash del gruppo di colonne e dei valori>`); un `INSERT` prende X sui
+    valori UNIQUE che scrive (NULL nessuno; un valore calcolato, un DEFAULT non NULL o un AUTO_INCREMENT: la tabella
+    intera, come prima). Chi reinserisce un valore tolto da una transazione aperta aspetta il suo esito, e due INSERT
+    dello stesso valore si aspettano (prima il secondo falliva subito come duplicato anche se il primo veniva poi
+    annullato). Scartato un lock unico "UNIQUE in movimento" per tabella: `DELETE …; INSERT …` di due transazioni
+    (tabelle pivot) sarebbe finito in deadlock. Solo colonne intere e di testo (gli altri tipi: la tabella). **Trovato:**
+    il ROLLBACK di un DELETE rimette la riga senza controllare i UNIQUE: senza questi lock uno stress di 6 sessioni
+    lasciava 21 duplicati (ora 0); lo stato in sospeso è per thread (`_Thread_local`: mentre una sessione aspetta un lock
+    le altre preparano i loro statement, una prima versione globale lasciava 8 duplicati). Test
+    `tests/test_sessions.c` (358: attese verificate come "Lock wait timeout", non come duplicati; stress dei UNIQUE).
 
 - [x] **P1.19 `[ENGINE]` Isolation level is misreported (`@@transaction_isolation` = SERIALIZABLE) and `SET … ISOLATION LEVEL` is silently ignored; transactions only get READ COMMITTED** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.18` (locking reads)
   - **Where:** `src/query/executor.c:2779-2780` and `src/server/mysql_wire.c:379` (two hand-kept copies of the variable table, both `"transaction_isolation", "SERIALIZABLE"`); `src/query/parser.c:5014-5016` (every `SET` is accepted: "Si accettano tutte"); READ COMMITTED since P1.7 (plain `SELECT` releases its S locks at statement end; committed-version snapshot per statement).
@@ -1134,10 +1156,13 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     database `b` invece che in quello corrente, e un trigger con un corpo così era rifiutato (ora `qual_save` /
     `qual_restore` nel parser: i nomi qualificati del corpo non decidono dove si crea l'oggetto); l'import dei dump
     scartava ogni `ALTER x y DISABLE`, non solo `ALTER TABLE ... DISABLE KEYS`.
-    **Resta:** `INSERT` / `UPDATE` / `DELETE` su una tabella di un altro database dentro un corpo (procedura, trigger,
-    evento) danno "Table not found" (le `SELECT` qualificate funzionano): serve il cambio di database per istruzione
-    nell'esecutore delle routine. Il testo del corpo è ricostruito dai token (`evlog (what)` torna `evlog(what)`),
-    come per procedure e trigger.
+    **Fatto dopo (sera):** `INSERT` / `UPDATE` / `DELETE` su `altro.t` dentro un corpo (procedura, trigger, evento):
+    ogni istruzione del corpo ricorda i suoi nomi qualificati (`stmt_take_quals`, le stesse regole delle istruzioni
+    normali) e `rt_exec` la esegue in quel database (`catalog_set_thread_db`), permessi compresi (un utente senza
+    permessi su `altro` non ci scrive con una CALL: `tests/test_auth.c`). Prima: "Table not found".
+    **Resta:** il testo del corpo è ricostruito dai token (`evlog (what)` torna `evlog(what)`), come per procedure e
+    trigger; destinazione qualificata con sorgenti non qualificate (`INSERT INTO altro.t SELECT … FROM qui`) dà lo stesso
+    errore "different databases" delle istruzioni normali.
 
 - [ ] **P4.2 `[COMPAT]` Spatial types are accepted but have no functions or indexes (`POINT` column OK, `ST_*` unknown, `SPATIAL KEY` dropped)** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
   - **Where:** `src/query/parser.c:4270` (`SPATIAL` keys discarded: "SPATIAL: ignorato"); no geometry type or `ST_*` function in `src/query/executor.c`.

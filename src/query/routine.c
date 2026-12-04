@@ -213,9 +213,30 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
     switch (t->kind) {
         case TS_NOOP: case TS_CURSOR: case TS_HANDLER: return NULL;   // registrati da trig_run
         case TS_SQL: {
-            if (sc->proc && ctx->auth_hook && !ctx->auth_hook(t->sql, msg, mn)) return msg;
+            // INSERT / UPDATE / DELETE su altro.t: l'istruzione gira nel database dei suoi nomi (come exec_one in db_api)
+            int prev_db = -2;
+            bool switched = false;
+            if (t->sql->qual_db[0] && strcasecmp(t->sql->qual_db, "information_schema")) {
+                int q = -1;
+                for (int i = 0; i < ctx->catalog->num_databases; i++)
+                    if (!strcasecmp(ctx->catalog->databases[i].name, t->sql->qual_db)) q = i;
+                if (q < 0) { snprintf(msg, mn, "Unknown database '%.63s'", t->sql->qual_db); return msg; }
+                Database* cur = catalog_current_db(ctx->catalog);
+                if (!cur || q != (int)(cur - ctx->catalog->databases)) {
+                    if (t->sql->qual_mixed) {
+                        snprintf(msg, mn, "Tables of different databases in one statement are not supported yet: qualify every table with '%.63s.'",
+                                 t->sql->qual_db);
+                        return msg;
+                    }
+                    prev_db = catalog_get_thread_db();
+                    catalog_set_thread_db(q);
+                    switched = true;
+                }
+            }
+            if (sc->proc && ctx->auth_hook && !ctx->auth_hook(t->sql, msg, mn)) { if (switched) catalog_set_thread_db(prev_db); return msg; }
             ctx->rt_notfound = false;
             QueryResult* r = executor_run(ctx, t->sql);
+            if (switched) catalog_set_thread_db(prev_db);
             if (!r || !r->success) {
                 snprintf(msg, mn, "%.280s", r ? r->error : "statement failed");
                 db_result_free(r);
