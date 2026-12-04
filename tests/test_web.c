@@ -574,6 +574,29 @@ int main(void) {
         CHECK(!x && strstr(err, want) && strstr(err, "(mail catcher) is in use"), "busy ports reported with their owner: %s", err);
         char who[160];
         CHECK(sv_port_owner(bp, who, sizeof(who)) && strstr(who, "test_web") && strstr(who, " (pid "), "port owner: %s", who);
+        // P4.22: la porta dell'errore e la prima libera dopo; su quella il server parte e il sito risponde
+        CHECK(sv_busy_port(err) == bp, "busy port read from the error: %d (%s)", sv_busy_port(err), err);
+        CHECK(sv_busy_port("cannot listen on 127.0.0.1:8484 (port in use?)") == 8484 && sv_busy_port("socket() failed") == 0 &&
+              sv_busy_port(NULL) == 0, "busy port from the other messages");
+        int np = sv_next_free_port("127.0.0.1", bp);
+        int hold = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in ha = { .sin_family = AF_INET, .sin_port = htons((uint16_t)np), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        bool held = np > 0 && bind(hold, (struct sockaddr*)&ha, sizeof(ha)) == 0 && listen(hold, 1) == 0;
+        int np2 = sv_next_free_port("127.0.0.1", bp);
+        CHECK(np > bp && held && np2 > np, "next free port skips the busy ones: %d -> %d, then %d", bp, np, np2);
+        close(hold);
+        SvServerConfig c6 = { .port = np2, .quiet = true, .static_dir = www };
+        SvServer* s6 = sv_server_start(&c6, err, sizeof(err));
+        pthread_t t6;
+        if (s6) pthread_create(&t6, NULL, run_server, s6);
+        r = s6 ? get(np2, "blog.localhost", "/") : (Resp){0};
+        CHECK(s6 && sv_server_port(s6) == np2 && r.status == 200 && has(&r, "blog home"), "site on the proposed port answers: %d (%s)", r.status, s6 ? "" : err);
+        free(r.body);
+        if (s6) { sv_server_stop(s6); pthread_join(t6, NULL); sv_server_free(s6); }
+        SvServerConfig c7 = { .port = 0, .quiet = true, .mysql = true, .mysql_port = bp };
+        x = sv_server_start(&c7, err, sizeof(err));
+        CHECK(!x && sv_busy_port(err) == bp && strstr(err, "(MySQL)"), "busy MySQL port read from the error: %s", err);
+        if (x) sv_server_free(x);
         sv_server_free(busy);
     }
 

@@ -166,6 +166,10 @@ int       sv_server_series(SvServer* s, SvBucket* out, int n);
 int       sv_ports_check(const SvServerConfig* cfg, char* msg, size_t msgsz);
 // chi è in ascolto su una porta TCP ("mysqld (pid 812)"); false se non si sa
 bool      sv_port_owner(int port, char* out, size_t outsz);
+// P4.22: la porta di un errore "port N ... is in use" (0 se l'errore non è di una porta) e la prima porta dopo from
+// su cui si può ascoltare a bind_addr (0 se nessuna nelle 200 seguenti): per proporre "usa la porta N"
+int       sv_busy_port(const char* err);
+int       sv_next_free_port(const char* bind_addr, int from);
 
 // token casuale (hex, 2*bytes caratteri + NUL) dalla sorgente casuale del sistema
 bool      sv_random_token(char* out, int bytes);

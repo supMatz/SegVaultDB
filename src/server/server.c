@@ -5203,6 +5203,29 @@ static sock_t listen_tcp(const char* addr_s, int port, int* actual) {
 
 // ── porte occupate ──────────────────────────────────────────────
 
+// P4.22: la porta di cui parla un errore di avvio ("port 3306 (MySQL) is in use by ...", "cannot listen on
+// 127.0.0.1:8484 ..."), 0 se non è un errore di porta
+int sv_busy_port(const char* err) {
+    if (!err) return 0;
+    const char* p = strstr(err, "port ");
+    if (p && strstr(err, "is in use")) return atoi(p + 5);
+    p = strstr(err, "cannot listen on ");
+    if (p && (p = strchr(p + 17, ':'))) return atoi(p + 1);
+    return 0;
+}
+
+int sv_next_free_port(const char* bind_addr, int from) {
+    const char* a = bind_addr && bind_addr[0] ? bind_addr : "127.0.0.1";
+    for (int port = from + 1; port <= 65535 && port <= from + 200; port++) {
+        int got;
+        sock_t fd = listen_tcp(a, port, &got);
+        if (fd == BAD_SOCK) continue;
+        sock_close(fd);
+        return port;
+    }
+    return 0;
+}
+
 bool sv_port_owner(int port, char* out, size_t outsz) {
     out[0] = '\0';
 #ifdef _WIN32

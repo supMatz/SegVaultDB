@@ -162,7 +162,7 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
     HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
-    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_COUNT
+    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_COUNT
 };
 
 enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY };
@@ -178,6 +178,11 @@ struct ServerPanel {
     char            token[65];
     char            root_pw[64];            // P4.21: password di root della cartella dei dati ("" = modalità aperta)
     char            error[700];
+    // P4.22: porta occupata -> "Use port N instead": quale impostazione cambiare e, se era un servizio acceso da qui
+    // e rimesso a spento, quale riaccendere
+    int             fix_port;
+    int*            fix_setting;
+    int*            fix_enable;
     char            url[96], lan_url[96], mysql_addr[96];
     SvStats         stats;
     SvLogEntry      log[SV_LOG_MAX];
@@ -414,6 +419,25 @@ static void panel_addrs(ServerPanel* p) {
     if (sv_server_mysql_port(p->srv)) snprintf(p->mysql_addr, sizeof(p->mysql_addr), "mysql://127.0.0.1:%d", sv_server_mysql_port(p->srv));
 }
 
+// P4.22: errore di porta occupata di una delle porte delle impostazioni: si prepara la prima libera dopo quella
+static void port_fix_prepare(ServerPanel* p, const char* err, int* enable) {
+    p->fix_port = 0;
+    p->fix_setting = NULL;
+    p->fix_enable = NULL;
+    int busy = sv_busy_port(err);
+    if (!busy) return;
+    int* set = busy == g_settings.server_port ? &g_settings.server_port
+             : busy == g_settings.server_mysql_port ? &g_settings.server_mysql_port
+             : busy == g_settings.server_mail_port ? &g_settings.server_mail_port
+             : busy == g_settings.server_https_port ? &g_settings.server_https_port : NULL;
+    if (!set) return;
+    int np = sv_next_free_port(g_settings.server_lan ? "0.0.0.0" : "127.0.0.1", busy);
+    if (!np) return;
+    p->fix_port = np;
+    p->fix_setting = set;
+    p->fix_enable = enable;
+}
+
 // un servizio acceso o spento: con il server in funzione cambia solo lui (gli altri non si fermano)
 static void service_switch(ServerPanel* p, int* setting, bool on, SvService svc) {
     if (*setting == (int)on) return;
@@ -437,6 +461,7 @@ static void service_switch(ServerPanel* p, int* setting, bool on, SvService svc)
         snprintf(p->error, sizeof(p->error), "%s%s", e, strstr(e, "is in use") ? ". Stop that program or change the port in Settings > Server" : "");
         *setting = !on;
         save_settings(p);
+        port_fix_prepare(p, e, on ? setting : NULL);
     }
     panel_addrs(p);
 }
@@ -445,6 +470,7 @@ bool server_panel_start(ServerPanel* p) {
     if (!p) return false;
     if (p->srv) return true;
     p->error[0] = '\0';
+    p->fix_port = 0;
     if (token_required() && !p->token[0] && !token_load(p, false)) {
         snprintf(p->error, sizeof(p->error), "Cannot generate a token");
         return false;
@@ -522,7 +548,7 @@ bool server_panel_start(ServerPanel* p) {
     // porte occupate: chi le usa, e come uscirne (fermare l'altro programma o cambiare porta)
     if (!p->srv && strstr(err, "is in use"))
         snprintf(err + strlen(err), sizeof(err) - strlen(err), ". Stop that program, turn the service off, or change its port in Settings > Server");
-    if (!p->srv) { snprintf(p->error, sizeof(p->error), "%s", err); return false; }
+    if (!p->srv) { snprintf(p->error, sizeof(p->error), "%s", err); port_fix_prepare(p, err, NULL); return false; }
     panel_addrs(p);
     p->thread = platform_thread_start(run_server_thread, p->srv);
     if (!p->thread) {
@@ -792,6 +818,12 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     } else {
         y += text_wrap(win, p->error[0] ? p->error : "Not running. Press F5 or Start server.", x, y + 4, w,
                        p->error[0] ? TH_ERROR_TEXT : TH_TEXT_FAINT, TH_FONT_SMALL + 1) + 2;
+    }
+    if (p->error[0] && p->fix_port) {                   // P4.22: la porta occupata si cambia con un clic
+        char lb[48];
+        snprintf(lb, sizeof(lb), "Use port %d instead", p->fix_port);
+        link_btn(p, HIT_USE_PORT, (Rect){x - 8, y + 2, link_w(p, lb), 24}, lb, true);
+        y += 28;
     }
     y += 14;
 
@@ -1541,6 +1573,18 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
     switch (hit) {
         case HIT_COPY_URL: copy_text(p, hit, p->url); break;
         case HIT_COPY_LAN: copy_text(p, hit, p->lan_url); break;
+        case HIT_USE_PORT:                              // P4.22: la porta proposta diventa quella delle impostazioni
+            if (p->fix_setting && p->fix_port) {
+                *p->fix_setting = p->fix_port;
+                if (p->fix_enable) *p->fix_enable = 1;
+                p->fix_port = 0;
+                p->fix_setting = p->fix_enable = NULL;
+                p->error[0] = '\0';
+                save_settings(p);
+                if (p->srv) server_panel_stop(p);
+                server_panel_start(p);
+            }
+            break;
         case HIT_PORT_MINUS: case HIT_PORT_PLUS:
             g_settings.server_port = SV_CLAMP(g_settings.server_port + (hit == HIT_PORT_PLUS ? 1 : -1), 1024, 65535);
             config_changed(p);
