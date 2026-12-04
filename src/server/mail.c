@@ -6,11 +6,13 @@ SCOPO: cattura delle email di sviluppo (vedi mail.h).
        - lettura dei messaggi: intestazioni con le parole codificate (RFC 2047), parti MIME
          (multipart annidati, base64, quoted-printable, ISO-8859-1 -> UTF-8), allegati;
        - pagina web e API JSON sotto /.segvault/mail;
-       - client "sendmail" per mail() di PHP.
+       - client "sendmail" per mail() di PHP;
+       - inoltro di un messaggio a un server SMTP vero (P4.14: STARTTLS o TLS, AUTH PLAIN / LOGIN).
 */
 #include "common.h"
 #include "mail.h"
 #include "h2.h"     // sv_poll
+#include "tls.h"    // tls_connect (inoltro)
 
 #include <ctype.h>
 #include <dirent.h>
@@ -41,6 +43,8 @@ SCOPO: cattura delle email di sviluppo (vedi mail.h).
   #define mkdir_p(d) _mkdir(d)
 #else
   #include <arpa/inet.h>
+  #include <fcntl.h>
+  #include <netdb.h>
   #include <netinet/in.h>
   #include <pthread.h>
   #include <sys/select.h>
@@ -88,7 +92,14 @@ struct MailStore {
     int       max_keep;                  // limiti della conservazione (mail_set_limits)
     long long max_bytes;
     long long total;                     // byte dei messaggi tenuti
+    // inoltro a un server SMTP vero (mail_set_relay); mode 0 = spento
+    int       relay_mode;                // RELAY_*
+    char      relay_host[256];
+    int       relay_port;
+    char      relay_user[256], relay_pass[256];
+    char*     relay_ca;
 };
+enum { RELAY_OFF, RELAY_STARTTLS, RELAY_TLS, RELAY_PLAIN };
 
 long mail_seq(MailStore* m) { return atomic_load(&m->seq); }
 
@@ -480,6 +491,7 @@ MailStore* mail_store_open(const char* dir, char* err, size_t errsz) {
 void mail_store_free(MailStore* m) {
     if (!m) return;
     mx_destroy(&m->mx);
+    free(m->relay_ca);
     free(m->v);
     free(m->dir);
     free(m);
@@ -747,11 +759,14 @@ static const char MAIL_PAGE[] =
 "async function show(id){cur=id;list();const r=await fetch('api/messages/'+id);if(!r.ok){$('#view').innerHTML='<div class=\"empty\">Message deleted</div>';return}const m=await r.json();"
 "if(!m.html&&tab=='html')tab='text';let h='<div id=\"meta\"><h2>'+esc(m.subject||'(no subject)')+'</h2><table>'+"
 "'<tr><td>From</td><td>'+esc(m.from)+'</td></tr><tr><td>To</td><td>'+esc(m.to)+'</td></tr>'+(m.cc?'<tr><td>Cc</td><td>'+esc(m.cc)+'</td></tr>':'')+"
-"'<tr><td>Date</td><td>'+esc(m.date||when(m.time))+'</td></tr><tr><td>Size</td><td>'+size(m.size)+' &middot; <a href=\"'+id+'.eml\" download>.eml</a> &middot; <a href=\"#\" id=\"del\">delete</a></td></tr>'+"
+"'<tr><td>Date</td><td>'+esc(m.date||when(m.time))+'</td></tr><tr><td>Size</td><td>'+size(m.size)+' &middot; <a href=\"'+id+'.eml\" download>.eml</a> &middot; <a href=\"#\" id=\"del\">delete</a> &middot; <a href=\"#\" id=\"rel\" title=\"Send it for real through the SMTP server given with --mail-relay\">release</a> <span id=\"relmsg\"></span></td></tr>'+"
 "(m.attachments.length?'<tr><td>Files</td><td class=\"att\">'+m.attachments.map((a,i)=>'<a href=\"'+id+'/att/'+i+'\" download=\"'+esc(a.name)+'\">'+esc(a.name)+'</a> <span style=\"color:var(--mut)\">'+size(a.size)+'</span>').join(' ')+'</td></tr>':'')+"
 "'</table></div><div class=\"tabs\">'+(m.html?'<button data-t=\"html\">HTML</button>':'')+'<button data-t=\"text\">Text</button><button data-t=\"source\">Source</button></div><div id=\"body\"></div>';"
 "$('#view').innerHTML=h;document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.t==tab);b.onclick=()=>{tab=b.dataset.t;show(id)}});"
 "$('#del').onclick=async e=>{e.preventDefault();await fetch('api/messages/'+id,{method:'DELETE'});cur=null;$('#view').innerHTML='';load()};"
+"$('#rel').onclick=async e=>{e.preventDefault();const to=prompt('Send this message for real to (comma separated):',m.to);if(!to)return;$('#relmsg').textContent='sending...';"
+"try{const r=await fetch('api/messages/'+id+'/release?to='+encodeURIComponent(to),{method:'POST'});const j=await r.json();"
+"$('#relmsg').textContent=j.ok?'sent ('+j.accepted+' accepted)'+(j.warning?': '+j.warning:''):j.error}catch(x){$('#relmsg').textContent=String(x)}};"
 "if(tab=='html')$('#body').innerHTML='<iframe sandbox src=\"'+id+'.html\"></iframe>';"
 "else if(tab=='text')$('#body').innerHTML='<pre>'+esc(m.text||'')+'</pre>';"
 "else{const s=await (await fetch(id+'.eml')).text();$('#body').innerHTML='<pre>'+esc(s)+'</pre>'}}"
@@ -816,6 +831,294 @@ static char* load_msg(MailStore* m, long id, size_t* n, MailEnt* ent) {
     return read_file(path, n, MAIL_MAX_SIZE + 4096);
 }
 
+// ── inoltro a un server SMTP vero (P4.14) ───────────────────────
+
+static void pct_decode(const char* s, size_t n, char* out, size_t outsz) {   // user:pass dell'indirizzo
+    size_t k = 0;
+    for (size_t i = 0; i < n && k + 1 < outsz; i++) {
+        if (s[i] == '%' && i + 2 < n && hexv(s[i + 1]) >= 0 && hexv(s[i + 2]) >= 0) { out[k++] = (char)(hexv(s[i + 1]) * 16 + hexv(s[i + 2])); i += 2; }
+        else out[k++] = s[i];
+    }
+    out[k] = '\0';
+}
+
+bool mail_set_relay(MailStore* m, const char* url, const char* ca_file, char* err, size_t errsz) {
+    mx_lock(&m->mx);
+    m->relay_mode = RELAY_OFF;
+    m->relay_user[0] = m->relay_pass[0] = m->relay_host[0] = '\0';
+    free(m->relay_ca);
+    m->relay_ca = ca_file && ca_file[0] ? strdup(ca_file) : NULL;
+    mx_unlock(&m->mx);
+    if (!url || !url[0]) return true;
+    int mode, port;
+    const char* p;
+    if (!strncmp(url, "smtp://", 7)) { mode = RELAY_STARTTLS; port = 587; p = url + 7; }
+    else if (!strncmp(url, "smtps://", 8)) { mode = RELAY_TLS; port = 465; p = url + 8; }
+    else if (!strncmp(url, "smtp+plain://", 13)) { mode = RELAY_PLAIN; port = 25; p = url + 13; }
+    else { snprintf(err, errsz, "mail relay: use smtp://user:password@host:587 (STARTTLS), smtps://...:465 or smtp+plain://host:25"); return false; }
+    char user[256] = "", pass[256] = "", host[256];
+    const char* at = strrchr(p, '@');
+    if (at) {
+        const char* colon = memchr(p, ':', (size_t)(at - p));
+        pct_decode(p, (size_t)((colon ? colon : at) - p), user, sizeof(user));
+        if (colon) pct_decode(colon + 1, (size_t)(at - colon - 1), pass, sizeof(pass));
+        p = at + 1;
+    }
+    size_t hl = strcspn(p, ":/");
+    if (!hl || hl >= sizeof(host)) { snprintf(err, errsz, "mail relay: no host in the address"); return false; }
+    memcpy(host, p, hl);
+    host[hl] = '\0';
+    if (p[hl] == ':') {
+        port = atoi(p + hl + 1);
+        if (port <= 0 || port > 65535) { snprintf(err, errsz, "mail relay: bad port"); return false; }
+    }
+    if (user[0] && mode == RELAY_PLAIN && strcmp(host, "localhost") && strncmp(host, "127.", 4)) {
+        snprintf(err, errsz, "mail relay: smtp+plain:// would send the password in clear text: use smtp:// (STARTTLS) or smtps://");
+        return false;
+    }
+    mx_lock(&m->mx);
+    m->relay_mode = mode;
+    m->relay_port = port;
+    snprintf(m->relay_host, sizeof(m->relay_host), "%s", host);
+    snprintf(m->relay_user, sizeof(m->relay_user), "%s", user);
+    snprintf(m->relay_pass, sizeof(m->relay_pass), "%s", pass);
+    mx_unlock(&m->mx);
+    return true;
+}
+
+static void b64_encode(const unsigned char* s, size_t n, char* out, size_t outsz) {
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t k = 0;
+    for (size_t i = 0; i < n && k + 5 < outsz; i += 3) {
+        unsigned v = (unsigned)s[i] << 16 | (i + 1 < n ? (unsigned)s[i + 1] << 8 : 0) | (i + 2 < n ? s[i + 2] : 0);
+        out[k++] = T[v >> 18 & 63];
+        out[k++] = T[v >> 12 & 63];
+        out[k++] = i + 1 < n ? T[v >> 6 & 63] : '=';
+        out[k++] = i + 2 < n ? T[v & 63] : '=';
+    }
+    out[k] = '\0';
+}
+
+typedef struct { ml_sock fd; TlsConn* tls; char buf[4096]; size_t len, pos; } RelayIo;
+
+static bool rio_send(RelayIo* r, const char* p, size_t n) { return r->tls ? tls_write(r->tls, p, n) : ml_send(r->fd, p, n); }
+static int rio_getc(RelayIo* r) {
+    if (r->pos == r->len) {
+        int g = r->tls ? tls_read(r->tls, r->buf, (int)sizeof(r->buf)) : (int)recv(r->fd, r->buf, (int)sizeof(r->buf), 0);
+        if (g <= 0) return -1;
+        r->len = (size_t)g;
+        r->pos = 0;
+    }
+    return (unsigned char)r->buf[r->pos++];
+}
+// una risposta (anche su più righe "250-..."): il codice, e in text tutte le righe (per le estensioni di EHLO)
+static int rio_reply(RelayIo* r, char* text, size_t tn) {
+    size_t k = 0;
+    for (;;) {
+        char line[1024];
+        size_t l = 0;
+        int c;
+        while ((c = rio_getc(r)) >= 0 && c != '\n') if (l + 1 < sizeof(line)) line[l++] = (char)c;
+        if (c < 0) return -1;
+        if (l && line[l - 1] == '\r') l--;
+        line[l] = '\0';
+        if (k + l + 2 < tn) { memcpy(text + k, line, l); k += l; text[k++] = '\n'; text[k] = '\0'; }
+        if (l < 3 || !isdigit((unsigned char)line[0])) return -1;
+        if (l == 3 || line[3] == ' ') return atoi(line);
+    }
+}
+static int rio_cmd(RelayIo* r, const char* cmd, char* text, size_t tn) {
+    if (!rio_send(r, cmd, strlen(cmd))) return -1;
+    return rio_reply(r, text, tn);
+}
+static bool ehlo_has(const char* text, const char* ext) {   // "250-AUTH PLAIN LOGIN", "250 STARTTLS"
+    for (const char* l = text; *l; ) {
+        size_t n = strcspn(l, "\n");
+        if (n > 4 && contains_ci(l + 4, ext) && !strncasecmp(l + 4, ext, strlen(ext))) return true;
+        if (n > 4 && !strncasecmp(l + 4, "AUTH", 4) && !strncasecmp(ext, "AUTH ", 5)) {   // "AUTH PLAIN LOGIN": una delle parole
+            char w[256];
+            snprintf(w, sizeof(w), "%.*s", (int)(n - 4), l + 4);
+            for (char* t = strtok(w + 4, " "); t; t = strtok(NULL, " ")) if (!strcasecmp(t, ext + 5)) return true;
+        }
+        l += n;
+        if (*l) l++;
+    }
+    return false;
+}
+
+static ml_sock relay_connect(const char* host, int port, char* err, size_t errsz) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_socktype = SOCK_STREAM;
+    char ps[16];
+    snprintf(ps, sizeof(ps), "%d", port);
+    if (getaddrinfo(host, ps, &hints, &res) != 0 || !res) { snprintf(err, errsz, "mail relay: cannot resolve %s", host); return BAD_SOCK; }
+    ml_sock fd = BAD_SOCK;
+    for (struct addrinfo* a = res; a && fd == BAD_SOCK; a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
+        if (fd == BAD_SOCK) continue;
+#ifdef _WIN32
+        u_long nb = 1;
+        ioctlsocket(fd, FIONBIO, &nb);
+#else
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+#endif
+        int r = connect(fd, a->ai_addr, (int)a->ai_addrlen);
+        bool ok = r == 0;
+        if (!ok) {                                      // al più 10 s per collegarsi
+            fd_set w;
+            FD_ZERO(&w);
+            FD_SET(fd, &w);
+            struct timeval tv = { 10, 0 };
+            int e = 0;
+            socklen_t el = sizeof(e);
+            ok = select((int)fd + 1, NULL, &w, NULL, &tv) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, (char*)&e, &el) == 0 && e == 0;
+        }
+        if (!ok) { sock_close(fd); fd = BAD_SOCK; continue; }
+#ifdef _WIN32
+        nb = 0;
+        ioctlsocket(fd, FIONBIO, &nb);
+        DWORD t = 30000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&t, sizeof(t));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&t, sizeof(t));
+#else
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+        struct timeval t = { 30, 0 };                   // una risposta che non arriva: errore, non un thread fermo
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof(t));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof(t));
+#endif
+    }
+    freeaddrinfo(res);
+    if (fd == BAD_SOCK) snprintf(err, errsz, "mail relay: cannot connect to %s:%d", host, port);
+    return fd;
+}
+
+// manda il messaggio id ai destinatari rcpt (separati da virgole) attraverso il server configurato; il mittente
+// della busta è quello originale. Ritorna i destinatari accettati, -1 + err
+static int relay_message(MailStore* m, long id, const char* rcpt_list, char* err, size_t errsz) {
+    mx_lock(&m->mx);
+    int mode = m->relay_mode, port = m->relay_port;
+    char host[256], user[256], pass[256], ca[1024] = "";
+    snprintf(host, sizeof(host), "%s", m->relay_host);
+    snprintf(user, sizeof(user), "%s", m->relay_user);
+    snprintf(pass, sizeof(pass), "%s", m->relay_pass);
+    if (m->relay_ca) snprintf(ca, sizeof(ca), "%s", m->relay_ca);
+    mx_unlock(&m->mx);
+    if (mode == RELAY_OFF) { snprintf(err, errsz, "no mail relay configured (start the server with --mail-relay smtp://user:password@host:587)"); return -1; }
+    size_t n;
+    MailEnt e;
+    char* msg = load_msg(m, id, &n, &e);
+    if (!msg) { snprintf(err, errsz, "message not found"); return -1; }
+    // le intestazioni aggiunte all'arrivo (Return-Path, X-SegVault-Rcpt) non partono; il mittente della busta sì
+    char from[256] = "";
+    size_t start = 0;
+    for (int k = 0; k < 2; k++) {
+        const char* l = msg + start;
+        size_t ll = strcspn(l, "\n");
+        if (!strncasecmp(l, "Return-Path:", 12)) {
+            const char* a = memchr(l, '<', ll), *b = a ? memchr(a, '>', (size_t)(l + ll - a)) : NULL;
+            if (a && b) snprintf(from, sizeof(from), "%.*s", (int)(b - a - 1), a + 1);
+        } else if (strncasecmp(l, "X-SegVault-Rcpt:", 16)) break;
+        start += ll + (l[ll] == '\n');
+    }
+    char rcpt[MAX_RCPT][256];
+    int nr = 0;
+    const char* list = rcpt_list && rcpt_list[0] ? rcpt_list : e.to;
+    for (const char* p = list; *p && nr < MAX_RCPT; ) {
+        while (*p == ' ' || *p == ',' || *p == ';') p++;
+        size_t l = strcspn(p, ",;");
+        while (l && p[l - 1] == ' ') l--;
+        if (l && l < 256 && memchr(p, '@', l) && !memchr(p, '<', l) && !memchr(p, '\r', l) && !memchr(p, '\n', l)) {
+            memcpy(rcpt[nr], p, l);
+            rcpt[nr++][l] = '\0';
+        }
+        p += strcspn(p, ",;");
+    }
+    if (!nr) { free(msg); snprintf(err, errsz, "no valid recipient (to=name@example.com,...)"); return -1; }
+    RelayIo io;
+    memset(&io, 0, sizeof(io));
+    io.fd = relay_connect(host, port, err, errsz);
+    if (io.fd == BAD_SOCK) { free(msg); return -1; }
+    char txt[4096], cmd[1100];
+    int code = -1, ok_rcpt = 0;
+    const char* step = "connect";
+    if (mode == RELAY_TLS && !(io.tls = tls_connect(io.fd, host, ca[0] ? ca : NULL, err, errsz))) goto fail_quiet;
+    step = "greeting";
+    if ((code = rio_reply(&io, txt, sizeof(txt))) != 220) goto fail;
+    step = "EHLO";
+    if ((code = rio_cmd(&io, "EHLO segvault.localhost\r\n", txt, sizeof(txt))) != 250) goto fail;
+    if (mode == RELAY_STARTTLS) {
+        step = "STARTTLS";
+        if (!ehlo_has(txt, "STARTTLS")) { snprintf(err, errsz, "mail relay: %s does not offer STARTTLS (use smtps:// for port 465)", host); goto fail_quiet; }
+        if ((code = rio_cmd(&io, "STARTTLS\r\n", txt, sizeof(txt))) != 220) goto fail;
+        io.len = io.pos = 0;                            // niente di letto in chiaro passa dentro TLS
+        if (!(io.tls = tls_connect(io.fd, host, ca[0] ? ca : NULL, err, errsz))) goto fail_quiet;
+        step = "EHLO";
+        if ((code = rio_cmd(&io, "EHLO segvault.localhost\r\n", txt, sizeof(txt))) != 250) goto fail;
+    }
+    if (user[0]) {
+        step = "AUTH";
+        char plain[600], b64[900];
+        if (ehlo_has(txt, "AUTH PLAIN")) {
+            int pl = snprintf(plain, sizeof(plain), "%c%s%c%s", 0, user, 0, pass);
+            b64_encode((unsigned char*)plain, (size_t)pl, b64, sizeof(b64));
+            snprintf(cmd, sizeof(cmd), "AUTH PLAIN %s\r\n", b64);
+            code = rio_cmd(&io, cmd, txt, sizeof(txt));
+        } else if (ehlo_has(txt, "AUTH LOGIN")) {
+            code = rio_cmd(&io, "AUTH LOGIN\r\n", txt, sizeof(txt));
+            if (code == 334) { b64_encode((unsigned char*)user, strlen(user), b64, sizeof(b64)); snprintf(cmd, sizeof(cmd), "%s\r\n", b64); code = rio_cmd(&io, cmd, txt, sizeof(txt)); }
+            if (code == 334) { b64_encode((unsigned char*)pass, strlen(pass), b64, sizeof(b64)); snprintf(cmd, sizeof(cmd), "%s\r\n", b64); code = rio_cmd(&io, cmd, txt, sizeof(txt)); }
+        } else { snprintf(err, errsz, "mail relay: %s offers neither AUTH PLAIN nor AUTH LOGIN", host); goto fail_quiet; }
+        memset(plain, 0, sizeof(plain));
+        if (code != 235) goto fail;
+    }
+    step = "MAIL FROM";
+    snprintf(cmd, sizeof(cmd), "MAIL FROM:<%s>\r\n", from);
+    if ((code = rio_cmd(&io, cmd, txt, sizeof(txt))) != 250) goto fail;
+    step = "RCPT TO";
+    for (int i = 0; i < nr; i++) {
+        snprintf(cmd, sizeof(cmd), "RCPT TO:<%.255s>\r\n", rcpt[i]);
+        int c = rio_cmd(&io, cmd, txt, sizeof(txt));
+        if (c < 0) { code = c; goto fail; }
+        if (c == 250 || c == 251) ok_rcpt++;
+        else if (!err[0]) snprintf(err, errsz, "%.120s refused: %.200s", rcpt[i], txt);
+    }
+    if (!ok_rcpt) { code = -2; goto fail; }
+    step = "DATA";
+    if ((code = rio_cmd(&io, "DATA\r\n", txt, sizeof(txt))) != 354) goto fail;
+    {                                                   // righe con CRLF, "." iniziale raddoppiato
+        JsonBuf d = {0};
+        for (size_t i = start; i < n; ) {
+            size_t l = 0;
+            while (i + l < n && msg[i + l] != '\n') l++;
+            size_t ll = l && msg[i + l - 1] == '\r' ? l - 1 : l;
+            if (ll && msg[i] == '.') jb_raw(&d, ".", 1);
+            jb_raw(&d, msg + i, ll);
+            jb_raw(&d, "\r\n", 2);
+            i += l + 1;
+        }
+        jb_raw(&d, ".\r\n", 3);
+        bool sent = !d.oom && rio_send(&io, d.data, d.len);
+        free(d.data);
+        if (!sent) { code = -1; goto fail; }
+    }
+    if ((code = rio_reply(&io, txt, sizeof(txt))) != 250) goto fail;
+    rio_cmd(&io, "QUIT\r\n", txt, sizeof(txt));
+    tls_close(io.tls);
+    sock_close(io.fd);
+    free(msg);
+    return ok_rcpt;
+fail:
+    if (code == -2) { if (!err[0]) snprintf(err, errsz, "mail relay: every recipient was refused"); }
+    else if (code < 0) snprintf(err, errsz, "mail relay: %s closed the connection during %s", host, step);
+    else { txt[strcspn(txt, "\n")] = '\0'; snprintf(err, errsz, "mail relay: %.100s answered %s with: %.200s", host, step, txt); }
+fail_quiet:
+    tls_close(io.tls);
+    sock_close(io.fd);
+    free(msg);
+    return -1;
+}
+
 int mail_web(MailStore* m, const char* method, const char* sub, const char* query, JsonBuf* out,
              const char** ctype, const char** extra_headers) {
     bool get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
@@ -868,6 +1171,21 @@ int mail_web(MailStore* m, const char* method, const char* sub, const char* quer
             mx_lock(&m->mx);
             id = m->n ? m->v[m->n - 1].id : 0;
             mx_unlock(&m->mx);
+        } else if (id > 0 && !strcmp(end, "/release")) {   // POST .../ID/release?to=a@x,b@y: a un server SMTP vero
+            if (strcmp(method, "POST")) return 405;
+            char to[2048], rerr[400] = "";
+            query_val(query, "to", to, sizeof(to));
+            int k = relay_message(m, id, to, rerr, sizeof(rerr));
+            if (k < 0) {
+                jb_lit(out, "{\"ok\":false,\"error\":");
+                jb_str(out, rerr);
+                jb_lit(out, "}");
+                return strstr(rerr, "not found") ? 404 : strstr(rerr, "no mail relay") || strstr(rerr, "no valid") ? 400 : 502;
+            }
+            jb_printf(out, "{\"ok\":true,\"accepted\":%d", k);
+            if (rerr[0]) { jb_lit(out, ",\"warning\":"); jb_str(out, rerr); }
+            jb_lit(out, "}");
+            return 200;
         } else if (*end || id <= 0) return 404;
         if (del) {
             mx_lock(&m->mx);

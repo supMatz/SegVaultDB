@@ -218,6 +218,14 @@ Nei test automatici (Playwright, Cypress, PHPUnit): `GET /.segvault/mail/api/mes
 `GET /.segvault/mail/api/messages?to=utente@test.com` per leggere il link di conferma o di reset.
 I messaggi tenuti sono al massimo 2 000 e 512 MB (`--mail-max-mb N`): oltre, si cancellano i più vecchi.
 
+Per provare un messaggio su una casella vera (come appare in Gmail o Outlook), *release* nella pagina lo manda
+attraverso un server SMTP vero dato con `--mail-relay smtp://utente:password@smtp.esempio.it:587` (STARTTLS
+obbligatorio: senza, la password non parte), `smtps://...:465` o `smtp+plain://127.0.0.1:25` (senza TLS, solo
+in locale con una password); il certificato del server viene verificato con le CA del sistema (`--mail-relay-ca
+FILE` per usare solo quelle di un file). Dall'API: `POST /.segvault/mail/api/messages/ID/release?to=a@x.it,b@y.it`
+(senza `to`: i destinatari originali); il mittente della busta resta quello del messaggio, le intestazioni
+aggiunte da SegVault no.
+
 **Debug.** Il registro del pannello mostra ogni richiesta e da quale servizio arriva, con i filtri
 *Web / PHP / API / MySQL / Mail*: con *MySQL* si vedono una per riga le query che l'app manda al
 database. Gli avvisi di PHP stanno accanto alla loro richiesta; il *Monitor* ha tempi, errori e stato
@@ -1438,7 +1446,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_examples` | 166 | Ogni istruzione di `examples/` si comporta come scritto nei commenti (anche gli errori attesi) |
 | `test_server` | 270 | Il server su socket reali, endpoint salvati compresi: JSON, parametri, transazioni, token, CORS, origini non ammesse, keep-alive e pipelining, timeout, concorrenza, file statici, utenti e permessi, audit, protocollo MySQL (login, permessi, errori, più istruzioni, transazioni, livello di isolamento), budget di connessioni separati |
 | `test_web` | 66 | Server web come ambiente di sviluppo: siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
-| `test_mail` | 60 | Cattura delle email: SMTP, archivio (con la conservazione per numero e per spazio), MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
+| `test_mail` | 70 | Cattura delle email: SMTP, archivio (con la conservazione per numero e per spazio), inoltro a un SMTP vero (in chiaro, STARTTLS, TLS, certificato non fidato), MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
 | `test_tls` | 37 | HTTPS e HTTP/2 con curl e la CA locale (saltato senza curl o OpenSSL) |
 | `test_php` | 159 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), Xdebug solo per le richieste col cookie o il parametro (pool gemello, trovato in `ext/` o con `php-cgi -m`), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
 | `test_grid_edit` | 27 | Modifica dei dati nella griglia: analisi dei risultati, `UPDATE` / `INSERT` / `DELETE` generati ed eseguiti, chiavi composte, join, apici e backslash, letterali di export e dump |

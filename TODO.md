@@ -1176,6 +1176,11 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     proprietario della connessione (`/proc/net/tcp` → inode → `/proc/PID/fd` dei soli worker). Serve che
     `fcgi_request` annoti il sito sul worker durante la richiesta. Windows: `GetExtendedTcpTable` per la connessione
     SMTP. Oppure arriva da sé con i pool per sito (P4.24).
+  - **2026-12-04:** inoltro fatto: `--mail-relay smtp://|smtps://|smtp+plain://`, `--mail-relay-ca`, `POST
+    .../ID/release?to=`, link *release* nella pagina; `tls_connect` in `src/server/tls.c` (TLS da client con verifica
+    del nome e delle CA, su Windows `org.openssl.winstore:` da OpenSSL 3.2), `relay_message` in `src/server/mail.c`
+    (AUTH PLAIN / LOGIN solo dopo STARTTLS, "." raddoppiato, Return-Path / X-SegVault-Rcpt tolti). Test con un SMTP
+    finto in `tests/test_mail.c` (70). **Restano:** pannello nella GUI, casella per sito (sopra), controlli HTML e link.
 
 - [ ] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).

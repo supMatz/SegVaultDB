@@ -4,6 +4,7 @@
 #include "src/server/server.h"
 #include "src/server/mail.h"
 #include "src/server/fastcgi.h"
+#include "src/server/tls.h"
 #include "src/bridge/db_api.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -88,6 +89,99 @@ static Resp http(int port, const char* method, const char* path, const char* ext
 static bool has(const Resp* r, const char* s) { return r->body && strstr(r->body, s); }
 
 static void* run_server(void* s) { sv_server_run((SvServer*)s); return NULL; }
+
+// ── un server SMTP vero finto per l'inoltro (P4.14): una connessione, annota il dialogo ──
+typedef struct {
+    int lfd, port, mode;                // mode 0: in chiaro (STARTTLS se starttls), 2: TLS subito
+    bool starttls;
+    TlsCtx* tls;
+    TlsConn* tc;
+    int fd;
+    char in[8192];
+    size_t len, pos;
+    char log[65536];
+} Sink;
+static void sink_log(Sink* k, const char* s) { size_t l = strlen(k->log); snprintf(k->log + l, sizeof(k->log) - l, "%s", s); }
+static void sink_send(Sink* k, const char* s) { if (k->tc) tls_write(k->tc, s, strlen(s)); else wr(k->fd, s); }
+static bool sink_line(Sink* k, char* out, size_t n) {
+    size_t l = 0;
+    for (;;) {
+        if (k->pos == k->len) {
+            int g = k->tc ? tls_read(k->tc, k->in, (int)sizeof(k->in)) : (int)recv(k->fd, k->in, sizeof(k->in), 0);
+            if (g <= 0) return false;
+            k->len = (size_t)g;
+            k->pos = 0;
+        }
+        char c = k->in[k->pos++];
+        if (c == '\n') { if (l && out[l - 1] == '\r') l--; out[l] = 0; return true; }
+        if (l + 1 < n) out[l++] = c;
+    }
+}
+static void* sink_main(void* a) {
+    Sink* k = a;
+    k->fd = accept(k->lfd, NULL, NULL);
+    if (k->fd < 0) return NULL;
+    if (k->mode == 2) { k->tc = tls_accept(k->tls, k->fd); sink_log(k, k->tc ? "[tls]\n" : "[tls failed]\n"); if (!k->tc) { close(k->fd); return NULL; } }
+    sink_send(k, "220 sink ready\r\n");
+    char line[2048];
+    while (sink_line(k, line, sizeof(line))) {
+        sink_log(k, line);
+        sink_log(k, "\n");
+        if (!strncmp(line, "EHLO", 4)) sink_send(k, k->starttls && !k->tc ? "250-sink\r\n250-STARTTLS\r\n250 AUTH LOGIN PLAIN\r\n" : "250-sink\r\n250 AUTH LOGIN PLAIN\r\n");
+        else if (!strcmp(line, "STARTTLS")) {
+            sink_send(k, "220 go ahead\r\n");
+            k->tc = tls_accept(k->tls, k->fd);
+            k->len = k->pos = 0;
+            sink_log(k, k->tc ? "[tls]\n" : "[tls failed]\n");
+            if (!k->tc) break;
+        }
+        else if (!strncmp(line, "AUTH PLAIN ", 11)) sink_send(k, !strcmp(line + 11, "AHVzZXIAcGE6c3M=") ? "235 ok\r\n" : "535 bad credentials\r\n");   // "\0user\0pa:ss"
+        else if (!strncmp(line, "MAIL FROM:", 10)) sink_send(k, "250 ok\r\n");
+        else if (!strncmp(line, "RCPT TO:", 8)) sink_send(k, strstr(line, "nobody@") ? "550 no such user\r\n" : "250 ok\r\n");
+        else if (!strcmp(line, "DATA")) {
+            sink_send(k, "354 go\r\n");
+            while (sink_line(k, line, sizeof(line)) && strcmp(line, ".")) { sink_log(k, "D:"); sink_log(k, line); sink_log(k, "\n"); }
+            sink_send(k, "250 queued\r\n");
+        }
+        else if (!strcmp(line, "QUIT")) { sink_send(k, "221 bye\r\n"); break; }
+        else sink_send(k, "500 what\r\n");
+    }
+    tls_close(k->tc);
+    k->tc = NULL;
+    close(k->fd);
+    return NULL;
+}
+static void sink_open(Sink* k, int mode, bool starttls, TlsCtx* t) {
+    memset(k, 0, sizeof(*k));
+    k->mode = mode;
+    k->starttls = starttls;
+    k->tls = t;
+    k->lfd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof(a);
+    if (bind(k->lfd, (struct sockaddr*)&a, sizeof(a)) || listen(k->lfd, 4) || getsockname(k->lfd, (struct sockaddr*)&a, &al)) k->port = 0;
+    else k->port = ntohs(a.sin_port);
+}
+// inoltro del messaggio 1 di ks attraverso url; status e JSON della risposta
+static int relay_try(MailStore* ks, Sink* k, const char* url, const char* ca, const char* to, char* resp, size_t rn) {
+    char e[300] = "";
+    if (!mail_set_relay(ks, url, ca, e, sizeof(e))) { snprintf(resp, rn, "config: %s", e); close(k->lfd); return -1; }
+    pthread_t t;
+    pthread_create(&t, NULL, sink_main, k);
+    JsonBuf out = {0};
+    const char* ct;
+    const char* xh;
+    char q[300];
+    snprintf(q, sizeof(q), "to=%s", to);
+    int st = mail_web(ks, "POST", "/api/messages/1/release", q, &out, &ct, &xh);
+    if (k->fd <= 0) { int c = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)k->port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        if (connect(c, (struct sockaddr*)&a, sizeof(a))) {} close(c); }   // (la connessione non è mai arrivata: si sblocca accept)
+    pthread_join(t, NULL);
+    close(k->lfd);
+    snprintf(resp, rn, "%.*s", (int)out.len, out.data ? out.data : "");
+    free(out.data);
+    return st;
+}
 
 static const char* MULTI =
     "From: =?UTF-8?B?QW5uYSBSb3NzaQ==?= <anna@example.com>\r\n"
@@ -388,6 +482,69 @@ int main(int argc, char** argv) {
     sv_server_free(s);
 
     db_shutdown();
+
+    // ── P4.14: inoltro di un messaggio a un server SMTP vero ──
+    {
+        char rd[400], ep[500], resp[2000], url[300], ca[500];
+        snprintf(rd, sizeof(rd), "%s/relay", tmp);
+        mkdir(rd, 0755);
+        snprintf(ep, sizeof(ep), "%s/1.eml", rd);
+        FILE* f = fopen(ep, "wb");
+        if (f) { fputs("Return-Path: <anna@example.com>\r\nX-SegVault-Rcpt: bob@example.com, carla@example.com\r\nFrom: Anna <anna@example.com>\r\n"
+                       "To: bob@example.com\r\nSubject: Ordine\r\n\r\nriga uno\r\n.punto iniziale\nLF da solo\r\n", f); fclose(f); }
+        char e2[200];
+        MailStore* ks = mail_store_open(rd, e2, sizeof(e2));
+        JsonBuf out = {0};
+        const char* ct;
+        const char* xh;
+        CHECK(ks && mail_web(ks, "POST", "/api/messages/1/release", "", &out, &ct, &xh) == 400 && out.data && strstr(out.data, "--mail-relay"),
+              "release without a relay: 400 with the option to use: %s", out.data ? out.data : "");
+        free(out.data);
+        CHECK(!mail_set_relay(ks, "smtp+plain://u:p@mail.example.com:25", NULL, e2, sizeof(e2)) && strstr(e2, "clear text"),
+              "a password in clear text to another host refused: %s", e2);
+        CHECK(!mail_set_relay(ks, "http://x", NULL, e2, sizeof(e2)) && mail_set_relay(ks, "smtp://mail.example.com", NULL, e2, sizeof(e2)), "relay address checked");
+        Sink k;
+        // in chiaro, su 127.0.0.1: AUTH PLAIN, busta originale, intestazioni di SegVault tolte, "." raddoppiato, CRLF
+        sink_open(&k, 0, false, NULL);
+        snprintf(url, sizeof(url), "smtp+plain://user:pa%%3Ass@127.0.0.1:%d", k.port);
+        int st = relay_try(ks, &k, url, NULL, "dest@example.org, nobody@example.org", resp, sizeof(resp));
+        CHECK(st == 200 && strstr(resp, "\"accepted\":1") && strstr(resp, "nobody@example.org refused"), "plain relay: one accepted, one refused (%d): %s", st, resp);
+        CHECK(strstr(k.log, "AUTH PLAIN AHVzZXIAcGE6c3M=") && strstr(k.log, "MAIL FROM:<anna@example.com>") && strstr(k.log, "RCPT TO:<dest@example.org>") &&
+              strstr(k.log, "D:Subject: Ordine") && !strstr(k.log, "X-SegVault-Rcpt") && !strstr(k.log, "D:Return-Path") &&
+              strstr(k.log, "D:..punto iniziale") && strstr(k.log, "D:LF da solo"), "plain relay dialogue: %s", k.log);
+        sink_open(&k, 0, false, NULL);
+        snprintf(url, sizeof(url), "smtp+plain://127.0.0.1:%d", k.port);
+        st = relay_try(ks, &k, url, NULL, "", resp, sizeof(resp));
+        CHECK(st == 200 && strstr(resp, "\"accepted\":2") && strstr(k.log, "RCPT TO:<carla@example.com>") && !strstr(k.log, "AUTH"),
+              "no to=: the original recipients, no AUTH without a user (%d): %s", st, resp);
+        sink_open(&k, 0, false, NULL);
+        snprintf(url, sizeof(url), "smtp://user:pa%%3Ass@127.0.0.1:%d", k.port);
+        st = relay_try(ks, &k, url, NULL, "dest@example.org", resp, sizeof(resp));
+        CHECK(st == 502 && strstr(resp, "does not offer STARTTLS") && !strstr(k.log, "AUTH"), "smtp:// never sends the password without STARTTLS (%d): %s", st, resp);
+        // con TLS: la CA locale di SegVault fa da CA del server
+        char cd[400], te[300];
+        snprintf(cd, sizeof(cd), "%s/relay-certs", tmp);
+        TlsCtx* t = tls_create(cd, te, sizeof(te));
+        if (t) {
+            snprintf(ca, sizeof(ca), "%s/ca.crt", cd);
+            sink_open(&k, 0, true, t);
+            snprintf(url, sizeof(url), "smtp://user:pa%%3Ass@localhost:%d", k.port);
+            st = relay_try(ks, &k, url, ca, "dest@example.org", resp, sizeof(resp));
+            char* tl = strstr(k.log, "[tls]");
+            char* au = strstr(k.log, "AUTH PLAIN");
+            CHECK(st == 200 && tl && au && tl < au && strstr(k.log, "D:Subject: Ordine"), "STARTTLS relay: AUTH only after TLS (%d): %s %.300s", st, resp, k.log);
+            sink_open(&k, 2, false, t);
+            snprintf(url, sizeof(url), "smtps://user:pa%%3Ass@localhost:%d", k.port);
+            st = relay_try(ks, &k, url, ca, "dest@example.org", resp, sizeof(resp));
+            CHECK(st == 200 && strstr(k.log, "[tls]") == k.log && strstr(k.log, "AUTH PLAIN"), "smtps:// relay: TLS from the start (%d): %s", st, resp);
+            sink_open(&k, 0, true, t);
+            snprintf(url, sizeof(url), "smtp://user:pa%%3Ass@localhost:%d", k.port);
+            st = relay_try(ks, &k, url, NULL, "dest@example.org", resp, sizeof(resp));
+            CHECK(st == 502 && strstr(resp, "not valid") && !strstr(k.log, "AUTH"), "a certificate the system does not trust: refused, no password sent (%d): %s", st, resp);
+            tls_free(t);
+        } else printf("(OpenSSL not available: TLS relay not tested: %s)\n", te);
+        mail_store_free(ks);
+    }
 
     // ── P4.14: conservazione anche per spazio: i più vecchi se ne vanno, il più recente resta sempre ──
     {

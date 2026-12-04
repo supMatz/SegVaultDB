@@ -35,6 +35,11 @@ void       mail_set_notify(MailStore* m, MailNotify fn, void* ud);
 // sempre). 0 = valori predefiniti (2 000 messaggi, 512 MB). Vale subito anche per i messaggi già tenuti
 void       mail_set_limits(MailStore* m, int max_count, long long max_bytes);
 long long  mail_bytes(MailStore* m);  // byte dei messaggi tenuti
+// inoltro (P4.14) di un messaggio catturato a un server SMTP vero, con POST /.segvault/mail/api/messages/ID/release
+// ?to=a@x,b@y (senza to: i destinatari originali). url: smtp://utente:password@host:587 (STARTTLS obbligatorio),
+// smtps://...:465 (TLS) o smtp+plain://host:25 (senza TLS, senza password se non su 127.0.0.1); NULL / "" = spento.
+// ca_file: le sole CA con cui verificare il server (NULL = quelle del sistema). false + err se l'indirizzo non va
+bool       mail_set_relay(MailStore* m, const char* url, const char* ca_file, char* err, size_t errsz);
 
 // una connessione SMTP (dal suo thread): risponde finché il client non chiude o stop
 void mail_smtp_serve(MailStore* m, ml_sock fd, const char* client, atomic_int* stop);

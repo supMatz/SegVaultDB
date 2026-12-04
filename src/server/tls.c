@@ -93,6 +93,10 @@ typedef struct asn1_string_st ASN1_TIME;
 #define SSL_CTRL_SET_TLSEXT_SERVERNAME_ARG 54
 #define SSL_CTRL_SET_MIN_PROTO_VERSION     123
 #define SSL_CTRL_MODE                      33
+#define SSL_CTRL_SET_TLSEXT_HOSTNAME       55
+#define TLSEXT_NAMETYPE_host_name          0
+#define SSL_VERIFY_PEER                    0x01
+#define TLS1_2_VERSION                     0x0303
 #define SSL_MODE_ENABLE_PARTIAL_WRITE      0x1
 #define SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER 0x2
 #define TLS1_2_VERSION 0x0303
@@ -175,6 +179,17 @@ static struct {
     int       (*EVP_PKEY_decrypt_init)(void*);
     int       (*EVP_PKEY_CTX_set_rsa_padding)(void*, int);
     int       (*EVP_PKEY_decrypt)(void*, unsigned char*, size_t*, const unsigned char*, size_t);
+    // facoltative, TLS da client (inoltro della posta a un SMTP vero, P4.14): se mancano, solo l'inoltro non c'è
+    const SSL_METHOD* (*TLS_client_method)(void);
+    int       (*SSL_connect)(SSL*);
+    void      (*SSL_CTX_set_verify)(SSL_CTX*, int, void*);
+    int       (*SSL_CTX_set_default_verify_paths)(SSL_CTX*);
+    int       (*SSL_CTX_load_verify_locations)(SSL_CTX*, const char*, const char*);
+    int       (*SSL_CTX_load_verify_store)(SSL_CTX*, const char*);   // (OpenSSL 3.2+: le CA di Windows)
+    int       (*SSL_set1_host)(SSL*, const char*);
+    long      (*SSL_get_verify_result)(const SSL*);
+    long      (*SSL_ctrl)(SSL*, int, long, void*);
+    const char* (*X509_verify_cert_error_string)(long);
 } O;
 
 static tls_mx g_load_mx;
@@ -282,7 +297,13 @@ static bool openssl_load(char* err, size_t errsz) {
     #define OPT(name) (*(void**)&O.name = lib_sym(O.crypto, #name))
     OPT(BIO_s_mem); OPT(BIO_new); OPT(BIO_ctrl); OPT(PEM_write_bio_PUBKEY); OPT(EVP_PKEY_CTX_new); OPT(EVP_PKEY_CTX_free);
     OPT(EVP_PKEY_decrypt_init); OPT(EVP_PKEY_CTX_set_rsa_padding); OPT(EVP_PKEY_decrypt);
+    OPT(X509_verify_cert_error_string);
     #undef OPT
+    #define OPTS(name) (*(void**)&O.name = lib_sym(O.ssl, #name))
+    OPTS(TLS_client_method); OPTS(SSL_connect); OPTS(SSL_CTX_set_verify); OPTS(SSL_CTX_set_default_verify_paths);
+    OPTS(SSL_CTX_load_verify_locations); OPTS(SSL_CTX_load_verify_store); OPTS(SSL_set1_host); OPTS(SSL_get_verify_result);
+    OPTS(SSL_ctrl);
+    #undef OPTS
     #undef S
     #undef C
     if (!ok) {
@@ -767,7 +788,7 @@ void tls_serve(TlsCtx* t, tls_sock fd, const char* client_ip, int client_port, i
 
 // ── TLS su una connessione già aperta (MySQL) ──
 
-struct TlsConn { SSL* s; };
+struct TlsConn { SSL* s; SSL_CTX* own; };       // own: il contesto di una connessione da client (tls_connect)
 
 TlsConn* tls_accept(TlsCtx* t, tls_sock fd) {
     SSL* s = O.SSL_new(t->def);
@@ -777,6 +798,49 @@ TlsConn* tls_accept(TlsCtx* t, tls_sock fd) {
     TlsConn* c = malloc(sizeof(TlsConn));
     if (!c) { O.SSL_shutdown(s); O.SSL_free(s); return NULL; }
     c->s = s;
+    c->own = NULL;
+    return c;
+}
+
+TlsConn* tls_connect(tls_sock fd, const char* host, const char* ca_file, char* err, size_t errsz) {
+    if (!openssl_load(err, errsz)) return NULL;
+    if (!O.TLS_client_method || !O.SSL_connect || !O.SSL_CTX_set_verify || !O.SSL_CTX_set_default_verify_paths ||
+        !O.SSL_CTX_load_verify_locations || !O.SSL_set1_host || !O.SSL_get_verify_result || !O.SSL_ctrl) {
+        snprintf(err, errsz, "the OpenSSL library found has no TLS client functions (OpenSSL 3 or later is needed)");
+        return NULL;
+    }
+    SSL_CTX* ctx = O.SSL_CTX_new(O.TLS_client_method());
+    if (!ctx) { snprintf(err, errsz, "TLS: cannot create a client context"); return NULL; }
+    O.SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL);
+    O.SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    bool cas;
+    if (ca_file && ca_file[0]) cas = O.SSL_CTX_load_verify_locations(ctx, ca_file, NULL) == 1;
+    else {
+        cas = O.SSL_CTX_set_default_verify_paths(ctx) == 1;
+#ifdef _WIN32
+        // le CA del sistema stanno nell'archivio di Windows, non nella cartella di OpenSSL
+        if (O.SSL_CTX_load_verify_store) cas = O.SSL_CTX_load_verify_store(ctx, "org.openssl.winstore:") == 1 || cas;
+#endif
+    }
+    if (!cas) { O.SSL_CTX_free(ctx); snprintf(err, errsz, "TLS: cannot load the certificate authorities%s%s", ca_file ? " from " : "", ca_file ? ca_file : ""); return NULL; }
+    SSL* s = O.SSL_new(ctx);
+    if (!s) { O.SSL_CTX_free(ctx); snprintf(err, errsz, "TLS: out of memory"); return NULL; }
+    O.SSL_set_fd(s, (int)fd);
+    O.SSL_ctrl(s, SSL_CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_host_name, (void*)host);   // SNI
+    O.SSL_set1_host(s, host);                           // il certificato deve essere di host
+    if (O.SSL_connect(s) != 1) {
+        long v = O.SSL_get_verify_result(s);
+        if (v != 0) snprintf(err, errsz, "TLS: the certificate of %s is not valid: %s", host,
+                             O.X509_verify_cert_error_string ? O.X509_verify_cert_error_string(v) : "verification failed");
+        else snprintf(err, errsz, "TLS: handshake with %s failed", host);
+        O.SSL_free(s);
+        O.SSL_CTX_free(ctx);
+        return NULL;
+    }
+    TlsConn* c = malloc(sizeof(TlsConn));
+    if (!c) { O.SSL_shutdown(s); O.SSL_free(s); O.SSL_CTX_free(ctx); snprintf(err, errsz, "out of memory"); return NULL; }
+    c->s = s;
+    c->own = ctx;
     return c;
 }
 
@@ -812,6 +876,7 @@ void tls_close(TlsConn* c) {
     if (!c) return;
     O.SSL_shutdown(c->s);
     O.SSL_free(c->s);
+    if (c->own) O.SSL_CTX_free(c->own);
     free(c);
 }
 
