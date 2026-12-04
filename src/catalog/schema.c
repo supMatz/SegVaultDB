@@ -521,7 +521,7 @@ static bool read_i32(int fd, int32_t* v) { return read_all(fd, v, sizeof(*v)); }
 typedef struct { uint8_t* b; size_t n, cap; bool oom; } WBuf;
 
 static void wb_raw(WBuf* w, const void* p, size_t n) {
-    if (w->oom) return;
+    if (w->oom || !n) return;                           // (n = 0: wb_str(NULL); memcpy con NULL è indefinito anche per 0 byte)
     if (w->n + n > w->cap) {
         size_t nc = w->cap ? w->cap : 65536;
         while (nc < w->n + n) nc *= 2;
@@ -543,6 +543,7 @@ typedef struct { const uint8_t* b; size_t n, at; bool bad; } RBuf;
 
 static void rb_raw(RBuf* r, void* p, size_t n) {
     if (r->bad || r->n - r->at < n) { r->bad = true; if (p && n) memset(p, 0, n); return; }
+    if (!n) return;
     memcpy(p, r->b + r->at, n);
     r->at += n;
 }
