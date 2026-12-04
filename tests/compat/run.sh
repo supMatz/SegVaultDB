@@ -19,6 +19,11 @@ if python3 -c 'import pymysql' 2>/dev/null; then python3 "$HERE/python_pymysql.p
 if command -v php >/dev/null && php -m | grep -qi pdo_mysql; then php "$HERE/php_pdo.php" "$PORT" || fail=1; else missing "PHP pdo_mysql"; fi
 if python3 -c 'import redis' 2>/dev/null; then python3 "$HERE/python_redis.py" "$RPORT" || fail=1; else missing "Python redis"; fi
 if command -v php >/dev/null && php -m | grep -qix redis; then php "$HERE/php_redis.php" "$RPORT" || fail=1; else missing "PHP redis (phpredis)"; fi
+# JDBC: i jar in COMPAT_JARS (la CI li scarica con gli hash fissati nel workflow)
+for drv in mysql mariadb; do
+    jar=$(ls "${COMPAT_JARS:-/nonexistent}"/*"$drv"*.jar 2>/dev/null | head -1)
+    if command -v java >/dev/null && [ -n "$jar" ]; then java -cp "$jar" "$HERE/Jdbc.java" "$PORT" "$drv" || fail=1; else missing "Java + $drv JDBC driver"; fi
+done
 if { command -v mysql || command -v mariadb; } >/dev/null && { command -v mysqldump || command -v mariadb-dump; } >/dev/null; then
     (cd "$DATA" && sh "$HERE/mysql_cli.sh" "$PORT") || fail=1
 else missing "mysql client + mysqldump"; fi

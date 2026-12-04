@@ -168,10 +168,17 @@ jobs:
           python3 -m venv /tmp/compat-venv
           /tmp/compat-venv/bin/pip install --quiet PyMySQL==1.2.4 mysql-connector-python==26.10.0 SQLAlchemy==2.1.9 redis==8.2.0
           cd tests/compat && npm ci --ignore-scripts --no-audit --no-fund
+      - name: JDBC drivers (pinned versions and SHA-1 from Maven Central)
+        run: |
+          sudo apt-get install -y --no-install-recommends default-jdk-headless
+          mkdir -p /tmp/jars && cd /tmp/jars
+          curl -fsSLo mysql-connector-j.jar https://repo1.maven.org/maven2/com/mysql/mysql-connector-j/26.10.0/mysql-connector-j-26.10.0.jar
+          curl -fsSLo mariadb-java-client.jar https://repo1.maven.org/maven2/org/mariadb/jdbc/mariadb-java-client/4.0.0/mariadb-java-client-4.0.0.jar
+          printf '%s  %s\n' 6394cd2713b8bfb8c6692a1ca92bff5ddb939415 mysql-connector-j.jar 187907a4cc5e9bfedbda7836b4388f0e930ad8d8 mariadb-java-client.jar | sha1sum -c -
       - name: Build the server
         run: make -j"$(nproc)" server
       - name: Clients against segvault-server
-        run: PATH=/tmp/compat-venv/bin:$PATH COMPAT_REQUIRE=1 sh tests/compat/run.sh ./segvault-server
+        run: PATH=/tmp/compat-venv/bin:$PATH COMPAT_JARS=/tmp/jars COMPAT_REQUIRE=1 sh tests/compat/run.sh ./segvault-server
 
   bench:
     # P3.6: gli scenari di bench/suite.c su SegVault e SQLite. Sui runner condivisi solo gli scenari CPU-bound
