@@ -82,6 +82,7 @@ typedef struct {
     bool        mail;
     int         mail_port;    // porta SMTP (0 = libera scelta dal sistema; vedi sv_server_mail_port)
     const char* mail_dir;     // cartella dei messaggi (.eml)
+    int         mail_max_mb;  // spazio massimo dei messaggi tenuti, poi si cancellano i più vecchi (0 = 512 MB)
     // HTTPS (vedi tls.h): OpenSSL caricato all'avvio, CA locale in cert_dir, un certificato per sito
     bool        https;
     int         https_port;   // 0 = libera scelta dal sistema (vedi sv_server_https_port)

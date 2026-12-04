@@ -209,6 +209,7 @@ static void usage(const char* argv0) {
            "                        instead of delivering it; read them at http://localhost:PORT/.segvault/mail/\n"
            "                        (PHP mail() is routed there automatically)\n"
            "      --mail-dir DIR    where caught messages are kept (default DATA/mail)\n"
+           "      --mail-max-mb N   space kept for caught messages; the oldest go first (default 512)\n"
            "      --https-port P    HTTPS too (e.g. 8443), with certificates from a local authority (DATA/certs/ca.crt)\n"
            "                        made for each site name: https://NAME.localhost:P\n"
            "      --trust-ca        add the local authority to the trusted ones (browsers, and the system if root), then exit\n"
@@ -347,6 +348,7 @@ int main(int argc, char** argv) {
         }
         else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
         else if (ARG("--mail-dir", "--mail-dir")) cfg.mail_dir = argv[++i];
+        else if (ARG("--mail-max-mb", "--mail-max-mb")) cfg.mail_max_mb = atoi(argv[++i]);
         else if (ARG("--https-port", "--https-port")) { cfg.https = true; cfg.https_port = atoi(argv[++i]); }
         else if (ARG("--cert-dir", "--cert-dir")) cfg.cert_dir = argv[++i];
         else if (!strcmp(a, "--no-http2")) cfg.http2 = false;

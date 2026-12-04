@@ -1167,6 +1167,15 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     sezione 3.2): pannello della posta nella GUI (legge `MailStore` nello stesso processo, aggiornato da `mail_seq`);
     una casella per sito (`sendmail_path` di ogni pool con `--site NOME`, intestazione `X-SegVault-Site`, filtro nella
     pagina, nella GUI e nell'API), come Herd Pro.
+  - **2026-12-04:** conservazione per spazio fatta (`mail_set_limits`, `--mail-max-mb`, 512 MB; il più recente resta
+    sempre; test in `tests/test_mail.c`). **Casella per sito: il piano del RFC non funziona così com'è.** I pool sono
+    per versione, non per sito, e provato con php-cgi 8.5 vero: il parametro FastCGI `PHP_VALUE` viene ignorato (vale
+    solo in php-fpm) e le variabili della richiesta non arrivano ai processi che PHP avvia (`sendmail`). Strada che
+    funziona su Linux: ogni php-cgi serve una richiesta alla volta, quindi il sito si ricava dal processo che manda:
+    per `mail()` il genitore (o il nonno, se c'è `sh -c`) del `--sendmail`, per Laravel / Symfony via SMTP il
+    proprietario della connessione (`/proc/net/tcp` → inode → `/proc/PID/fd` dei soli worker). Serve che
+    `fcgi_request` annoti il sito sul worker durante la richiesta. Windows: `GetExtendedTcpTable` per la connessione
+    SMTP. Oppure arriva da sé con i pool per sito (P4.24).
 
 - [ ] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).

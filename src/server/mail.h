@@ -31,6 +31,10 @@ long       mail_seq(MailStore* m);    // cambia a ogni messaggio salvato o cance
 // chiamata a ogni messaggio salvato (per il registro del server), fuori dai lock dell'archivio
 typedef void (*MailNotify)(void* ud, const char* client, const char* from, const char* to, const char* subject, long id);
 void       mail_set_notify(MailStore* m, MailNotify fn, void* ud);
+// conservazione (P4.14): oltre max_count messaggi o max_bytes byte si cancellano i più vecchi (il più recente resta
+// sempre). 0 = valori predefiniti (2 000 messaggi, 512 MB). Vale subito anche per i messaggi già tenuti
+void       mail_set_limits(MailStore* m, int max_count, long long max_bytes);
+long long  mail_bytes(MailStore* m);  // byte dei messaggi tenuti
 
 // una connessione SMTP (dal suo thread): risponde finché il client non chiude o stop
 void mail_smtp_serve(MailStore* m, ml_sock fd, const char* client, atomic_int* stop);

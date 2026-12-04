@@ -388,6 +388,38 @@ int main(int argc, char** argv) {
     sv_server_free(s);
 
     db_shutdown();
+
+    // ── P4.14: conservazione anche per spazio: i più vecchi se ne vanno, il più recente resta sempre ──
+    {
+        char kd[400], ep[500];
+        snprintf(kd, sizeof(kd), "%s/keep", tmp);
+        mkdir(kd, 0755);
+        char body[1000];
+        memset(body, 'x', sizeof(body));
+        memcpy(body, "Subject: s\r\n\r\n", 15);
+        for (int i = 1; i <= 5; i++) {
+            snprintf(ep, sizeof(ep), "%s/%d.eml", kd, i);
+            FILE* f = fopen(ep, "wb");
+            if (f) { fwrite(body, 1, sizeof(body), f); fclose(f); }
+        }
+        char e2[200];
+        MailStore* ks = mail_store_open(kd, e2, sizeof(e2));
+        CHECK(ks && mail_count(ks) == 5 && mail_bytes(ks) == 5000, "store with 5 messages of 1000 bytes: %d %lld", ks ? mail_count(ks) : -1, ks ? mail_bytes(ks) : -1);
+        if (ks) {
+            mail_set_limits(ks, 0, 2500);
+            snprintf(ep, sizeof(ep), "%s/3.eml", kd);
+            struct stat st3;
+            bool gone3 = stat(ep, &st3) != 0;
+            snprintf(ep, sizeof(ep), "%s/4.eml", kd);
+            CHECK(mail_count(ks) == 2 && mail_bytes(ks) == 2000 && gone3 && stat(ep, &st3) == 0,
+                  "2500-byte limit keeps the 2 newest and deletes the others' files: %d %lld", mail_count(ks), mail_bytes(ks));
+            mail_set_limits(ks, 1, 0);
+            CHECK(mail_count(ks) == 1, "count limit 1: %d", mail_count(ks));
+            mail_set_limits(ks, 0, 10);
+            CHECK(mail_count(ks) == 1 && mail_bytes(ks) == 1000, "the newest stays even when alone it is over the limit: %d", mail_count(ks));
+            mail_store_free(ks);
+        }
+    }
     char rm[400];
     snprintf(rm, sizeof(rm), "rm -rf %s", tmp);
     if (system(rm)) {}
