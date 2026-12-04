@@ -45,8 +45,9 @@ foreach ([true, false] as $emulate) {
     $db->prepare('INSERT INTO t (name) VALUES (?)')->execute(['confermata']);
     $db->commit();
     check((int)$db->query('SELECT COUNT(*) FROM t')->fetchColumn() === 3, "$tag: COMMIT");
+    // (righe 1, 2 e 4: l'id 3 è stato consumato dalla riga annullata, come con l'AUTO_INCREMENT di InnoDB)
     $u = $db->prepare('UPDATE t SET n = ? WHERE id <= ?');
-    $u->execute([7, 3]);
+    $u->execute([7, 10]);
     check($u->rowCount() === 3, "$tag: rowCount", var_export($u->rowCount(), true));
     $db->exec('DROP DATABASE compat_php');
 }

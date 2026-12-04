@@ -4662,6 +4662,50 @@ static ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(create, sizeof(create), "CREATE DATABASE `%s` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */", db);
         sql_quote(cq, sizeof(cq), create);
         snprintf(sql, sizeof(sql), "SELECT SCHEMA_NAME AS `Database`, %s AS `Create Database` FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s", cq, schema);
+    } else if (!full && ident_is(ps, "TRIGGERS")) {
+        // SHOW TRIGGERS [FROM | IN x] [LIKE 'tabella' | WHERE ...], con le colonne di MySQL (mysqldump chiede
+        // SHOW TRIGGERS LIKE 't' per ogni tabella). FROM x: il database x come in MySQL, oppure, come SegVault ha sempre
+        // accettato, la tabella x del database corrente
+        consume(ps);
+        if (match(ps, TOK_FROM) || match(ps, TOK_IN)) {
+            Token d = consume(ps);
+            if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a database name", d); return NULL; }
+            copy_text(ps, db, sizeof(db), d.text);
+        }
+        if (!show_filter(ps, "EVENT_OBJECT_TABLE", like, sizeof(like), where, sizeof(where))) return NULL;
+        char scope[400];
+        if (db[0]) {
+            sql_quote(schema, sizeof(schema), db);
+            snprintf(scope, sizeof(scope), "(TRIGGER_SCHEMA = %s OR (TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = %s))", schema, schema);
+        } else snprintf(scope, sizeof(scope), "TRIGGER_SCHEMA = DATABASE()");
+        snprintf(sql, sizeof(sql),
+                 "SELECT * FROM (SELECT TRIGGER_NAME AS `Trigger`, EVENT_MANIPULATION AS `Event`, EVENT_OBJECT_TABLE AS `Table`, "
+                 "ACTION_STATEMENT AS `Statement`, ACTION_TIMING AS `Timing`, CREATED AS `Created`, SQL_MODE AS `sql_mode`, "
+                 "DEFINER AS `Definer`, 'utf8mb4' AS `character_set_client`, 'utf8mb4_general_ci' AS `collation_connection`, "
+                 "'utf8mb4_general_ci' AS `Database Collation` FROM information_schema.TRIGGERS WHERE %s%s ORDER BY ACTION_ORDER) AS r",
+                 scope, like);
+        if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
+    } else if (!full && peek(ps).type == TOK_CREATE && next_is(ps, 1, TOK_TRIGGER)) {
+        // SHOW CREATE TRIGGER [db.]nome (mysqldump, per ogni trigger di SHOW TRIGGERS)
+        consume(ps);
+        consume(ps);
+        Token a = consume(ps);
+        if (a.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a trigger name", a); return NULL; }
+        copy_text(ps, table, sizeof(table), a.text);
+        if (match(ps, TOK_DOT)) {
+            Token b = consume(ps);
+            if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a trigger name", b); return NULL; }
+            memcpy(db, table, sizeof(db));
+            copy_text(ps, table, sizeof(table), b.text);
+        }
+        if (db[0]) sql_quote(schema, sizeof(schema), db); else snprintf(schema, sizeof(schema), "DATABASE()");
+        sql_quote(tq, sizeof(tq), table);
+        snprintf(sql, sizeof(sql),
+                 "SELECT TRIGGER_NAME AS `Trigger`, SQL_MODE AS `sql_mode`, CONCAT('CREATE TRIGGER `', TRIGGER_NAME, '` ', "
+                 "ACTION_TIMING, ' ', EVENT_MANIPULATION, ' ON `', EVENT_OBJECT_TABLE, '` FOR EACH ROW ', ACTION_STATEMENT) "
+                 "AS `SQL Original Statement`, 'utf8mb4' AS `character_set_client`, 'utf8mb4_general_ci' AS `collation_connection`, "
+                 "'utf8mb4_general_ci' AS `Database Collation`, CREATED AS `Created` FROM information_schema.TRIGGERS "
+                 "WHERE TRIGGER_SCHEMA = %s AND TRIGGER_NAME = %s", schema, tq);
     } else if (!full && (ident_is(ps, "PROCEDURE") || ident_is(ps, "FUNCTION")) && peek2_ident(ps, "STATUS")) {
         // SHOW PROCEDURE | FUNCTION STATUS [LIKE 'x' | WHERE ...] (phpMyAdmin, Workbench, DBeaver)
         bool fn = ident_is(ps, "FUNCTION");
@@ -5369,7 +5413,6 @@ static ASTNode* parse_statement(ParserState* ps) {
             if (!strcasecmp(what.text, "DATABASES")) kind = "DATABASES";
             else if (!strcasecmp(what.text, "TABLES")) kind = "TABLES";
             else if (!strcasecmp(what.text, "STATUS")) kind = "STATUS";
-            else if (!strcasecmp(what.text, "TRIGGERS")) kind = "TRIGGERS";
             else if (what.type == TOK_CREATE && match(ps, TOK_VIEW)) { kind = "CREATE VIEW"; needs_table = true; }
             else if (what.type == TOK_CREATE) { expect(ps, TOK_TABLE); kind = "CREATE"; needs_table = true; }
             else if (!strcasecmp(what.text, "FULL") && ident_is(ps, "TABLES")) { consume(ps); kind = "FULL TABLES"; }
@@ -5389,11 +5432,6 @@ static ASTNode* parse_statement(ParserState* ps) {
                     copy_text(ps, n->select_stmt.show_like, sizeof(n->select_stmt.show_like), p.text);
                     n->select_stmt.has_show_like = true;
                 }
-            }
-            if (!strcmp(kind, "TRIGGERS") && (match(ps, TOK_FROM) || match(ps, TOK_IN))) {      // SHOW TRIGGERS [FROM t]
-                Token tn = table_tok(ps);
-                if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); break; }
-                copy_text(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), tn.text);
             }
             sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), kind);
             if (needs_table) {

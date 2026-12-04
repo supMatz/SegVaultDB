@@ -5700,8 +5700,12 @@ static FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t u
             np = NULL;
         } else if (!np) {
             s->pv[k].failed = true;
-            snprintf(s->pv[k].err, sizeof(s->pv[k].err), "PHP %s: %.180s", s->pv[k].ver, perr);
-            snprintf(err, errsz, "%s", s->pv[k].err);
+            // prima in un buffer locale: GCC 13 (ubuntu-24.04, la build della release) non sa escludere che ver, nella
+            // stessa struttura della destinazione, si sovrapponga (-Wrestrict)
+            char msg[sizeof(s->pv[k].err)];
+            snprintf(msg, sizeof(msg), "PHP %s: %.180s", s->pv[k].ver, perr);
+            memcpy(s->pv[k].err, msg, sizeof(msg));
+            snprintf(err, errsz, "%s", msg);
         } else snprintf(err, errsz, "PHP was turned off");
         mx_unlock(&s->svc_mx);
         fcgi_pool_free(np);

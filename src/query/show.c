@@ -255,19 +255,7 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
         return r;
     }
     if (!db) return result_error_msg("No database selected");
-    if (!strcmp(kind, "TRIGGERS")) {
-        static const char* const NAMES[] = { "Trigger", "Timing", "Event", "Table", "Definition" };
-        QueryResult* r = text_result(5, NAMES);
-        if (!r) return result_error_msg("Out of memory");
-        for (int i = 0; i < db->num_triggers; i++) {
-            TriggerSchema* tg = &db->triggers[i];
-            if (n->select_stmt.table_alias[0] && strcasecmp(n->select_stmt.table_alias, tg->table_name)) continue;
-            if (!priv_any(ctx, db->name, tg->table_name)) continue;
-            const char* v[5] = { tg->name, tg->before ? "BEFORE" : "AFTER", tg->event, tg->table_name, tg->body };
-            if (!text_row(r, &cap, v)) { db_result_free(r); return result_error_msg("Out of memory"); }
-        }
-        return r;
-    }
+    // (SHOW TRIGGERS: riscritto dal parser su information_schema.TRIGGERS, con le colonne di MySQL)
     if (!strcmp(kind, "CREATE VIEW")) {
         ViewSchema* vs = catalog_get_view(ctx->catalog, db->name, n->select_stmt.table_alias);
         if (!vs) { snprintf(a, sizeof(a), "View '%.64s' not found", n->select_stmt.table_alias); return result_error_msg(a); }
