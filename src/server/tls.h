@@ -46,6 +46,10 @@ TlsConn* tls_accept(TlsCtx* t, tls_sock fd);          // NULL se l'handshake fal
 int      tls_read(TlsConn* c, char* buf, int n);      // >0 byte, 0 chiusa, <0 errore
 bool     tls_write(TlsConn* c, const char* p, size_t n);
 void     tls_close(TlsConn* c);
+// TLS da client su una connessione già aperta (STARTTLS di SMTP, o SMTPS sulla 465), socket bloccante: il
+// certificato del server deve essere valido per host secondo le CA di sistema (o solo quelle di ca_file, se dato).
+// NULL + err se OpenSSL manca, la verifica fallisce o l'handshake non riesce (P4.14: inoltro della posta)
+TlsConn* tls_connect(tls_sock fd, const char* host, const char* ca_file, char* err, size_t errsz);
 const char* tls_cipher(TlsConn* c);                   // "TLS_AES_256_GCM_SHA384"
 const char* tls_version(TlsConn* c);                  // "TLSv1.3"
 

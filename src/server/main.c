@@ -210,6 +210,9 @@ static void usage(const char* argv0) {
            "                        (PHP mail() is routed there automatically)\n"
            "      --mail-dir DIR    where caught messages are kept (default DATA/mail)\n"
            "      --mail-max-mb N   space kept for caught messages; the oldest go first (default 512)\n"
+           "      --mail-relay URL  a real SMTP server for the Release button of the mail page:\n"
+           "                        smtp://user:password@host:587 (STARTTLS), smtps://...:465, smtp+plain://host:25\n"
+           "      --mail-relay-ca F verify the relay with the CA certificates in file F only\n"
            "      --https-port P    HTTPS too (e.g. 8443), with certificates from a local authority (DATA/certs/ca.crt)\n"
            "                        made for each site name: https://NAME.localhost:P\n"
            "      --trust-ca        add the local authority to the trusted ones (browsers, and the system if root), then exit\n"
@@ -349,6 +352,8 @@ int main(int argc, char** argv) {
         else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
         else if (ARG("--mail-dir", "--mail-dir")) cfg.mail_dir = argv[++i];
         else if (ARG("--mail-max-mb", "--mail-max-mb")) cfg.mail_max_mb = atoi(argv[++i]);
+        else if (ARG("--mail-relay", "--mail-relay")) cfg.mail_relay = argv[++i];
+        else if (ARG("--mail-relay-ca", "--mail-relay-ca")) cfg.mail_relay_ca = argv[++i];
         else if (ARG("--https-port", "--https-port")) { cfg.https = true; cfg.https_port = atoi(argv[++i]); }
         else if (ARG("--cert-dir", "--cert-dir")) cfg.cert_dir = argv[++i];
         else if (!strcmp(a, "--no-http2")) cfg.http2 = false;

@@ -159,6 +159,8 @@ struct SvServer {
     char*          php_cgi_path;
     char*          php_fcgi_addr;
     char*          mail_dir;
+    char*          mail_relay;          // (copie di cfg.mail_relay / mail_relay_ca: vedi mail_set_relay)
+    char*          mail_relay_ca;
     char*          cert_dir;
     char*          self_exe_path;
     struct { FcgiPool* pool; int refs; bool retired; } php_refs[PHP_REFS];   // richieste PHP in corso per pool
@@ -5415,6 +5417,12 @@ static bool svc_mail_start(SvServer* s, char* err, size_t errsz) {
         if (!s->mail) { snprintf(err, errsz, "mail: %s", merr); return false; }
         mail_set_notify(s->mail, mail_logged, s);
         mail_set_limits(s->mail, 0, (long long)s->cfg.mail_max_mb << 20);
+        if (!mail_set_relay(s->mail, s->mail_relay, s->mail_relay_ca, merr, sizeof(merr))) {
+            mail_store_free(s->mail);
+            s->mail = NULL;
+            snprintf(err, errsz, "%s", merr);
+            return false;
+        }
     }
     int port;
     sock_t fd = listen_tcp(s->cfg.bind_addr, s->cfg.mail_port, &port);
@@ -5902,8 +5910,11 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     s->mail_dir = DUP(cfg->mail_dir);
     s->cert_dir = DUP(cfg->cert_dir);
     s->self_exe_path = DUP(cfg->self_exe);
+    s->mail_relay = DUP(cfg->mail_relay);
+    s->mail_relay_ca = DUP(cfg->mail_relay_ca);
     #undef DUP
     s->cfg.php_cgi = s->cfg.php_fcgi = s->cfg.mail_dir = s->cfg.cert_dir = s->cfg.self_exe = NULL;
+    s->cfg.mail_relay = s->cfg.mail_relay_ca = NULL;
     if (!s->conns || !s->conn_kind || !s->conn_idle) { snprintf(err, errsz, "out of memory"); sv_server_free(s); return NULL; }
     for (int i = 0; i < s->nslots; i++) s->conns[i] = BAD_SOCK;
     s->started_ms = now_ms();
@@ -6254,6 +6265,8 @@ void sv_server_free(SvServer* s) {
     free(s->php_cgi_path);
     free(s->php_fcgi_addr);
     free(s->mail_dir);
+    free(s->mail_relay);
+    free(s->mail_relay_ca);
     free(s->cert_dir);
     free(s->self_exe_path);
     free(s->conn_kind);
