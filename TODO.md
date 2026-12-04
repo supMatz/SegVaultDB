@@ -16,7 +16,7 @@ parallelo, C alla fine.
 
 ### Fase 0 — veloci (1-2 sessioni)
 - [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
-- [ ] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
+- [~] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
 - [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
 - [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
 - [~] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
@@ -24,7 +24,7 @@ parallelo, C alla fine.
       fallisce, release 1.8.0 senza pacchetti (nuova)
 
 ### Fase A — motore per la produzione (i 6 punti)
-- [ ] **P1.18** lock di riga completi: chiavi primarie su più colonne, `FOR UPDATE` / `FOR SHARE` per righe, DELETE
+- [~] **P1.18** lock di riga completi: chiavi primarie su più colonne, `FOR UPDATE` / `FOR SHARE` per righe, DELETE
       con UNIQUE oltre la chiave
 - [ ] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
@@ -48,7 +48,7 @@ parallelo, C alla fine.
 - [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
 - [ ] **P4.19** aggiornamenti automatici (motore, GUI, runtime PHP)
 - [ ] **P4.15** GUI in italiano, poi **P4.16** accessibilità (lettori di schermo)
-- [ ] **P4.23** zero telemetria dimostrata da un test
+- [~] **P4.23** zero telemetria dimostrata da un test
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
 ### Dopo (nicchia o qualità del codice)
@@ -1218,7 +1218,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Fatto il 2026-12-04:** `src/server/resp.c` (RESP2, 16 database, stringhe con EX / PX / NX / XX / GET, contatori,
     hash, liste con BLPOP / BRPOP / LMOVE, insiemi, insiemi ordinati con BYSCORE / LIMIT / WITHSCORES, KEYS / SCAN,
     MULTI / EXEC / WATCH, pub/sub anche con modelli, HELLO 2, INFO, tetto di memoria con OOM), `--redis-port`,
-    sempre e solo su 127.0.0.1. Provato con il client Python `redis` (23 controlli) e `tests/test_redis.c` (34, anche
+    sempre e solo su 127.0.0.1. Provato con il client Python `redis` (23 controlli) e `tests/test_redis.c` (33, anche
     ASan e TSan). **Restano:** Lua (`EVAL`: le code di Laravel su Redis lo usano, quindi non vanno: si usa il driver
     database), salvataggio alla chiusura, phpredis / Predis nel job compat, interruttore nel pannello della GUI.
 

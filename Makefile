@@ -237,7 +237,7 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 	./test_redis_tsan
 
 # P4.23: le suite del server con la guardia di rete (tests/netguard.c): nessun traffico fuori dal loopback
-test-offline: test_server test_web test_mail test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
+test-offline: test_server test_web test_mail test_redis test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
 	sh tests/check_offline.sh
 
 TEST_MY_SRCS = tests/test_mysql_import.c src/app/mysql_import.c src/app/sql_import.c src/app/sql_dump.c src/widgets/grid_edit.c src/widgets/sql_text.c $(ENGINE_SRCS)
