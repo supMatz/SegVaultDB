@@ -18,7 +18,7 @@ parallelo, C alla fine.
 - [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
 - [ ] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
 - [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
-- [ ] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
+- [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
 - [ ] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
 - [ ] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
       fallisce, release 1.8.0 senza pacchetti (nuova)
@@ -531,7 +531,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 
 ---
 
-- [ ] **P1.22 `[ENGINE]` Una DDL aspetta ogni transazione aperta di ogni sessione, anche su tabelle che non tocca** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+- [x] **P1.22 `[ENGINE]` Una DDL aspetta ogni transazione aperta di ogni sessione, anche su tabelle che non tocca** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
   - **Dove:** `src/bridge/db_api.c:2922` (`stmt_locks`: ogni statement prende una voce globale `"*"` in S, una DDL la
     prende in X), `src/bridge/locks.c:431` (`lk_release_reads` salta le voci con `db < 0`: la S globale resta fino al
     COMMIT).
@@ -545,6 +545,16 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     DROP DATABASE: X su tutte le tabelle del database). Le viste di lettura (`g_unsafe_epoch`) non cambiano.
   - **Fatto quando:** `tests/test_sessions.c`: A in transazione legge `t`; B `CREATE TABLE z` e `ALTER TABLE u` passano
     subito; B `ALTER TABLE t` aspetta il COMMIT di A; deadlock incrociati riconosciuti; TSan pulito.
+  - **Fatto il 2026-12-04:** `stmt_locks` in `src/bridge/db_api.c`: la voce globale `*` è IS per gli statement, IX per
+    una DDL che dice le sue tabelle (`ddl_table_scoped`: CREATE / DROP / ALTER TABLE, INDEX, VIEW, TRIGGER, PROCEDURE,
+    TRUNCATE), X per il resto (DATABASE, VACUUM, OPTIMIZE, BACKUP, SEQUENCE, MERGE, CALL che crea tabelle). Lock dei
+    metadati `"\x1d<tabella>"` per ogni tabella dello statement (`ls_add_mdl`): IS fino a COMMIT / ROLLBACK anche per
+    le letture (`lk_release_reads` lascia gli IS), X per la DDL; se non ci stanno, si torna a S globale. La DDL prende X
+    anche sulle tabelle collegate (chiavi esterne, viste, procedure nominate): prudente, più di MySQL. Test in
+    `tests/test_sessions.c` (306: altre tabelle subito, t aspetta, TRUNCATE / DROP aspettano, ROLLBACK e COMMIT di A
+    dopo una DDL altrove, figlia di una chiave esterna, deadlock incrociato, DROP DATABASE aspetta tutti). **Effetto da
+    sapere:** una DDL di un'altra sessione rinnova la fotografia di una transazione REPEATABLE READ aperta
+    (`g_unsafe_epoch`, come gli statement non sicuri): prima la DDL aspettava. `CREATE DATABASE` aspetta ancora tutti.
 
 - [ ] **P1.23 `[ENGINE]` Nel motore scrive una transazione alla volta: più scrittori non vanno più veloci di uno** — `[measured]` · **Size:** `XL` · **Deps:** `CR-M5`, `P1.18`
   - **Dove:** `src/bridge/db_api.c` (`db_lock`: `g_writer_mx` + `g_db_rw` in esclusiva per ogni scrittura; sessioni

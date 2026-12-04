@@ -2919,21 +2919,60 @@ static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls)
     free(keys);
 }
 
+// P1.22: una DDL che dice le sue tabelle (quelle del suo testo, con le chiavi esterne, viste e procedure che nomina):
+// aspetta solo le transazioni che le hanno usate. Le altre (DATABASE, VACUUM, OPTIMIZE, BACKUP, utenti, CALL che crea
+// tabelle) prendono il lock globale esclusivo come prima
+static bool ddl_table_scoped(const ASTNode* st) {
+    switch (st->type) {
+    case NODE_CREATE_TABLE: case NODE_CREATE_INDEX: case NODE_CREATE_VIEW: case NODE_DROP_TABLE: case NODE_DROP_VIEW:
+    case NODE_DROP_INDEX: case NODE_ALTER_TABLE: case NODE_TRUNCATE: case NODE_CREATE_TRIGGER: case NODE_DROP_TRIGGER:
+    case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// P1.22: lock dei metadati, come i metadata lock di MySQL: voce "\x1d<tabella>" per ogni tabella dello statement,
+// IS per chi la usa (tenuta fino a COMMIT / ROLLBACK anche da una lettura: lk_release_reads lascia gli IS) e X per la
+// DDL che la cambia. false se non ci stanno (il chiamante torna al lock globale)
+static bool ls_add_mdl(LockSet* ls, uint8_t mode) {
+    int base = ls->n, add = 0;
+    for (int i = 0; i < base; i++) if (ls->r[i].db >= 0 && !strchr(ls->r[i].table, '\x1f')) add++;
+    if (base + add > MAX_STMT_LOCKS) return false;
+    for (int i = 0; i < base; i++) {
+        if (ls->r[i].db < 0 || strchr(ls->r[i].table, '\x1f')) continue;
+        LkReq* m = &ls->r[ls->n++];
+        m->db = ls->r[i].db;
+        snprintf(m->table, sizeof(m->table), "\x1d%.63s", ls->r[i].table);
+        m->mode = mode;
+    }
+    return true;
+}
+
 static void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
     ls->n = 0;
     ls->overflow = false;
     int kind = stmt_lock_kind(st);
     if (kind == 2 && call_changes_schema(st, dbi)) kind = 3;
     if (kind == 0) return;
-    if (kind != 3) ls_scan_tokens(ls, dbi, tl, kind == 2 ? LK_X : LK_S, 0);
-    if (kind == 3 || ls->overflow) ls->n = 0;
+    bool scoped = kind == 3 && ddl_table_scoped(st);
+    if (kind != 3 || scoped) ls_scan_tokens(ls, dbi, tl, kind == 1 ? LK_S : LK_X, 0);
+    bool global_x = (kind == 3 && !scoped) || ls->overflow;
+    if (global_x) ls->n = 0;
     LkReq* g = &ls->r[ls->n < MAX_STMT_LOCKS ? ls->n : MAX_STMT_LOCKS - 1];
     g->db = -1;
     snprintf(g->table, sizeof(g->table), "*");
-    g->mode = kind == 3 || ls->overflow ? LK_X : LK_S;
+    // la voce globale: IS per gli statement, IX per una DDL con le sue tabelle (compatibili: aspettano solo i lock dei
+    // metadati delle stesse tabelle), X per il resto (in conflitto con ogni transazione aperta)
+    g->mode = global_x ? LK_X : scoped ? LK_IX : LK_IS;
     if (ls->n < MAX_STMT_LOCKS) ls->n++;
     if (kind == 2 && g_row_locks_on) row_lock_refine(st, ls);
     else if (kind == 1 && g_row_locks_on && locking_read(tl)) row_lock_select(st, tl, ls);
+    if (global_x) return;
+    if (!ls_add_mdl(ls, scoped ? LK_X : LK_IS)) {      // troppe voci: come prima di P1.22 (S globale, X per la DDL)
+        for (int i = 0; i < ls->n; i++) if (ls->r[i].db < 0) ls->r[i].mode = scoped ? LK_X : LK_S;
+    }
 }
 
 static const void* lock_owner(void);
