@@ -4,6 +4,7 @@
 #include "src/server/server.h"
 #include "src/bridge/db_api.h"
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -230,9 +231,18 @@ int main(void) {
     CHECK(oom && stored > 10 && stored < 40, "memory limit: OOM after %d values of 70 KB", stored);
     CHECK(eq(&in, "FLUSHALL", "OK") && eq(&in, "DBSIZE", "0") && eq(&in, "SET after flush", "OK"), "after FLUSHALL writes work again");
     // solo 127.0.0.1 anche con il server aperto alla rete
-    char ip[64] = "";
-    CHECK(sv_local_ip(ip, sizeof(ip)) || 1, "local ip");
-    if (ip[0] && strncmp(ip, "127.", 4)) {
+    char ip[64] = "";                                   // (dalle interfacce: nessuna connessione, anche sotto netguard)
+    struct ifaddrs* ifs = NULL;
+    if (getifaddrs(&ifs) == 0) {
+        for (struct ifaddrs* f = ifs; f && !ip[0]; f = f->ifa_next)
+            if (f->ifa_addr && f->ifa_addr->sa_family == AF_INET) {
+                const struct sockaddr_in* sa = (const struct sockaddr_in*)f->ifa_addr;
+                if ((ntohl(sa->sin_addr.s_addr) >> 24) != 127) inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip));
+            }
+        freeifaddrs(ifs);
+    }
+    if (getenv("SV_NETGUARD_LOG")) printf("(under the network guard: the 127.0.0.1-only check runs in make test)\n");
+    else if (ip[0] && strncmp(ip, "127.", 4)) {
         int fd2 = socket(AF_INET, SOCK_STREAM, 0);
         struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)g_port) };
         inet_pton(AF_INET, ip, &a.sin_addr);

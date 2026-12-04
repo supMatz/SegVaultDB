@@ -1475,7 +1475,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_examples` | 166 | Ogni istruzione di `examples/` si comporta come scritto nei commenti (anche gli errori attesi) |
 | `test_server` | 306 | Il server su socket reali, endpoint salvati compresi: JSON, parametri, transazioni, token, CORS, origini non ammesse, keep-alive e pipelining, timeout, concorrenza, file statici, utenti e permessi, audit, protocollo MySQL (login, permessi, errori, più istruzioni, transazioni, livello di isolamento), budget di connessioni separati |
 | `test_web` | 72 | Server web come ambiente di sviluppo (anche la porta libera proposta quando una è occupata): siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
-| `test_redis` | 34 | Redis compatibile su socket veri: tipi, scadenze, pipeline, `BLPOP` fra connessioni, `MULTI` / `WATCH`, pub/sub, `EVAL` rifiutato, tetto di memoria, solo 127.0.0.1 |
+| `test_redis` | 33 | Redis compatibile su socket veri: tipi, scadenze, pipeline, `BLPOP` fra connessioni, `MULTI` / `WATCH`, pub/sub, `EVAL` rifiutato, tetto di memoria, solo 127.0.0.1 |
 | `test_mail` | 70 | Cattura delle email: SMTP, archivio (con la conservazione per numero e per spazio), inoltro a un SMTP vero (in chiaro, STARTTLS, TLS, certificato non fidato), MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
 | `test_tls` | 37 | HTTPS e HTTP/2 con curl e la CA locale (saltato senza curl o OpenSSL) |
 | `test_php` | 159 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), Xdebug solo per le richieste col cookie o il parametro (pool gemello, trovato in `ext/` o con `php-cgi -m`), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
@@ -1516,8 +1516,10 @@ smette di accettare modifiche fino al riavvio, quando il recupero riporta l'ulti
 
 SegVault non manda niente fuori dal computer: nessuna statistica d'uso, nessun controllo degli aggiornamenti, nessun
 servizio esterno. Le uniche connessioni in uscita sono quelle che configuri tu (il reverse proxy di `--site
-app=5173` verso il tuo dev server, un backend `--php-fcgi`) e, su Windows, `get-php.cmd` quando lo lanci per
-scaricare PHP. È verificato, non solo dichiarato: `make test-offline` esegue le suite del server (HTTP, HTTPS e
+app=5173` verso il tuo dev server, un backend `--php-fcgi`, l'inoltro della posta catturata a `--mail-relay` quando
+premi *release*) e, su Windows, `get-php.cmd` quando lo lanci per scaricare PHP. I programmi che fai partire tu
+(il codice PHP dei siti, i processi di `--site-proc` e di `segvault.json`) fanno quello che fanno: sono tuoi, non di
+SegVault. Redis e la posta catturata ascoltano solo sul computer. È verificato, non solo dichiarato: `make test-offline` esegue le suite del server (HTTP, HTTPS e
 HTTP/2, MySQL, SMTP, PHP, sessioni) con una guardia di rete ([`tests/netguard.c`](tests/netguard.c), in
 `LD_PRELOAD`) che rifiuta e registra ogni `connect` / `sendto` / `sendmsg` verso un indirizzo che non sia loopback
 o un socket Unix, anche dei processi figli (php-cgi), e fallisce se il registro non è vuoto. La CI lo esegue a ogni
