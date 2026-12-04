@@ -1520,6 +1520,11 @@ int main(void) {
     t("SELECT pid FROM fi", "3");
     t("SHOW TRIGGERS", "#7");
     t("SHOW TRIGGERS FROM conto", "#2");
+    // come MySQL (P3.13: mysqldump): LIKE sul nome della tabella, FROM database, colonne di MySQL, SHOW CREATE TRIGGER
+    t("SHOW TRIGGERS LIKE 'conto'", "#2");
+    t("SHOW TRIGGERS LIKE 'nessuna'", "#0");
+    t("SHOW TRIGGERS WHERE `Table` = 'conto' AND `Timing` IN ('BEFORE', 'AFTER')", "#2");
+    t("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_TABLE = 'conto' AND ACTION_STATEMENT NOT LIKE 'FOR EACH ROW%'", "2");
     {
         // lo split dell'editor tiene insieme BEGIN ... END di un trigger
         tests++;

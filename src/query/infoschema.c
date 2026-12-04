@@ -404,7 +404,19 @@ bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t
                 const TriggerSchema* tg = &db->triggers[g];
                 if (!priv_any(x, sch, tg->table_name)) continue;
                 isb_row(&b); isb_s(&b, "def"); isb_s(&b, sch); isb_s(&b, tg->name); isb_s(&b, tg->event); isb_s(&b, "def");
-                isb_s(&b, sch); isb_s(&b, tg->table_name); isb_i(&b, g + 1); isb_null(&b); isb_s(&b, tg->body); isb_s(&b, "ROW");
+                // ACTION_STATEMENT come in MySQL: solo l'istruzione (il catalogo tiene anche "FOR EACH ROW" davanti)
+                const char* act = tg->body;
+                while (*act == ' ' || *act == '\t' || *act == '\n' || *act == '\r') act++;
+                if (!strncasecmp(act, "FOR", 3) && isspace((unsigned char)act[3])) {
+                    const char* q = act + 3;
+                    while (isspace((unsigned char)*q)) q++;
+                    if (!strncasecmp(q, "EACH", 4) && isspace((unsigned char)q[4])) {
+                        q += 4;
+                        while (isspace((unsigned char)*q)) q++;
+                        if (!strncasecmp(q, "ROW", 3) && (isspace((unsigned char)q[3]) || !q[3])) { act = q + 3; while (isspace((unsigned char)*act)) act++; }
+                    }
+                }
+                isb_s(&b, sch); isb_s(&b, tg->table_name); isb_i(&b, g + 1); isb_null(&b); isb_s(&b, act); isb_s(&b, "ROW");
                 isb_s(&b, tg->before ? "BEFORE" : "AFTER"); isb_null(&b); isb_s(&b, ""); isb_s(&b, "root@localhost"); isb_end(&b);
             }
         if (ti == 10)                                                // ROUTINES
