@@ -153,7 +153,7 @@ mentre il server gira.
 | Letture che non aspettano le scritture (MVCC) | ✅ | ✅ | ✅ | ✅ |
 | Editor SQL, designer dello schema, grafici integrati | ✅ nativi | phpMyAdmin (web) | phpMyAdmin | HeidiSQL |
 | Registro delle query dell'app e monitor in tempo reale | ✅ | ❌ | ❌ | ❌ |
-| Porta occupata: chi la usa | ✅ `mysqld (pid 812)`, tutte insieme | ✅ | ✅ | ⚠️ |
+| Porta occupata: chi la usa | ✅ `mysqld (pid 812)`, tutte insieme, e *Use port 3307 instead* con un clic | ✅ | ✅ | ⚠️ |
 | Servizi accesi e spenti uno per uno, icona di notifica, avvio con il computer | ✅ | ✅ | ✅ | ✅ |
 
 **Per tutto il ciclo di vita del software:**
@@ -1445,7 +1445,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_mysql` | 177 | Compatibilità con MySQL: il dialetto delle applicazioni PHP (WordPress, Laravel, ...), funzioni di testo, date, JSON e `REGEXP`, `information_schema` per gli strumenti di amministrazione, funzioni con molti argomenti |
 | `test_examples` | 166 | Ogni istruzione di `examples/` si comporta come scritto nei commenti (anche gli errori attesi) |
 | `test_server` | 270 | Il server su socket reali, endpoint salvati compresi: JSON, parametri, transazioni, token, CORS, origini non ammesse, keep-alive e pipelining, timeout, concorrenza, file statici, utenti e permessi, audit, protocollo MySQL (login, permessi, errori, più istruzioni, transazioni, livello di isolamento), budget di connessioni separati |
-| `test_web` | 66 | Server web come ambiente di sviluppo: siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
+| `test_web` | 72 | Server web come ambiente di sviluppo (anche la porta libera proposta quando una è occupata): siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
 | `test_mail` | 70 | Cattura delle email: SMTP, archivio (con la conservazione per numero e per spazio), inoltro a un SMTP vero (in chiaro, STARTTLS, TLS, certificato non fidato), MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
 | `test_tls` | 37 | HTTPS e HTTP/2 con curl e la CA locale (saltato senza curl o OpenSSL) |
 | `test_php` | 159 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), Xdebug solo per le richieste col cookie o il parametro (pool gemello, trovato in `ext/` o con `php-cgi -m`), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |

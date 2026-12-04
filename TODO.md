@@ -17,7 +17,7 @@ parallelo, C alla fine.
 ### Fase 0 — veloci (1-2 sessioni)
 - [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
 - [ ] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
-- [ ] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
+- [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
 - [ ] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
 - [ ] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
 - [ ] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
@@ -1235,11 +1235,17 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Do:** generate a strong root password at first start (0600 file in the data folder, shown and copyable in the GUI, injected into Quick App configs, P4.9); keep open mode as an explicit choice; on Linux accept the owning OS user without a password over the Unix socket via peer credentials (`SO_PEERCRED`); per-OS-user default data folder.
   - **Done when:** a fresh data folder refuses anonymous root logins from another OS user; peer authentication covered in `tests/test_server.c`.
 
-- [ ] **P4.22 `[UX]` Port conflicts are diagnosed but not resolved** — `[code]` · **Size:** `S` · **Deps:** `none`
+- [~] **P4.22 `[UX]` Port conflicts are diagnosed but not resolved** — `[code]` · **Size:** `S` · **Deps:** `none`
   - **Where:** busy-port diagnosis (`README.md:156`: "Porta occupata: chi la usa"); `--port 0` = any free port (`src/server/main.c:130`); no automatic fallback in the GUI (`src/widgets/server_view.c`).
   - **Why:** port 80 / 443 / 3306 / 8080 taken by IIS, Skype, another MySQL service or Docker is the classic first-run failure of local stacks [not-verified as the #1 cause].
   - **Do:** on bind failure offer "use the next free port" (8485…, 3307…, 1026…), persist it, update dashboard and site URLs and the generated app configs; if the holder is an older SegVault, offer to stop it.
   - **Done when:** a test holds 8484 and 3306; the GUI flow picks 8485 / 3307, persists them, and sites answer.
+  - **2026-12-04:** `sv_busy_port` (la porta di un errore di avvio) e `sv_next_free_port` (la prima su cui si può
+    ascoltare dopo quella) in `src/server/server.c`; nel pannello, sotto l'errore, *Use port N instead*: cambia
+    l'impostazione giusta (web, MySQL, posta, HTTPS), la salva, riaccende il servizio se era quello appena acceso e
+    riavvia (`port_fix_prepare` in `src/widgets/server_view.c`). Test in `tests/test_web.c` (porte occupate prese a caso,
+    non 8484 / 3306 che sul computer di sviluppo o in CI possono essere già usate). **Non visto sullo schermo** (niente
+    Xvfb qui). **Restano:** indirizzi delle app generate, "fermare il vecchio SegVault" se è lui a tenere la porta.
 
 - [~] **P4.23 `[SECURITY]` Zero telemetry is true but not verifiable: no test or published statement proves it** — `[code]` · **Size:** `S` · **Deps:** `P4.19` (the update check must stay opt-in)
   - **Where:** `src/` contains no outbound URL except XML namespace URIs (`src/widgets/export_bin.c:143-149`, `src/server/service.c:181`); the only outbound connections are user-configured proxy targets (`src/server/proxy.c`) and `get-php.cmd` (`packaging/windows/get-php.cmd:12`); no privacy statement in `README.md`.
