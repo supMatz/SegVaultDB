@@ -177,7 +177,7 @@ void mw_eof(MwOut* o, unsigned status) {
 }
 
 // tipo SegVault -> tipo MySQL, flag, lunghezza, decimali
-enum { MT_TINY = 1, MT_LONG = 3, MT_DOUBLE = 5, MT_LONGLONG = 8, MT_DATE = 10, MT_DATETIME = 12,
+enum { MT_TINY = 1, MT_SHORT = 2, MT_LONG = 3, MT_DOUBLE = 5, MT_LONGLONG = 8, MT_INT24 = 9, MT_DATE = 10, MT_DATETIME = 12,
        MT_NEWDECIMAL = 0xf6, MT_BLOB = 0xfc, MT_VAR_STRING = 0xfd };
 
 static void map_type(const char* t, unsigned* type, unsigned* flags, unsigned* charset, uint32_t* len, unsigned* dec) {
@@ -212,7 +212,22 @@ static bool split_qualified(const char* name, char* tbl, size_t tn, const char**
     return true;
 }
 
-static void column_def_ex(MwOut* o, const char* db, const char* table, const char* name, const char* type, bool bin, unsigned extra) {
+// P3.13: una colonna di tabella dichiarata TINYINT / SMALLINT / MEDIUMINT si descrive col suo tipo, come in MySQL
+// (prima era INT, e nel formato binario BIGINT: mysql2 con bigNumberStrings la dava come stringa, Connector/J non vedeva
+// il booleano di TINYINT(1)). 0 = nessun tipo stretto; *len la lunghezza da dichiarare
+static unsigned narrow_type(const QueryResult* r, const char* db, int c, uint32_t* len) {
+    if (!r || !r->col_tables || !r->col_columns || !r->col_tables[c] || !r->col_columns[c]) return 0;
+    if (r->col_types && r->col_types[c] && strncasecmp(r->col_types[c], "INT", 3)) return 0;   // (un'espressione su di lei)
+    bool one = false;
+    int w = db_column_int_width(r->source_db[0] ? r->source_db : db, r->col_tables[c], r->col_columns[c], &one);
+    if (w == 1) { *len = one ? 1 : 4; return MT_TINY; }
+    if (w == 2) { *len = 6; return MT_SHORT; }
+    if (w == 3) { *len = 9; return MT_INT24; }
+    return 0;
+}
+
+static void column_def_ex(MwOut* o, const char* db, const char* table, const char* name, const char* type, bool bin, unsigned extra,
+                          unsigned narrow, uint32_t nlen) {
     char qtable[80];
     const char* col;
     if (name && split_qualified(name, qtable, sizeof(qtable), &col)) {
@@ -223,6 +238,7 @@ static void column_def_ex(MwOut* o, const char* db, const char* table, const cha
     uint32_t len;
     map_type(type, &ty, &fl, &cs, &len, &dec);
     if (bin && ty == MT_LONG) { ty = MT_LONGLONG; len = 20; }
+    if (narrow) { ty = narrow; len = nlen; }
     fl |= extra;
     if ((extra & 32) && !strncasecmp(type ? type : "", "INT", 3) && !bin) len = 10;
     mw_begin(o);
@@ -243,7 +259,7 @@ static void column_def_ex(MwOut* o, const char* db, const char* table, const cha
 }
 
 static void column_def(MwOut* o, const char* db, const char* table, const char* name, const char* type, unsigned extra) {
-    column_def_ex(o, db, table, name, type, false, extra);
+    column_def_ex(o, db, table, name, type, false, extra, 0, 0);
 }
 
 // flag della colonna c dal catalogo, se il risultato dice da quale tabella e colonna viene (P2.8)
@@ -256,9 +272,12 @@ void mw_resultset_head(MwOut* o, const QueryResult* r, const char* db, unsigned 
     mw_begin(o);
     mw_lenenc(o, (uint64_t)r->num_cols);
     mw_end(o);
-    for (int c = 0; c < r->num_cols; c++)
-        column_def(o, db, r->col_tables && r->col_tables[c] ? r->col_tables[c] : "",
-                   r->col_names[c], r->col_types ? r->col_types[c] : NULL, result_col_flags(r, db, c));
+    for (int c = 0; c < r->num_cols; c++) {
+        uint32_t nl = 0;
+        unsigned nt = narrow_type(r, db, c, &nl);
+        column_def_ex(o, db, r->col_tables && r->col_tables[c] ? r->col_tables[c] : "",
+                      r->col_names[c], r->col_types ? r->col_types[c] : NULL, false, result_col_flags(r, db, c), nt, nl);
+    }
     mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
 }
 
@@ -698,13 +717,16 @@ void mw_prepare_ok(MwOut* o, uint32_t id, int nparams, const QueryResult* meta, 
     mw_u16(o, 0);
     mw_end(o);
     if (nparams > 0) {
-        for (int i = 0; i < nparams; i++) column_def_ex(o, "", "", "?", NULL, true, 0);
+        for (int i = 0; i < nparams; i++) column_def_ex(o, "", "", "?", NULL, true, 0, 0, 0);
         mw_eof(o, status);
     }
     if (ncols > 0) {
-        for (int c = 0; c < ncols; c++)
+        for (int c = 0; c < ncols; c++) {
+            uint32_t nl = 0;
+            unsigned nt = narrow_type(meta, db, c, &nl);
             column_def_ex(o, db, meta->col_tables && meta->col_tables[c] ? meta->col_tables[c] : "",
-                          meta->col_names[c], meta->col_types ? meta->col_types[c] : NULL, true, result_col_flags(meta, db, c));
+                          meta->col_names[c], meta->col_types ? meta->col_types[c] : NULL, true, result_col_flags(meta, db, c), nt, nl);
+        }
         mw_eof(o, status);
     }
 }
@@ -750,7 +772,7 @@ static void put_datetime(MwOut* o, const char* v) {
 }
 
 // tipi binari delle colonne (INT come BIGINT: vedi column_def_ex); NULL se manca la memoria
-static unsigned* binary_types(const QueryResult* r) {
+static unsigned* binary_types(const QueryResult* r, const char* db) {
     unsigned* types = calloc((size_t)(r->num_cols ? r->num_cols : 1), sizeof(unsigned));
     if (!types) return NULL;
     for (int c = 0; c < r->num_cols; c++) {
@@ -758,6 +780,8 @@ static unsigned* binary_types(const QueryResult* r) {
         uint32_t len;
         map_type(r->col_types ? r->col_types[c] : NULL, &types[c], &fl, &cs, &len, &dec);
         if (types[c] == MT_LONG) types[c] = MT_LONGLONG;
+        unsigned nt = narrow_type(r, db, c, &len);
+        if (nt) types[c] = nt;
     }
     return types;
 }
@@ -766,9 +790,12 @@ static void binary_header(MwOut* o, const QueryResult* r, const char* db) {
     mw_begin(o);
     mw_lenenc(o, (uint64_t)r->num_cols);
     mw_end(o);
-    for (int c = 0; c < r->num_cols; c++)
+    for (int c = 0; c < r->num_cols; c++) {
+        uint32_t nl = 0;
+        unsigned nt = narrow_type(r, db, c, &nl);
         column_def_ex(o, db, r->col_tables && r->col_tables[c] ? r->col_tables[c] : "", r->col_names[c],
-                      r->col_types ? r->col_types[c] : NULL, true, result_col_flags(r, db, c));
+                      r->col_types ? r->col_types[c] : NULL, true, result_col_flags(r, db, c), nt, nl);
+    }
 }
 
 // righe [from, to) in formato binario
@@ -789,6 +816,8 @@ static void binary_rows(MwOut* o, const QueryResult* r, const unsigned* types, i
             const char* v = cell->value ? cell->value : "";
             switch (types[c]) {
                 case MT_TINY:     mw_u8(o, (unsigned)(cell_int(v) & 0xff)); break;
+                case MT_SHORT:    put_le(o, (uint64_t)cell_int(v), 2); break;
+                case MT_INT24:    put_le(o, (uint64_t)cell_int(v), 4); break;   // (INT24 viaggia in 4 byte)
                 case MT_LONGLONG: put_le(o, (uint64_t)cell_int(v), 8); break;
                 case MT_DOUBLE: { double d = strtod(v, NULL); uint64_t b; memcpy(&b, &d, 8); put_le(o, b, 8); break; }
                 case MT_DATE: case MT_DATETIME: put_datetime(o, v); break;
@@ -801,7 +830,7 @@ static void binary_rows(MwOut* o, const QueryResult* r, const unsigned* types, i
 }
 
 void mw_resultset_binary(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
-    unsigned* types = binary_types(r);
+    unsigned* types = binary_types(r, db);
     if (!types) { o->oom = true; return; }
     binary_header(o, r, db);
     mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
@@ -816,7 +845,7 @@ void mw_cursor_open(MwOut* o, const QueryResult* r, const char* db, unsigned sta
 }
 
 void mw_cursor_fetch(MwOut* o, const QueryResult* r, int* pos, uint32_t count, unsigned status) {
-    unsigned* types = binary_types(r);
+    unsigned* types = binary_types(r, "");                // (r->source_db: il database dell'apertura, vedi server.c)
     if (!types) { o->oom = true; return; }
     int from = *pos, to = from;
     while (to < r->num_rows && (uint32_t)(to - from) < count) to++;

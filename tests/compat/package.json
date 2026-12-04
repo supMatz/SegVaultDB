@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "P3.13: client MySQL di Node per tests/compat (npm ci in questa cartella)",
+  "dependencies": { "mysql2": "3.26.1" }
+}

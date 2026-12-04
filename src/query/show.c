@@ -46,9 +46,25 @@ static void tb_fk(TBuf* b, const TableSchema* ts, const Constraint* c) {
     if (c->on_update != FK_NO_ACTION) tb_add(b, " ON UPDATE %s", fk_action_name(c->on_update));
 }
 
+// le righe KEY degli indici
+static void tb_indexes(TBuf* b, const TableSchema* t, const char* ind) {
+    for (int i = 0; i < t->num_indexes; i++) {
+        const Index* ix = &t->indexes[i];
+        tb_add(b, ",\n%s%sKEY `%s` (", ind, ix->fulltext ? "FULLTEXT " : ix->unique ? "UNIQUE " : "", ix->name);
+        int nc = ix->ncols > 0 ? ix->ncols : 1;
+        for (int k = 0; k < nc; k++) tb_add(b, "%s`%s`", k ? ", " : "", ix->ncols > 0 ? ix->cols[k] : ix->col_name);
+        svsb_putc(b, ')');
+    }
+}
+
 // CREATE TABLE con colonne e vincoli; with_fk = false: senza le chiavi esterne (un dump le
-// aggiunge alla fine con executor_fk_statements, quando tutte le tabelle hanno i dati)
-char* executor_create_statement(Catalog* cat, const char* db, const char* table, bool with_fk) {
+// aggiunge alla fine con executor_fk_statements, quando tutte le tabelle hanno i dati).
+// my (P3.13, SHOW CREATE TABLE): il testo come lo scrive MySQL, perché lo leggono mysqldump, gli ORM (la riflessione
+// di SQLAlchemy riconosce solo questo formato), Adminer e phpMyAdmin: due spazi, tipi in minuscolo, attributi
+// nell'ordine di MySQL (COLLATE, NOT NULL, DEFAULT, ON UPDATE, AUTO_INCREMENT, COMMENT), PRIMARY KEY e UNIQUE KEY
+// su righe proprie, ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" e niente ";". Senza: il testo di SegVault (dump,
+// CREATE TABLE ... LIKE, "Copy as SQL"), che conserva anche i nomi dei vincoli
+static char* create_statement(Catalog* cat, const char* db, const char* table, bool with_fk, bool my) {
     TableSchema* t = catalog_get_table(cat, db, table);
     if (!t) return NULL;
     TBuf b = {0};
@@ -61,6 +77,7 @@ char* executor_create_statement(Catalog* cat, const char* db, const char* table,
     bool has_pk_cons = false;
     for (int i = 0; i < t->num_constraints; i++) if (t->constraints[i].kind == CONS_PRIMARY) has_pk_cons = true;
     tb_add(&b, "CREATE TABLE `%s` (", t->name);
+    const char* ind = my ? "  " : "    ";
     for (int i = 0; i < t->num_columns; i++) {
         const Column* c = &t->columns[i];
         char type[48];
@@ -80,12 +97,21 @@ char* executor_create_statement(Catalog* cat, const char* db, const char* table,
             for (; c->sqltype[k]; k++) type[k] = (char)toupper((unsigned char)c->sqltype[k]);
             type[k] = '\0';
         } else if (numeric && !strncasecmp(c->sqltype, "serial", 6)) snprintf(type, sizeof(type), "BIGINT UNSIGNED");
+        if (my) {
+            if (c->type == SV_TYPE_BOOL) snprintf(type, sizeof(type), "tinyint(1)");
+            for (char* q = type; *q; q++) *q = (char)tolower((unsigned char)*q);
+        }
         if (is_text_col(c) && (c->flags & (COLF_CI | COLF_BIN)))
             snprintf(type + strlen(type), sizeof(type) - strlen(type), " COLLATE %s", (c->flags & COLF_CI) ? "utf8mb4_general_ci" : "utf8mb4_bin");
         bool pk_here = (inline_pk && inline_pk->cols[0] == i) || (!has_pk_cons && c->primary_key);
-        tb_add(&b, "%s\n    `%s` %s%s%s%s", i ? "," : "", c->name, type, pk_here ? " PRIMARY KEY" : "",
-               c->auto_increment ? " AUTO_INCREMENT" : "", (!c->nullable && !c->primary_key) ? " NOT NULL" : "");
-        if (c->flags & COLF_GENERATED) tb_add(&b, " GENERATED ALWAYS AS (%s) STORED", c->comment);
+        if (my) {                                       // `c` tipo [GENERATED ...] [NOT NULL] [DEFAULT] ... [AUTO_INCREMENT]
+            tb_add(&b, "%s\n%s`%s` %s", i ? "," : "", ind, c->name, type);
+            if (c->flags & COLF_GENERATED) tb_add(&b, " GENERATED ALWAYS AS (%s) STORED", c->comment);
+            if (!c->nullable || c->primary_key || pk_here) svsb_puts(&b, " NOT NULL");
+        } else
+            tb_add(&b, "%s\n    `%s` %s%s%s%s", i ? "," : "", c->name, type, pk_here ? " PRIMARY KEY" : "",
+                   c->auto_increment ? " AUTO_INCREMENT" : "", (!c->nullable && !c->primary_key) ? " NOT NULL" : "");
+        if (c->flags & COLF_GENERATED) { if (!my) tb_add(&b, " GENERATED ALWAYS AS (%s) STORED", c->comment); }
         else if (c->default_val[0] || c->has_default) {
             bool num = c->type == SV_TYPE_INT || c->type == SV_TYPE_BIGINT || c->type == SV_TYPE_FLOAT ||
                        c->type == SV_TYPE_DECIMAL || c->type == SV_TYPE_BOOL || !strcasecmp(c->default_val, "NULL");
@@ -93,12 +119,29 @@ char* executor_create_statement(Catalog* cat, const char* db, const char* table,
             else { svsb_puts(&b, " DEFAULT "); tb_quoted(&b, c->default_val); }
         }
         if (c->flags & COLF_ON_UPDATE_NOW) svsb_puts(&b, " ON UPDATE CURRENT_TIMESTAMP");   // prima perso
+        if (my && c->auto_increment) svsb_puts(&b, " AUTO_INCREMENT");
         if (!(c->flags & COLF_GENERATED) && c->comment[0] && c->comment[0] != '\x01') { svsb_puts(&b, " COMMENT "); tb_quoted(&b, c->comment); }
     }
+    if (my) {                                           // la chiave primaria per prima, come MySQL
+        const Constraint* pk = NULL;
+        for (int i = 0; i < t->num_constraints && !pk; i++) if (t->constraints[i].kind == CONS_PRIMARY) pk = &t->constraints[i];
+        if (pk) { tb_add(&b, ",\n  PRIMARY KEY ("); tb_qcols(&b, t, pk->cols, pk->ncols); svsb_putc(&b, ')'); }
+        else
+            for (int i = 0; i < t->num_columns; i++)
+                if (t->columns[i].primary_key) { tb_add(&b, ",\n  PRIMARY KEY (`%s`)", t->columns[i].name); break; }
+    }
+    for (int i = 0; my && i < t->num_constraints; i++)
+        if (t->constraints[i].kind == CONS_UNIQUE) {
+            tb_add(&b, ",\n  UNIQUE KEY `%s` (", t->constraints[i].name);
+            tb_qcols(&b, t, t->constraints[i].cols, t->constraints[i].ncols);
+            svsb_putc(&b, ')');
+        }
+    if (my) tb_indexes(&b, t, ind);
     for (int i = 0; i < t->num_constraints; i++) {
         const Constraint* c = &t->constraints[i];
+        if (my && (c->kind == CONS_PRIMARY || c->kind == CONS_UNIQUE)) continue;
         if (c == inline_pk || (c->kind == CONS_FOREIGN && !with_fk)) continue;
-        tb_add(&b, ",\n    ");
+        tb_add(&b, ",\n%s", ind);
         switch (c->kind) {
             case CONS_PRIMARY: tb_add(&b, "CONSTRAINT `%s` PRIMARY KEY (", c->name); tb_qcols(&b, t, c->cols, c->ncols); tb_add(&b, ")"); break;
             case CONS_UNIQUE:  tb_add(&b, "CONSTRAINT `%s` UNIQUE (", c->name); tb_qcols(&b, t, c->cols, c->ncols); tb_add(&b, ")"); break;
@@ -106,19 +149,26 @@ char* executor_create_statement(Catalog* cat, const char* db, const char* table,
             case CONS_FOREIGN: tb_fk(&b, t, c); break;
         }
     }
-    // indici (prima persi: un dump ripristinato o CREATE TABLE ... LIKE non li aveva)
-    for (int i = 0; i < t->num_indexes; i++) {
-        const Index* ix = &t->indexes[i];
-        tb_add(&b, ",\n    %sKEY `%s` (", ix->fulltext ? "FULLTEXT " : ix->unique ? "UNIQUE " : "", ix->name);
-        int nc = ix->ncols > 0 ? ix->ncols : 1;
-        for (int k = 0; k < nc; k++) tb_add(&b, "%s`%s`", k ? ", " : "", ix->ncols > 0 ? ix->cols[k] : ix->col_name);
-        svsb_putc(&b, ')');
-    }
+    // indici (prima persi: un dump ripristinato o CREATE TABLE ... LIKE non li aveva); in MySQL prima dei vincoli
+    if (!my) tb_indexes(&b, t, ind);
     svsb_puts(&b, "\n)");
-    if (t->collation[0] && sv_name_ok(t->collation) && !strpbrk(t->collation, " ;'")) tb_add(&b, " COLLATE %s", t->collation);
+    bool coll = t->collation[0] && sv_name_ok(t->collation) && !strpbrk(t->collation, " ;'");
+    if (my) {
+        // la collation sempre: senza, "DEFAULT CHARSET=utf8mb4" si rilegge come utf8mb4_general_ci (MySQL e SegVault),
+        // e una tabella che confronta i testi distinguendo le maiuscole (utf8mb4_bin, il default di SegVault) non lo
+        // farebbe più dopo un ripristino da mysqldump
+        tb_add(&b, " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=%s", coll ? t->collation : "utf8mb4_bin");
+        if (t->comment[0]) { svsb_puts(&b, " COMMENT="); tb_quoted(&b, t->comment); }
+        return svsb_take(&b);
+    }
+    if (coll) tb_add(&b, " COLLATE %s", t->collation);
     if (t->comment[0]) { svsb_puts(&b, " COMMENT "); tb_quoted(&b, t->comment); }
     svsb_putc(&b, ';');
     return svsb_take(&b);
+}
+
+char* executor_create_statement(Catalog* cat, const char* db, const char* table, bool with_fk) {
+    return create_statement(cat, db, table, with_fk, false);
 }
 
 // ALTER TABLE ... ADD CONSTRAINT per le chiavi esterne della tabella ("" se non ne ha)
@@ -238,7 +288,7 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
     if (!strcmp(kind, "CREATE")) {
         static const char* const NAMES[] = { "Table", "Create Table" };
         QueryResult* r = text_result(2, NAMES);
-        char* ddl = executor_create_statement(ctx->catalog, db->name, ts->name, true);
+        char* ddl = create_statement(ctx->catalog, db->name, ts->name, true, true);   // (come MySQL: P3.13)
         const char* v[2] = { ts->name, ddl ? ddl : "" };
         if (!r || !text_row(r, &cap, v)) { free(ddl); db_result_free(r); return result_error_msg("Out of memory"); }
         free(ddl);

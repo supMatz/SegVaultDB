@@ -132,6 +132,47 @@ jobs:
       - name: cppcheck (engine and server)
         run: cppcheck --enable=warning,portability --inline-suppr --quiet -Iinclude -Isrc src/storage src/table src/tx src/bridge src/catalog src/server
 
+  dist:
+    # P3.16: gli stessi pacchetti della release (release.yml), sullo stesso sistema: ubuntu-24.04 ha una MinGW e un GCC
+    # più vecchi di ubuntu-latest, e la 1.8.0 si è rotta lì (timespec_get) senza che la CI lo vedesse prima del tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies (as in release.yml)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libx11-dev libxft-dev libxrender-dev libfontconfig1-dev \
+            mingw-w64 libarchive-tools
+      - name: Release packages (make dist)
+        run: make -j"$(nproc)" dist 2>&1 | tee dist.log
+      - name: No compiler warnings (GCC and MinGW of the release)
+        run: "! grep -E 'warning:' dist.log"
+      - name: Packages are there
+        run: ls -l dist && test -s dist/SHA256SUMS
+
+  compat:
+    # P3.13: client MySQL veri contro segvault-server (tests/compat/run.sh): Node mysql2 (prepared, pool), PyMySQL,
+    # mysql-connector-python, SQLAlchemy (riflessione da SHOW CREATE TABLE), PHP PDO (prepare emulati e nativi) e
+    # mysqli, il client mysql e mysqldump -> import. Non bloccante finché i client non ancora provati sono verdi:
+    # poi va tolto continue-on-error
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install clients
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential php-cli php-mysql python3-venv
+          sudo apt-get install -y --no-install-recommends default-mysql-client || sudo apt-get install -y --no-install-recommends mariadb-client
+          python3 -m venv /tmp/compat-venv
+          /tmp/compat-venv/bin/pip install --quiet PyMySQL==1.2.4 mysql-connector-python==26.10.0 SQLAlchemy==2.1.9
+          cd tests/compat && npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the server
+        run: make -j"$(nproc)" server
+      - name: Clients against segvault-server
+        run: PATH=/tmp/compat-venv/bin:$PATH COMPAT_REQUIRE=1 sh tests/compat/run.sh ./segvault-server
+
   bench:
     # P3.6: gli scenari di bench/suite.c su SegVault e SQLite. Sui runner condivisi solo gli scenari CPU-bound
     # stabili possono fallire (oltre il 25 % rispetto a bench/baseline-ci.json, registrato su questi runner);
