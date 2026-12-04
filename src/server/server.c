@@ -4564,7 +4564,13 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
             continue;
         }
         const char* cur = db_current_database();
-        if (r->num_cols > 0 && cursor && k == last) { mw_cursor_open(o, r, cur ? cur : "", st); *cursor = r; continue; }
+        if (r->num_cols > 0 && cursor && k == last) {
+            // le righe si leggono dopo, forse con un altro database corrente: i tipi delle colonne dal database di adesso
+            if (!r->source_db[0] && cur) snprintf(r->source_db, sizeof(r->source_db), "%s", cur);
+            mw_cursor_open(o, r, cur ? cur : "", st);
+            *cursor = r;
+            continue;
+        }
         if (r->num_cols > 0) { if (binary) mw_resultset_binary(o, r, cur ? cur : "", st); else mw_resultset(o, r, cur ? cur : "", st); }
         else mw_ok(o, (uint64_t)(r->rows_affected > 0 ? r->rows_affected : 0),
                    (uint64_t)(r->last_insert_id > 0 ? r->last_insert_id : 0), st, NULL);

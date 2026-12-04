@@ -373,6 +373,8 @@ static int my_fetch(My* m, uint32_t id, uint32_t rows, int* st, char* out, size_
 
 // EXECUTE con parametri di testo (NULL = valore NULL) o un intero (vals[i] che inizia con '#');
 // risultato come my_query, le colonne di tipo BIGINT lette in binario
+static uint8_t g_my_types[32];                            // tipi delle colonne dell'ultimo my_execute (P3.13)
+static bool g_my_unsigned[32];                            // e il flag UNSIGNED (32)
 static void my_execute(My* m, uint32_t id, int np, const char* const* vals, char* out, size_t on) {
     uint8_t q[4096];
     size_t k = 0;
@@ -408,6 +410,8 @@ static void my_execute(My* m, uint32_t id, int np, const char* const* vals, char
         pos = 0;
         for (int f = 0; f < 6; f++) { uint64_t l = my_lenenc(p, &pos); pos += (size_t)l; }
         types[i < 32 ? i : 31] = p[pos + 1 + 2 + 4];
+        g_my_types[i < 32 ? i : 31] = types[i < 32 ? i : 31];
+        g_my_unsigned[i < 32 ? i : 31] = (p[pos + 1 + 2 + 4 + 1] & 32) != 0;
         free(p);
     }
     if (!my_rd(m, &p, &n)) return;
@@ -431,8 +435,16 @@ static void my_execute(My* m, uint32_t id, int np, const char* const* vals, char
             } else if (types[c] == 5) {
                 double d; memcpy(&d, p + pos, 8); pos += 8;
                 ol += (size_t)snprintf(out + ol, on - ol, "%g", d);
-            } else if (types[c] == 1) {
-                ol += (size_t)snprintf(out + ol, on - ol, "%d", p[pos++]);
+            } else if (types[c] == 1) {                    // TINY, SHORT, INT24 (in 4 byte): col segno
+                int v = g_my_unsigned[c < 32 ? c : 31] ? (int)p[pos] : (int)(int8_t)p[pos];
+                pos++;
+                ol += (size_t)snprintf(out + ol, on - ol, "%d", v);
+            } else if (types[c] == 2) {
+                ol += (size_t)snprintf(out + ol, on - ol, "%d", (int)(int16_t)(p[pos] | p[pos + 1] << 8));
+                pos += 2;
+            } else if (types[c] == 9) {
+                ol += (size_t)snprintf(out + ol, on - ol, "%d", (int)(int32_t)((uint32_t)p[pos] | (uint32_t)p[pos + 1] << 8 | (uint32_t)p[pos + 2] << 16 | (uint32_t)p[pos + 3] << 24));
+                pos += 4;
             } else {
                 uint64_t l = my_lenenc(p, &pos);
                 ol += (size_t)snprintf(out + ol, on - ol, "%.*s", (int)l, (char*)p + pos);
@@ -1566,6 +1578,20 @@ int main(void) {
         const char* v2[] = { "#3", "zzz" };
         my_execute(&m, sid, 2, v2, out, sizeof(out));
         CHECK(!strncmp(out, "3|", 2) && !strchr(out, ';'), "same statement, other values: %s", out);
+        // P3.13: TINYINT / SMALLINT / MEDIUMINT con il loro tipo (prima INT, e nel formato binario BIGINT)
+        {
+            char o2[256];
+            my_query(&m, "CREATE TABLE nw (a TINYINT(1), b SMALLINT, c MEDIUMINT, d INT, e TINYINT UNSIGNED)", o2, sizeof(o2));
+            my_query(&m, "INSERT INTO nw VALUES (-5, -30000, -8000000, -2000000000, 250)", o2, sizeof(o2));
+            int np2 = -1, nc2 = -1;
+            uint32_t nid = my_prepare(&m, "SELECT a, b, c, d, e, a + 1 FROM nw WHERE b = ?", &np2, &nc2, o2, sizeof(o2));
+            const char* vn[] = { "#-30000" };
+            my_execute(&m, nid, 1, vn, out, sizeof(out));
+            CHECK(!strcmp(out, "-5|-30000|-8000000|-2000000000|250|-4") && g_my_types[0] == 1 && g_my_types[1] == 2 && g_my_types[2] == 9 &&
+                  g_my_types[3] == 8 && g_my_types[4] == 1 && g_my_types[5] == 8, "narrow integer types in binary rows: %s (types %d %d %d %d %d %d)",
+                  out, g_my_types[0], g_my_types[1], g_my_types[2], g_my_types[3], g_my_types[4], g_my_types[5]);
+            my_query(&m, "DROP TABLE nw", o2, sizeof(o2));
+        }
         // P2.8: cursore lato server (JDBC useCursorFetch=true): EXECUTE con CURSOR_TYPE_READ_ONLY, poi COM_STMT_FETCH
         {
             int cnp = -1, cnc = -1, est, fst;

@@ -319,6 +319,26 @@ db_result_free(r);
 db_shutdown();
 ```
 
+## Client MySQL provati
+
+Con `--mysql-port` i client MySQL si collegano senza modifiche. Il job `compat` della CI (`tests/compat/run.sh`) li
+prova a ogni push contro `segvault-server`: connessione, tabella con tipi misti (`DECIMAL`, `DATETIME`, `BLOB`,
+`BIGINT` oltre 2^53, testo Unicode), prepared statement col protocollo binario e `NULL`, transazioni con `ROLLBACK`
+e `COMMIT`, errore di chiave duplicata (1062 / `23000`), `insertId` e righe toccate.
+
+| Client | Versione provata | Cosa si prova | Stato |
+|---|---|---|---|
+| Node `mysql2` | 3.26.1 | `execute` (binario), `query` (testo), pool con 20 query insieme | ✅ |
+| Python `PyMySQL` | 1.2.4 | cursori, `executemany` | ✅ |
+| Python `mysql-connector-python` | 26.10.0 | cursori preparati (`prepared=True`) | ✅ |
+| SQLAlchemy (con PyMySQL) | 2.1.9 | `create_all`, insert / select, riflessione (`inspect`) da `SHOW CREATE TABLE` | ✅ |
+| PHP PDO_MYSQL, mysqli | quelli di Ubuntu | prepare emulati e nativi, `get_result` | nella CI |
+| client `mysql`, `mysqldump` | quelli di Ubuntu | query, dump e import dello stesso database | nella CI |
+
+`SHOW CREATE TABLE` restituisce il testo come lo scrive MySQL (`) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=...`),
+e le colonne `TINYINT` / `SMALLINT` / `MEDIUMINT` arrivano ai driver col loro tipo (`TINYINT(1)` come booleano per
+Connector/J). Mancano ancora Java (Connector/J, MariaDB Connector/J), Adminer e phpMyAdmin (P3.13).
+
 ## Utenti e permessi
 
 Con `--users` (o *USER LOGIN: Required* nel pannello del server) ogni richiesta `/api` deve presentare

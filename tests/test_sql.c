@@ -1297,8 +1297,9 @@ int main(void) {
       "chk_esame_2|CHECK|NULL|NULL|NULL|NULL|lode = 0 OR voto = 30");
     t("DESCRIBE esame", "matricola|INT|NO|PRI;corso|VARCHAR(5)|NO|PRI;voto|INT|NO|;lode|BOOL|YES|");
     t("DESCRIBE dipartimento", "codice|CHAR(3)|NO|PRI;nome|VARCHAR(30)|NO|UNI");
-    t("SHOW CREATE TABLE studente", "studente|CREATE TABLE `studente` (\n    `matricola` INT PRIMARY KEY,\n    `nome` VARCHAR(20),\n"
-      "    CONSTRAINT `chk_studente_1` CHECK (matricola > 0)\n);");
+    // come lo scrive MySQL (P3.13: lo leggono mysqldump, la riflessione degli ORM, Adminer)
+    t("SHOW CREATE TABLE studente", "studente|CREATE TABLE `studente` (\n  `matricola` int NOT NULL,\n  `nome` varchar(20),\n"
+      "  PRIMARY KEY (`matricola`),\n  CONSTRAINT `chk_studente_1` CHECK (matricola > 0)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
     // nomi riservati o con spazi, default e commenti con apici, indici: il testo si riesegue (prima no)
     t("CREATE TABLE `select` (`order` INT PRIMARY KEY, `key` VARCHAR(20) DEFAULT 'it''s' COMMENT 'l''ordine', `my col` INT, "
       "ts DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, KEY ix_k (`key`, `my col`)) COMMENT 'tab''ella'", "OK:0");

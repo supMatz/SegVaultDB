@@ -329,6 +329,9 @@ bool db_session_blocked(void);                  // una sessione ha una transazio
 // aperta, il database non esiste, ...: allora va eseguita con db_execute.
 // flag MySQL (NOT_NULL, PRI_KEY, UNIQUE_KEY, MULTIPLE_KEY, UNSIGNED, AUTO_INCREMENT) di una colonna di tabella
 unsigned db_column_flags(const char* db, const char* table, const char* column);
+// P3.13: colonna dichiarata TINYINT / SMALLINT / MEDIUMINT (conservata come INT, con i limiti del tipo dichiarato): 1, 2
+// o 3; 0 per le altre. *display1: TINYINT(1), che i driver (Connector/J, mysql2) leggono come booleano
+int db_column_int_width(const char* db, const char* table, const char* column, bool* display1);
 // true se l'SQL contiene solo letture senza effetti (SELECT senza INTO / funzioni dell'utente, SHOW, DESCRIBE)
 bool db_statement_is_read(const char* sql);
 QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char* user, int timeout_ms, bool* refused);

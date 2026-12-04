@@ -19,8 +19,8 @@ parallelo, C alla fine.
 - [ ] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
 - [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
 - [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
-- [ ] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
-- [ ] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
+- [~] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
+- [x] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
       fallisce, release 1.8.0 senza pacchetti (nuova)
 
 ### Fase A — motore per la produzione (i 6 punti)
@@ -941,11 +941,19 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Review 2026 Update (v1.5.0) — function calls take at most 32 arguments, which breaks WordPress `post__in` ordering** — **Fixed 2026-11-28:** call arguments and row values are growable lists (`args_room` in `parser.c`, up to 65 535, named in the message), the variadic functions accept 65 535, and `eval_mysql` keeps the argument values on the heap beyond 32 (`eval_mysql_vals`): before, even the 32-argument cap of the evaluator silently ignored later arguments (`FIELD(35, 1…40)` = 0). Tests in `tests/test_mysql.c`. Original finding — `[reproduced]`: `MAX_FUNC_ARGS 32` (`src/query/parser.c:705`, checked at `:725`; argument arrays allocated at that size at `:722,753,1065,1114,1210,1288,1379`). Probe `/tmp/sv_audit_probe/fargs.c`: `SELECT ID FROM wp_posts WHERE ID IN (…40 ids…) ORDER BY FIELD(wp_posts.ID, …40 ids…)` → "Too many function arguments"; also `JSON_OBJECT` with 20 key / value pairs, `COALESCE` with 41 arguments, `GREATEST` with 40. WordPress core builds that exact clause with one argument per requested post and no batching (`WP_Query::parse_orderby`: `"FIELD({$wpdb->posts}.ID," . implode( ',', array_map( 'absint', $this->query_vars['post__in'] ) ) . ')'`, same for `post_parent__in` / `post_name__in`; github.com/WordPress/wordpress-develop, `src/wp-includes/class-wp-query.php`), so any hand-picked list of more than 31 posts or products fails. **Do:** grow the argument array by doubling (as the other lists in 1.5.0) with a limit far above MySQL practice (e.g. 65 535, the prepared-statement placeholder limit), keep `FIELD` / `ELT` / `JSON_OBJECT` / `COALESCE` / `CONCAT` / `GREATEST` / `LEAST` working at that size; **Done when:** `tests/test_mysql.c` runs the WordPress clause with 500 ids and `JSON_OBJECT` with 100 pairs. Long `IN (…)` lists (10 000 values) and `OR` chains (1 000 terms) already work (probe `inlist.c`).
   - **Review 2026 Update (v1.5.0) — identifiers stop at 63 bytes (MySQL: 64 characters; aliases 256)** — `[reproduced]`: names live in `char[SV_MAX_NAME_LEN]` with `SV_MAX_NAME_LEN 64` counting the NUL (`include/common.h:61`), checked by `copy_text` (`src/query/parser.c:128`). Probe `/tmp/sv_audit_probe/ident64.c`: a 64-character table name and a 64-character column name → "Name or value too long (max 63 characters)"; a 100-character column alias (quoted or not) → same error. MySQL counts identifier length in characters (64) and allows 256-character column aliases, so dumps with maximal names (generated index / constraint names cut to exactly 64) and ORMs emitting long aliases fail here, and non-ASCII names (`città_…`) hit the byte limit even sooner. Long names are rejected, never truncated (no aliasing — checked). **Do:** decouple the on-disk legacy layouts (`SV_V5_*` style constant for v4 / v5 structs) and raise the in-memory name buffers to 64 characters × 4 bytes + NUL (catalog v8 already length-prefixes strings); column aliases in result metadata as heap strings up to 256 characters. **Done when:** `tests/test_mysql.c` creates 64-character ASCII and 64-character accented table / column / index names and selects a 256-character alias.
 
-- [ ] **P3.13 `[COMPAT]` Client compatibility is only tested with PHP: no `mysql` CLI / `mysqldump`, JDBC, Node `mysql2`, Python drivers, phpMyAdmin or Adminer in CI** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [~] **P3.13 `[COMPAT]` Client compatibility is only tested with PHP: no `mysql` CLI / `mysqldump`, JDBC, Node `mysql2`, Python drivers, phpMyAdmin or Adminer in CI** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `tests/test_server.c:1384-1400` (PHP `mysqli`, the only third-party client in the suites) and the in-repo C client of `tests/test_server.c`; `.github/workflows/ci.yml` installs only `build-essential php-cgi`.
   - **Why:** `README.md:130` advertises the MySQL protocol for "PHP, Node, Python, Java, client mysql", but none of those is exercised; this review could not run them either (no `mysql`, `mysqldump`, `mariadb`, Java, Node `mysql2`, `pymysql` or `mysql.connector` on the review machine) [not-verified]. Each driver has its own handshake and protocol paths (RSA for `caching_sha2_password`, `CLIENT_DEPRECATE_EOF`, binary protocol, `COM_STMT_FETCH` cursors, `CLIENT_LOCAL_FILES`, which the server does not advertise: `src/server/mysql_wire.h:23-35`).
   - **Do:** a `compat` CI job: `mysql-client` (CLI + `mysqldump` → import round trip of the test database), Node 22 + `mysql2` (prepared + pooled), Python `PyMySQL`, `mysql-connector-python` and an SQLAlchemy ORM smoke test, Java single-file programs with MariaDB Connector/J and MySQL Connector/J, PHP `PDO_MYSQL` with emulated and native prepares, and a crawl of Adminer 4.8 and phpMyAdmin 5.2 pages that fails on any SQL error text. Rejected: one Docker image per tool (slow; no Windows story).
   - **Done when:** the job is green on every push and generates the driver matrix in `docs/API.md`.
+  - **2026-12-04, prima parte:** `tests/compat/` (`run.sh`, Node `mysql2` con `package-lock.json`, PyMySQL,
+    mysql-connector-python, SQLAlchemy, PHP PDO / mysqli, client `mysql` + `mysqldump`) e job `compat` (per ora
+    `continue-on-error`). Trovato e corretto subito: TINYINT / SMALLINT / MEDIUMINT arrivavano come INT (BIGINT nel
+    formato binario: mysql2 con `bigNumberStrings` dava stringhe) -> `narrow_type` in `src/server/mysql_wire.c`;
+    `SHOW CREATE TABLE` in un formato che la riflessione di SQLAlchemy non leggeva -> formato di MySQL (con la
+    collation sempre scritta: `DEFAULT CHARSET=utf8mb4` da solo si rilegge come `general_ci`). Tabella dei driver in
+    `docs/API.md`. **Restano:** Java (Connector/J, MariaDB Connector/J), Adminer e phpMyAdmin, e togliere
+    `continue-on-error` quando PHP e mysqldump sono verdi nella CI.
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
   - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario
@@ -988,7 +996,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Fatto quando:** rapporto in `docs/` con 8 ore senza errori né dati persi, RSS e p99 stabili (pendenza ~0 dopo il
     riscaldamento), recuperi tutti corretti.
 
-- [ ] **P3.16 `[OPS]` Manutenzione della CI e dei benchmark** — `[code]` · **Size:** `S` · **Deps:** `none`
+- [x] **P3.16 `[OPS]` Manutenzione della CI e dei benchmark** — `[code]` · **Size:** `S` · **Deps:** `none`
   - **Fare:** (1) `make bench-baseline` sulla 1.8.1: la baseline di `bench/baseline.json` è della 1.3.0, quindi il
     cancello del ±15 % confronta con numeri vecchi (il 3 dicembre ha segnalato `writers_1` per un'esecuzione veloce di
     SQLite, non per SegVault); (2) la PR di Dependabot `actions/upload-artifact` 4.6.2 → 7.0.2 fallisce la CI: capire
@@ -998,6 +1006,10 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     rotta lì senza che la CI lo vedesse prima del tag).
   - **Fatto quando:** CI verde su `main`, Dependabot fuso, baseline nuova, la build Windows della CI uguale a quella
     della release.
+  - **2026-12-04:** (1) `make bench-baseline` sulla 1.8.1 (`bench/baseline.json`, `baseline-quick.json`); (2) le due PR di
+    Dependabot (checkout 7.0.1, upload-artifact 7.0.2) applicate su `main`: fallivano solo per i test rotti di allora
+    (php-cgi 8.5 sul runner, blocco su macOS); (3) testo della release 1.8.0 con il rimando alla 1.8.1; (4) checkout v7
+    gira su Node 24; (5) job `dist` in `ci.yml`: `make dist` su ubuntu-24.04 come la release, senza avvisi.
 
 ## P4 — Product parity and beyond (XAMPP / UniServerZ / Laragon)
 

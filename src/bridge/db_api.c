@@ -4545,6 +4545,29 @@ bool db_session_blocked(void) { return false; }   // le transazioni non si esclu
 
 // flag della definizione di colonna del protocollo MySQL (NOT_NULL 1, PRI_KEY 2, UNIQUE_KEY 4, MULTIPLE_KEY 8,
 // UNSIGNED 32, AUTO_INCREMENT 512) per una colonna di tabella; 0 se la tabella o la colonna non esistono (P2.8)
+int db_column_int_width(const char* db, const char* table, const char* column, bool* display1) {
+    if (display1) *display1 = false;
+    if (!g_db.initialized || !db || !db[0] || !table || !table[0] || !column || !column[0]) return 0;
+    bool locked = db_rd_lock();
+    int w = 0;
+    TableSchema* t = catalog_get_table(g_db.catalog, db, table);
+    for (int i = 0; t && i < t->num_columns; i++) {
+        const Column* c = &t->columns[i];
+        if (strcasecmp(c->name, column) || c->type != SV_TYPE_INT) continue;
+        static const char* const N[] = { "tinyint", "smallint", "mediumint" };
+        for (int k = 0; k < 3 && !w; k++) {
+            size_t l = strlen(N[k]);
+            if (!strncasecmp(c->sqltype, N[k], l) && !isalnum((unsigned char)c->sqltype[l])) {
+                w = k + 1;
+                if (display1 && k == 0) { const char* p = c->sqltype + l; while (*p == ' ') p++; *display1 = !strncmp(p, "(1)", 3); }
+            }
+        }
+        break;
+    }
+    db_rd_unlock(locked);
+    return w;
+}
+
 unsigned db_column_flags(const char* db, const char* table, const char* column) {
     if (!g_db.initialized || !db || !db[0] || !table || !table[0] || !column || !column[0]) return 0;
     bool locked = db_rd_lock();
