@@ -337,7 +337,8 @@ int main(void) {
     t("SELECT COUNT(*) FROM vm", "2");
     t("CREATE OR REPLACE TABLE vx (id INT)", "ERR:only supported for views");
     t("CREATE VIEW vt AS SELECT 1", "ERR:already exists");
-    t("SHOW CREATE VIEW vc", "vc|CREATE VIEW vc AS WITH vc (a, b) AS (SELECT id, v FROM vt) SELECT * FROM vc");
+    t("SHOW CREATE VIEW vc", "vc|CREATE VIEW `vc` AS WITH vc (a, b) AS (SELECT id, v FROM vt) SELECT * FROM vc|utf8mb4|utf8mb4_general_ci");
+    t("SHOW CREATE TABLE vc", "vc|CREATE VIEW `vc` AS WITH vc (a, b) AS (SELECT id, v FROM vt) SELECT * FROM vc|utf8mb4|utf8mb4_general_ci");   // (come MySQL: mysqldump)
     t("DESCRIBE vc", "a|INT|YES|;b|INT|YES|");
     t("SELECT id FROM vt WITH", "ERR:");
     t("DROP VIEW vm", "OK:0");
@@ -565,7 +566,7 @@ int main(void) {
     t("SELECT INSERT('\xc3\xa0" "bc', 2, 1, 'X'), INSERT('abc', 4, 1, 'z'), INSERT('abc', 3, 0, 'z'), INSERT(NULL, 1, 1, 'a')",
       "\xc3\xa0" "Xc|abc|abzc|NULL");
     t("CREATE VIEW vins AS SELECT INSERT(x, 1, 1, 'J') AS y FROM li", "OK:0");
-    t("SHOW CREATE VIEW vins", "vins|CREATE VIEW vins AS SELECT INSERT(x, 1, 1, 'J') AS y FROM li");
+    t("SHOW CREATE VIEW vins", "vins|CREATE VIEW `vins` AS SELECT INSERT(x, 1, 1, 'J') AS y FROM li|utf8mb4|utf8mb4_general_ci");
     t("DROP VIEW vins", "OK:0");
     t("DROP TABLE li", "OK:0");
     // manutenzione delle tabelle (come MySQL / phpMyAdmin)
@@ -1523,6 +1524,13 @@ int main(void) {
     // come MySQL (P3.13: mysqldump): LIKE sul nome della tabella, FROM database, colonne di MySQL, SHOW CREATE TRIGGER
     t("SHOW TRIGGERS LIKE 'conto'", "#2");
     t("SHOW TRIGGERS LIKE 'nessuna'", "#0");
+    t("SELECT COLUMN_NAME, JSON_EXTRACT(HISTOGRAM, '$.\"number-of-buckets-specified\"') FROM information_schema.COLUMN_STATISTICS "
+      "WHERE SCHEMA_NAME = 'x' AND TABLE_NAME = 't'", "#0");   // (la query di mysqldump 8: nessun istogramma)
+    t("FLUSH /*!40101 LOCAL */ TABLES", "OK:0");
+    t("FLUSH PRIVILEGES", "OK:0");
+    t("FLUSH TABLES WITH READ LOCK", "ERR:CONSISTENT SNAPSHOT");
+    t("SHOW MASTER STATUS", "#0");
+    t("SHOW BINARY LOG STATUS", "#0");
     t("SHOW TRIGGERS WHERE `Table` = 'conto' AND `Timing` IN ('BEFORE', 'AFTER')", "#2");
     t("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_TABLE = 'conto' AND ACTION_STATEMENT NOT LIKE 'FOR EACH ROW%'", "2");
     {

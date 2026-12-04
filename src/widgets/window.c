@@ -3838,7 +3838,13 @@ static void ctx_run(AppWindow* app, int a) {
             snprintf(sql, sizeof(sql), "SHOW CREATE TABLE %s", q);
             QueryResult* r = ui_exec(sql);
             if (r && r->success && r->num_rows > 0 && r->num_cols > 1 && !r->rows[0].cells[1].is_null) {
-                editor_append(app, r->rows[0].cells[1].value);
+                // (SHOW CREATE TABLE dà il testo di MySQL, senza ";": nell'editor serve, per non legarlo allo statement dopo)
+                const char* ddl = r->rows[0].cells[1].value;
+                size_t dl = strlen(ddl);
+                char* with = malloc(dl + 2);
+                if (with) { memcpy(with, ddl, dl + 1); if (dl && ddl[dl - 1] != ';') { with[dl] = ';'; with[dl + 1] = '\0'; } }
+                editor_append(app, with ? with : ddl);
+                free(with);
                 set_status(app, STATUS_OK, "CREATE TABLE inserted into the editor", t->label);
             } else set_status(app, STATUS_ERROR, "Cannot read the CREATE statement", r ? r->error : "");
             db_result_free(r);
