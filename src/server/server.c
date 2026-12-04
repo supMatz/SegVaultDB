@@ -1827,6 +1827,7 @@ static bool php_on_output(void* ctx, JsonBuf* out) {
 static FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t un, char* err, size_t errsz);
 static FcgiPool* php_xd_swap(SvServer* s, FcgiPool* base, const char* ver);
 static bool php_xdebug_trigger(const Request* rq);
+static bool client_is_local(const Request* rq);
 static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n);
 static void php_release(SvServer* s, FcgiPool* p);
 
@@ -1937,7 +1938,9 @@ static void run_php(SvServer* s, Request* rq, Response* rs, const char* script, 
     php_wanted(s, rq, want, sizeof(want));                // P4.7: versione del sito
     err[0] = '\0';
     FcgiPool* pool = php_acquire(s, want, used, sizeof(used), err, sizeof(err));
-    if (pool && php_xdebug_trigger(rq)) pool = php_xd_swap(s, pool, used);   // P4.8: la richiesta vuole il debugger
+    // P4.8: la richiesta vuole il debugger. Solo da questo computer: con l'accesso dalla rete locale chiunque altro
+    // potrebbe fermare l'IDE sui breakpoint o avere le pagine d'errore di xdebug.mode=develop (valori delle variabili)
+    if (pool && client_is_local(rq) && php_xdebug_trigger(rq)) pool = php_xd_swap(s, pool, used);
     int r = pool ? fcgi_request(pool, pr, n, rq->body, rq->body_len, s->cfg.timeout_ms, 0, &out, &errout, err, sizeof(err),
                                 head ? NULL : php_on_output, &ps)
                  : (err[0] ? 0 : snprintf(err, sizeof(err), "PHP was turned off"),
@@ -2135,6 +2138,7 @@ static void resolve_site(SvServer* s, Request* rq) {
 static bool client_is_local(const Request* rq) {
     return rq->client && (!strncmp(rq->client, "127.", 4) || !strcmp(rq->client, "::1"));
 }
+static bool admin_request(const Request* rq);
 
 static void html_esc(JsonBuf* b, const char* t) {
     for (; *t; t++) {
@@ -2755,7 +2759,7 @@ static void handle_web(SvServer* s, Request* rq, Response* rs) {
                 snprintf(idx, sizeof(idx), "%sindex.html", full);
                 if (!path_is(idx, S_IFREG)) {
                     if (!get) { web_not_found(rq, rs); return; }
-                    if (!strcmp(p, "/") && !rq->site[0] && client_is_local(rq)) dashboard(s, rs);
+                    if (!strcmp(p, "/") && admin_request(rq)) dashboard(s, rs);
                     else if (s->cfg.dir_listing && !rq->no_listing) dir_listing(rq, rs, full);
                     else web_not_found(rq, rs);
                     return;
@@ -2811,6 +2815,15 @@ static bool is_loopback_host(const char* h) {
     size_t nl = strlen(name);
     if (nl > 10 && !strcasecmp(name + nl - 10, ".localhost")) return true;    // RFC 6761: sempre questa macchina
     return !strcasecmp(name, "localhost") || !strncmp(name, "127.", 4) || !strcmp(name, "[::1]");
+}
+
+// pagine di amministrazione del computer (cruscotto, posta catturata con il suo inoltro): solo da questo computer,
+// con un Host locale (DNS rebinding: un dominio che punta a 127.0.0.1 farebbe leggere le email catturate, link di
+// reset compresi, a una pagina qualsiasi aperta nel browser) e non sugli host dei siti (blog.localhost, *.test, siti
+// configurati: il codice di terzi di un sito, plugin o pacchetti npm, le leggerebbe con una fetch della stessa origine,
+// che non manda Origin). Senza Host (HTTP/1.0, client non browser) basta l'indirizzo locale
+static bool admin_request(const Request* rq) {
+    return client_is_local(rq) && (!rq->host[0] || is_loopback_host(rq->host)) && !rq->site[0];
 }
 
 // Difesa dai siti aperti nel browser dell'utente:
@@ -3252,7 +3265,7 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         json_error(rs, 404, "unknown endpoint %s", rq->path);
         return;
     }
-    if ((!strcmp(rq->path, "/.segvault/mail") || !strncmp(rq->path, "/.segvault/mail/", 16)) && client_is_local(rq)) {
+    if ((!strcmp(rq->path, "/.segvault/mail") || !strncmp(rq->path, "/.segvault/mail/", 16)) && admin_request(rq)) {
         if (!s->mail) { json_error(rs, 404, "the mail catcher is off (start the server with --mail-port 1025)"); return; }
         // da un'altra pagina aperta nel browser non si cancella niente
         if (strcmp(rq->method, "GET") && strcmp(rq->method, "HEAD") && rq->origin[0] &&
@@ -3272,10 +3285,10 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         rs->extra_headers = xh;
         return;
     }
-    if ((!strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11)) && client_is_local(rq)) { dashboard(s, rs); return; }
+    if ((!strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11)) && admin_request(rq)) { dashboard(s, rs); return; }
     if (no_site_here(rq)) { no_site_page(s, rq, rs); return; }   // NOME.localhost senza quel sito: non il cruscotto
     if (rq->root) { handle_web(s, rq, rs); return; }
-    if (!strcmp(rq->path, "/") && client_is_local(rq)) { dashboard(s, rs); return; }
+    if (!strcmp(rq->path, "/") && admin_request(rq)) { dashboard(s, rs); return; }
     if (apl) json_error(rs, 404, "not found (the API is under %s)", s->api);
     else json_error(rs, 404, "not found");
 }

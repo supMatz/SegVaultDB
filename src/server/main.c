@@ -212,6 +212,8 @@ static void usage(const char* argv0) {
            "      --mail-max-mb N   space kept for caught messages; the oldest go first (default 512)\n"
            "      --mail-relay URL  a real SMTP server for the Release button of the mail page:\n"
            "                        smtp://user:password@host:587 (STARTTLS), smtps://...:465, smtp+plain://host:25\n"
+           "                        (better: leave the password out and put it in SEGVAULT_MAIL_RELAY_PASSWORD;\n"
+           "                        other users of the computer can read the command line)\n"
            "      --mail-relay-ca F verify the relay with the CA certificates in file F only\n"
            "      --https-port P    HTTPS too (e.g. 8443), with certificates from a local authority (DATA/certs/ca.crt)\n"
            "                        made for each site name: https://NAME.localhost:P\n"

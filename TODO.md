@@ -59,6 +59,19 @@ parallelo, C alla fine.
 - Prestazioni nel processo contro SQLite: caricamento ×0,61, ROLLBACK ×0,56, intervalli ×0,86, prima ricerca dopo la
   riapertura ×0,84 (`make bench`, 3 dicembre).
 
+### Sicurezza (trovato il 2026-12-04, rivedendo il codice nuovo)
+- [x] Cruscotto e posta catturata senza difesa dal DNS rebinding e serviti anche sugli host dei siti: una pagina con
+      un dominio che punta a 127.0.0.1, o il codice di terzi di un sito, leggeva le email catturate (link di reset
+      compresi), le cancellava e, con l'inoltro, le avrebbe mandate con le credenziali SMTP dell'utente. Ora
+      `admin_request` (Host locale, non un sito); test in `tests/test_mail.c` e `tests/test_web.c`.
+- [x] Xdebug attivabile da un client della rete locale: ora solo da questo computer.
+- [x] Password dell'inoltro solo nella riga di comando: anche `SEGVAULT_MAIL_RELAY_PASSWORD`; mittente e destinatari
+      con sintassi SMTP dentro rifiutati prima di collegarsi.
+- [ ] **Resta:** il sito servito alla radice di `localhost` (la cartella web senza nome di sito, come htdocs di XAMPP)
+      ha la stessa origine del cruscotto e della posta: il suo JavaScript può leggerli. Soluzione vera: un'origine
+      solo per le pagine di amministrazione (per esempio `segvault.localhost`, o una porta a parte) e `localhost`
+      lasciato al sito, con un reindirizzamento dalle vecchie URL. Cambia indirizzi documentati: da decidere.
+
 ### Decisioni da prendere (dell'utente)
 - [ ] Livello predefinito `REPEATABLE READ` come MySQL / MariaDB (ora che non blocca chi scrive) o resta `READ COMMITTED`.
 - [ ] Certificato per firmare gli eseguibili (costo annuo) — blocca P4.18 e quindi P4.19.

@@ -393,8 +393,12 @@ int main(void) {
     CHECK(r.status == 200 && has(&r, "blog.localhost:") && has(&r, "Laravel") && has(&r, "lara/public") &&
           has(&r, "http://127.0.0.1:") && has(&r, ">app.localhost"), "dashboard: %d %.300s", r.status, r.body);
     free(r.body);
-    r = get(port, "blog.localhost", "/.segvault/");
+    r = get(port, "localhost", "/.segvault/");
     CHECK(r.status == 200 && has(&r, "Services"), "dashboard on /.segvault/: %d", r.status);
+    free(r.body);
+    // non sull'host di un sito: il suo codice (plugin, pacchetti npm) lo leggerebbe con una fetch della stessa origine
+    r = get(port, "blog.localhost", "/.segvault/");
+    CHECK(!has(&r, "Services"), "no dashboard on a site's host: %d", r.status);
     free(r.body);
     r = get(port, "files.localhost", "/");
     CHECK(r.status == 200 && has(&r, "report%20%3C1%3E.txt") && has(&r, "report &lt;1&gt;.txt") && has(&r, "sub/") && !has(&r, ".hidden"),

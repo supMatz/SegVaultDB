@@ -62,11 +62,12 @@ static int cmd(int fd, const char* c, char* last, size_t n) { wr(fd, c); return 
 
 typedef struct { int status; char head[8192]; char* body; size_t len; } Resp;
 
-static Resp http(int port, const char* method, const char* path, const char* extra) {
+static Resp http_host(int port, const char* host, const char* method, const char* path, const char* extra) {
     Resp r = {0};
     int fd = connect_to(port);
-    char q[2048];
-    snprintf(q, sizeof(q), "%s %s HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n%s\r\n", method, path, port, extra ? extra : "");
+    char q[2048], h[300];
+    if (host) snprintf(h, sizeof(h), "%s", host); else snprintf(h, sizeof(h), "localhost:%d", port);
+    snprintf(q, sizeof(q), "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n", method, path, h, extra ? extra : "");
     wr(fd, q);
     size_t cap = 4 << 20, have = 0;
     char* buf = malloc(cap);
@@ -86,6 +87,7 @@ static Resp http(int port, const char* method, const char* path, const char* ext
     return r;
 }
 
+static Resp http(int port, const char* method, const char* path, const char* extra) { return http_host(port, NULL, method, path, extra); }
 static bool has(const Resp* r, const char* s) { return r->body && strstr(r->body, s); }
 
 static void* run_server(void* s) { sv_server_run((SvServer*)s); return NULL; }
@@ -354,6 +356,30 @@ int main(int argc, char** argv) {
     r = http(port, "GET", "/.segvault/mail", NULL);
     CHECK(r.status == 301, "redirect to the folder: %d", r.status);
     free(r.body);
+    // la posta solo con un Host locale (DNS rebinding) e non sugli host dei siti (codice di terzi della stessa origine)
+    {
+        char shop[400], hh[100];
+        snprintf(shop, sizeof(shop), "%s/shop", www);
+        mkdir(shop, 0755);
+        snprintf(hh, sizeof(hh), "evil.example.com:%d", port);
+        r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", NULL);
+        CHECK(!has(&r, "\"total\"") && !has(&r, "Reset password"), "mail API refused to a non-local Host (DNS rebinding): %d %.100s", r.status, r.body);
+        free(r.body);
+        r = http_host(port, hh, "GET", "/.segvault/", NULL);
+        CHECK(!has(&r, "Mail catcher"), "dashboard refused to a non-local Host: %d", r.status);
+        free(r.body);
+        snprintf(hh, sizeof(hh), "shop.localhost:%d", port);
+        r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", NULL);
+        CHECK(!has(&r, "\"total\"") && !has(&r, "Reset password"), "mail API refused on a site's host: %d %.100s", r.status, r.body);
+        free(r.body);
+        r = http_host(port, hh, "POST", "/.segvault/mail/api/messages/1/release", "Content-Length: 0\r\n");
+        CHECK(!has(&r, "relay") || r.status == 404, "release refused on a site's host: %d %.100s", r.status, r.body);
+        free(r.body);
+        snprintf(hh, sizeof(hh), "127.0.0.1:%d", port);
+        r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", NULL);
+        CHECK(r.status == 200 && has(&r, "\"total\""), "mail API on 127.0.0.1: %d", r.status);
+    }
+    free(r.body);
     r = http(port, "GET", "/", NULL);
     CHECK(has(&r, "Mail catcher") && has(&r, "2 messages"), "dashboard card: %s", r.body);
     free(r.body);
@@ -492,6 +518,9 @@ int main(int argc, char** argv) {
         FILE* f = fopen(ep, "wb");
         if (f) { fputs("Return-Path: <anna@example.com>\r\nX-SegVault-Rcpt: bob@example.com, carla@example.com\r\nFrom: Anna <anna@example.com>\r\n"
                        "To: bob@example.com\r\nSubject: Ordine\r\n\r\nriga uno\r\n.punto iniziale\nLF da solo\r\n", f); fclose(f); }
+        snprintf(ep, sizeof(ep), "%s/2.eml", rd);
+        f = fopen(ep, "wb");
+        if (f) { fputs("Return-Path: <a@x.org NOTIFY=SUCCESS>\r\nX-SegVault-Rcpt: bob@example.com\r\nSubject: x\r\n\r\nx\r\n", f); fclose(f); }
         char e2[200];
         MailStore* ks = mail_store_open(rd, e2, sizeof(e2));
         JsonBuf out = {0};
@@ -512,6 +541,22 @@ int main(int argc, char** argv) {
         CHECK(strstr(k.log, "AUTH PLAIN AHVzZXIAcGE6c3M=") && strstr(k.log, "MAIL FROM:<anna@example.com>") && strstr(k.log, "RCPT TO:<dest@example.org>") &&
               strstr(k.log, "D:Subject: Ordine") && !strstr(k.log, "X-SegVault-Rcpt") && !strstr(k.log, "D:Return-Path") &&
               strstr(k.log, "D:..punto iniziale") && strstr(k.log, "D:LF da solo"), "plain relay dialogue: %s", k.log);
+        // la password dalla variabile d'ambiente (fuori dalla riga di comando)
+        setenv("SEGVAULT_MAIL_RELAY_PASSWORD", "pa:ss", 1);
+        sink_open(&k, 0, false, NULL);
+        snprintf(url, sizeof(url), "smtp+plain://user@127.0.0.1:%d", k.port);
+        st = relay_try(ks, &k, url, NULL, "dest@example.org", resp, sizeof(resp));
+        unsetenv("SEGVAULT_MAIL_RELAY_PASSWORD");
+        CHECK(st == 200 && strstr(k.log, "AUTH PLAIN AHVzZXIAcGE6c3M="), "relay password from SEGVAULT_MAIL_RELAY_PASSWORD (%d): %s", st, resp);
+        // destinatari con un comando SMTP dentro e mittente non valido: rifiutati prima di collegarsi
+        out = (JsonBuf){0};
+        int s2 = mail_web(ks, "POST", "/api/messages/1/release", "to=a@x.org%3E%20NOTIFY%3DNEVER,b@y.org%0D%0ADATA", &out, &ct, &xh);
+        CHECK(s2 == 400 && out.data && strstr(out.data, "no valid recipient"), "recipients with SMTP syntax inside refused: %d %s", s2, out.data ? out.data : "");
+        free(out.data);
+        out = (JsonBuf){0};
+        s2 = mail_web(ks, "POST", "/api/messages/2/release", "to=dest@example.org", &out, &ct, &xh);
+        CHECK(s2 == 502 && out.data && strstr(out.data, "invalid sender"), "a sender with SMTP syntax inside refused: %d %s", s2, out.data ? out.data : "");
+        free(out.data);
         sink_open(&k, 0, false, NULL);
         snprintf(url, sizeof(url), "smtp+plain://127.0.0.1:%d", k.port);
         st = relay_try(ks, &k, url, NULL, "", resp, sizeof(resp));
