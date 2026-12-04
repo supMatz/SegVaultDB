@@ -106,8 +106,13 @@ typedef struct {
     int   pport;
     char  php[24];            // versione di PHP scelta per il sito ("" = .php-version o predefinita)
 } Site;
-#define PHP_REFS 24           // pool di PHP con richieste in corso (la predefinita e le altre versioni, anche fermati)
+#define PHP_REFS 40           // pool di PHP con richieste in corso (la predefinita, le altre versioni e i gemelli con
+                              // Xdebug, anche fermati)
 #define PHP_VERS 8            // altre versioni di PHP
+// P4.8: gemello di un pool con Xdebug, che riceve solo le richieste col cookie o il parametro XDEBUG_SESSION /
+// XDEBUG_TRIGGER (le altre restano sul pool veloce). Avviato alla prima che lo chiede; state: 0 da provare,
+// 1 avviato, -1 Xdebug non installato per quella versione o non parte (con svc_mx)
+typedef struct { FcgiPool* pool; int state; } PhpXd;
 
 typedef struct {
     char       id[33];
@@ -158,8 +163,9 @@ struct SvServer {
     char*          self_exe_path;
     struct { FcgiPool* pool; int refs; bool retired; } php_refs[PHP_REFS];   // richieste PHP in corso per pool
     // P4.7: altre versioni di PHP, ognuna col suo pool avviato alla prima richiesta (con svc_mx; pv_mx: un avvio alla volta)
-    struct { char ver[24]; char* path; FcgiPool* pool; bool failed; char err[200]; } pv[PHP_VERS];
+    struct { char ver[24]; char* path; FcgiPool* pool; bool failed; char err[200]; PhpXd xd; } pv[PHP_VERS];
     int            npv;
+    PhpXd          php_xd;              // P4.8: gemello con Xdebug della predefinita
     sv_mutex       pv_mx;
     char           php_ver[24];         // versione della predefinita (dal percorso o da php-cgi -v; "" = non nota)
     bool           php_probed;          // php-cgi -v già chiesto (php_probe_version)
@@ -1817,6 +1823,8 @@ static bool php_on_output(void* ctx, JsonBuf* out) {
 }
 
 static FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t un, char* err, size_t errsz);
+static FcgiPool* php_xd_swap(SvServer* s, FcgiPool* base, const char* ver);
+static bool php_xdebug_trigger(const Request* rq);
 static void php_wanted(SvServer* s, const Request* rq, char* out, size_t n);
 static void php_release(SvServer* s, FcgiPool* p);
 
@@ -1927,6 +1935,7 @@ static void run_php(SvServer* s, Request* rq, Response* rs, const char* script, 
     php_wanted(s, rq, want, sizeof(want));                // P4.7: versione del sito
     err[0] = '\0';
     FcgiPool* pool = php_acquire(s, want, used, sizeof(used), err, sizeof(err));
+    if (pool && php_xdebug_trigger(rq)) pool = php_xd_swap(s, pool, used);   // P4.8: la richiesta vuole il debugger
     int r = pool ? fcgi_request(pool, pr, n, rq->body, rq->body_len, s->cfg.timeout_ms, 0, &out, &errout, err, sizeof(err),
                                 head ? NULL : php_on_output, &ps)
                  : (err[0] ? 0 : snprintf(err, sizeof(err), "PHP was turned off"),
@@ -5663,6 +5672,98 @@ static void php_release(SvServer* s, FcgiPool* p) {
     fcgi_pool_free(dead);                              // i processi php-cgi del pool fermato
 }
 
+// P4.8: la richiesta chiede il debugger? Come Xdebug con start_with_request=trigger: il cookie XDEBUG_SESSION o
+// XDEBUG_TRIGGER (quello delle estensioni del browser e di PhpStorm) o lo stesso nome nella query string
+// (anche XDEBUG_SESSION_START). Un campo di un POST non conta: il corpo non si legge prima di scegliere il pool
+static bool xd_name(const char* n, size_t l) {
+    return (l == 14 && !memcmp(n, "XDEBUG_SESSION", 14)) || (l == 14 && !memcmp(n, "XDEBUG_TRIGGER", 14)) ||
+           (l == 20 && !memcmp(n, "XDEBUG_SESSION_START", 20));
+}
+static bool php_xdebug_trigger(const Request* rq) {
+    for (const char* q = rq->query; *q; ) {
+        size_t l = strcspn(q, "&");
+        if (xd_name(q, strcspn(q, "=&"))) return true;
+        q += l;
+        if (*q) q++;
+    }
+    for (const char* line = rq->headers; line && *line; ) {
+        const char* e = strstr(line, "\r\n");
+        size_t l = e ? (size_t)(e - line) : strlen(line);
+        if (l > 7 && !strncasecmp(line, "Cookie:", 7)) {
+            for (const char* c = line + 7; c < line + l; ) {
+                while (c < line + l && (*c == ' ' || *c == '\t' || *c == ';')) c++;
+                size_t k = 0;
+                while (c + k < line + l && c[k] != '=' && c[k] != ';') k++;
+                if (k != 20 && xd_name(c, k)) return true;      // (XDEBUG_SESSION_START è solo un parametro)
+                while (c < line + l && *c != ';') c++;
+            }
+        }
+        line += l;
+        if (*line == '\r') line += 2;
+    }
+    return false;
+}
+
+// il gemello con Xdebug del pool base (preso con php_acquire), avviato qui se è la prima richiesta che lo vuole.
+// Torna quello da usare: il gemello (e base viene lasciato) o base stesso se Xdebug non c'è per quella versione
+static FcgiPool* php_xd_swap(SvServer* s, FcgiPool* base, const char* ver) {
+    if (s->php_fcgi_addr) return base;                    // backend esterno: le sue estensioni non sono nostre
+    mx_lock(&s->svc_mx);
+    PhpXd* x = NULL;
+    const char* path = NULL;
+    if (base == s->php) { x = &s->php_xd; path = s->php_cgi_path; }
+    for (int k = 0; !x && k < s->npv; k++) if (base == s->pv[k].pool) { x = &s->pv[k].xd; path = s->pv[k].path; }
+    FcgiPool* p = x ? php_acquire_pool(s, x->pool) : NULL;
+    int state = x ? x->state : -1;
+    mx_unlock(&s->svc_mx);
+    if (p) { php_release(s, base); return p; }
+    if (state < 0 || !path) return base;
+    mx_lock(&s->pv_mx);                                   // un avvio alla volta (come le versioni, P4.7)
+    mx_lock(&s->svc_mx);
+    p = php_acquire_pool(s, x->pool);
+    state = x->state;
+    FcgiPool* def = s->php;
+    mx_unlock(&s->svc_mx);
+    if (!p && state == 0) {
+        char (*buf)[1400] = malloc(40 * 1400);
+        const char* ini[40];
+        char perr[300] = "out of memory", zend[1400] = "";
+        FcgiPool* np = NULL;
+        bool have = false;
+        if (buf) {
+            int n = php_ini_build(s, path, ini, buf);
+            have = fcgi_xdebug_find(path, ini, n, zend, sizeof(zend));
+            if (have) {
+                if (zend[0]) { snprintf(buf[36], 1400, "%s", zend); ini[n++] = buf[36]; }
+                ini[n++] = "xdebug.mode=debug,develop";
+                ini[n++] = "xdebug.start_with_request=trigger";
+                np = fcgi_pool_spawn(path, s->cfg.php_workers, ini, n, perr, sizeof(perr));
+            }
+        }
+        free(buf);
+        mx_lock(&s->svc_mx);
+        if (np && s->php == def && def) {                 // (PHP non è stato fermato nel frattempo)
+            for (int i = 0; i < PHP_REFS; i++)
+                if (!s->php_refs[i].pool) { s->php_refs[i].pool = np; s->php_refs[i].refs = 0; s->php_refs[i].retired = false; break; }
+            x->pool = np;
+            x->state = 1;
+            p = php_acquire_pool(s, np);
+            np = NULL;
+        } else if (s->php == def && def) x->state = -1;
+        mx_unlock(&s->svc_mx);
+        fcgi_pool_free(np);
+        const char* v = ver && ver[0] ? ver : "";
+        if (p && !s->cfg.quiet) fprintf(stderr, "[php] started PHP %s%swith Xdebug for the requests that ask for it (%s)\n", v, v[0] ? " " : "", path);
+        else if (!p && !have) fprintf(stderr, "[php] a request asks for Xdebug (XDEBUG_SESSION / XDEBUG_TRIGGER) but it is not installed for "
+                                      "PHP %s%s(%s): served without the debugger\n", v, v[0] ? " " : "", path);
+        else if (!p) fprintf(stderr, "[php] PHP %s%swith Xdebug does not start: %s\n", v, v[0] ? " " : "", perr);
+    }
+    mx_unlock(&s->pv_mx);
+    if (!p) return base;
+    php_release(s, base);
+    return p;
+}
+
 // ferma la predefinita e le altre versioni (con richieste in corso: alla fine dell'ultima)
 static void svc_php_stop(SvServer* s) {
     FcgiPool* dead[PHP_REFS];
@@ -5671,14 +5772,15 @@ static void svc_php_stop(SvServer* s) {
     for (int i = 0; i < PHP_REFS; i++) {
         FcgiPool* p = s->php_refs[i].pool;
         if (!p || s->php_refs[i].retired) continue;
-        bool ours = p == s->php;
-        for (int k = 0; k < s->npv && !ours; k++) ours = p == s->pv[k].pool;
+        bool ours = p == s->php || p == s->php_xd.pool;
+        for (int k = 0; k < s->npv && !ours; k++) ours = p == s->pv[k].pool || p == s->pv[k].xd.pool;
         if (!ours) continue;
         s->php_refs[i].retired = true;
         if (s->php_refs[i].refs <= 0) { dead[nd++] = p; s->php_refs[i].pool = NULL; }
     }
     s->php = NULL;
-    for (int k = 0; k < s->npv; k++) { s->pv[k].pool = NULL; s->pv[k].failed = false; }
+    for (int k = 0; k < s->npv; k++) { s->pv[k].pool = NULL; s->pv[k].failed = false; memset(&s->pv[k].xd, 0, sizeof(PhpXd)); }
+    memset(&s->php_xd, 0, sizeof(s->php_xd));          // (Xdebug installato nel frattempo: si riprova)
     memset(s->pv_warned, 0, sizeof(s->pv_warned));
     mx_unlock(&s->svc_mx);
     for (int i = 0; i < nd; i++) fcgi_pool_free(dead[i]);

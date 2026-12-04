@@ -37,6 +37,7 @@ SCOPO: client FastCGI e gruppo di processi php-cgi (vedi fastcgi.h).
   #include <netdb.h>
   #include <netinet/in.h>
   #include <netinet/tcp.h>
+  #include <poll.h>
   #include <pthread.h>
   #include <signal.h>
   #ifdef __linux__
@@ -922,6 +923,100 @@ int fcgi_zero_config(const char* php_cgi, char out[][1400], int max) {
     for (size_t i = 0; i < sizeof(DEV) / sizeof(DEV[0]) && n < max; i++) snprintf(out[n++], 1400, "%s", DEV[i]);
     if (n < max && ext_present(ext, "opcache")) snprintf(out[n++], 1400, "zend_extension=opcache");
     return n;
+}
+
+// ── Xdebug (P4.8) ───────────────────────────────────────────────
+
+#ifndef _WIN32
+// php-cgi [-d ...] [-d extra] -m elenca un modulo chiamato name? (al più 5 s, poi il processo viene fermato)
+static bool php_lists_module(const char* exe, const char* const* ini, int n_ini, const char* extra, const char* name) {
+    char* argv[2 * 40 + 4];
+    int na = 0;
+    argv[na++] = (char*)exe;
+    for (int i = 0; i < n_ini && na < 2 * 38; i++) { argv[na++] = "-d"; argv[na++] = (char*)ini[i]; }
+    if (extra) { argv[na++] = "-d"; argv[na++] = (char*)extra; }
+    argv[na++] = "-m";
+    argv[na] = NULL;
+    int pfd[2];
+    if (pipe(pfd) != 0) return false;
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return false; }
+    if (pid == 0) {                                     // (solo chiamate sicure dopo fork)
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 2); }
+        dup2(pfd[1], 1);
+#ifdef SYS_close_range
+        if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+#endif
+            for (int fd = 3; fd < 1024; fd++) close(fd);
+        execve(exe, argv, environ);
+        _exit(127);
+    }
+    close(pfd[1]);
+    char out[16384];
+    size_t len = 0;
+    double t0 = (double)time(NULL);
+    for (;;) {
+        struct pollfd pf = { pfd[0], POLLIN, 0 };
+        int r = poll(&pf, 1, 500);
+        if (r < 0 && errno == EINTR) continue;
+        if (r > 0) {
+            ssize_t g = read(pfd[0], out + len, sizeof(out) - 1 - len);
+            if (g <= 0) break;
+            len += (size_t)g;
+            if (len >= sizeof(out) - 1) break;
+        } else if ((double)time(NULL) - t0 > 5) break;
+    }
+    close(pfd[0]);
+    out[len] = '\0';
+    int st;
+    if (waitpid(pid, &st, WNOHANG) == 0) {               // ancora vivo (fermo o con troppa uscita)
+        for (int i = 0; i < 50 && waitpid(pid, &st, WNOHANG) == 0; i++) sleep_ms(10);
+        if (waitpid(pid, &st, WNOHANG) == 0) { kill(pid, SIGKILL); waitpid(pid, &st, 0); }
+    }
+    size_t nl = strlen(name);
+    for (char* l = out; *l; ) {                         // una riga uguale al nome (Xdebug è sotto [Zend Modules])
+        size_t k = strcspn(l, "\r\n");
+        if (k == nl && !strncasecmp(l, name, nl)) return true;
+        l += k;
+        while (*l == '\r' || *l == '\n') l++;
+    }
+    return false;
+}
+#endif
+
+bool fcgi_xdebug_find(const char* php_cgi, const char* const* ini, int n_ini, char* zend, size_t zn) {
+    zend[0] = '\0';
+    if (!php_cgi || !php_cgi[0]) return false;
+    char dir[1100], ext[1200];
+    php_dir_of(php_cgi, dir, sizeof(dir));
+    snprintf(ext, sizeof(ext), "%s/ext", dir);
+    // lo zip di PHP per Windows: la DLL scaricata da xdebug.org ha la versione nel nome (php_xdebug-3.4.1-8.3-...dll)
+    DIR* d = opendir(ext);
+    struct dirent* e;
+    while (d && (e = readdir(d))) {
+        const char* nm = e->d_name;
+        size_t l = strlen(nm);
+        bool dll = !strncasecmp(nm, "php_xdebug", 10) && l > 14 && !strcasecmp(nm + l - 4, ".dll");
+        if (!dll && strcmp(nm, "xdebug.so")) continue;
+        char p[1500];
+        snprintf(p, sizeof(p), "%s/%s", ext, nm);
+        if (!is_file(p)) continue;
+        snprintf(zend, zn, "zend_extension=%s", p);
+        break;
+    }
+    if (d) closedir(d);
+    if (zend[0]) return true;
+#ifdef _WIN32
+    (void)ini; (void)n_ini;
+    return false;
+#else
+    // PHP di sistema: la cartella delle estensioni è quella della distribuzione, e un pacchetto (php8.3-xdebug)
+    // può caricarlo già da conf.d. Lo dice php-cgi stesso
+    if (php_lists_module(php_cgi, ini, n_ini, NULL, "Xdebug")) return true;
+    if (php_lists_module(php_cgi, ini, n_ini, "zend_extension=xdebug", "Xdebug")) { snprintf(zend, zn, "zend_extension=xdebug"); return true; }
+    return false;
+#endif
 }
 
 bool fcgi_php_ini(const char* php_cgi, bool create, char* path, size_t pathsz) {

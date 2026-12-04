@@ -57,6 +57,7 @@ static void sadd(Str* s, const char* p, size_t n) {
 static void sputs(Str* s, const char* p) { sadd(s, p, strlen(p)); }
 
 static const char* g_fake_argv0 = "";               // (P4.7: quale php-cgi ha risposto)
+static char g_fake_args[4096] = "";                 // (P4.8: le impostazioni -d con cui è stato avviato)
 static void fake_conn(int fd) {
     Str params = {0}, in = {0};
     bool params_done = false, in_done = false;
@@ -100,6 +101,7 @@ static void fake_conn(int fd) {
         sputs(&out, "ENV_CHILDREN="); sputs(&out, getenv("PHP_FCGI_CHILDREN") ? getenv("PHP_FCGI_CHILDREN") : "(none)"); sputs(&out, "\n");
         sputs(&out, "BODY="); if (in.len) sadd(&out, in.buf, in.len); sputs(&out, "\n");
         sputs(&out, "ARGV0="); sputs(&out, g_fake_argv0); sputs(&out, "\n");
+        sputs(&out, "ARGS="); sputs(&out, g_fake_args); sputs(&out, "\n");
     }
     // l'uscita in pezzi di dimensioni diverse, come fa PHP
     for (size_t i = 0; i < out.len; ) { size_t k = out.len - i > 7000 ? 7000 : out.len - i; rec(fd, 6, out.buf + i, k); i += k; }
@@ -310,9 +312,22 @@ void* slow_fn(void* a) {                                 // (P4.7: richiesta len
 int main(int argc, char** argv) {
     // modalità "php-cgi [-d k=v]... -b 127.0.0.1:PORTA | -b /percorso.sock": "-b" è sempre il penultimo
     // argomento, qualunque "-d" il server aggiunga prima
+    // "php-cgi [-d k=v]... -m": i moduli. Xdebug c'è solo per l'eseguibile in SV_FAKE_XDEBUG e se caricato con
+    // -d zend_extension=xdebug (P4.8: come un PHP di sistema con xdebug.so nella sua cartella delle estensioni)
+    if (argc >= 2 && !strcmp(argv[argc - 1], "-m")) {
+        const char* xd = getenv("SV_FAKE_XDEBUG");
+        bool loaded = false;
+        for (int i = 1; i < argc; i++) loaded = loaded || !strcmp(argv[i], "zend_extension=xdebug");
+        printf("[PHP Modules]\nCore\ndate\n\n[Zend Modules]\n%s\n", xd && !strcmp(xd, argv[0]) && loaded ? "Xdebug" : "");
+        return 0;
+    }
     if (argc >= 3 && !strcmp(argv[argc - 2], "-b")) {
         const char* bind_arg = argv[argc - 1];
         g_fake_argv0 = argv[0];
+        for (int i = 1; i < argc - 2; i++) {
+            size_t l = strlen(g_fake_args);
+            snprintf(g_fake_args + l, sizeof(g_fake_args) - l, "%s%s", l ? " " : "", argv[i]);
+        }
         const char* c = strrchr(bind_arg, ':');
         int lfd = bind_arg[0] == '/' ? fake_listen_unix(bind_arg) : fake_listen(c ? atoi(c + 1) : 0);
         if (bind_arg[0] == '/') {                        // chi ha avviato il processo lo annota per il test
@@ -1215,6 +1230,47 @@ int main(int argc, char** argv) {
         CHECK(r.status == 200, "the other sites keep working: %d", r.status);
         rfree(&r);
         stop(s, th);
+        put(sd, ".php-version", "php-7.4\n");
+
+        // ── P4.8: Xdebug solo per le richieste che lo chiedono: un pool gemello, le altre restano sul pool veloce ──
+        // 8.3 ha ext/xdebug.so accanto all'eseguibile (come lo zip di PHP), la predefinita lo carica dalla sua cartella
+        // delle estensioni (lo dice php-cgi -m), 8.2 non ce l'ha
+        char x83[1400], xso[1500];
+        snprintf(x83, sizeof(x83), "%s/8.3/ext", pv); mkdir(x83, 0755);
+        snprintf(xso, sizeof(xso), "%s/xdebug.so", x83);
+        put(x83, "xdebug.so", "");
+        setenv("SV_FAKE_XDEBUG", self, 1);
+        s = start(&cfg, &th);
+        port = sv_server_port(s);
+        char zx[1600];
+        snprintf(zx, sizeof(zx), "zend_extension=%s ", xso);
+        struct { const char* hdr; const char* query; const char* bin; const char* zend; const char* what; } xc[] = {
+            { "Host: a.localhost\r\n", "", p83, NULL, "no trigger: the normal 8.3 pool" },
+            { "Host: a.localhost\r\nCookie: theme=dark; XDEBUG_SESSION=PHPSTORM\r\n", "", p83, zx, "XDEBUG_SESSION cookie: 8.3 with ext/xdebug.so" },
+            { "Host: a.localhost\r\n", "", p83, NULL, "the next plain request: the fast pool again" },
+            { "Host: c.localhost\r\n", "?a=1&XDEBUG_TRIGGER", self, "zend_extension=xdebug ", "XDEBUG_TRIGGER parameter: the default, found with php-cgi -m" },
+            { "Host: c.localhost\r\n", "?XDEBUG_SESSION_START=vscode", self, "zend_extension=xdebug ", "XDEBUG_SESSION_START parameter" },
+            { "Host: b.localhost\r\nCookie: XDEBUG_TRIGGER=1\r\n", "", p82, NULL, "8.2 without Xdebug: served by its normal pool" },
+            { "Host: c.localhost\r\nCookie: NOT_XDEBUG_SESSION=1; XDEBUG_SESSION_START=1\r\n", "?q=XDEBUG_SESSION", self, NULL,
+              "look-alike names are not a trigger" },
+        };
+        for (size_t i = 0; i < sizeof(xc) / sizeof(xc[0]); i++) {
+            char path[200];
+            snprintf(path, sizeof(path), "/index.php%s", xc[i].query);
+            r = req(port, "GET", path, xc[i].hdr, NULL);
+            snprintf(want, sizeof(want), "ARGV0=%s\n", xc[i].bin);
+            bool dbg = has(&r, "xdebug.mode=debug,develop") && has(&r, "xdebug.start_with_request=trigger");
+            bool zend_ok = xc[i].zend ? has(&r, xc[i].zend) : !has(&r, "zend_extension=xdebug") && !has(&r, "xdebug.so");
+            CHECK(r.status == 200 && has(&r, want) && dbg == (xc[i].zend != NULL) && zend_ok, "%s (%d): %.400s", xc[i].what, r.status,
+                  r.body && strstr(r.body, "ARGV0") ? strstr(r.body, "ARGV0") : r.body);
+            rfree(&r);
+        }
+        CHECK(sv_server_service(s, SV_SVC_PHP, false, e1, sizeof(e1)) && sv_server_service(s, SV_SVC_PHP, true, e1, sizeof(e1)), "PHP off and on");
+        r = req(port, "GET", "/index.php", "Host: a.localhost\r\nCookie: XDEBUG_SESSION=1\r\n", NULL);
+        CHECK(r.status == 200 && has(&r, zx), "Xdebug pool started again after PHP was restarted: %d", r.status);
+        rfree(&r);
+        stop(s, th);
+        unsetenv("SV_FAKE_XDEBUG");
     }
     db_shutdown();
     char cmd[64];
