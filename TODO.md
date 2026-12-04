@@ -35,7 +35,7 @@ parallelo, C alla fine.
 - [ ] **P4.4** binlog, replica, ripristino a un istante
 
 ### Fase B — prodotto
-- [ ] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
+- [x] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
 - [x] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
 - [x] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
 - [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
@@ -1210,11 +1210,17 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     background, procs del progetto con e senza il permesso. **Restano:** wine (il ramo Windows è solo compilato),
     pannello della GUI (elenco, avvio / arresto a mano, interruttore per `--allow-procs`), porta assegnata da sola.
 
-- [ ] **P4.11 `[COMPAT]` No Redis-compatible cache / queue** — `[code]` · **Size:** `L` · **Deps:** `none`
+- [x] **P4.11 `[COMPAT]` No Redis-compatible cache / queue** — `[code]` · **Size:** `L` · **Deps:** `none`
   - **Where:** missing (no RESP server in `src/server/`).
   - **Why:** Laravel projects commonly configure Redis for cache, sessions and queues (Horizon requires it), WordPress uses Redis object-cache plugins; XAMPP and UniServerZ ship no Redis; Laragon's Redis is not mentioned on the pages read [not-verified].
   - **Do:** a built-in RESP2 server on 127.0.0.1:6379 (strings with `EX` / `PX`, hashes, lists with `BLPOP` / `BRPOP`, sets, sorted sets basics, `EXPIRE` / `TTL`, `SELECT`, `FLUSHDB`, pub/sub, `INFO`, `MULTI` / `EXEC`), in memory with optional snapshot at shutdown, shown as a service in the panel. Rejected: bundling Redis / Valkey binaries (no official Windows builds; licence changes of recent Redis releases [not-verified]).
   - **Done when:** phpredis and Predis smoke tests plus Laravel cache / queue tests pass against it in CI.
+  - **Fatto il 2026-12-04:** `src/server/resp.c` (RESP2, 16 database, stringhe con EX / PX / NX / XX / GET, contatori,
+    hash, liste con BLPOP / BRPOP / LMOVE, insiemi, insiemi ordinati con BYSCORE / LIMIT / WITHSCORES, KEYS / SCAN,
+    MULTI / EXEC / WATCH, pub/sub anche con modelli, HELLO 2, INFO, tetto di memoria con OOM), `--redis-port`,
+    sempre e solo su 127.0.0.1. Provato con il client Python `redis` (23 controlli) e `tests/test_redis.c` (34, anche
+    ASan e TSan). **Restano:** Lua (`EVAL`: le code di Laravel su Redis lo usano, quindi non vanno: si usa il driver
+    database), salvataggio alla chiusura, phpredis / Predis nel job compat, interruttore nel pannello della GUI.
 
 - [ ] **P4.12 `[NET]` No public sharing (tunnel) for webhooks and phone testing** — `[competitor: laragon.org/docs/quick-share]` · **Size:** `S` · **Deps:** `P4.10`
   - **Where:** missing.

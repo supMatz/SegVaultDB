@@ -45,6 +45,9 @@ test_php_asan
 __pycache__/
 test_grid_edit
 test_textbox
+test_redis
+test_redis_asan
+test_redis_tsan
 test_grid_edit_asan
 test_table_design
 test_table_design_asan

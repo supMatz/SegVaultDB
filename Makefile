@@ -62,7 +62,7 @@ WIDGET_SRCS = \
 	src/widgets/window.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
-NET_SRCS = src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c
+NET_SRCS = src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c
 
 # ── DB engine source files ──
 ENGINE_SRCS = \
@@ -139,7 +139,7 @@ SQL_TEST_SRCS = tests/test_sql.c $(ENGINE_SRCS)
 
 EXAMPLES_TEST_SRCS = tests/test_examples.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
-test: test_engine test_btree test_sql test_mysql test_examples test_server test_web test_mail test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_export test_durability test_h2 test_decimal test_platform test_strbuf
+test: test_engine test_btree test_sql test_mysql test_examples test_server test_web test_mail test_redis test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_export test_durability test_h2 test_decimal test_platform test_strbuf
 	./test_btree
 	./test_engine
 	./test_sql
@@ -148,6 +148,7 @@ test: test_engine test_btree test_sql test_mysql test_examples test_server test_
 	./test_server
 	./test_web
 	./test_mail
+	./test_redis
 	./test_tls
 	./test_php
 	./test_textbox
@@ -232,6 +233,8 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 	./test_server_tsan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_web_tsan $(TEST_WEB_SRCS) -lm -pthread -ldl
 	./test_web_tsan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_redis_tsan $(TEST_REDIS_SRCS) -lm -pthread -ldl
+	./test_redis_tsan
 
 # P4.23: le suite del server con la guardia di rete (tests/netguard.c): nessun traffico fuori dal loopback
 test-offline: test_server test_web test_mail test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
@@ -261,7 +264,7 @@ test-win: tests/test_win.c $(ENGINE_SRCS)
 FUZZ_TARGET ?= all
 FUZZ_SECS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c \
-            src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c \
+            src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c \
             src/widgets/sql_text.c src/widgets/csv_import.c $(ENGINE_SRCS)
 fuzz_sv: $(FUZZ_SRCS)
 	$(CC) -std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I. $(BASE_INCLUDES) -o fuzz_sv $(FUZZ_SRCS) -lsqlite3 -lm -pthread -ldl
@@ -295,31 +298,36 @@ TEST_GRID_SRCS = tests/test_grid_edit.c src/widgets/grid_edit.c $(ENGINE_SRCS)
 test_grid_edit: $(TEST_GRID_SRCS) src/widgets/grid_edit.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_grid_edit $(filter-out $(ENGINE_SRCS),$(TEST_GRID_SRCS)) libsegvault.a -lm -pthread
 
-TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
+TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
 # il server HTTP: richieste reali su un socket locale
 test_server: $(TEST_SERVER_SRCS) src/server/server.h src/server/json.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_server $(filter-out $(ENGINE_SRCS),$(TEST_SERVER_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_WEB_SRCS = tests/test_web.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
+TEST_WEB_SRCS = tests/test_web.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
 # siti per nome, cruscotto, elenco dei file, reverse proxy (anche WebSocket)
 test_web: $(TEST_WEB_SRCS) src/server/server.h src/server/proxy.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_web $(filter-out $(ENGINE_SRCS),$(TEST_WEB_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_MAIL_SRCS = tests/test_mail.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
+TEST_MAIL_SRCS = tests/test_mail.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
+
+# Redis compatibile (P4.11): tipi, scadenze, pipeline, BLPOP, MULTI / WATCH, pub/sub, tetto di memoria
+TEST_REDIS_SRCS = $(subst tests/test_mail.c,tests/test_redis.c,$(TEST_MAIL_SRCS))
+test_redis: $(TEST_REDIS_SRCS) src/server/server.h src/server/resp.h libsegvault.a
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_redis $(filter-out $(ENGINE_SRCS),$(TEST_REDIS_SRCS)) libsegvault.a -lm -pthread -ldl
 
 # cattura delle email: SMTP, MIME, pagine e API, sendmail, mail() di PHP
 test_mail: $(TEST_MAIL_SRCS) src/server/server.h src/server/mail.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_mail $(filter-out $(ENGINE_SRCS),$(TEST_MAIL_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_TLS_SRCS = tests/test_tls.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
+TEST_TLS_SRCS = tests/test_tls.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
 # HTTPS e HTTP/2 (client: curl; saltato senza curl o OpenSSL)
 test_tls: $(TEST_TLS_SRCS) src/server/server.h src/server/tls.h src/server/h2.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_tls $(filter-out $(ENGINE_SRCS),$(TEST_TLS_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_PHP_SRCS = tests/test_php.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
+TEST_PHP_SRCS = tests/test_php.c src/server/server.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/widgets/png_write.c src/widgets/sql_text.c $(ENGINE_SRCS)
 
 # PHP via FastCGI: il test fa anche da php-cgi finto (e prova quello vero se è installato)
 test_php: $(TEST_PHP_SRCS) src/server/server.h src/server/fastcgi.h src/server/json.h libsegvault.a
@@ -406,6 +414,9 @@ test-asan: tests/test_engine.c $(ENGINE_SRCS) src/widgets/csv_import.c
 		-I. $(BASE_INCLUDES) -o test_mail_asan $(TEST_MAIL_SRCS) -lm -pthread -ldl
 	ASAN_OPTIONS=detect_leaks=1 ./test_mail_asan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+		-I. $(BASE_INCLUDES) -o test_redis_asan $(TEST_REDIS_SRCS) -lm -pthread -ldl
+	ASAN_OPTIONS=detect_leaks=1 ./test_redis_asan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-I. $(BASE_INCLUDES) -o test_tls_asan $(TEST_TLS_SRCS) -lm -pthread -ldl
 	ASAN_OPTIONS=detect_leaks=1 ./test_tls_asan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
@@ -451,7 +462,7 @@ build-win/%.o: %.c
 
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
-	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_db_tools test_db_tools_asan test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv libnetguard.so
+	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_db_tools test_db_tools_asan test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv libnetguard.so
 	$(RM) -r obj build-win build-server build-dist dist
 
 -include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d)
