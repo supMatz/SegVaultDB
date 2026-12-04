@@ -66,6 +66,10 @@ typedef struct {
     const char* php_cgi;      // percorso di php-cgi: SegVault avvia e sorveglia php_workers processi
     const char* php_fcgi;     // oppure un backend già avviato: "host:porta" o "unix:/percorso.sock" (php-fpm)
     int         php_workers;  // processi php-cgi (0 = 4): richieste PHP eseguite insieme
+    // P4.12: condivide un sito su Internet con un tunnel "quick" di cloudflared (nessun account): il nome di un sito
+    // (--site, o una cartella della cartella web) o "localhost" per la radice. Solo il sito: API e pagine di
+    // amministrazione rispondono 403 alle richieste del tunnel. cloudflared dal PATH o da SEGVAULT_CLOUDFLARED
+    const char* share;
     bool        allow_procs;  // P4.10: anche i "procs" dei segvault.json dei progetti (alla prima richiesta al sito). Spento:
                               // una cartella copiata da altri non deve poter avviare programmi solo perché è servita
     int         php_idle_ms;  // P4.24: un pool con le impostazioni di un segvault.json si ferma dopo tanto senza richieste
@@ -152,6 +156,8 @@ int       sv_server_port(const SvServer* s);
 int       sv_server_mysql_port(const SvServer* s);   // 0 se il protocollo MySQL è spento
 int       sv_server_mail_port(const SvServer* s);    // 0 se la cattura delle email è spenta
 int       sv_server_redis_port(const SvServer* s);   // 0 se Redis è spento
+// P4.12: indirizzo pubblico della condivisione ("https://...trycloudflare.com"), "" finché il tunnel non lo dà
+void      sv_server_share_url(SvServer* s, char* out, size_t n);
 int       sv_server_mail_count(SvServer* s);         // messaggi catturati
 int       sv_server_https_port(const SvServer* s);   // 0 se HTTPS è spento
 // servizi accesi e spenti con il server in funzione, senza toccare gli altri (porte e cartelle quelle

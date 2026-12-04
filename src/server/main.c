@@ -207,6 +207,8 @@ static void usage(const char* argv0) {
            "      --site-php NAME=V PHP version of the site NAME given with --site (e.g. --site-php shop=8.3)\n"
            "      --site-proc NAME=CMD  keep CMD running with the site NAME given with --site (e.g. --site app=5173\n"
            "                        --site-proc app=\"npm run dev\"): restarted if it exits, stopped with the server\n"
+           "      --share NAME      put the site NAME (or localhost) on the Internet with a cloudflared quick tunnel,\n"
+           "                        for webhooks and phones: only the site, the API and the admin pages answer 403\n"
            "      --allow-procs     also run the \"procs\" listed in the segvault.json of a project, on its first\n"
            "                        request (off by default: a folder copied from others must not start programs)\n"
            "      --mail-port P     catch outgoing email: an SMTP server on port P (e.g. 1025) keeps every message\n"
@@ -370,6 +372,7 @@ int main(int argc, char** argv) {
             snprintf(site_proc_buf[n_site_proc++], sizeof(site_proc_buf[0]), "%s", v);
         }
         else if (!strcmp(a, "--allow-procs")) cfg.allow_procs = true;
+        else if (ARG("--share", "--share")) cfg.share = argv[++i];
         else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
         else if (ARG("--redis-port", "--redis-port")) { cfg.redis = true; cfg.redis_port = atoi(argv[++i]); }
         else if (ARG("--redis-max-mb", "--redis-max-mb")) cfg.redis_max_mb = atoi(argv[++i]);
