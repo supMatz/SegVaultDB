@@ -4,6 +4,7 @@
 #include "buffer_pool.h"
 #include "platform_compat.h"
 #include "sv_alloc.h"
+#include <stddef.h>
 #include <string.h>
 #ifndef _WIN32
   #include <sched.h>
@@ -101,8 +102,7 @@ static bool part_init(BpPart* pt, int capacity) {
     }
     pt->nbuckets = nb;
     pt->capacity = capacity;
-    sv_rw_init(&pt->latch);
-    return true;
+    return true;                                    // (il latch no: inizializzato una volta da bp_create, vedi part_move)
 }
 
 static void part_free_frames(BpPart* pt) {
@@ -160,6 +160,7 @@ BufferPool* bp_create(int capacity, int db_fd) {
     BufferPool* bp = SV_ALLOC(BufferPool);
     if (!bp) return NULL;
     if (!parts_build(bp, capacity)) { free(bp); return NULL; }
+    for (int k = 0; k < BP_PARTS; k++) sv_rw_init(&bp->parts[k].latch);   // tutti: bp_resize può usarne di più
     sv_rw_init(&bp->alloc);
     sv_rw_init(&bp->wmx);
     bp->db_fd = db_fd;
@@ -597,6 +598,15 @@ void bp_remove_all(BufferPool* bp) {
     unlock_all(bp);
 }
 
+// sposta una partizione costruita altrove, tranne il latch, che resta al suo indirizzo: un pthread_rwlock_t copiato
+// non vale (POSIX: risultato indefinito). glibc lo tollera, macOS no: il primo bp_fetch dopo SET GLOBAL cache_size
+// restava fermo per sempre in __psynch_rw_wrlock
+static void part_move(BpPart* d, const BpPart* s) {
+    const size_t a = offsetof(BpPart, latch), b = a + sizeof(SvRwLock);
+    memcpy(d, s, a);
+    memcpy((char*)d + b, (const char*)s + b, sizeof(BpPart) - b);
+}
+
 bool bp_resize(BufferPool* bp, int capacity) {
     if (capacity < 4) capacity = 4;
     sv_rw_wr(&bp->alloc);
@@ -618,13 +628,13 @@ bool bp_resize(BufferPool* bp, int capacity) {
         keep.evictions += st->evictions; keep.dirty_writes += st->dirty_writes; keep.new_pages += st->new_pages;
         part_free_frames(&bp->parts[k]);
     }
-    for (int k = old - 1; k >= 0; k--) sv_rw_wrunlock(&bp->parts[k].latch);
-    for (int k = 0; k < tmp.nparts; k++) bp->parts[k] = tmp.parts[k];
+    for (int k = 0; k < tmp.nparts; k++) part_move(&bp->parts[k], &tmp.parts[k]);
     bp->parts[0].stats = keep;
     bp->nparts = tmp.nparts;
     bp->capacity = tmp.capacity;
     bp->num_used = 0;
-    sv_rw_wrunlock(&bp->alloc);
+    for (int k = old - 1; k >= 0; k--) sv_rw_wrunlock(&bp->parts[k].latch);   // solo ora: prima si sarebbe preso un latch
+    sv_rw_wrunlock(&bp->alloc);                                             // di una partizione ancora da sostituire
     return true;
 }
 

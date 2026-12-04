@@ -1128,10 +1128,15 @@ int main(int argc, char** argv) {
               !fcgi_version_from_path("/usr/bin/php-cgi", v, sizeof(v)), "version from the path of php-cgi");
         CHECK(fcgi_version_match("8.3", "8.3.12") && fcgi_version_match("8.3.1", "8.3") && !fcgi_version_match("8.3", "8.30") &&
               !fcgi_version_match("8.3", "7.3") && !fcgi_version_match("", "8.3"), "version match on major.minor");
+        // PATH vuoto: si cercano anche i php-cgiX.Y sul PATH, e un PHP più nuovo installato nel sistema (in CI
+        // php-cgi8.5) passerebbe davanti alle versioni finte
+        char* path_keep = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+        setenv("PATH", "", 1);
         setenv("SEGVAULT_PHP_DIR", pv, 1);
         FcgiPhpVersion fv[8];
         int nf = fcgi_find_php_versions(fv, 8);
         unsetenv("SEGVAULT_PHP_DIR");
+        if (path_keep) { setenv("PATH", path_keep, 1); free(path_keep); } else unsetenv("PATH");
         bool f83 = false, f82 = false;
         for (int i = 0; i < nf; i++) { f83 = f83 || !strcmp(fv[i].path, p83); f82 = f82 || !strcmp(fv[i].path, p82); }
         CHECK(nf >= 2 && f83 && f82 && !strcmp(fv[0].version, "8.3"), "installed versions found, newest first (%d: %s)", nf, nf ? fv[0].version : "");
