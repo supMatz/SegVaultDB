@@ -4662,6 +4662,13 @@ static ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(create, sizeof(create), "CREATE DATABASE `%s` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */", db);
         sql_quote(cq, sizeof(cq), create);
         snprintf(sql, sizeof(sql), "SELECT SCHEMA_NAME AS `Database`, %s AS `Create Database` FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s", cq, schema);
+    } else if (!full && ((ident_is(ps, "MASTER") && peek2_ident(ps, "STATUS")) ||
+                         (ident_is(ps, "BINARY") && peek2_ident(ps, "LOG") && next_is(ps, 2, TOK_IDENTIFIER)))) {
+        // SHOW MASTER STATUS / SHOW BINARY LOG STATUS (8.4): il log binario non c'è (P4.4), quindi nessuna riga, come
+        // un MySQL con il binlog spento (mysqldump --source-data, strumenti di replica)
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        snprintf(sql, sizeof(sql), "SELECT '' AS `File`, 0 AS `Position`, '' AS `Binlog_Do_DB`, '' AS `Binlog_Ignore_DB`, "
+                 "'' AS `Executed_Gtid_Set` FROM information_schema.SCHEMATA WHERE 1 = 0");
     } else if (!full && ident_is(ps, "TRIGGERS")) {
         // SHOW TRIGGERS [FROM | IN x] [LIKE 'tabella' | WHERE ...], con le colonne di MySQL (mysqldump chiede
         // SHOW TRIGGERS LIKE 't' per ogni tabella). FROM x: il database x come in MySQL, oppure, come SegVault ha sempre
@@ -5016,6 +5023,24 @@ static ASTNode* parse_statement(ParserState* ps) {
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        return n;
+    }
+    // FLUSH PRIVILEGES / TABLES / LOGS / STATUS ... (script d'installazione, mysqldump): accettati, non c'è niente da
+    // svuotare (i permessi valgono subito, nessuna cache di tabelle). Non FLUSH ... WITH READ LOCK: un backup che conta su
+    // quel lock per la consistenza non deve credere di averlo (START TRANSACTION WITH CONSISTENT SNAPSHOT invece)
+    if (ident_is(ps, "FLUSH") && (next_is(ps, 1, TOK_IDENTIFIER) || next_is(ps, 1, TOK_TABLE))) {
+        n->type = NODE_SET;
+        n->set_fk_checks = -1;
+        n->set_sync = -1;
+        n->set_cache_mb = -1;
+        n->set_iso = -1;
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
+            Token k = consume(ps);
+            if (k.text && !strcasecmp(k.text, "READ") && ident_is(ps, "LOCK")) {
+                parse_fail(ps, "FLUSH TABLES WITH READ LOCK is not supported: use START TRANSACTION WITH CONSISTENT SNAPSHOT for a consistent copy", k);
+                return n;
+            }
+        }
         return n;
     }
     // RENAME TABLE a TO b (MySQL) = ALTER TABLE a RENAME TO b

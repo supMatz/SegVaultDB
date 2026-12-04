@@ -217,10 +217,14 @@ bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t
         { "TABLE_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
         { "COLUMN_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,COLUMN_NAME:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
         { "COLLATION_CHARACTER_SET_APPLICABILITY", "COLLATION_NAME:s,CHARACTER_SET_NAME:s" },
-        { "FILES", "FILE_ID:i,FILE_NAME:s,FILE_TYPE:s,TABLESPACE_NAME:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,ENGINE:s,STATUS:s" },
+        { "FILES", "FILE_ID:i,FILE_NAME:s,FILE_TYPE:s,TABLESPACE_NAME:s,TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,ENGINE:s,STATUS:s,"
+                   "LOGFILE_GROUP_NAME:s,TOTAL_EXTENTS:i,EXTENT_SIZE:i,INITIAL_SIZE:i,MAXIMUM_SIZE:i,AUTOEXTEND_SIZE:i,DATA_FREE:i,EXTRA:s" },
         { "INNODB_TRX", "trx_id:s,trx_state:s,trx_started:s,trx_requested_lock_id:s,trx_wait_started:s,trx_weight:i,"
                         "trx_mysql_thread_id:i,trx_query:s,trx_isolation_level:s" },
         { "ST_GEOMETRY_COLUMNS", "TABLE_CATALOG:s,TABLE_SCHEMA:s,TABLE_NAME:s,COLUMN_NAME:s,SRS_NAME:s,SRS_ID:i,GEOMETRY_TYPE_NAME:s" },
+        // istogrammi di MySQL 8 (ANALYZE TABLE ... UPDATE HISTOGRAM): SegVault non ne ha, la tabella è vuota. mysqldump 8
+        // la interroga per ogni tabella e senza si fermava (P3.13). In fondo: gli indici delle tabelle sopra restano quelli
+        { "COLUMN_STATISTICS", "SCHEMA_NAME:s,TABLE_NAME:s,COLUMN_NAME:s,HISTOGRAM:s" },
     };
     int ti = -1;
     for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!strcmp(up, T[i].name)) ti = (int)i;

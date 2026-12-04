@@ -81,8 +81,11 @@ parallelo, C alla fine.
       finestra: `tests/test_textbox.c`. Misurato con 16 MB: un tasto più il disegno 33 ms.
 - [ ] Oltre 16 MB l'editor diventa lento (indice delle righe e lessico rifatti per intero a ogni tasto): servirebbero un
       indice delle righe incrementale e punti di ripresa del lessico. Per ora i file più grandi vanno con *Run SQL file*.
-- [ ] Non riprodotto: "non si riesce più a chiudere". Con l'icona di notifica attiva e il server acceso la X nasconde
-      la finestra (voluto); se succede anche senza, serve sapere come.
+- [ ] "Non si riesce più a chiudere" (dopo un dump grande, vecchia versione). Osservato il 2026-12-04 sull'istanza
+      rimasta aperta: ciclo degli eventi vivo (attesa di 40 ms), server spento, la richiesta di chiusura del compositor
+      (Hyprland, XWayland) ignorata; chiusa pulita con SIGTERM. Il codice traduce WM_DELETE_WINDOW in EVT_QUIT ed esce:
+      forse la richiesta non arrivava. L'utente pensa al vecchio limite di 64 KB: da confermare con la versione nuova
+      (da qui le finestre avviate non compaiono in Hyprland, non riproducibile).
 
 ### Decisioni da prendere (dell'utente)
 - [ ] Livello predefinito `REPEATABLE READ` come MySQL / MariaDB (ora che non blocca chi scrive) o resta `READ COMMITTED`.
@@ -966,6 +969,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     collation sempre scritta: `DEFAULT CHARSET=utf8mb4` da solo si rilegge come `general_ci`). Tabella dei driver in
     `docs/API.md`. **Restano:** Java (Connector/J, MariaDB Connector/J), Adminer e phpMyAdmin, e togliere
     `continue-on-error` quando PHP e mysqldump sono verdi nella CI.
+  - **2026-12-04, seconda parte:** PHP PDO / mysqli verdi nella CI. Per mysqldump 8.4: `SHOW TRIGGERS [FROM] [LIKE | WHERE]`
+    e `SHOW CREATE TRIGGER` riscritti su `information_schema.TRIGGERS` (colonne di MySQL; `ACTION_STATEMENT` senza
+    "FOR EACH ROW"), `information_schema.COLUMN_STATISTICS` (vuota: niente istogrammi), `SHOW CREATE TABLE` di una
+    vista come MySQL, colonne di `information_schema.FILES`, `FLUSH ...` accettato (non `WITH READ LOCK`), `SHOW MASTER /
+    BINARY LOG STATUS` vuoti (niente binlog, P4.4). Provato con la sequenza di query di mysqldump contro il server.
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
   - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario

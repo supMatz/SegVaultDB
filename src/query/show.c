@@ -256,16 +256,19 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
     }
     if (!db) return result_error_msg("No database selected");
     // (SHOW TRIGGERS: riscritto dal parser su information_schema.TRIGGERS, con le colonne di MySQL)
-    if (!strcmp(kind, "CREATE VIEW")) {
+    // SHOW CREATE VIEW v, e SHOW CREATE TABLE v se v è una vista: MySQL risponde così, e mysqldump lo chiede per ogni
+    // vista (prima "Table not found" e il dump si fermava, P3.13). Colonne di MySQL
+    if (!strcmp(kind, "CREATE VIEW") || (!strcmp(kind, "CREATE") && !catalog_get_table(ctx->catalog, db->name, n->select_stmt.table_alias) &&
+                                         catalog_get_view(ctx->catalog, db->name, n->select_stmt.table_alias))) {
         ViewSchema* vs = catalog_get_view(ctx->catalog, db->name, n->select_stmt.table_alias);
         if (!vs) { snprintf(a, sizeof(a), "View '%.64s' not found", n->select_stmt.table_alias); return result_error_msg(a); }
         if (!priv_any(ctx, db->name, vs->name)) { snprintf(a, sizeof(a), "Access denied for user '%.63s' to view '%.64s'", ctx->user, vs->name); return result_error_msg(a); }
-        static const char* const NAMES[] = { "View", "Create View" };
-        QueryResult* r = text_result(2, NAMES);
+        static const char* const NAMES[] = { "View", "Create View", "character_set_client", "collation_connection" };
+        QueryResult* r = text_result(4, NAMES);
         size_t dl = strlen(vs->definition) + 100;
         char* ddl = sv_malloc(dl);
-        if (ddl) snprintf(ddl, dl, "CREATE VIEW %s AS %s", vs->name, vs->definition);
-        const char* v[2] = { vs->name, ddl ? ddl : "" };
+        if (ddl) snprintf(ddl, dl, "CREATE VIEW `%s` AS %s", vs->name, vs->definition);
+        const char* v[4] = { vs->name, ddl ? ddl : "", "utf8mb4", "utf8mb4_general_ci" };
         if (!r || !text_row(r, &cap, v)) { free(ddl); db_result_free(r); return result_error_msg("Out of memory"); }
         free(ddl);
         return r;
