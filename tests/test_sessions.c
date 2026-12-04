@@ -353,18 +353,81 @@ static void rr_test(void) {
           sn(a, "SELECT COUNT(*) FROM t WHERE id IN (3000, 7000)") == 2, "RR: own row next to a row deleted by others: %lld",
           sn(a, "SELECT COUNT(*) FROM t WHERE id IN (3000, 7000)"));
     CHECK(sok(a, "COMMIT") && sn(a, "SELECT COUNT(*) FROM t WHERE id IN (3000, 7000, 5000)") == 2, "RR: after COMMIT the latest version");
-    // una DDL aspetta la transazione aperta (come un metadata lock): la vista resta. Uno statement non sicuro eseguito
-    // intanto (scrittura su una tabella con trigger) la rinnova: niente letture di strutture cambiate sotto la vista
+    // una DDL su una tabella usata dalla transazione aperta la aspetta (metadata lock, P1.22): la vista resta. Uno
+    // statement non sicuro eseguito intanto (scrittura su una tabella con trigger) la rinnova: niente letture di
+    // strutture cambiate sotto la vista
     CHECK(sok(b, "CREATE TABLE tg (x INT)") && sok(b, "CREATE TABLE tlog (x INT)") &&
           sok(b, "CREATE TRIGGER trg AFTER INSERT ON tg FOR EACH ROW INSERT INTO tlog VALUES (NEW.x)"), "trigger table");
     db_set_lock_wait_timeout(200);
-    CHECK(sok(a, "BEGIN") && sn(a, "SELECT COUNT(*) FROM t") == 2991 && !sok(b, "CREATE TABLE z (x INT)") &&
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT COUNT(*) FROM t") == 2991 && !sok(b, "ALTER TABLE t ADD COLUMN q INT") &&
           sok(b, "INSERT INTO t VALUES (8000, 1, 'dopo')") && sn(a, "SELECT COUNT(*) FROM t WHERE id = 8000") == 0,
-          "RR: a DDL waits for the open transaction, the view stays");
+          "RR: a DDL on a table the transaction read waits for it, the view stays");
     CHECK(sok(b, "INSERT INTO tg VALUES (1)") && sn(a, "SELECT COUNT(*) FROM t WHERE id = 8000") == 1 && sok(a, "COMMIT"),
           "RR: view renewed after an unsafe statement");
     db_session_end(a);
     db_session_end(b);
+}
+
+// P1.22: una DDL aspetta solo le transazioni che hanno usato le sue tabelle (metadata lock per tabella, come MySQL)
+static void ddl_mdl_test(void) {
+    ok("CREATE DATABASE md");
+    ok("USE md");
+    ok("CREATE TABLE t (id INT PRIMARY KEY, v INT)");
+    ok("CREATE TABLE u (id INT PRIMARY KEY, v INT)");
+    ok("CREATE TABLE p (id INT PRIMARY KEY)");
+    ok("CREATE TABLE c (id INT PRIMARY KEY, pid INT, FOREIGN KEY (pid) REFERENCES p(id))");
+    for (int i = 1; i <= 50; i++) {
+        char q[96];
+        snprintf(q, sizeof(q), "INSERT INTO t VALUES (%d, %d)", i, i);
+        ok(q);
+        snprintf(q, sizeof(q), "INSERT INTO u VALUES (%d, %d)", i, i);
+        ok(q);
+    }
+    ok("INSERT INTO p VALUES (1)");
+    DbSession* a = db_session_new();
+    DbSession* b = db_session_new();
+    sok(a, "USE md");
+    sok(b, "USE md");
+    db_set_lock_wait_timeout(300);
+    // A ha letto t: le DDL su altre tabelle passano subito, quella su t aspetta il COMMIT
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT SUM(v) FROM t") == 1275, "A reads t in a transaction");
+    CHECK(sok(b, "CREATE TABLE z (x INT)"), "CREATE TABLE of another session does not wait for A");
+    CHECK(sok(b, "ALTER TABLE u ADD COLUMN k INT") && sok(b, "CREATE INDEX iu ON u (v)"), "ALTER / CREATE INDEX on another table do not wait");
+    CHECK(!sok(b, "ALTER TABLE t ADD COLUMN k INT"), "ALTER TABLE t waits for A (lock wait timeout)");
+    CHECK(!sok(b, "TRUNCATE TABLE t") && !sok(b, "DROP TABLE t"), "TRUNCATE / DROP of t wait for A too");
+    CHECK(sok(a, "COMMIT") && sok(b, "ALTER TABLE t ADD COLUMN k INT"), "after A's COMMIT the ALTER goes through");
+    // A scrive t senza confermare: le DDL altrove passano, il ROLLBACK di A rimette t com'era
+    CHECK(sok(a, "BEGIN") && sok(a, "UPDATE t SET v = v + 1000") && sok(a, "INSERT INTO t (id, v) VALUES (99, 99)"), "A writes t");
+    CHECK(sok(b, "DROP TABLE z") && sok(b, "CREATE TABLE z2 (x INT)") && sok(b, "ALTER TABLE u DROP COLUMN k"), "DDL elsewhere while A has uncommitted rows");
+    CHECK(sok(a, "ROLLBACK") && sn(b, "SELECT SUM(v) FROM t") == 1275 && sn(b, "SELECT COUNT(*) FROM t") == 50, "A's ROLLBACK after the DDL: t as before (%lld)",
+          sn(b, "SELECT SUM(v) FROM t"));
+    CHECK(sok(a, "BEGIN") && sok(a, "UPDATE u SET v = v + 1 WHERE id = 1") && sok(b, "CREATE TABLE z3 (x INT)") && sok(a, "COMMIT") &&
+          sn(b, "SELECT v FROM u WHERE id = 1") == 2, "A's COMMIT after another session's DDL keeps its rows");
+    // chiavi esterne: chi ha letto il padre ferma una DDL sulla figlia (che controlla il padre)
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT COUNT(*) FROM p") == 1 && !sok(b, "ALTER TABLE c ADD COLUMN k INT") && sok(a, "COMMIT") &&
+          sok(b, "ALTER TABLE c ADD COLUMN k INT"), "a DDL on the child waits for a transaction that read the parent");
+    // deadlock incrociato: A ha letto t e vuole cambiare u, B ha letto u e vuole cambiare t
+    db_set_lock_wait_timeout(10000);
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT COUNT(*) FROM t") == 50 && sok(b, "BEGIN") && sn(b, "SELECT COUNT(*) FROM u") == 50, "A reads t, B reads u");
+    DlArg x = { a, "ALTER TABLE u ADD COLUMN d1 INT", false, "" }, y = { b, "ALTER TABLE t ADD COLUMN d2 INT", false, "" };
+    pthread_t tx, ty;
+    pthread_create(&tx, NULL, dl_thread, &x);
+    usleep(50000);
+    pthread_create(&ty, NULL, dl_thread, &y);
+    pthread_join(tx, NULL);
+    pthread_join(ty, NULL);
+    CHECK(x.ok != y.ok && strstr(x.ok ? y.err : x.err, "Deadlock"), "crossed DDL: one wins, the other gets a deadlock: %d %d (%s / %s)", x.ok, y.ok, x.err, y.err);
+    if (db_session_in_transaction(a)) sok(a, "ROLLBACK");
+    if (db_session_in_transaction(b)) sok(b, "ROLLBACK");
+    // quello che non sa dire le sue tabelle aspetta tutti, come prima
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT COUNT(*) FROM t") == 50, "A reads t again");
+    db_set_lock_wait_timeout(300);
+    CHECK(!sok(b, "DROP DATABASE IF EXISTS nonexistent_db"), "DROP DATABASE still waits for every open transaction");
+    CHECK(sok(a, "COMMIT"), "A commits");
+    db_set_lock_wait_timeout(30000);
+    db_session_end(a);
+    db_session_end(b);
+    ok("USE a");
 }
 
 // P1.17: SELECT di una sessione con una transazione aperta sulla via parallela (db_session_read): proprie modifiche
@@ -1294,6 +1357,7 @@ int main(void) {
     multi_read_test();
     rr_test();
     txread_test();
+    ddl_mdl_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

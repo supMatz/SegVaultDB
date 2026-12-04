@@ -91,7 +91,9 @@ read locks at the end of the statement. `SET [GLOBAL | SESSION] TRANSACTION ISOL
 read the snapshot taken by the first of them, plus the transaction's own changes, without keeping read locks (a
 writer never waits for the reader); `UPDATE`, `DELETE` and locking reads (`FOR UPDATE`, `FOR SHARE`) work on the
 latest committed version under locks. A statement that is not tracked row by row (a write to a table with triggers,
-`VACUUM`, ...) executed meanwhile renews the snapshot; DDL waits for open transactions. Under `SERIALIZABLE` the read
+`VACUUM`, ...) executed meanwhile renews the snapshot; a DDL waits only for the open transactions that used its tables
+(per-table metadata locks; database-level DDL, `VACUUM`, `OPTIMIZE` and `BACKUP` still wait for all of them), and
+renews the snapshots of the others. Under `SERIALIZABLE` the read
 locks of a transaction are kept until `COMMIT` and committed-version reads are not used (a writer waits for the
 reader): table-level serializable isolation (less concurrency; two transactions that read and then write the same
 table can deadlock). `READ UNCOMMITTED` runs as `READ COMMITTED`.
