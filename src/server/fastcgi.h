@@ -67,4 +67,9 @@ int  fcgi_zero_config(const char* php_cgi, char out[][1400], int max);
 // php.ini-development (o da zero) con le estensioni presenti già attive. false se non si può
 bool fcgi_php_ini(const char* php_cgi, bool create, char* path, size_t pathsz);
 
+// P4.8: Xdebug per quel php-cgi (avviato con le impostazioni ini). true se c'è: in zend l'impostazione da aggiungere
+// ("zend_extension=PERCORSO" o "zend_extension=xdebug"), "" se la configurazione di PHP lo carica già. Cerca prima
+// il file in ext/ accanto all'eseguibile (php_xdebug*.dll, xdebug.so), poi (non Windows) lo chiede a php-cgi -m
+bool fcgi_xdebug_find(const char* php_cgi, const char* const* ini, int n_ini, char* zend, size_t zn);
+
 #endif

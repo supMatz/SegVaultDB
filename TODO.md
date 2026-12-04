@@ -15,7 +15,7 @@ XAMPP / Laragon / FlyEnv / EnvKit / Herd, **(C)** pronto da distribuire. Ogni ri
 parallelo, C alla fine.
 
 ### Fase 0 — veloci (1-2 sessioni)
-- [ ] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
+- [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
 - [ ] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
 - [ ] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
 - [ ] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
@@ -1111,7 +1111,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `php.ini` per versione in `DATA/`, menu della versione per sito nella GUI, `get-php.cmd` con hash. Piano in
     `docs/rfc-servizi-e-php.md`.
 
-- [ ] **P4.8 `[PHP]` No Xdebug integration: no toggle, no IDE configuration** — `[code]` · **Size:** `S` · **Deps:** `P4.7`
+- [x] **P4.8 `[PHP]` No Xdebug integration: no toggle, no IDE configuration** — `[code]` · **Size:** `S` · **Deps:** `P4.7`
   - **Where:** missing (no `xdebug` anywhere in `src/`); pools already pass `-d` options (`src/server/fastcgi.c:452-463`).
   - **Why:** step debugging is the most requested PHP dev feature; XAMPP, UniServerZ and Laragon document no one-click toggle on the pages read (manual `php.ini` editing) [competitor: not documented].
   - **Do:** detect the extension next to each PHP version (`php_xdebug*.dll` / `xdebug.so`), per-site toggle that restarts only that site's pool with `-d zend_extension=xdebug -d xdebug.mode=debug -d xdebug.start_with_request=trigger -d xdebug.client_port=9003`; "Copy VS Code launch.json / PhpStorm path mapping" for the site; optional download of the matching DLL (PHP version / NTS / x64) with hash check. Rejected: Xdebug always on (2–3× slower requests [not-verified]).
@@ -1120,6 +1120,13 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     "gemello" con Xdebug (`xdebug.start_with_request=trigger`) che riceve **solo** le richieste col cookie o il
     parametro `XDEBUG_SESSION` / `XDEBUG_TRIGGER` (la "Xdebug detection" di Herd Pro): le altre restano sul pool veloce.
     Avviato alla prima richiesta che lo vuole, come le altre versioni (P4.7).
+  - **Fatto il 2026-12-04:** `php_xdebug_trigger` (cookie `XDEBUG_SESSION` / `XDEBUG_TRIGGER`, parametri anche
+    `XDEBUG_SESSION_START`) e `php_xd_swap` in `src/server/server.c` (un gemello `PhpXd` per la predefinita e per ogni
+    versione, fermato con PHP); `fcgi_xdebug_find` in `src/server/fastcgi.c` (file in `ext/`, poi `php-cgi -m` senza
+    e con `zend_extension=xdebug`). Documentato nel README (sezione PHP), non in `docs/API.md` (lì non c'è PHP).
+    `test_php` 159: trigger, falsi amici, versione senza Xdebug, riavvio di PHP; provato col php-cgi 8.5 vero senza
+    Xdebug (la richiesta risponde, una riga nel log). Restano: la copia del `launch.json` di VS Code / del path
+    mapping di PhpStorm e il download della DLL giusta (con P4.7 seconda metà), il campo in un POST.
 
 - [ ] **P4.9 `[UX]` No "Quick App": WordPress / Laravel / Symfony / Drupal must be installed by hand** — `[competitor: laragon.org/docs/quick-app]` · **Size:** `M` · **Deps:** `P4.7`, `P4.21`
   - **Where:** missing (no scaffolding code in `src/widgets/` or `src/server/`).

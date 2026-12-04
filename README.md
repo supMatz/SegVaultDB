@@ -909,6 +909,18 @@ e, su Linux, i `php-cgi8.3` / `php-cgi83` del `PATH` (Debian / Ubuntu: `apt inst
 data con `--site-php NOME=8.3`; altrimenti la predefinita. Ogni versione ha i suoi processi, avviati dalla prima
 richiesta che la vuole (circa 20 ms) con le stesse impostazioni della predefinita; due siti su versioni diverse
 rispondono insieme. Una versione chiesta e non installata usa la predefinita (con una riga nel log).
+
+**Xdebug solo quando serve.** Le richieste con il cookie `XDEBUG_SESSION` o `XDEBUG_TRIGGER` (quello che mettono
+l'estensione *Xdebug helper* del browser, PhpStorm e VS Code) o con `?XDEBUG_SESSION_START=...` /
+`?XDEBUG_TRIGGER` nell'indirizzo vanno a un secondo gruppo di processi della stessa versione, avviato alla prima
+che lo chiede, con `xdebug.mode=debug,develop` e `xdebug.start_with_request=trigger`; tutte le altre restano sui
+processi senza Xdebug, che non rallentano. Non c'è niente da accendere: SegVault trova `php_xdebug-*.dll` /
+`xdebug.so` nella cartella `ext/` accanto a `php-cgi` (la DLL di [xdebug.org](https://xdebug.org/download) va
+copiata lì), oppure chiede a `php-cgi -m` se il PHP di sistema lo carica (Debian / Ubuntu: `apt install
+php8.3-xdebug`). L'IDE ascolta sulla porta 9003 di `localhost`, il valore predefinito di Xdebug 3 (si cambia con
+`xdebug.client_port` / `xdebug.client_host` nel `php.ini`). Se per quella versione Xdebug non c'è, la richiesta
+risponde lo stesso, senza debugger, con una riga nel log. Un campo `XDEBUG_SESSION` dentro un POST non conta: il
+pool si sceglie prima di leggere il corpo.
 - `/pagina.php` viene eseguito, anche con `PATH_INFO` (`/api.php/utenti/7`); una cartella apre
   `index.php`, altrimenti `index.html`; `/cartella` senza `/` finale viene reindirizzata.
 - **URL "belli"** (WordPress, Laravel, Slim, ...): un percorso che non è un file va a `/index.php`
@@ -1427,7 +1439,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_web` | 66 | Server web come ambiente di sviluppo: siti per nome (virtual host automatici e `--site`), cruscotto, elenco dei file, reverse proxy verso un dev server (con WebSocket), file del formato SegVault mai serviti, `BACKUP TO` che non scrive nelle cartelle servite |
 | `test_mail` | 56 | Cattura delle email: SMTP, archivio, MIME, pagine e API web, client `sendmail` e `mail()` di un php-cgi vero (se installato), aggiornamenti in tempo reale (SSE) |
 | `test_tls` | 37 | HTTPS e HTTP/2 con curl e la CA locale (saltato senza curl o OpenSSL) |
-| `test_php` | 150 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
+| `test_php` | 159 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), Xdebug solo per le richieste col cookie o il parametro (pool gemello, trovato in `ext/` o con `php-cgi -m`), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
 | `test_grid_edit` | 27 | Modifica dei dati nella griglia: analisi dei risultati, `UPDATE` / `INSERT` / `DELETE` generati ed eseguiti, chiavi composte, join, apici e backslash, letterali di export e dump |
 | `test_table_design` | 33 | Designer delle tabelle: SQL `CREATE` / `ALTER` generato, eseguito sul motore e ricaricato dal catalogo |
 | `test_schema_model` | 52 | Diagramma dello schema: relazioni dal catalogo, SQL delle azioni eseguito sul motore, posizioni e layout |
@@ -1808,8 +1820,7 @@ Prossimi passi:
    frame `RANGE` con `INTERVAL` di mesi e anni.
 2. **Motore** — indici B+tree su disco (oggi in memoria, ricostruiti al primo uso); esecuzione in streaming
    senza copiare in memoria ogni riga letta; lock sulle righe; indice full-text.
-3. **Sviluppo** — installazione di versioni ed estensioni di PHP dal pannello, Xdebug solo per le richieste che lo
-   chiedono, Node.js e Python gestiti dal pannello, terminale integrato, Redis compatibile (piano in
+3. **Sviluppo** — installazione di versioni ed estensioni di PHP dal pannello, Node.js e Python gestiti dal pannello, terminale integrato, Redis compatibile (piano in
    [docs/rfc-servizi-e-php.md](docs/rfc-servizi-e-php.md)).
 4. **GUI** — costruttore visuale di query, editor di trigger e viste, interfaccia in italiano.
 5. **Portata** — versione macOS nativa, interfaccia web, firma degli eseguibili Windows.
