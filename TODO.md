@@ -463,8 +463,12 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `NOWAIT` ora vale (errore 3572 invece di aspettare; prima ignorato). **Trovato e corretto:** `SELECT … FOR UPDATE`
     senza chiave nella condizione prendeva S sulla tabella come una lettura: due worker della coda di Laravel leggevano
     lo stesso job e all'UPDATE uno finiva in deadlock; ora X sulla tabella (attesa al SELECT, come MySQL). Test in
-    `tests/test_sessions.c` (331). **Resta:** `SKIP LOCKED` (oggi aspetta: risultati giusti, worker in fila), UNIQUE
-    secondari per DELETE.
+    `tests/test_sessions.c` (331). **Resta:** UNIQUE secondari per DELETE.
+  - **2026-12-04, dopo:** `SKIP LOCKED` (`skip_locked_prepare`, `skip_locked_rows`): su una tabella con chiave di una
+    colonna che il risultato riporta, IX sulla tabella, la query senza LIMIT / OFFSET, poi le righe prese con `lk_try`
+    nell'ordine fino al LIMIT; le righe non confermate di altri hanno il loro lock X e restano fuori. Senza la chiave
+    nel risultato o con join / GROUP BY: X sulla tabella (si aspetta, come prima). Tre worker della coda di Laravel
+    prendono tre job diversi senza aspettarsi (`tests/test_sessions.c`, 340; ASan e TSan).
 
 - [x] **P1.19 `[ENGINE]` Isolation level is misreported (`@@transaction_isolation` = SERIALIZABLE) and `SET … ISOLATION LEVEL` is silently ignored; transactions only get READ COMMITTED** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.18` (locking reads)
   - **Where:** `src/query/executor.c:2779-2780` and `src/server/mysql_wire.c:379` (two hand-kept copies of the variable table, both `"transaction_isolation", "SERIALIZABLE"`); `src/query/parser.c:5014-5016` (every `SET` is accepted: "Si accettano tutte"); READ COMMITTED since P1.7 (plain `SELECT` releases its S locks at statement end; committed-version snapshot per statement).

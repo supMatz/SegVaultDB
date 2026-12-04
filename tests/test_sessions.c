@@ -431,6 +431,33 @@ static void composite_row_lock_test(void) {
     CHECK(sn(b, "SELECT id FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE") == 2 && sok(b, "UPDATE jobs SET reserved = 1 WHERE id = 2") &&
           sok(b, "COMMIT"), "B gets job 2, no deadlock");
     CHECK(sn(a, "SELECT COUNT(*) FROM jobs WHERE reserved = 1") == 2, "two jobs reserved once each");
+    // SKIP LOCKED: i worker non si aspettano, ognuno prende il primo job che nessun altro tiene
+    ok("USE ck");
+    ok("DELETE FROM jobs");
+    ok("INSERT INTO jobs VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0)");
+    DbSession* c = db_session_new();
+    sok(c, "USE ck");
+    db_set_lock_wait_timeout(2000);
+    double ts0 = now_ms();
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT id FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED") == 1, "worker A gets job 1");
+    CHECK(sok(b, "BEGIN") && sn(b, "SELECT id FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED") == 2, "worker B skips job 1 and gets job 2");
+    CHECK(sok(c, "BEGIN") && sn(c, "SELECT * FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED") == 3, "worker C (SELECT *) gets job 3");
+    CHECK(now_ms() - ts0 < 300, "nobody waited (%.0f ms)", now_ms() - ts0);
+    CHECK(sok(a, "UPDATE jobs SET reserved = 1 WHERE id = 1") && sok(b, "UPDATE jobs SET reserved = 1 WHERE id = 2") &&
+          sok(c, "UPDATE jobs SET reserved = 1 WHERE id = 3"), "each worker reserves its job beside the others");
+    CHECK(sok(a, "COMMIT") && sok(b, "COMMIT") && sok(c, "COMMIT") && sn(a, "SELECT COUNT(*) FROM jobs WHERE reserved = 1") == 3,
+          "three jobs reserved, each once");
+    CHECK(sok(a, "BEGIN") && sn(a, "SELECT id FROM jobs WHERE reserved = 0 ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED") == 4, "A gets job 4");
+    QueryResult* sk = NULL;
+    enter_wait(b);
+    sk = db_execute("SELECT id FROM jobs ORDER BY id LIMIT 2 OFFSET 1 FOR UPDATE SKIP LOCKED");
+    db_session_leave(b);
+    CHECK(sk && sk->success && sk->num_rows == 2 && !strcmp(sk->rows[0].cells[0].value, "2") && !strcmp(sk->rows[1].cells[0].value, "3"),
+          "LIMIT / OFFSET count only the rows not locked by others: %s", sk && sk->success ? (sk->num_rows ? sk->rows[0].cells[0].value : "none") : (sk ? sk->error : "null"));
+    db_result_free(sk);
+    CHECK(sok(a, "ROLLBACK"), "A rolls back");
+    db_session_end(c);
+    db_set_lock_wait_timeout(300);
     db_set_lock_wait_timeout(300);
     // un UNIQUE oltre la chiave: DELETE resta col lock della tabella (una riga rimessa dal ROLLBACK non deve scontrarsi)
     ok("CREATE TABLE ou (a INT, b INT, code VARCHAR(10) UNIQUE, PRIMARY KEY (a, b))");
