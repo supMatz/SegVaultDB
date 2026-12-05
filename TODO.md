@@ -295,8 +295,10 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     (`olim_col`) ripiega sulla scansione. 1 M righe: `ORDER BY v LIMIT 10` 131 ms / picco +210 MB → 43 ms / +0 (solo la
     cache delle pagine), `ORDER BY s LIMIT 5` 164 → 55 ms. EXPLAIN ANALYZE: la riga Filter conta le righe tenute. Fuzzer:
     confronto di SegVault con sé stesso (LIMIT k OFFSET o contro LIMIT enorme, pareggi compresi), 0 diverse; la mutazione
-    "l'ultima vince i pareggi" trovata (462). **Resta:** `ORDER BY … LIMIT` su un join (tutte le combinazioni, quindi il
-    tetto di 10 milioni), `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `DISTINCT` / `GROUP_CONCAT` /
+    "l'ultima vince i pareggi" trovata (462). Sui join lo stesso heap è un pozzo della pipeline (`TopSink`):
+    `ORDER BY t.v DESC LIMIT 4` su un join da 200 milioni di combinazioni prima errore "over 10 million", ora 14,9 s a
+    memoria costante; il fuzzer confronta anche i join con sé stessi (un errore vero trovato e corretto prima della commit:
+    "riga scartata" restituiva 0, che per la pipeline vuol dire "fermati"). **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `DISTINCT` / `GROUP_CONCAT` /
     finestre su join grandi, le sorgenti stesse caricate intere prima del join.
   - **Trovato (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostra r = 0,36 e 0,79 su un
     milione di righe: `RAND()` si valuta una volta per ordinare e un'altra per l'output (MySQL una volta per riga, e i

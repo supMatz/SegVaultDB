@@ -2183,6 +2183,22 @@ static bool topg_add(TopGate* g, int row) {
     return true;
 }
 
+// dopo aver tolto le righe morte: map[i] = nuova posizione della riga i (-1 morta), w = righe rimaste. Stesso ordine
+// relativo: l'heap resta valido
+static void topg_remap(TopGate* g, int n, const int* map, int w) {
+    for (int i = 0; i < n; i++) {
+        int j = map[i];
+        if (j >= 0 && j != i) {
+            memcpy(TOPG_KEYS(g, j), TOPG_KEYS(g, i), sizeof(SortKey) * (size_t)g->nk);
+            memset(TOPG_KEYS(g, i), 0, sizeof(SortKey) * (size_t)g->nk);
+        }
+    }
+    for (int i = 0; i < n; i++) g->dead[i] = false;
+    for (long j = 0; j < g->hn; j++) g->heap[j] = map[g->heap[j]];
+    (void)w;
+    g->ndead = 0;
+}
+
 // toglie le righe morte da S->rows (stesso ordine) e ricostruisce l'arena con le sole vive
 static bool topg_compact(Source* S, TopGate* g) {
     if (!g->ndead) return true;
@@ -2197,17 +2213,13 @@ static bool topg_compact(Source* S, TopGate* g) {
         map[i] = w;
         S->rows[w] = t;
         S->rids[w] = S->rids[i];
-        if (w != i) { memcpy(TOPG_KEYS(g, w), TOPG_KEYS(g, i), sizeof(SortKey) * (size_t)g->nk); memset(TOPG_KEYS(g, i), 0, sizeof(SortKey) * (size_t)g->nk); }
-        g->dead[w] = false;
         w++;
     }
-    for (int i = w; i < S->n; i++) g->dead[i] = false;
-    for (long j = 0; j < g->hn; j++) g->heap[j] = map[g->heap[j]];   // stesso ordine relativo: l'heap resta valido
+    topg_remap(g, S->n, map, w);
     free(map);
     arena_free(&S->arena);
     S->arena = na;
     S->n = w;
-    g->ndead = 0;
     return true;
 }
 
@@ -3144,6 +3156,41 @@ static int agg_emit(JoinSink* k, Tuple** combo) {
     return ec->err[0] ? -1 : 1;
 }
 
+// pozzo con ORDER BY ... LIMIT (P1.14): il resto della WHERE, poi le combinazioni che entrano fra le prime need per
+// (chiavi, ordine di arrivo) con lo stesso heap della lettura di una tabella (TopGate). Le combinazioni sono puntatori
+// alle righe delle sorgenti: tenerle costa w puntatori, scartarle niente. Le uscite dall'heap si tolgono ogni need + 32 768
+typedef struct { JoinSink k; EvalCtx* ec; SelectPlan* p; ExprVec* resid; Combos* out; TopGate* g; } TopSink;
+static bool topsink_compact(TopSink* s) {
+    TopGate* g = s->g;
+    if (!g->ndead) return true;
+    int* map = sv_try_malloc(sizeof(int) * (size_t)(s->out->n ? s->out->n : 1));
+    if (!map) return false;
+    int w = 0;
+    for (int i = 0; i < s->out->n; i++) {
+        if (g->dead[i]) { map[i] = -1; continue; }
+        map[i] = w;
+        if (w != i) memcpy(COMBO(s->out, w), COMBO(s->out, i), sizeof(Tuple*) * (size_t)s->out->w);
+        w++;
+    }
+    topg_remap(g, s->out->n, map, w);
+    free(map);
+    s->out->n = w;
+    return true;
+}
+static int top_emit(JoinSink* k, Tuple** combo) {
+    TopSink* s = (TopSink*)k;
+    s->ec->cur = combo;
+    if (s->resid->n && !xv_all_true(s->resid, s->ec)) return s->ec->err[0] ? -1 : 1;
+    if (s->ec->err[0]) return -1;
+    int r = topg_check(s->p, s->g, s->ec);
+    if (r < 0) return -1;
+    if (r == 0) return 1;                                  // scartata: avanti (0 fermerebbe la pipeline)
+    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = "Out of memory"; return -1; }
+    if (!topg_add(s->g, s->out->n - 1)) return -1;
+    if (s->g->ndead > s->g->need + 32768 && !topsink_compact(s)) return -1;
+    return 1;
+}
+
 // aggregati del piano calcolabili nel pozzo (COUNT / SUM / AVG / MIN / MAX senza DISTINCT su espressioni delle righe):
 // GroupAggs con i posti assegnati, NULL = no
 static struct GroupAggs* join_gaggs(SelectPlan* p) {
@@ -3947,6 +3994,15 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
         } else if (p->grouped) {
             struct GroupAggs* gg = join_gaggs(p);
             if (gg) { gaggs_free(p->gaggs); p->gaggs = gg; sink_mode = 2; }
+        } else if (apply_order && n->select_stmt.num_order > 0 && n->select_stmt.has_limit && n->select_stmt.limit > 0 &&
+                   n->select_stmt.offset >= 0 && (long)n->select_stmt.offset + n->select_stmt.limit <= (1L << 20)) {
+            bool okt = true;                                   // ORDER BY ... LIMIT: espressioni pure (TopGate)
+            for (int k = 0; okt && k < n->select_stmt.num_order; k++) {
+                const ASTExpr* o = n->select_stmt.order_exprs[k];
+                if (o->type == EXPR_INT) okt = o->int_val >= 1 && o->int_val <= p->nout && expr_pure_row(p->out[o->int_val - 1].e, p->sel, p->nout, 0);
+                else okt = expr_pure_row(o, p->sel, p->nout, 0);
+            }
+            if (okt) { sink_mode = 3; sink_need = (long)n->select_stmt.offset + n->select_stmt.limit; }
         }
     }
     if (g_describe || (p->nsrc > 0 && p->src[0].lateral)) {}
@@ -3956,6 +4012,16 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
         const char* f = jpipe_run(p, &ec, st.frows, st.fn, &ls.k);
         if (f) AFAIL("%s", f);
         if (ec.err[0]) AFAIL("%s", ec.err);
+        resid_done = true;
+    } else if (sink_mode == 3) {
+        TopSink ts = { { top_emit, NULL }, &ec, p, &p->resid, &st.combos, topg_new(p, sink_need) };
+        if (!ts.g) AFAIL("Out of memory");
+        const char* f = jpipe_run(p, &ec, st.frows, st.fn, &ts.k);
+        bool cok = !f && !ec.err[0] && topsink_compact(&ts);
+        topg_free(ts.g);
+        if (f) AFAIL("%s", f);
+        if (ec.err[0]) AFAIL("%s", ec.err);
+        if (!cok) AFAIL("Out of memory");
         resid_done = true;
     } else if (sink_mode == 2) {
         p->gaggs->ngroups = 0;
