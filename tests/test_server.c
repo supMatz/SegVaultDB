@@ -2195,6 +2195,41 @@ int main(void) {
             if (s6) { sv_server_stop(s6); pthread_join(th6, NULL); sv_server_free(s6); }
         }
 
+        // P2.16: una connessione inattiva costa poco. Ogni thread nuovo azzerava 205 KB di variabili _Thread_local
+        // (buffer da 64 KB per thread mai usati da MySQL): 500 client inattivi 122 MB, ora ~64 KB l'uno con il login
+        // e una query. (Solo senza sanitizer: ASan / TSan moltiplicano la memoria di ogni thread)
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+        {
+            SvServerConfig cfg8 = { .port = 0, .token = "tok8", .quiet = true, .mysql = true, .mysql_port = 0, .max_mysql = 300 };
+            SvServer* s8 = sv_server_start(&cfg8, err, sizeof(err));
+            CHECK(s8 != NULL, "server for the idle-connection cost: %s", err);
+            pthread_t th8;
+            if (s8) pthread_create(&th8, NULL, run_server, s8);
+            int mp8 = s8 ? sv_server_mysql_port(s8) : 0;
+            enum { NIDLE = 200 };
+            My* im = calloc(NIDLE, sizeof(My));
+            int nim = 0;
+            {   // una prima connessione: le strutture create una volta sola non entrano nel conto
+                My w8;
+                if (s8 && my_connect(&w8, mp8, "root", "tok8", NULL, e, sizeof(e))) { my_query(&w8, "SELECT 1", out, sizeof(out)); close(w8.fd); }
+            }
+            long rss0 = proc_kb("VmRSS:");
+            for (int i = 0; s8 && im && i < NIDLE; i++) {
+                if (!my_connect(&im[i], mp8, "root", "tok8", NULL, e, sizeof(e))) break;
+                my_query(&im[i], "SELECT 1", out, sizeof(out));
+                nim++;
+            }
+            usleep(200000);
+            long rss1 = proc_kb("VmRSS:");
+            long per = nim ? (rss1 - rss0) / nim : -1;
+            CHECK(nim == NIDLE, "%d logged-in MySQL connections open at once: %d", NIDLE, nim);
+            CHECK(per >= 0 && per < 160, "an idle MySQL connection costs %ld KB of RSS (limit 160; was ~250)", per);
+            for (int i = 0; i < nim; i++) close(im[i].fd);
+            free(im);
+            if (s8) { sv_server_stop(s8); pthread_join(th8, NULL); sv_server_free(s8); }
+        }
+#endif
+
         // servizi accesi e spenti con il server in funzione; le query MySQL e le email nel registro
         SvServerConfig cfg5 = { .port = 0, .token = "tok5", .quiet = true, .mysql_port = 0, .mail_port = 0, .mail_dir = "sv_svc_mail" };
         SvServer* s5 = sv_server_start(&cfg5, err, sizeof(err));

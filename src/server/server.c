@@ -3398,7 +3398,7 @@ static int parse_head(SvServer* s, char* head, Request* rq) {
         size_t tl = t0 ? strcspn(t0, " ") : 0;
         if (tl >= sizeof(rq->uri)) return 414;
     }
-    static _Thread_local char target[8192];
+    char target[8192];                          // (sullo stack: un buffer per thread costava a ogni connessione, P2.16)
     char version[16];
     if (sscanf(head, "%15s %8191s %15s", rq->method, target, version) != 3) return 400;
     if (strncmp(version, "HTTP/1.", 7)) return 400;
@@ -3580,12 +3580,15 @@ static bool spool_body(sock_t fd, const char* pre, size_t have, size_t cl, atomi
     bool ok = have == 0 || SPOOL_WRITE(pre, have);
     size_t got = have;
     double t0 = now_ms();
-    static _Thread_local char chunk[64 * 1024];
+    // P2.16: dal heap, non per thread (i _Thread_local grandi si azzeravano in ogni thread nuovo: ~200 KB per connessione)
+    enum { CHUNK = 64 * 1024 };
+    char* chunk = got < cl ? malloc(CHUNK) : NULL;
+    if (got < cl && !chunk) ok = false;
     while (ok && got < cl) {
         if (*stop) { ok = false; break; }
         double el = now_ms() - t0;
         if (el > BODY_GRACE_MS && (double)(got - have) < (el / 1000.0) * MIN_BODY_RATE) { ok = false; break; }
-        size_t want = cl - got < sizeof(chunk) ? cl - got : sizeof(chunk);
+        size_t want = cl - got < CHUNK ? cl - got : CHUNK;
         int r = (int)recv(fd, chunk, (int)want, 0);
         if (r <= 0) {
 #ifndef _WIN32
@@ -3597,6 +3600,7 @@ static bool spool_body(sock_t fd, const char* pre, size_t have, size_t cl, atomi
         ok = SPOOL_WRITE(chunk, (size_t)r);
         got += (size_t)r;
     }
+    free(chunk);
     ok = ok && SPOOL_WRITE("", 1);                  // il '\0' finale
     #undef SPOOL_WRITE
     if (ok) {
@@ -4070,11 +4074,13 @@ static bool my_send(Conn* c, MwOut* o) {
     bool ok = !o->oom && !o->spill_err;
     if (o->spill) {
         FILE* f = (FILE*)o->spill;
-        static _Thread_local char buf[1 << 16];
+        char* buf = malloc(1 << 16);                     // (non per thread: P2.16)
+        if (!buf) ok = false;
         rewind(f);
         size_t got;
-        while (ok && (got = fread(buf, 1, sizeof(buf), f)) > 0) ok = my_send_bytes(c, buf, got);
+        while (ok && (got = fread(buf, 1, 1 << 16, f)) > 0) ok = my_send_bytes(c, buf, got);
         if (ferror(f)) ok = false;
+        free(buf);
         fclose(f);
         o->spill = NULL;
     }
@@ -5630,12 +5636,14 @@ static bool svc_php_start(SvServer* s, char* err, size_t errsz) {
     bool any_dir = s->static_dir != NULL;
     for (int i = 0; i < s->n_sites; i++) if (s->sites[i].dir) any_dir = true;
     if (!any_dir) { snprintf(err, errsz, "PHP needs a web folder (--static DIR or --site NAME=DIR)"); return false; }
-    static _Thread_local char ini_buf[36][1400];
+    char (*ini_buf)[1400] = calloc(36, 1400);            // (non per thread: P2.16; il pool copia le stringhe)
+    if (!ini_buf) { snprintf(err, errsz, "out of memory"); return false; }
     const char* ini[36];
     int n_ini = php_ini_build(s, s->php_cgi_path, ini, ini_buf);
     char perr[300];
     FcgiPool* pool = s->php_fcgi_addr ? fcgi_pool_external(s->php_fcgi_addr, perr, sizeof(perr))
                                       : fcgi_pool_spawn(s->php_cgi_path, s->cfg.php_workers, ini, n_ini, perr, sizeof(perr));
+    free(ini_buf);
     if (!pool) { snprintf(err, errsz, "PHP: %s", perr); return false; }
     mx_lock(&s->svc_mx);
     for (int i = 0; i < PHP_REFS; i++)

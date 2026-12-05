@@ -158,7 +158,9 @@ tutto il resto (`VARCHAR`, `TEXT`, `DATE`, ...) → stringa. Le date sono string
 errore 1040 *Too many connections*), 16 SMTP; un indirizzo non locale al massimo 32 (`--max-per-address`). I
 client MySQL inattivi non tolgono quindi il posto ai siti. Con il budget HTTP pieno il server chiude la connessione
 keep-alive inattiva da più tempo (il browser la riapre da solo) invece di rispondere 503; il 503 resta solo quando
-tutte le connessioni HTTP stanno lavorando.
+tutte le connessioni HTTP stanno lavorando. Ogni connessione ha un suo thread: una connessione MySQL inattiva, dopo il
+login e qualche query, costa circa 64 KB di memoria (500 client inattivi: ~43 MB in tutto). Nella GUI il limite MySQL
+è in *Impostazioni > Server > MySQL connections at once*.
 
 ### `GET /api/v1/metrics`
 

@@ -542,6 +542,7 @@ bool server_panel_start(ServerPanel* p) {
         .require_login = g_settings.server_users != 0,
         .mysql       = g_settings.server_mysql != 0,
         .mysql_port  = g_settings.server_mysql_port,
+        .max_mysql   = g_settings.server_max_mysql,
     };
     char err[600];
     p->srv = sv_server_start(&cfg, err, sizeof(err));
