@@ -7,6 +7,21 @@
 correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows della CI non compilava). Note:
 `docs/release-notes-v1.8.1.md`.
 
+## Ordine di lavoro deciso il 2026-12-05 (vale sul piano qui sotto)
+1. **P3.15** prove di scala: chiudere (prova lunga con SIGKILL, rapporto in `docs/`).
+2. **Sicurezza: origine separata per l'amministrazione** (`segvault.localhost` + segreto dell'installazione, vedi
+   "Decisioni"): passa davanti perché oggi il JavaScript del sito alla radice di `localhost` legge la posta catturata.
+3. **Qualità del codice**, prima ciò che sblocca il pannello: CR-M11 (logica fuori da `src/widgets/`), CR-M6 (dividere
+   `window.c`, `select.c`, `server.c`), poi CR-M5 (stato del motore in una struttura), CR-M2, P3.9, P3.11.
+4. **Pannello web server nella GUI** (nuova area): creare e aprire un sito con un clic (procedura guidata: cartella o
+   modello, nome `.localhost` / `.test`, versione di PHP, database con utente e `.env`, HTTPS), per ogni sito bottoni
+   per aprire nel browser e nella cartella, log, PHP, database, condivisione; componenti UI/UX più ricchi. Assorbe le
+   parti GUI di P4.7, P4.9 (Quick App), P4.14 (posta), P4.22 (porte).
+5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), P3.12
+   (limiti), CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale).
+6. Poi: `REPEATABLE READ` predefinito, pipeline di firma (P4.18) e aggiornamenti (P4.19), resto del motore (P1.14,
+   P1.15, CR-M5 → P1.23, P4.4), GUI in italiano e accessibilità, macOS.
+
 ## Piano per finire (scritto il 2026-12-03, da spuntare man mano)
 
 Tre traguardi: **(A)** database pronto per la produzione con dati grandi e molti utenti, **(B)** prodotto migliore di
