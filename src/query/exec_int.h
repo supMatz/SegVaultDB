@@ -366,6 +366,7 @@ typedef struct {
     ASTExpr*  rcond[2];         // condizioni inclusive (>=, <=) che hanno dato gli estremi dell'intervallo (find_range)
     void*     fview;            // ExprVec*: filtri di lettura da usare al posto di pre_static (NULL = quelli)
     const void* fast;           // FastPreds* (select.c) durante una scansione completa: filtri sui byte della riga
+    void*     topg;             // TopGate* (select.c) durante una scansione con ORDER BY ... LIMIT senza indice (P1.14)
 } Source;
 
 static inline void src_need(Source* S, int c) { if (S && c >= 0 && c < SV_MAX_COLUMNS && S->needc[c] < 255) S->needc[c]++; }
@@ -661,6 +662,7 @@ struct KeyChecks { int n; struct { int cols[SV_MAX_KEY_COLS]; int ncols; bool pk
 extern _Thread_local unsigned g_stmt_gen;   // statement corrente (memindex.c)
 
 bool col_is_indexed(const TableSchema* ts, int ci);
+bool func_is_pure(const char* name);
 bool key_is_long(const char* s, size_t n);
 const char* keychecks_add(KeyChecks* kc, const TableSchema* ns, const Tuple* nt, int conv, char* msg, size_t mn);
 void keychecks_free(KeyChecks* kc);

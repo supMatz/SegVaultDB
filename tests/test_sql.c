@@ -2210,6 +2210,36 @@ int main(void) {
         t("DROP TABLE jx1", "OK:0");
         t("DROP TABLE jx2", "OK:0");
     }
+    {   // P1.14: ORDER BY ... LIMIT senza indice: la lettura tiene solo le righe che possono entrare (TopGate), stesso
+        // risultato e stesso spareggio (ordine di lettura) di quando teneva tutte le righe
+        t("CREATE TABLE tn (id INT PRIMARY KEY, v INT, g INT, s VARCHAR(20))", "OK:0");
+        static char ins[400000];
+        for (int i0 = 0; i0 < 20000; i0 += 5000) {
+            int k2 = snprintf(ins, sizeof(ins), "INSERT INTO tn VALUES ");
+            for (int i = i0; i < i0 + 5000; i++) k2 += snprintf(ins + k2, sizeof(ins) - (size_t)k2, "%s(%d,%d,%d,'s%05d')", i > i0 ? "," : "", i, 19999 - i, i % 10, (i * 37) % 20000);
+            t(ins, "OK:5000");
+        }
+        t("SELECT id, v FROM tn ORDER BY v LIMIT 3", "19999|0;19998|1;19997|2");      // ogni riga batte la precedente
+        t("SELECT id FROM tn ORDER BY g, id DESC LIMIT 4 OFFSET 2", "19970;19960;19950;19940");
+        t("SELECT id FROM tn ORDER BY g LIMIT 3", "0;10;20");                          // pareggi: ordine di lettura
+        t("SELECT id FROM tn ORDER BY g DESC LIMIT 2", "9;19");
+        t("SELECT id, v % 100 AS m FROM tn ORDER BY m, id LIMIT 2", "99|0;199|0");     // alias
+        t("SELECT id FROM tn ORDER BY 1 DESC LIMIT 1", "19999");
+        t("SELECT id FROM tn WHERE g = 3 ORDER BY s DESC LIMIT 2", "3243;13513");
+        t("SELECT COUNT(*) FROM (SELECT id FROM tn ORDER BY s LIMIT 15000) q", "15000");
+        t("SELECT COUNT(*) FROM (SELECT id, RAND() AS r FROM tn ORDER BY r LIMIT 1) q", "1");   // RAND: niente TopGate
+        {   // EXPLAIN ANALYZE: la riga Filter conta le righe tenute (prima tutte quelle che passavano il filtro)
+            QueryResult* r = db_execute("EXPLAIN ANALYZE SELECT id FROM tn WHERE g < 5 ORDER BY v LIMIT 3");
+            char got[4096] = "";
+            if (r && r->success) render(r, got, sizeof(got));
+            const char* fr = strstr(got, "|Filter|");
+            const char* end = fr ? strchr(fr, ';') : NULL;
+            tests++;
+            if (!fr || !end || end - fr < 2 || strncmp(end - 2, "|3", 2)) { failed++; printf("FAIL %d: top-N keeps 3 rows: %s\n", tests, got); }
+            db_result_free(r);
+        }
+        t("DROP TABLE tn", "OK:0");
+    }
     {   // P1.14: la scansione copia solo i testi usati dopo i filtri di lettura; ogni altro uso deve vedere il valore
         t("CREATE TABLE pr1 (id INT PRIMARY KEY, a VARCHAR(10), b VARCHAR(10), c TEXT)", "OK:0");
         t("CREATE TABLE pr2 (id INT PRIMARY KEY, a VARCHAR(10), z VARCHAR(10))", "OK:0");

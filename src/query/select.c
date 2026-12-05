@@ -1808,6 +1808,9 @@ static int fast_pass(const FastPreds* fp, const TableSchema* ts, const uint8_t* 
     return 1;
 }
 
+struct TopGate;
+static int topg_check(SelectPlan* p, struct TopGate* g, EvalCtx* ec);
+static bool topg_add(struct TopGate* g, int row);
 static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, Tuple* view, const uint8_t* used,
                      const uint8_t* data, size_t len, RID rid, char** sbuf, size_t* scap) {
     Source* S = &p->src[s];
@@ -1827,6 +1830,12 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
         bool keep = xv_all_true(f, ec);
         cur[s] = NULL;
         if (!keep) return 0;
+    }
+    if (S->topg) {                                         // ORDER BY ... LIMIT: solo se entra fra le migliori
+        cur[s] = view;
+        int g = topg_check(p, S->topg, ec);
+        cur[s] = NULL;
+        if (g <= 0) return g;
     }
     Tuple* t = arena_alloc(&S->arena, sizeof(Tuple));
     Value* vals = t ? arena_alloc(&S->arena, sizeof(Value) * (size_t)view->num_values) : NULL;
@@ -1851,7 +1860,9 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
         }
     }
     t->rid = rid;
-    return source_push(S, t, rid, cap) ? 1 : -1;
+    if (!source_push(S, t, rid, cap)) return -1;
+    if (S->topg && !topg_add(S->topg, S->n - 1)) return -1;
+    return 1;
 }
 
 // colonne che servono dopo la lettura: tutti i riferimenti meno quelli dei filtri di lettura
@@ -2008,7 +2019,200 @@ static void kr_push(void* ctx, RID rid, const uint8_t* data, size_t len) {
     if (!source_push(k->S, t, rid, k->cap)) { tuple_free(t); k->oom = true; }
 }
 
-static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended) {
+// P1.14: espressione della riga (colonne della query, costanti, funzioni predefinite pure): si può valutare più volte
+// sel / nsel: espressioni della SELECT (un alias ha bound = -(k + 1)); depth contro gli alias circolari
+static bool expr_pure_row(const ASTExpr* e, ASTExpr* const* sel, int nsel, int depth) {
+    if (!e) return true;
+    if (depth > 8) return false;
+    if (e->type == EXPR_AGG || e->type == EXPR_WINDOW || e->type == EXPR_SUBQUERY || e->type == EXPR_STAR) return false;
+    if (e->type == EXPR_COLUMN && (e->outer || e->rt_const)) return false;
+    if (e->type == EXPR_COLUMN && e->bound < 0) {
+        int k = -e->bound - 1;
+        return k < nsel && expr_pure_row(sel[k], sel, nsel, depth + 1);
+    }
+    if (e->type == EXPR_FUNC && !func_is_pure(e->func)) return false;
+    if (!expr_pure_row(e->left, sel, nsel, depth + 1) || !expr_pure_row(e->right, sel, nsel, depth + 1)) return false;
+    for (int i = 0; i < e->nargs; i++) if (!expr_pure_row(e->args[i], sel, nsel, depth + 1)) return false;
+    return true;
+}
+
+typedef struct { SortKey* keys; int nkeys; const bool* desc; const char* nulls; } SortSpec;
+static _Thread_local SortSpec g_sort;
+static int unit_cmp(const void* pa, const void* pb);
+
+// copia di una riga nell'arena a (come view_push: testi copiati, il resto per valore)
+static Tuple* arena_tuple_copy(Arena* a, const Tuple* src, const TableSchema* ts) {
+    Tuple* t = arena_alloc(a, sizeof(Tuple));
+    Value* vals = t ? arena_alloc(a, sizeof(Value) * (size_t)(src->num_values ? src->num_values : 1)) : NULL;
+    if (!vals) return NULL;
+    *t = *src;
+    t->values = vals;
+    for (int c = 0; c < src->num_values; c++) {
+        vals[c] = src->values[c];
+        vals[c].owns_str = false;
+        if (!vals[c].is_null && vals[c].str_val && !is_num_storage(ts->columns[c].type)) {
+            size_t l = strlen(src->values[c].str_val) + 1;
+            char* cp = arena_alloc(a, l);
+            if (!cp) return NULL;
+            memcpy(cp, src->values[c].str_val, l);
+            vals[c].str_val = cp;
+        }
+    }
+    return t;
+}
+
+// P1.14: ORDER BY ... LIMIT senza indice su una tabella letta tutta: un max-heap delle need righe migliori finora per
+// (chiavi dell'ordinamento, ordine di arrivo). La chiave di una riga si calcola sulla vista della pagina; se non batte la
+// peggiore dell'heap la riga non viene nemmeno copiata. Le righe uscite dall'heap restano nell'arena come "morte" fino
+// alla prossima compattazione (stesso ordine di arrivo). Una riga che non è fra le prime need di una parte delle righe
+// non lo è nemmeno di tutte, e l'ordine di arrivo resta lo spareggio dell'ordinamento finale (unit_cmp): stesso
+// risultato di prima, con memoria per ~need righe invece che per tutta la tabella (1 M righe: +210 MB per 10 righe)
+typedef struct TopGate {
+    int       nk;
+    long      need;
+    const bool* desc;
+    const char* nulls;
+    SortKey*  tmp;          // chiavi della riga candidata
+    SortKey*  rk;           // chiavi di ogni riga di S->rows (capk righe x nk)
+    bool*     dead;
+    int       capk;
+    int*      heap;         // indici di riga, la peggiore in cima
+    long      hn, ndead;
+} TopGate;
+
+static int topg_cmp(const TopGate* g, const SortKey* a, int ia, const SortKey* b, int ib) {
+    for (int k = 0; k < g->nk; k++) {
+        char nl = g->nulls ? g->nulls[k] : 0;
+        if (nl && a[k].null != b[k].null) return (a[k].null == (nl == 'F')) ? -1 : 1;   // come unit_cmp
+        int c = key_cmp(&a[k], &b[k]);
+        if (c) return g->desc[k] ? -c : c;
+    }
+    return ia < ib ? -1 : ia > ib;
+}
+#define TOPG_KEYS(g, r) ((g)->rk + (size_t)(r) * (size_t)(g)->nk)
+static void topg_sift_down(TopGate* g, long j) {
+    for (;;) {
+        long l = 2 * j + 1, r = l + 1, m = j;
+        if (l < g->hn && topg_cmp(g, TOPG_KEYS(g, g->heap[l]), g->heap[l], TOPG_KEYS(g, g->heap[m]), g->heap[m]) > 0) m = l;
+        if (r < g->hn && topg_cmp(g, TOPG_KEYS(g, g->heap[r]), g->heap[r], TOPG_KEYS(g, g->heap[m]), g->heap[m]) > 0) m = r;
+        if (m == j) return;
+        int t = g->heap[j]; g->heap[j] = g->heap[m]; g->heap[m] = t;
+        j = m;
+    }
+}
+
+static void topg_free(TopGate* g) {
+    if (!g) return;
+    for (int k = 0; g->tmp && k < g->nk; k++) free(g->tmp[k].str);
+    for (size_t i = 0; g->rk && i < (size_t)g->capk * (size_t)g->nk; i++) free(g->rk[i].str);
+    free(g->tmp); free(g->rk); free(g->dead); free(g->heap);
+    free(g);
+}
+
+static TopGate* topg_new(SelectPlan* p, long need) {
+    const ASTNode* n = p->n;
+    TopGate* g = sv_try_calloc(1, sizeof(TopGate));
+    if (!g) return NULL;
+    g->nk = n->select_stmt.num_order;
+    g->need = need;
+    g->desc = n->select_stmt.order_desc;
+    g->nulls = n->select_stmt.order_nulls;
+    g->tmp = sv_try_calloc((size_t)g->nk, sizeof(SortKey));
+    g->heap = need < INT_MAX ? sv_try_malloc(sizeof(int) * (size_t)(need + 1)) : NULL;
+    if (!g->tmp || !g->heap) { topg_free(g); return NULL; }
+    return g;
+}
+
+// 1 = la riga (vista in cur[s]) entra fra le migliori: le sue chiavi sono in tmp; 0 = scartata; -1 = errore
+static int topg_check(SelectPlan* p, TopGate* g, EvalCtx* ec) {
+    const ASTNode* n = p->n;
+    ASTExpr** sel0 = ec->sel;
+    int nsel0 = ec->nsel;
+    ec->sel = p->sel;
+    ec->nsel = p->nout;
+    for (int k = 0; k < g->nk; k++) {
+        EvalVal v;
+        ASTExpr* o = n->select_stmt.order_exprs[k];
+        eval_expr(o->type == EXPR_INT ? p->out[o->int_val - 1].e : o, ec, &v);
+        free(g->tmp[k].str);
+        g->tmp[k].str = NULL;
+        key_set(&g->tmp[k], &v);
+    }
+    ec->sel = sel0;
+    ec->nsel = nsel0;
+    if (ec->err[0]) return -1;
+    if (g->hn < g->need) return 1;
+    // l'ultima arrivata perde i pareggi: entra solo se strettamente migliore della peggiore
+    return topg_cmp(g, g->tmp, INT_MAX, TOPG_KEYS(g, g->heap[0]), g->heap[0]) < 0 ? 1 : 0;
+}
+
+// la riga appena aggiunta (indice row di S->rows) entra nell'heap con le chiavi di tmp; la peggiore, se di troppo, muore
+static bool topg_add(TopGate* g, int row) {
+    if (row >= g->capk) {
+        int nc = g->capk ? g->capk * 2 : 1024;
+        while (nc <= row) nc *= 2;
+        SortKey* nk = sv_try_realloc(g->rk, sizeof(SortKey) * (size_t)nc * (size_t)g->nk);
+        bool* nd = nk ? sv_try_realloc(g->dead, sizeof(bool) * (size_t)nc) : NULL;
+        if (nk) g->rk = nk;
+        if (!nk || !nd) return false;
+        g->dead = nd;
+        memset(g->rk + (size_t)g->capk * (size_t)g->nk, 0, sizeof(SortKey) * (size_t)(nc - g->capk) * (size_t)g->nk);
+        memset(g->dead + g->capk, 0, sizeof(bool) * (size_t)(nc - g->capk));
+        g->capk = nc;
+    }
+    memcpy(TOPG_KEYS(g, row), g->tmp, sizeof(SortKey) * (size_t)g->nk);
+    memset(g->tmp, 0, sizeof(SortKey) * (size_t)g->nk);           // (i testi ora sono di rk)
+    g->dead[row] = false;
+    if (g->hn < g->need) {                                        // inserimento nel max-heap
+        long j = g->hn++;
+        while (j > 0) {
+            long up = (j - 1) / 2;
+            if (topg_cmp(g, TOPG_KEYS(g, g->heap[up]), g->heap[up], TOPG_KEYS(g, row), row) >= 0) break;
+            g->heap[j] = g->heap[up];
+            j = up;
+        }
+        g->heap[j] = row;
+        return true;
+    }
+    int out = g->heap[0];                                         // la peggiore lascia il posto
+    g->dead[out] = true;
+    g->ndead++;
+    for (int k = 0; k < g->nk; k++) { free(TOPG_KEYS(g, out)[k].str); TOPG_KEYS(g, out)[k].str = NULL; }
+    g->heap[0] = row;
+    topg_sift_down(g, 0);
+    return true;
+}
+
+// toglie le righe morte da S->rows (stesso ordine) e ricostruisce l'arena con le sole vive
+static bool topg_compact(Source* S, TopGate* g) {
+    if (!g->ndead) return true;
+    Arena na = {0};
+    int* map = sv_try_malloc(sizeof(int) * (size_t)(S->n ? S->n : 1));
+    if (!map) return false;
+    int w = 0;
+    for (int i = 0; i < S->n; i++) {
+        if (g->dead[i]) { map[i] = -1; continue; }
+        Tuple* t = arena_tuple_copy(&na, S->rows[i], S->ts);
+        if (!t) { arena_free(&na); free(map); return false; }
+        map[i] = w;
+        S->rows[w] = t;
+        S->rids[w] = S->rids[i];
+        if (w != i) { memcpy(TOPG_KEYS(g, w), TOPG_KEYS(g, i), sizeof(SortKey) * (size_t)g->nk); memset(TOPG_KEYS(g, i), 0, sizeof(SortKey) * (size_t)g->nk); }
+        g->dead[w] = false;
+        w++;
+    }
+    for (int i = w; i < S->n; i++) g->dead[i] = false;
+    for (long j = 0; j < g->hn; j++) g->heap[j] = map[g->heap[j]];   // stesso ordine relativo: l'heap resta valido
+    free(map);
+    arena_free(&S->arena);
+    S->arena = na;
+    S->n = w;
+    g->ndead = 0;
+    return true;
+}
+
+static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended,
+                      long top_need) {
     Source* S = &p->src[s];
                 uint8_t* used = used_after_read(p, s);
                 // scansione: le righe vengono lette senza allocare e copiate solo se passano i filtri
@@ -2022,13 +2226,19 @@ static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalC
                 const uint8_t* data;
                 FastPreds fp;
                 if (fast_preds(p, s, &p->pre_static[s], &fp)) S->fast = &fp;
+                if (top_need > 0 && ok) S->topg = topg_new(p, top_need);    // (senza memoria: la lettura normale)
                 unsigned ny = 0;
                 while (ok && !(scan_max >= 0 && S->n >= scan_max)) {
                     if (!(++ny & 255) && g_yield_hook && !p->x->trig_depth) g_yield_hook();   // (statement di scrittura)
                     if ((data = heap_scan_next_raw(scan, &rid, &len)) == NULL) { *ended = true; break; }
                     // copia nell'arena della sorgente: nessuna malloc per riga
                     if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) ok = false;
+                    // ORDER BY ... LIMIT senza indice: righe morte (uscite dall'heap) tolte ogni need + 32 768
+                    if (ok && S->topg && ((TopGate*)S->topg)->ndead > top_need + 32768 && !topg_compact(S, S->topg)) ok = false;
                 }
+                if (ok && S->topg && !topg_compact(S, S->topg)) ok = false;
+                topg_free(S->topg);
+                S->topg = NULL;
                 S->fast = NULL;
                 if (view) { for (int c = 0; c < view->num_values; c++) view->values[c].owns_str = false; tuple_free(view); }
                 free(sbuf);
@@ -2299,6 +2509,27 @@ static bool plan_load(SelectPlan* p) {
             else for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
         }
     }
+    // P1.14: ORDER BY ... LIMIT su una tabella letta tutta, senza indice per l'ordinamento: la scansione tiene solo le
+    // righe che possono entrare nelle prime OFFSET + LIMIT (TopGate). Prima tutte: 1 M righe +210 MB per 10 righe
+    long top_need = 0;
+    {
+        const ASTNode* n = p->n;
+        // (con olim_col la lettura normale serve solo se l'albero non c'è o non basta: allora vale anche qui)
+        if (ptop_col < 0 && !gg && p->nsrc == 1 && n->select_stmt.num_order > 0 && n->select_stmt.has_limit &&
+            n->select_stmt.limit > 0 && n->select_stmt.offset >= 0 && !n->select_stmt.calc_found && !p->grouped &&
+            !n->select_stmt.distinct && !p->nwins && !p->resid.n && !p->pre_dyn[0].n && !p->compound && !p->next_arm &&
+            !p->correlated && !p->src[0].lateral && p->batch <= 0 && p->probe_col[0] < 0 && p->range_col[0] < 0 &&
+            !p->src[0].is_view && p->src[0].ts && !p->src[0].loaded && !p->src[0].bscan) {
+            bool okt = true;
+            for (int k = 0; okt && k < n->select_stmt.num_order; k++) {
+                const ASTExpr* o = n->select_stmt.order_exprs[k];
+                if (o->type == EXPR_INT) okt = o->int_val >= 1 && o->int_val <= p->nout && expr_pure_row(p->out[o->int_val - 1].e, p->sel, p->nout, 0);
+                else okt = expr_pure_row(o, p->sel, p->nout, 0);
+            }
+            long need = (long)n->select_stmt.offset + n->select_stmt.limit;
+            if (okt && need <= (1L << 20)) top_need = need;        // (oltre ~1 M righe da tenere il guadagno è poco)
+        }
+    }
     Database* db = catalog_current_db(p->x->catalog);
     Tuple* cur[MAX_SOURCES] = {0};
     EvalCtx ec;
@@ -2322,7 +2553,7 @@ static bool plan_load(SelectPlan* p) {
             S->loaded = true;
             int cap = 0;
             bool ended = true;
-            bool ok = scan_rows(p, s, S->bscan, p->batch, &ec, cur, &cap, &ended);
+            bool ok = scan_rows(p, s, S->bscan, p->batch, &ec, cur, &cap, &ended, 0);
             S->bmore = ok && !ended;
             if (!S->bmore) { heap_scan_close(S->bscan); free(S->bhf); S->bscan = NULL; S->bhf = NULL; }
             if (!ok) { snprintf(p->err, sizeof(p->err), "Out of memory while reading '%.64s'", S->table); return false; }
@@ -2540,7 +2771,7 @@ static bool plan_load(SelectPlan* p) {
                 HeapScan* scan = heap_scan_open(hf, S->ts);
                 if (p->may_yield) heap_scan_allow_yield(scan);
                 bool ended = true;
-                bool ok = scan && scan_rows(p, s, scan, scan_max, &ec, cur, &cap, &ended);
+                bool ok = scan && scan_rows(p, s, scan, scan_max, &ec, cur, &cap, &ended, s == 0 ? top_need : 0);
                 if (ok && p->batch > 0 && !ended) {           // lettura a blocchi: la scansione continua dopo
                     S->bscan = scan;
                     S->bhf = hf;
@@ -3225,9 +3456,6 @@ static const char* lateral_join_step(SelectPlan* p, EvalCtx* ec, Combos* in, Com
 }
 
 // ── ordinamento ──
-
-typedef struct { SortKey* keys; int nkeys; const bool* desc; const char* nulls; } SortSpec;
-static _Thread_local SortSpec g_sort;
 
 static int unit_cmp(const void* pa, const void* pb) {
     int ia = *(const int*)pa, ib = *(const int*)pb;

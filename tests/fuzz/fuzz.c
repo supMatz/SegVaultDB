@@ -517,6 +517,38 @@ static void run_diff(void) {
     }
     static char ra[65536], rb[65536];
     ra[0] = rb[0] = 0;
+    if (rn(5) == 0) {
+        // P1.14: SegVault contro sé stesso. ORDER BY ... LIMIT k OFFSET o su una tabella senza indice per l'ordinamento
+        // tiene solo le migliori durante la lettura (TopGate); con un LIMIT enorme no. Le righe o..o+k della seconda devono
+        // essere la prima, nello stesso ordine, pareggi compresi (spareggio: l'ordine di lettura)
+        static const char* ok2[] = { "c", "b", "a", "c, id", "a DESC", "b DESC, c", "(c * 3) % 7", "CONCAT(b, 'x')" };
+        const char* ord = rn(3) ? ok2[rn(8)] : e1;
+        int k = 1 + (int)rn(12), o = (int)rn(6);
+        char qa[2400], qb[2400];
+        snprintf(qa, sizeof(qa), "SELECT id, c FROM dt WHERE %s ORDER BY %s LIMIT %d OFFSET %d", cond, ord, k, o);
+        snprintf(qb, sizeof(qb), "SELECT id, c FROM dt WHERE %s ORDER BY %s LIMIT 2000000", cond, ord);
+        QueryResult* r1 = db_execute(qa);
+        QueryResult* r2 = db_execute(qb);
+        if (r1 && r2 && r1->success && r2->success) {
+            g_diff_checked++;
+            bool same = r1->num_rows == (r2->num_rows - o > k ? k : r2->num_rows - o > 0 ? r2->num_rows - o : 0);
+            for (int i = 0; same && i < r1->num_rows; i++)
+                for (int j = 0; same && j < r1->num_cols; j++) {
+                    const Cell* x = &r1->rows[i].cells[j];
+                    const Cell* y = &r2->rows[i + o].cells[j];
+                    same = x->is_null == y->is_null && (x->is_null || !strcmp(x->value, y->value));
+                }
+            if (!same) {
+                g_diff_found++;
+                if (g_diff_found <= 5) printf("DIFF (top-N) %s\n", qa);
+                FILE* f = fopen("fuzz-diff.txt", "a");
+                if (f) { fprintf(f, "-- top-N\n%s;\n%s;\n", qa, qb); fclose(f); }
+            }
+        }
+        db_result_free(r1);
+        db_result_free(r2);
+        return;
+    }
     QueryResult* r = db_execute(sql);
     char* err = NULL;
     int lr = sqlite3_exec(g_lite, sql, lite_cb, rb, &err);
