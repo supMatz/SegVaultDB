@@ -166,6 +166,27 @@ static Resp get_h(int port, const char* host, const char* path, const char* extr
     return r;
 }
 
+// una pagina di amministrazione: su SV_ADMIN_HOST, dopo l'accesso col link monouso del server (cookie di sessione)
+static Resp adm_get(SvServer* s, int port, const char* path) {
+    char link[400], hh[100], ck[300] = "", ex[400];
+    snprintf(hh, sizeof(hh), SV_ADMIN_HOST ":%d", port);
+    if (sv_server_admin_link(s, NULL, link, sizeof(link))) {
+        const char* lp = strstr(link, "/.segvault/login");
+        int fd = connect_to(port);
+        char q[1024], buf[8192];
+        int n = snprintf(q, sizeof(q), "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", lp ? lp : "/", hh);
+        wr(fd, q, (size_t)n);
+        size_t have = 0;
+        for (ssize_t g; have < sizeof(buf) - 1 && (g = recv(fd, buf + have, sizeof(buf) - 1 - have, 0)) > 0; ) have += (size_t)g;
+        buf[have] = 0;
+        close(fd);
+        const char* c = strstr(buf, "sv_admin=");
+        if (c) snprintf(ck, sizeof(ck), "%.*s", (int)strcspn(c, ";\r\n"), c);
+    }
+    snprintf(ex, sizeof(ex), "Cookie: %s\r\n", ck);
+    return get_h(port, hh, path, ex);
+}
+
 static void put(const char* path, const char* content) {
     FILE* f = fopen(path, "wb");
     fputs(content, f);
@@ -438,7 +459,7 @@ int main(int argc, char** argv) {
     CHECK(r.status == 200, "plain localhost still serves the web folder: %d", r.status);
     free(r.body);
     r = get(port, "x..localhost", "/");
-    CHECK(r.status == 200 && has(&r, "SegVault"), "odd host name: %d", r.status);
+    CHECK((r.status == 200 || r.status == 302) && has(&r, "SegVault"), "odd host name: %d", r.status);
     free(r.body);
 
     // ── siti con nome ──
@@ -450,12 +471,16 @@ int main(int argc, char** argv) {
     free(r.body);
 
     // ── cruscotto ed elenco dei file ──
+    // il cruscotto sta su SV_ADMIN_HOST: sulla pagina principale di localhost (senza index) un rimando, non i dati
     r = get(port, "localhost", "/");
-    CHECK(r.status == 200 && has(&r, "blog.localhost:") && has(&r, "Laravel") && has(&r, "lara/public") &&
-          has(&r, "http://127.0.0.1:") && has(&r, ">app.localhost"), "dashboard: %d %.300s", r.status, r.body);
+    CHECK(r.status == 302 && !has(&r, "Services") && strstr(r.head, "Location: http://" SV_ADMIN_HOST), "localhost home: redirect to the admin host: %d", r.status);
     free(r.body);
-    r = get(port, "localhost", "/.segvault/");
-    CHECK(r.status == 200 && has(&r, "Services"), "dashboard on /.segvault/: %d", r.status);
+    r = adm_get(s, port, "/.segvault/");
+    CHECK(r.status == 200 && has(&r, "blog.localhost:") && has(&r, "Laravel") && has(&r, "lara/public") &&
+          has(&r, "http://127.0.0.1:") && has(&r, ">app.localhost") && has(&r, "Services"), "dashboard: %d %.300s", r.status, r.body);
+    free(r.body);
+    r = get(port, SV_ADMIN_HOST, "/.segvault/");
+    CHECK(r.status == 401 && !has(&r, "Services"), "dashboard without the session cookie: %d", r.status);
     free(r.body);
     // non sull'host di un sito: il suo codice (plugin, pacchetti npm) lo leggerebbe con una fetch della stessa origine
     r = get(port, "blog.localhost", "/.segvault/");
@@ -621,7 +646,7 @@ int main(int argc, char** argv) {
     CHECK(r.status == 404, "listing off: %d", r.status);
     free(r.body);
     r = get(port, "blog.localhost", "/");
-    CHECK(r.status == 200 && has(&r, "SegVault") && !has(&r, "blog home"), "auto sites off: %d", r.status);
+    CHECK(r.status == 302 && has(&r, "SegVault") && !has(&r, "blog home"), "auto sites off (the admin pages moved, no blog): %d", r.status);
     free(r.body);
     sv_server_stop(s);
     pthread_join(th, NULL);

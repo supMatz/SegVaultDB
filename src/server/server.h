@@ -93,6 +93,10 @@ typedef struct {
     bool        mail;
     int         mail_port;    // porta SMTP (0 = libera scelta dal sistema; vedi sv_server_mail_port)
     const char* mail_dir;     // cartella dei messaggi (.eml)
+    // pagine di amministrazione (cruscotto, posta catturata): solo su http://segvault.localhost:PORTA/.segvault/, con un
+    // cookie di sessione firmato con la chiave dell'installazione salvata qui (DATA/admin-key, solo il proprietario).
+    // NULL = chiave in memoria (le sessioni valgono fino alla chiusura). Vedi sv_server_admin_link
+    const char* admin_key_file;
     // P4.11: Redis compatibile (vedi resp.h) sempre e solo su 127.0.0.1: accetta qualsiasi password, come un Redis
     // senza requirepass, quindi non va mai sulla rete anche con l'accesso dalla rete locale
     bool        redis;
@@ -115,6 +119,16 @@ typedef struct SvServer SvServer;
 // P4.21: la password di root della cartella dei dati (DATA_DIR/root-password, leggibile solo dal proprietario).
 // Se il file c'è la legge; se non c'è e create è true la genera (20 caratteri casuali) e la salva. true = in out
 bool sv_root_password(const char* data_dir, bool create, char* out, size_t n, bool* created);
+
+// Origine delle pagine di amministrazione: un host tutto loro, mai un sito (il sito alla radice di localhost, come
+// htdocs di XAMPP, non ha la loro origine e il suo JavaScript non le legge). I browser e curl risolvono *.localhost
+// su questo computer (RFC 6761)
+#define SV_ADMIN_HOST "segvault.localhost"
+// link monouso (10 minuti) che apre le pagine di amministrazione e lascia nel browser il cookie di sessione (30 giorni):
+// "http://segvault.localhost:PORTA/.segvault/login?code=...[&next=/.segvault/...]". next: pagina dopo l'accesso
+// (solo sotto /.segvault/), NULL = il cruscotto. La GUI lo apre a ogni clic; il server lo stampa all'avvio; via API:
+// POST /api/v1/admin-link (con il token / la password di root)
+bool sv_server_admin_link(SvServer* s, const char* next, char* out, size_t n);
 
 // statistiche (per il pannello della GUI e GET /api/v1/status)
 typedef struct {

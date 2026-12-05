@@ -124,11 +124,11 @@ Un solo programma da 1,8 MB al posto di Apache + PHP + MySQL + phpMyAdmin + Mail
 
 ```bash
 segvault-server --static www --php auto --mysql-port 3306 --mail-port 1025 --https-port 8443 data
-#   http://localhost:8484/.segvault/      cruscotto: servizi e siti
+#   admin: http://segvault.localhost:8484/.segvault/login?code=...   cruscotto (link monouso stampato all'avvio)
 #   www/blog          ->  http://blog.localhost:8484  e  https://blog.localhost:8443  (HTTP/2)
 #   www/shop (Laravel)->  http://shop.localhost:8484  (radice: shop/public)
 #   127.0.0.1:3306        protocollo MySQL (PHP, Node, Python, Java, client mysql), anche con TLS
-#   127.0.0.1:1025        posta catturata: http://localhost:8484/.segvault/mail/
+#   127.0.0.1:1025        posta catturata: http://segvault.localhost:8484/.segvault/mail/
 segvault-server --trust-ca data                                # una volta: HTTPS senza avvisi nei browser
 segvault-server --site app=5173 --static www data              # http://app.localhost:8484 -> Vite / Next.js
 ```
@@ -205,7 +205,7 @@ firmare solo `localhost`, `*.localhost`, `*.test`, `127.0.0.0/8` e `::1` (name c
 copiasse la chiave non otterrebbe un certificato valido per un sito vero. Una CA creata prima si sostituisce con
 `segvault-server --renew-ca data` seguito da `--trust-ca` (la vecchia resta come `ca.crt.old`).
 
-**Posta.** Nessuna email esce dal computer; si leggono su `http://localhost:8484/.segvault/mail/`.
+**Posta.** Nessuna email esce dal computer; si leggono su `http://segvault.localhost:8484/.segvault/mail/` (pagine di amministrazione su un'origine tutta loro, con accesso: vedi `docs/API.md`).
 
 | App | Configurazione |
 |---|---|

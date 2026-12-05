@@ -203,7 +203,11 @@ int main(void) {
     CHECK(!strcmp(o, "404"), "404: [%s]", o);
     free(o);
     // cruscotto
-    snprintf(a, sizeof(a), "https://localhost:%d/.segvault/", hp);
+    {   // (sull'host di amministrazione, dopo l'accesso col link monouso: curl tiene il cookie e segue il rimando)
+        char link[400];
+        const char* lp = sv_server_admin_link(s, NULL, link, sizeof(link)) ? strstr(link, "/.segvault/login") : NULL;
+        snprintf(a, sizeof(a), "--cookie '' -L 'https://" SV_ADMIN_HOST ":%d%s'", hp, lp ? lp : "/.segvault/");
+    }
     o = run(a);
     CHECK(strstr(o, "<span>HTTPS</span><span class=\"badge on\">running") && strstr(o, "HTTP/2 &middot;"), "dashboard: %.200s", o);
     free(o);
@@ -296,7 +300,9 @@ int main(void) {
         CHECK(vr && !strncmp(vr, "Verify return code: 0 (ok)", 26) && (strstr(ob, "CN=localhost") || strstr(ob, "CN = localhost")),
               "MySQL protocol over TLS, verified: %.200s", vr ? vr : ob);
         // il contesto TLS c'è (per MySQL) ma HTTPS è spento: il cruscotto non lo deve dare acceso (prima: "https://localhost:0")
-        snprintf(cmd, sizeof(cmd), "http://localhost:%d/.segvault/", sv_server_port(s));
+        char link[400];
+        const char* lp = sv_server_admin_link(s, NULL, link, sizeof(link)) ? strstr(link, "/.segvault/login") : NULL;
+        snprintf(cmd, sizeof(cmd), "--cookie '' -L 'http://" SV_ADMIN_HOST ":%d%s'", sv_server_port(s), lp ? lp : "/.segvault/");
         char* dash = run(cmd);
         CHECK(strstr(dash, "<span>HTTPS</span><span class=\"badge\">off") && !strstr(dash, "https://localhost:0"),
               "dashboard: HTTPS off while only MySQL uses TLS");

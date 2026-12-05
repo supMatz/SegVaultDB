@@ -10,8 +10,8 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
 ## Ordine di lavoro deciso il 2026-12-05 (vale sul piano qui sotto)
 1. ~~**P3.15** prove di scala: chiudere (prova lunga con SIGKILL, rapporto in `docs/`).~~ Fatto il 2026-12-06 per quanto si
    può qui (`docs/soak-report.md`, 30 minuti, 22 SIGKILL, 0 violazioni); la prova da 8 ore va su una macchina dedicata.
-2. **Sicurezza: origine separata per l'amministrazione** (`segvault.localhost` + segreto dell'installazione, vedi
-   "Decisioni"): passa davanti perché oggi il JavaScript del sito alla radice di `localhost` legge la posta catturata.
+2. ~~**Sicurezza: origine separata per l'amministrazione**~~ fatto il 2026-12-06 (vedi "Sicurezza"); trovato e annotato
+   lì il caso dell'API del database dalla stessa origine del sito alla radice di `localhost`.
 3. **Qualità del codice**, prima ciò che sblocca il pannello: CR-M11 (logica fuori da `src/widgets/`), CR-M6 (dividere
    `window.c`, `select.c`, `server.c`), poi CR-M5 (stato del motore in una struttura), CR-M2, P3.9, P3.11.
 4. **Pannello web server nella GUI** (nuova area): creare e aprire un sito con un clic (procedura guidata: cartella o
@@ -86,10 +86,24 @@ parallelo, C alla fine.
 - [x] Xdebug attivabile da un client della rete locale: ora solo da questo computer.
 - [x] Password dell'inoltro solo nella riga di comando: anche `SEGVAULT_MAIL_RELAY_PASSWORD`; mittente e destinatari
       con sintassi SMTP dentro rifiutati prima di collegarsi.
-- [ ] **Resta:** il sito servito alla radice di `localhost` (la cartella web senza nome di sito, come htdocs di XAMPP)
+- [x] **Fatto il 2026-12-06 (era "Resta"):** pagine di amministrazione su `http://segvault.localhost:PORTA/.segvault/`
+      (host riservato, mai un sito né file), cookie di sessione firmato con la chiave `DATA/admin-key` (solo il
+      proprietario; HttpOnly, SameSite=Strict, solo-host, 30 giorni) da un link monouso di 10 minuti (GUI a ogni clic,
+      stampato all'avvio, `POST /api/v1/admin-link` con il segreto come Bearer); 401 senza cookie anche in lettura;
+      modifiche dal browser con Origin uguale + `Sec-Fetch-Site: same-origin` + `X-SegVault-Admin`; programmi con
+      `Authorization: Bearer <password di root o token>`; X-Frame-Options / CSP frame-ancestors 'self', no-referrer,
+      no-store; le vecchie URL su localhost rimandano senza dati. Test in `tests/test_mail.c` (link monouso, cookie falso,
+      modifiche senza intestazione o da un altro sito di *.localhost, token), `tests/test_web.c`, `tests/test_tls.c`.
+- [ ] **Trovato il 2026-12-06 facendo la correzione sopra:** l'API del database (`/api/v1/query`) dalla stessa origine
+      del sito alla radice di `localhost` è aperta allo stesso utente del sistema (modello "proprietario"): il JavaScript
+      di quel sito (un plugin, un pacchetto npm, un XSS) può leggere e scrivere ogni database con una fetch, che non
+      manda credenziali. Prima idea: l'API risponde senza credenziali solo ai programmi (nessun `Origin`, o
+      `Sec-Fetch-Site: none`); dal browser vuole il token o una sessione, come le pagine di amministrazione. Va decisa
+      con la funzione documentata delle app in `--static` che chiamano l'API dalla stessa origine.
+- [x] ~~**Resta:** il sito servito alla radice di `localhost` (la cartella web senza nome di sito, come htdocs di XAMPP)
       ha la stessa origine del cruscotto e della posta: il suo JavaScript può leggerli. Soluzione vera: un'origine
       solo per le pagine di amministrazione (per esempio `segvault.localhost`, o una porta a parte) e `localhost`
-      lasciato al sito, con un reindirizzamento dalle vecchie URL. Cambia indirizzi documentati: da decidere.
+      lasciato al sito, con un reindirizzamento dalle vecchie URL. Cambia indirizzi documentati: da decidere.~~
 
 ### Concorrenza fra la GUI e le sessioni (trovato il 2026-12-04, sera)
 - [x] La sessione predefinita (l'editor della GUI e chi usa l'API senza sessione) girava **dentro** la sessione attiva di
