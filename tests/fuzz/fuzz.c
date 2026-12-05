@@ -487,8 +487,19 @@ static void run_diff(void) {
     gen_cond(cond, sizeof(cond), 0);
     gen_expr(e1, sizeof(e1), 1);
     gen_expr(e2, sizeof(e2), 1);
-    int form = (int)rn(4);
-    if (form == 0) snprintf(sql, sizeof(sql), "SELECT id, %s, %s FROM dt WHERE %s", e1, e2, cond);
+    int form = (int)rn(9);
+    // P1.14: join (in pipeline verso gli aggregati o il LIMIT, oppure materializzati): INNER / LEFT / RIGHT / FULL,
+    // uguaglianza (hash) o confronto (cicli annidati), tre tabelle
+    static const char* jt[] = { "", "LEFT ", "RIGHT ", "FULL " };
+    static const char* on[] = { "dt2.k = dt.a", "dt2.k = dt.b AND dt2.v <> dt.c", "dt2.k < dt.a", "dt2.v = dt.b OR dt2.k = dt.c" };
+    const char* J = jt[rn(4)];
+    const char* O = on[rn(4)];
+    if (form == 4) snprintf(sql, sizeof(sql), "SELECT dt.b, COUNT(*), COUNT(dt2.v), SUM(dt2.v), MIN(%s), MAX(dt.c) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);
+    else if (form == 5) snprintf(sql, sizeof(sql), "SELECT COUNT(*), SUM(dt2.v), MAX(%s) FROM dt %sJOIN dt2 ON %s WHERE %s", e1, J, O, cond);
+    else if (form == 6) snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM (SELECT dt.id, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s LIMIT %d) q", J, O, cond, (int)rn(60));
+    else if (form == 7) snprintf(sql, sizeof(sql), "SELECT x.k, COUNT(*), SUM(y.v), MIN(dt.id) FROM dt %sJOIN dt2 x ON x.k = dt.a %sJOIN dt2 y ON y.v = x.v WHERE %s GROUP BY x.k", J, jt[rn(2)], cond);
+    else if (form == 8) snprintf(sql, sizeof(sql), "SELECT dt.id, dt2.k, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s", J, O, cond);
+    else if (form == 0) snprintf(sql, sizeof(sql), "SELECT id, %s, %s FROM dt WHERE %s", e1, e2, cond);
     else if (form == 1) snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*), SUM(%s), MIN(%s), MAX(c) FROM dt WHERE %s GROUP BY %s", "b", e1, e2, cond, "b");
     else if (form == 2) snprintf(sql, sizeof(sql), "SELECT COUNT(*), SUM(CASE WHEN %s THEN 1 ELSE 0 END) FROM dt", cond);
     else {   // indice = valore, ORDER BY intera LIMIT (lettura della sola colonna dell'ordinamento, poi le righe)
