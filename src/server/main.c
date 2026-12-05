@@ -212,7 +212,7 @@ static void usage(const char* argv0) {
            "      --allow-procs     also run the \"procs\" listed in the segvault.json of a project, on its first\n"
            "                        request (off by default: a folder copied from others must not start programs)\n"
            "      --mail-port P     catch outgoing email: an SMTP server on port P (e.g. 1025) keeps every message\n"
-           "                        instead of delivering it; read them at http://localhost:PORT/.segvault/mail/\n"
+           "                        instead of delivering it; read them at http://" SV_ADMIN_HOST ":PORT/.segvault/mail/\n"
            "                        (PHP mail() is routed there automatically)\n"
            "      --mail-dir DIR    where caught messages are kept (default DATA/mail)\n"
            "      --redis-port P    a Redis-compatible cache on 127.0.0.1:P (6379 is Redis's): Laravel / Symfony cache\n"
@@ -501,6 +501,9 @@ int main(int argc, char** argv) {
         if (strlen(mysql_sock_buf) < 100) cfg.mysql_socket = mysql_sock_buf;
     }
 #endif
+    static char admin_key_buf[1200];            // chiave delle pagine di amministrazione (solo il proprietario)
+    snprintf(admin_key_buf, sizeof(admin_key_buf), "%s/admin-key", data_dir);
+    cfg.admin_key_file = admin_key_buf;
     static char mail_dir_buf[1200];
     if (cfg.mail && !cfg.mail_dir) {
         snprintf(mail_dir_buf, sizeof(mail_dir_buf), "%s/mail", data_dir);
@@ -569,7 +572,7 @@ int main(int argc, char** argv) {
            cfg.require_login ? ", login required" : cfg.token && cfg.token[0] ? ", token required" : "");
     if (cfg.static_dir) printf("  web site: http://%s:%d/          (files of %s)\n", host, port, cfg.static_dir);
     if (cfg.static_dir && !cfg.no_auto_sites)
-        printf("  sites:    http://FOLDER.localhost:%d/  (every folder of the web site; list: http://localhost:%d/.segvault/)\n", port, port);
+        printf("  sites:    http://FOLDER.localhost:%d/  (every folder of the web site; list on the admin page below)\n", port);
     for (int i = 0; i < cfg.n_sites; i++)
         printf("  site:     http://%s%s:%d/  -> %s\n", cfg.sites[i].name, strchr(cfg.sites[i].name, '.') ? "" : ".localhost", port, cfg.sites[i].target);
     if (sv_server_php(g_server)[0]) {
@@ -581,8 +584,14 @@ int main(int argc, char** argv) {
     if (sv_server_redis_port(g_server))
         printf("  redis:    redis://127.0.0.1:%d   (Laravel REDIS_PORT, WordPress WP_REDIS_PORT; no Lua scripts)\n", sv_server_redis_port(g_server));
     if (sv_server_mail_port(g_server))
-        printf("  mail:     smtp://127.0.0.1:%d  -> http://localhost:%d/.segvault/mail/  (%d messages)\n",
+        printf("  mail:     smtp://127.0.0.1:%d  -> http://" SV_ADMIN_HOST ":%d/.segvault/mail/  (%d messages)\n",
                sv_server_mail_port(g_server), port, sv_server_mail_count(g_server));
+    {   // pagine di amministrazione (cruscotto, posta): un'origine tutta loro e un link monouso per entrare
+        char al[400];
+        if (sv_server_admin_link(g_server, NULL, al, sizeof(al)))
+            printf("  admin:    %s\n            (opens the dashboard once, valid 10 minutes; a new one: POST %s/admin-link)\n", al,
+                   sv_server_api_prefix(g_server)[0] ? sv_server_api_prefix(g_server) : "/api/v1");
+    }
     if (sv_server_api_prefix(g_server)[0]) printf("  API:      http://%s:%d%s\n", host, port, sv_server_api_prefix(g_server));
     else printf("  API:      off (--api-prefix none)\n");
     if (cfg.mysql) printf("  MySQL:    %s:%d   (e.g. mysql -h %s -P %d -u root%s)\n", host, sv_server_mysql_port(g_server), host,

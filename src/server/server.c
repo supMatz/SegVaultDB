@@ -230,6 +230,11 @@ struct SvServer {
     pthread_t      reaper;
 #endif
     struct InnerPool* inner;            // pool fisso per gli stream HTTP/2 in memoria (NULL = non ancora avviato)
+    // pagine di amministrazione (SV_ADMIN_HOST): chiave dell'installazione che firma i cookie di sessione e codici dei
+    // link monouso (con conn_mx)
+    uint8_t        admin_key[32];
+    char           admin_code[4][48];
+    double         admin_code_exp[4];
     bool           inner_registered;    // sv_inner_register fatto per port
 };
 
@@ -291,6 +296,11 @@ typedef struct {
     int    https_port;
     bool   rw_done;                     // .htaccess già applicato
     bool   no_listing;                  // Options -Indexes in un .htaccess
+    bool   admin_host;                  // Host = SV_ADMIN_HOST: solo pagine di amministrazione, nessun sito
+    bool   admin_hdr;                   // X-SegVault-Admin presente (le modifiche lo vogliono: da un'altra origine
+                                        // un header personalizzato chiede un preflight CORS, che non si concede)
+    char   admin_cookie[200];           // valore del cookie sv_admin
+    char   fetch_site[24];              // Sec-Fetch-Site
 } Request;
 
 typedef struct {
@@ -2145,6 +2155,7 @@ static void resolve_site(SvServer* s, Request* rq) {
     while (l > 0 && h[l - 1] == '.') h[--l] = '\0';          // "blog.localhost."
     for (size_t i = 0; i < l; i++) h[i] = (char)tolower((unsigned char)h[i]);
     if (!l) return;
+    if (!strcmp(h, SV_ADMIN_HOST)) { rq->admin_host = true; rq->root = NULL; return; }   // riservato: mai un sito né file
     if (find_site(s, h, l)) { use_site(s, rq, h, l); return; }
     static const char* const SUF[] = { ".localhost", ".test" };
     for (int k = 0; k < 2; k++) {
@@ -2169,6 +2180,10 @@ static bool client_is_local(const Request* rq) {
     return !rq->tunneled && rq->client && (!strncmp(rq->client, "127.", 4) || !strcmp(rq->client, "::1"));
 }
 static bool admin_request(const Request* rq);
+static bool admin_moved(SvServer* s, const Request* rq, Response* rs, const char* path);
+#ifdef _WIN32
+int sv_win_private(const char* path, int is_dir);      // src/platform/win_acl.c
+#endif
 
 static void html_esc(JsonBuf* b, const char* t) {
     for (; *t; t++) {
@@ -2791,7 +2806,7 @@ static void handle_web(SvServer* s, Request* rq, Response* rs) {
                 snprintf(idx, sizeof(idx), "%sindex.html", full);
                 if (!path_is(idx, S_IFREG)) {
                     if (!get) { web_not_found(rq, rs); return; }
-                    if (!strcmp(p, "/") && admin_request(rq)) dashboard(s, rs);
+                    if (!strcmp(p, "/") && admin_moved(s, rq, rs, "/.segvault/")) {}   // il cruscotto sta altrove
                     else if (s->cfg.dir_listing && !rq->no_listing) dir_listing(rq, rs, full);
                     else web_not_found(rq, rs);
                     return;
@@ -2849,13 +2864,115 @@ static bool is_loopback_host(const char* h) {
     return !strcasecmp(name, "localhost") || !strncmp(name, "127.", 4) || !strcmp(name, "[::1]");
 }
 
-// pagine di amministrazione del computer (cruscotto, posta catturata con il suo inoltro): solo da questo computer,
-// con un Host locale (DNS rebinding: un dominio che punta a 127.0.0.1 farebbe leggere le email catturate, link di
-// reset compresi, a una pagina qualsiasi aperta nel browser) e non sugli host dei siti (blog.localhost, *.test, siti
-// configurati: il codice di terzi di un sito, plugin o pacchetti npm, le leggerebbe con una fetch della stessa origine,
-// che non manda Origin). Senza Host (HTTP/1.0, client non browser) basta l'indirizzo locale
+// pagine di amministrazione del computer (cruscotto, posta catturata con il suo inoltro): solo da questo computer e
+// solo sull'host SV_ADMIN_HOST (un'origine tutta loro). Prima rispondevano su ogni host locale che non fosse un sito,
+// quindi anche su http://localhost:PORTA/, dove sta il sito predefinito (la cartella web, come htdocs di XAMPP): il
+// suo JavaScript, o un plugin, le leggeva con una fetch della stessa origine (email catturate, link di reset compresi).
+// Un dominio che punta a 127.0.0.1 (DNS rebinding) non ha questo Host. In più ci vuole il cookie di sessione (admin_ok)
 static bool admin_request(const Request* rq) {
-    return client_is_local(rq) && (!rq->host[0] || is_loopback_host(rq->host)) && !rq->site[0];
+    return client_is_local(rq) && rq->admin_host;
+}
+
+// HMAC-SHA256 (RFC 2104) del testo msg con la chiave dell'installazione
+static void admin_hmac(const uint8_t key[32], const char* msg, char hex[65]) {
+    size_t ml = strlen(msg);
+    uint8_t* b = malloc(64 + (ml > 32 ? ml : 32));
+    uint8_t ih[32], mac[32];
+    memset(mac, 0, sizeof(mac));
+    if (b) {
+        for (int i = 0; i < 64; i++) b[i] = (uint8_t)((i < 32 ? key[i] : 0) ^ 0x36);
+        memcpy(b + 64, msg, ml);
+        auth_sha256(b, 64 + ml, ih);
+        for (int i = 0; i < 64; i++) b[i] = (uint8_t)((i < 32 ? key[i] : 0) ^ 0x5c);
+        memcpy(b + 64, ih, 32);
+        auth_sha256(b, 96, mac);
+        free(b);
+    }
+    static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < 32; i++) { hex[2 * i] = hx[mac[i] >> 4]; hex[2 * i + 1] = hx[mac[i] & 15]; }
+    hex[64] = '\0';
+}
+// cookie di sessione: "1.SCADENZA.CASUALE.HMAC" (30 giorni). Niente stato nel server: vale finché la chiave non cambia
+static bool admin_cookie_make(SvServer* s, char* out, size_t n) {
+    char nonce[40], msg[96], mac[65];
+    if (!sv_random_token(nonce, 16)) return false;
+    snprintf(msg, sizeof(msg), "1.%lld.%s", (long long)time(NULL) + 30LL * 86400, nonce);
+    admin_hmac(s->admin_key, msg, mac);
+    snprintf(out, n, "%s.%s", msg, mac);
+    return true;
+}
+static bool admin_ok(SvServer* s, const Request* rq) {
+    const char* c = rq->admin_cookie;
+    const char* dot = strrchr(c, '.');
+    if (strncmp(c, "1.", 2) || !dot || strlen(dot + 1) != 64 || (size_t)(dot - c) >= 96) return false;
+    char msg[96], mac[65];
+    memcpy(msg, c, (size_t)(dot - c));
+    msg[dot - c] = '\0';
+    if (atoll(msg + 2) < (long long)time(NULL)) return false;
+    admin_hmac(s->admin_key, msg, mac);
+    return secret_equal(mac, dot + 1);
+}
+// codice monouso di un link (admin_login): valido una volta, per 10 minuti
+static bool admin_code_take(SvServer* s, const char* code) {
+    if (strlen(code) != 32) return false;
+    bool ok = false;
+    double now = now_ms();
+    mx_lock(&s->conn_mx);
+    for (int i = 0; i < 4; i++)
+        if (s->admin_code[i][0] && s->admin_code_exp[i] > now && secret_equal(s->admin_code[i], code)) { s->admin_code[i][0] = '\0'; ok = true; }
+    mx_unlock(&s->conn_mx);
+    return ok;
+}
+bool sv_server_admin_link(SvServer* s, const char* next, char* out, size_t n) {
+    char code[40];
+    if (!s || !out || !sv_random_token(code, 16)) return false;
+    double now = now_ms();
+    mx_lock(&s->conn_mx);
+    int k = 0;
+    for (int i = 1; i < 4; i++) if (s->admin_code_exp[i] < s->admin_code_exp[k]) k = i;   // il più vecchio o scaduto
+    snprintf(s->admin_code[k], sizeof(s->admin_code[k]), "%s", code);
+    s->admin_code_exp[k] = now + 10 * 60 * 1000;
+    mx_unlock(&s->conn_mx);
+    bool nx = next && !strncmp(next, "/.segvault/", 11) && !strpbrk(next, "\r\n\\&#") && !strstr(next, "//");
+    snprintf(out, n, "http://%s:%d/.segvault/login?code=%s%s%s", SV_ADMIN_HOST, s->port, code, nx ? "&next=" : "", nx ? next : "");
+    return true;
+}
+// chiave dell'installazione: dal file (64 cifre esadecimali), altrimenti nuova (e salvata, solo il proprietario)
+static bool admin_key_load(SvServer* s) {
+    const char* path = s->cfg.admin_key_file;
+    char hx[80] = "";
+    bool have = false;
+    if (path) {
+        FILE* f = fopen(path, "rb" SV_FE);
+        if (f) { size_t l = fread(hx, 1, 64, f); fclose(f); hx[l < 64 ? l : 64] = '\0'; have = l == 64 && strspn(hx, "0123456789abcdef") == 64; }
+    }
+    if (!have) {
+        if (!sv_random_token(hx, 32)) return false;
+        if (path) {
+            remove(path);                                     // (un file rovinato si rifà: le sessioni vecchie scadono)
+#ifdef _WIN32
+            FILE* f = fopen(path, "wb");
+#else
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            FILE* f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+            if (!f && fd >= 0) close(fd);
+#endif
+            if (f) {
+                bool ok = fprintf(f, "%s\n", hx) > 0;
+                ok = fclose(f) == 0 && ok;
+#ifdef _WIN32
+                if (ok) sv_win_private(path, 0);
+#endif
+                if (!ok) remove(path);
+            }
+        }
+    }
+    for (int i = 0; i < 32; i++) {
+        char b[3] = { hx[2 * i], hx[2 * i + 1], 0 };
+        s->admin_key[i] = (uint8_t)strtoul(b, NULL, 16);
+    }
+    memset(hx, 0, sizeof(hx));
+    return true;
 }
 
 // Difesa dai siti aperti nel browser dell'utente:
@@ -3108,7 +3225,7 @@ static void metrics_text(SvServer* s, JsonBuf* b) {
 
 // percorsi dell'API di SegVault (dopo il prefisso)
 static bool api_route(const char* sub) {
-    static const char* const R[] = { "/health", "/status", "/metrics", "/query", "/endpoints", "/sessions", "/databases" };
+    static const char* const R[] = { "/health", "/status", "/metrics", "/query", "/endpoints", "/sessions", "/databases", "/admin-link" };
     for (size_t i = 0; i < sizeof(R) / sizeof(R[0]); i++) {
         size_t l = strlen(R[i]);
         if (!strncmp(sub, R[i], l) && (sub[l] == '\0' || sub[l] == '/')) return true;
@@ -3156,6 +3273,125 @@ static void mail_events(SvServer* s, Request* rq, Response* rs) {
 
 static int peer_same_user(sock_t fd, bool unix_sock, const char* ip, int port, int local_port);   // (P4.21, più avanti)
 static int sock_local_port(sock_t fd);
+
+// http://localhost:PORTA/.segvault/... (o la pagina principale senza index): rimando alla stessa pagina su SV_ADMIN_HOST,
+// solo per chi è su questo computer, su un host locale e non su un sito. false = non è il caso (si continua)
+static bool admin_moved(SvServer* s, const Request* rq, Response* rs, const char* path) {
+    if (!client_is_local(rq) || rq->site[0] || (rq->host[0] && !is_loopback_host(rq->host))) return false;
+    // la porta dell'Host (quella che il browser usa), altrimenti quella del server
+    char port[16] = "";
+    const char* c = rq->host[0] == '[' ? strstr(rq->host, "]:") : strrchr(rq->host, ':');
+    if (c) snprintf(port, sizeof(port), "%.10s", c + (rq->host[0] == '[' ? 2 : 1));
+    else if (!rq->https) snprintf(port, sizeof(port), "%d", s->port);
+    bool keepq = path == rq->path && rq->query[0];          // la stessa pagina: anche la query
+    char loc[1500];
+    snprintf(loc, sizeof(loc), "Location: %s://%s%s%s%.1000s%s%.400s\r\nCache-Control: no-store\r\n", rq->https ? "https" : "http",
+             SV_ADMIN_HOST, port[0] ? ":" : "", port, path, keepq ? "?" : "", keepq ? rq->query : "");
+    set_own_headers(rs, loc);
+    rs->status = 302;
+    rs->content_type = "text/plain; charset=utf-8";
+    jb_lit(&rs->body, "The SegVault admin pages moved to http://" SV_ADMIN_HOST "/.segvault/\n");
+    return true;
+}
+
+// intestazioni di ogni pagina di amministrazione (più quelle della pagina, per esempio il CSP sandbox di una email):
+// non incorniciabili da altre origini, nessun Referer verso fuori, niente cache
+static void admin_headers(Response* rs) {
+    char h[2048];
+    snprintf(h, sizeof(h), "%.1500sX-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: frame-ancestors 'self'\r\n"
+             "Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n", rs->extra_headers ? rs->extra_headers : "");
+    set_own_headers(rs, h);
+}
+
+static void admin_page(Response* rs, int status, const char* title, const char* msg) {
+    rs->status = status;
+    rs->content_type = "text/html; charset=utf-8";
+    jb_lit(&rs->body, "<!doctype html><meta charset=utf-8><title>SegVault</title><style>body{font:15px system-ui,sans-serif;"
+                      "max-width:640px;margin:60px auto;padding:0 20px;color:#222}code{background:#f2f2f2;padding:2px 5px;border-radius:4px}</style><h1>");
+    jb_raw(&rs->body, title, strlen(title));
+    jb_lit(&rs->body, "</h1><p>");
+    jb_raw(&rs->body, msg, strlen(msg));
+    jb_lit(&rs->body, "</p>");
+}
+
+// GET /.segvault/login?code=...&next=...: un link monouso (sv_server_admin_link) lascia il cookie di sessione
+static void admin_login(SvServer* s, Request* rq, Response* rs) {
+    char code[64] = "", next[600] = "";
+    query_param(rq->query, "code", code, sizeof(code));
+    query_param(rq->query, "next", next, sizeof(next));
+    if (strcmp(rq->method, "GET") || !code[0] || !admin_code_take(s, code)) {
+        admin_page(rs, 403, "This link has expired",
+                   "Admin links work once and for 10 minutes. Open the admin pages again from the SegVault app "
+                   "(Server panel), or ask the server for a new link: <code>POST /api/v1/admin-link</code> with <code>Authorization: Bearer</code> and the root password.");
+        admin_headers(rs);
+        return;
+    }
+    char ck[200];
+    if (!admin_cookie_make(s, ck, sizeof(ck))) { json_error(rs, 500, "cannot create the session"); return; }
+    if (strncmp(next, "/.segvault/", 11) || strpbrk(next, "\r\n\\") || strstr(next, "//")) snprintf(next, sizeof(next), "/.segvault/");
+    char h[1200];
+    snprintf(h, sizeof(h), "Set-Cookie: sv_admin=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000%s\r\nLocation: %s\r\n",
+             ck, rq->https ? "; Secure" : "", next);
+    set_own_headers(rs, h);
+    rs->status = 303;
+    rs->content_type = "text/plain; charset=utf-8";
+    jb_lit(&rs->body, "signed in\n");
+    admin_headers(rs);
+}
+
+// richieste su SV_ADMIN_HOST: solo da questo computer, solo con il cookie di sessione; le modifiche (POST, DELETE)
+// vogliono anche Origin uguale, Sec-Fetch-Site same-origin (se il browser lo manda) e X-SegVault-Admin
+static void admin_route(SvServer* s, Request* rq, Response* rs) {
+    if (!admin_request(rq)) { json_error(rs, 403, "the SegVault admin pages answer only on this computer"); return; }
+    if (!strcmp(rq->path, "/.segvault/login")) { admin_login(s, rq, rs); return; }
+    // programmi e test automatici (l'API della posta da Playwright, pytest): il segreto come token. Un browser non
+    // aggiunge Authorization da un'altra origine senza preflight, quindi niente CSRF e niente altri controlli
+    const char* sec = s->token ? s->token : s->root_pw;
+    bool bearer = sec && rq->auth[0] && !strncasecmp(rq->auth, "Bearer ", 7) && secret_equal(rq->auth + 7, sec);
+    if (!bearer && (!rq->admin_cookie[0] || !admin_ok(s, rq))) {
+        admin_page(rs, 401, "Sign in to SegVault",
+                   "Open the admin pages from the SegVault app (Server panel), or use the link printed by "
+                   "<code>segvault-server</code> when it starts. A new link: <code>POST /api/v1/admin-link</code> with the root password.");
+        admin_headers(rs);
+        return;
+    }
+    bool get = !strcmp(rq->method, "GET") || !strcmp(rq->method, "HEAD");
+    if (!get && !bearer) {
+        bool same = rq->origin[0] && ((!strncmp(rq->origin, "http://", 7) && !strcasecmp(rq->origin + 7, rq->host)) ||
+                                      (!strncmp(rq->origin, "https://", 8) && !strcasecmp(rq->origin + 8, rq->host)));
+        if (!same || (rq->fetch_site[0] && strcmp(rq->fetch_site, "same-origin")) || !rq->admin_hdr) {
+            json_error(rs, 403, "changes come only from the SegVault admin pages (Origin, Sec-Fetch-Site, X-SegVault-Admin)");
+            admin_headers(rs);
+            return;
+        }
+    }
+    if (!strcmp(rq->path, "/")) {
+        set_own_headers(rs, "Location: /.segvault/\r\n");
+        rs->status = 302;
+        rs->content_type = "text/plain; charset=utf-8";
+        jb_lit(&rs->body, "moved\n");
+        return;
+    }
+    if (!strcmp(rq->path, "/.segvault/mail") || !strncmp(rq->path, "/.segvault/mail/", 16)) {
+        if (!s->mail) { json_error(rs, 404, "the mail catcher is off (start the server with --mail-port 1025)"); admin_headers(rs); return; }
+        if (!strcmp(rq->path, "/.segvault/mail/api/events")) {
+            if (strcmp(rq->method, "GET")) { json_error(rs, 405, "use GET"); return; }
+            mail_events(s, rq, rs);
+            return;
+        }
+        const char* ct = NULL;
+        const char* xh = NULL;
+        int st = mail_web(s->mail, rq->method, rq->path + 15, rq->query, &rs->body, &ct, &xh);
+        if (st == 0 || st == 405) { free(rs->body.data); memset(&rs->body, 0, sizeof(rs->body)); json_error(rs, st ? 405 : 404, st ? "method not allowed" : "not found"); admin_headers(rs); return; }
+        rs->status = st;
+        rs->content_type = ct;
+        rs->extra_headers = xh;
+        admin_headers(rs);
+        return;
+    }
+    if (!strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11)) { dashboard(s, rs); admin_headers(rs); return; }
+    json_error(rs, 404, "not found (the admin pages are under /.segvault/)");
+}
 
 static void route(SvServer* s, Request* rq, Response* rs) {
     size_t apl = strlen(s->api);
@@ -3294,6 +3530,26 @@ static void route(SvServer* s, Request* rq, Response* rs) {
             handle_query(s, rq, rs);
             return;
         }
+        if (!strcmp(sub, "/admin-link")) {                 // un link monouso per le pagine di amministrazione
+            if (strcmp(rq->method, "POST")) { json_error(rs, 405, "use POST"); return; }
+            if (!client_is_local(rq)) { json_error(rs, 403, "admin links are given only to this computer"); return; }
+            // sempre con il segreto (anche dallo stesso utente del sistema: un browser lo è, e il JavaScript di un sito su
+            // localhost non deve poter entrare nelle pagine di amministrazione); senza segreto (--open) come il resto
+            const char* sec = s->token ? s->token : s->root_pw;
+            if (sec && !(rq->auth[0] && !strncasecmp(rq->auth, "Bearer ", 7) && secret_equal(rq->auth + 7, sec))) {
+                rs->extra_headers = "WWW-Authenticate: Bearer\r\n";
+                json_error(rs, 401, "send \"Authorization: Bearer <root password or token>\" (file root-password of the data folder)");
+                return;
+            }
+            char url[400];
+            if (!sv_server_admin_link(s, NULL, url, sizeof(url))) { json_error(rs, 500, "cannot create the link"); return; }
+            rs->status = 200;
+            rs->content_type = "application/json";
+            jb_lit(&rs->body, "{\"ok\":true,\"url\":");
+            jb_str(&rs->body, url);
+            jb_lit(&rs->body, ",\"valid_seconds\":600}");
+            return;
+        }
         if (!strncmp(sub, "/databases", 10) && (sub[10] == '\0' || sub[10] == '/')) {
             if (strcmp(rq->method, "GET") && strcmp(rq->method, "HEAD")) { json_error(rs, 405, "use GET"); return; }
             handle_catalog(s, rq->user, sub + 10, rs);
@@ -3302,30 +3558,13 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         json_error(rs, 404, "unknown endpoint %s", rq->path);
         return;
     }
-    if ((!strcmp(rq->path, "/.segvault/mail") || !strncmp(rq->path, "/.segvault/mail/", 16)) && admin_request(rq)) {
-        if (!s->mail) { json_error(rs, 404, "the mail catcher is off (start the server with --mail-port 1025)"); return; }
-        // da un'altra pagina aperta nel browser non si cancella niente
-        if (strcmp(rq->method, "GET") && strcmp(rq->method, "HEAD") && rq->origin[0] &&
-            !(!strncmp(rq->origin, "http://", 7) && !strcasecmp(rq->origin + 7, rq->host)) &&
-            !(!strncmp(rq->origin, "https://", 8) && !strcasecmp(rq->origin + 8, rq->host))) { json_error(rs, 403, "Origin not allowed"); return; }
-        if (!strcmp(rq->path, "/.segvault/mail/api/events")) {
-            if (strcmp(rq->method, "GET")) { json_error(rs, 405, "use GET"); return; }
-            mail_events(s, rq, rs);
-            return;
-        }
-        const char* ct = NULL;
-        const char* xh = NULL;
-        int st = mail_web(s->mail, rq->method, rq->path + 15, rq->query, &rs->body, &ct, &xh);
-        if (st == 0 || st == 405) { free(rs->body.data); memset(&rs->body, 0, sizeof(rs->body)); json_error(rs, st ? 405 : 404, st ? "method not allowed" : "not found"); return; }
-        rs->status = st;
-        rs->content_type = ct;
-        rs->extra_headers = xh;
-        return;
-    }
-    if ((!strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11)) && admin_request(rq)) { dashboard(s, rs); return; }
+    if (rq->admin_host) { admin_route(s, rq, rs); return; }
+    // le vecchie URL delle pagine di amministrazione (http://localhost:PORTA/.segvault/...): un rimando alla loro origine,
+    // mai dati. Sugli host dei siti /.segvault è un percorso come un altro del sito
+    if ((!strcmp(rq->path, "/.segvault") || !strncmp(rq->path, "/.segvault/", 11)) && admin_moved(s, rq, rs, rq->path)) return;
     if (no_site_here(rq)) { no_site_page(s, rq, rs); return; }   // NOME.localhost senza quel sito: non il cruscotto
     if (rq->root) { handle_web(s, rq, rs); return; }
-    if (!strcmp(rq->path, "/") && admin_request(rq)) { dashboard(s, rs); return; }
+    if (!strcmp(rq->path, "/") && admin_moved(s, rq, rs, "/.segvault/")) return;
     if (apl) json_error(rs, 404, "not found (the API is under %s)", s->api);
     else json_error(rs, 404, "not found");
 }
@@ -3346,6 +3585,22 @@ static void set_timeout(sock_t fd, int ms) {
 
 // valore di un'intestazione senza spazi intorno; false se non entra in out (troncato: la richiesta va
 // rifiutata con 431, mai usata con un valore tagliato)
+// valore del cookie name dall'intestazione Cookie ("a=1; sv_admin=...; b=2"); niente se manca o è troppo lungo
+static void cookie_value(const char* v, const char* name, char* out, size_t outsz) {
+    size_t nl = strlen(name);
+    for (const char* c = v; *c; ) {
+        while (*c == ' ' || *c == '\t' || *c == ';') c++;
+        size_t k = strcspn(c, ";");
+        if (k > nl && !strncmp(c, name, nl) && c[nl] == '=') {
+            size_t vl = k - nl - 1;
+            while (vl && (c[nl + 1 + vl - 1] == ' ' || c[nl + 1 + vl - 1] == '\r' || c[nl + 1 + vl - 1] == '\n')) vl--;
+            if (vl < outsz) { memcpy(out, c + nl + 1, vl); out[vl] = '\0'; }
+            return;
+        }
+        c += k;
+    }
+}
+
 static bool header_value(const char* line, char* out, size_t outsz) {
     while (*line == ' ' || *line == '\t') line++;
     size_t l = strlen(line);
@@ -3451,6 +3706,9 @@ static int parse_head(SvServer* s, char* head, Request* rq) {
             else if (!strcasecmp(p, "Authorization")) { if (!header_value(v, rq->auth, sizeof(rq->auth))) return 431; }
             else if (!strcasecmp(p, "X-SegVault-Session")) { if (!header_value(v, rq->session, sizeof(rq->session))) return 431; }
             else if (!strcasecmp(p, "Origin"))        { if (!header_value(v, rq->origin, sizeof(rq->origin))) return 431; }
+            else if (!strcasecmp(p, "Cookie"))        cookie_value(v, "sv_admin", rq->admin_cookie, sizeof(rq->admin_cookie));
+            else if (!strcasecmp(p, "Sec-Fetch-Site")) header_value(v, rq->fetch_site, sizeof(rq->fetch_site));
+            else if (!strcasecmp(p, "X-SegVault-Admin")) rq->admin_hdr = true;
             else if (!strcasecmp(p, "Host"))          { if (!header_value(v, rq->host, sizeof(rq->host))) return 431; }
             else if (!strcasecmp(p, "Range"))         { if (!header_value(v, rq->range, sizeof(rq->range))) return 431; }
             else if (!strcasecmp(p, "If-None-Match")) header_value(v, rq->if_none_match, sizeof(rq->if_none_match));   // solo cache: tagliato = nessuna corrispondenza
@@ -6235,6 +6493,8 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     mx_init(&s->exec_mx);
     mx_init(&s->svc_mx);
     mx_init(&s->pv_mx);
+    if (!admin_key_load(s)) { snprintf(err, errsz, "cannot create the admin key (random source or %s)", s->cfg.admin_key_file ? s->cfg.admin_key_file : "memory"); sv_server_free(s); return NULL; }
+    s->cfg.admin_key_file = NULL;                     // (stringa di chi chiama: serve solo qui)
     #define DUP(x) ((x) && (x)[0] ? strdup(x) : NULL)
     s->php_cgi_path = DUP(cfg->php_cgi);
     if (s->php_cgi_path) fcgi_version_from_path(s->php_cgi_path, s->php_ver, sizeof(s->php_ver));

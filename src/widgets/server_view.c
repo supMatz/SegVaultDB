@@ -265,7 +265,12 @@ void server_panel_set_paths(ServerPanel* p, const char* data_dir, const char* se
 
 bool server_panel_running(const ServerPanel* p) { return p && p->srv; }
 
-const char* server_panel_dashboard_url(const ServerPanel* p) { return p && p->srv ? p->dash_url : ""; }
+// un link monouso che apre il cruscotto (le pagine di amministrazione vogliono il cookie di sessione che lascia)
+const char* server_panel_dashboard_url(const ServerPanel* p) {
+    static char link[400];
+    if (!p || !p->srv) return "";
+    return sv_server_admin_link(p->srv, NULL, link, sizeof(link)) ? link : p->dash_url;
+}
 
 static bool token_required(void) { return g_settings.server_token || g_settings.server_lan || g_settings.server_cors; }
 
@@ -410,8 +415,9 @@ static void run_server_thread(void* arg) { sv_server_run((SvServer*)arg); }
 static void panel_addrs(ServerPanel* p) {
     if (!p->srv) return;
     snprintf(p->php_desc, sizeof(p->php_desc), "%s", sv_server_php(p->srv));
-    snprintf(p->mail_url, sizeof(p->mail_url), "http://localhost:%d/.segvault/mail/", sv_server_port(p->srv));
-    snprintf(p->dash_url, sizeof(p->dash_url), "http://localhost:%d/.segvault/", sv_server_port(p->srv));
+    // pagine di amministrazione: la loro origine (SV_ADMIN_HOST); aprirle passa da un link monouso (admin_open)
+    snprintf(p->mail_url, sizeof(p->mail_url), "http://%s:%d/.segvault/mail/", SV_ADMIN_HOST, sv_server_port(p->srv));
+    snprintf(p->dash_url, sizeof(p->dash_url), "http://%s:%d/.segvault/", SV_ADMIN_HOST, sv_server_port(p->srv));
     p->mail_count = sv_server_mail_count(p->srv);
     p->https_url[0] = '\0';
     if (sv_server_https_port(p->srv)) snprintf(p->https_url, sizeof(p->https_url), "https://localhost:%d/", sv_server_https_port(p->srv));
@@ -512,7 +518,8 @@ bool server_panel_start(ServerPanel* p) {
     static SvPhpVersion vers[8];
     int nv = php[0] ? fcgi_find_php_versions(found, 8) : 0;
     for (int i = 0; i < nv; i++) { vers[i].version = found[i].version; vers[i].php_cgi = found[i].path; }
-    char mail_dir[600], cert_dir[600];
+    char mail_dir[600], cert_dir[600], admin_key[600];
+    snprintf(admin_key, sizeof(admin_key), "%s%sadmin-key", p->data_dir, p->data_dir[0] ? "/" : "");
     snprintf(cert_dir, sizeof(cert_dir), "%s%scerts", p->data_dir, p->data_dir[0] ? "/" : "");
     snprintf(mail_dir, sizeof(mail_dir), "%s%smail", p->data_dir, p->data_dir[0] ? "/" : "");
     SvServerConfig cfg = {
@@ -523,6 +530,7 @@ bool server_panel_start(ServerPanel* p) {
         .mail        = g_settings.server_mail != 0,
         .mail_port   = g_settings.server_mail_port,
         .mail_dir    = mail_dir,
+        .admin_key_file = admin_key,
         .https       = g_settings.server_https != 0,
         .https_port  = g_settings.server_https_port,
         .cert_dir    = cert_dir,
@@ -1641,11 +1649,13 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
             if (!platform_open_url(p->site_url)) copy_text(p, hit, p->site_url);
             break;
         case HIT_OPEN_MAIL:
-            if (!platform_open_url(p->mail_url)) copy_text(p, hit, p->mail_url);
+        case HIT_OPEN_DASH: {                              // ogni clic un link monouso nuovo (entra e lascia il cookie)
+            char link[400];
+            const char* u = sv_server_admin_link(p->srv, hit == HIT_OPEN_MAIL ? "/.segvault/mail/" : NULL, link, sizeof(link))
+                          ? link : hit == HIT_OPEN_MAIL ? p->mail_url : p->dash_url;
+            if (!platform_open_url(u)) copy_text(p, hit, u);
             break;
-        case HIT_OPEN_DASH:
-            if (!platform_open_url(p->dash_url)) copy_text(p, hit, p->dash_url);
-            break;
+        }
         case HIT_EDIT_PHPINI: {
             // php.ini del php-cgi in uso (creato da php.ini-development se manca); vale dal prossimo avvio
             char php[1024] = "", ini[1200];

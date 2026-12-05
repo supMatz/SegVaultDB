@@ -49,7 +49,7 @@ SEGVAULT_TOKEN=segreto ./segvault-server -b 0.0.0.0   # raggiungibile in rete: i
 | `--trust-ca` | rende fidata la CA locale (browser; anche il sistema se si è root) ed esce |
 | `--cert-dir DIR` | dove tenere la CA (default `DATA/certs`) |
 | `--no-http2` | HTTPS solo con HTTP/1.1 |
-| `--mail-port P` | cattura delle email: un server SMTP sulla porta `P` (es. 1025) tiene ogni messaggio invece di consegnarlo; si leggono su `http://localhost:PORTA/.segvault/mail/` |
+| `--mail-port P` | cattura delle email: un server SMTP sulla porta `P` (es. 1025) tiene ogni messaggio invece di consegnarlo; si leggono su `http://segvault.localhost:PORTA/.segvault/mail/` (vedi *Pagine di amministrazione*) |
 | `--mail-dir DIR` | dove tenere i messaggi catturati (default `DATA/mail`) |
 | `--api-prefix P` | prefisso dell'API (default `/api/v1`; `none` = spenta). Con PHP, i percorsi sotto il prefisso che non sono dell'API vanno al sito |
 | `--max-body MB` | corpo massimo di una richiesta (default 16) |
@@ -152,6 +152,17 @@ tutto il resto (`VARCHAR`, `TEXT`, `DATE`, ...) → stringa. Le date sono string
 | 413 | corpo oltre `--max-body` |
 | 415 | `Content-Type` diverso da `application/json` / `text/plain` |
 | 503 | troppe connessioni contemporanee HTTP (vedi sotto) |
+
+**Pagine di amministrazione.** Cruscotto e posta catturata stanno su un'origine tutta loro,
+`http://segvault.localhost:PORTA/.segvault/` (i browser e curl risolvono `*.localhost` su questo computer), e mai su
+`localhost`: lì c'è il sito predefinito (la cartella web, come htdocs di XAMPP), e il suo JavaScript non deve poterle
+leggere. Le vecchie URL (`http://localhost:PORTA/.segvault/...`) rimandano lì senza dati. Si entra con un link monouso
+(10 minuti) che lascia un cookie di sessione (30 giorni, HttpOnly, SameSite=Strict, solo per quell'host, firmato con la
+chiave `admin-key` della cartella dei dati): lo apre la GUI, lo stampa `segvault-server` all'avvio, e uno nuovo arriva da
+`POST /api/v1/admin-link` con `Authorization: Bearer <password di root o token>` (risposta `{"url": ...}`). Senza cookie
+le pagine rispondono 401 anche in lettura. Le modifiche (POST, DELETE) dal browser vogliono in più `Origin` uguale,
+`Sec-Fetch-Site: same-origin` (se il browser lo manda) e l'intestazione `X-SegVault-Admin`; i programmi possono usare
+invece `Authorization: Bearer` con lo stesso segreto. Solo da questo computer.
 
 **Limiti di connessione.** HTTP/HTTPS, MySQL e SMTP hanno budget separati: 64 connessioni HTTP (256 con HTTPS,
 `--max-http-connections N`), 151 MySQL come MariaDB (`--max-connections N`, è anche `@@max_connections`; oltre:
@@ -450,9 +461,10 @@ messaggio (qualsiasi utente e password, niente TLS) e lo salva in `DATA/mail/ID.
   Nodemailer `{ host: '127.0.0.1', port: 1025, secure: false }`; Django `EMAIL_HOST='127.0.0.1'`,
   `EMAIL_PORT=1025`; WordPress e `mail()` di PHP: niente da fare (SegVault imposta `sendmail_path`
   o `SMTP` / `smtp_port` dei processi `php-cgi` che avvia).
-- `http://localhost:PORTA/.segvault/mail/`: elenco aggiornato da solo, ricerca, HTML (in un iframe
+- `http://segvault.localhost:PORTA/.segvault/mail/`: elenco aggiornato da solo, ricerca, HTML (in un iframe
   `sandbox`, senza script), testo, sorgente `.eml`, allegati, cancellazione.
-- API per i test automatici (Playwright, Cypress, PHPUnit, pytest):
+- API per i test automatici (Playwright, Cypress, PHPUnit, pytest), su `http://segvault.localhost:PORTA` con
+  `Authorization: Bearer <password di root o token>` (la password è nel file `root-password` della cartella dei dati):
 
 | Richiesta | Risposta |
 |---|---|

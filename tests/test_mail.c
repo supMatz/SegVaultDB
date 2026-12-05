@@ -62,11 +62,39 @@ static int cmd(int fd, const char* c, char* last, size_t n) { wr(fd, c); return 
 
 typedef struct { int status; char head[8192]; char* body; size_t len; } Resp;
 
+// pagine di amministrazione: su SV_ADMIN_HOST con il cookie di sessione del server in prova (adm_use dopo ogni avvio;
+// l'accesso col link monouso alla prima richiesta). Senza host esplicito http_host va lì, e nelle modifiche manda
+// Origin e X-SegVault-Admin come la pagina della posta (se extra non ha già un Origin)
+static SvServer* g_adm_srv;
+static char g_adm_cookie[256];
+static void adm_use(SvServer* s) { g_adm_srv = s; g_adm_cookie[0] = '\0'; }
+static Resp http_raw(int port, const char* host, const char* method, const char* path, const char* extra);
+static void adm_login(int port) {
+    char link[400], path[400], hh[100];
+    if (!g_adm_srv || !sv_server_admin_link(g_adm_srv, NULL, link, sizeof(link))) return;
+    const char* p = strstr(link, "/.segvault/login");
+    snprintf(path, sizeof(path), "%s", p ? p : "/");
+    snprintf(hh, sizeof(hh), SV_ADMIN_HOST ":%d", port);
+    Resp r = http_raw(port, hh, "GET", path, NULL);
+    const char* c = strstr(r.head, "sv_admin=");
+    if (c) { size_t l = strcspn(c, ";\r\n"); snprintf(g_adm_cookie, sizeof(g_adm_cookie), "%.*s", (int)l, c); }
+    free(r.body);
+}
 static Resp http_host(int port, const char* host, const char* method, const char* path, const char* extra) {
+    if (host) return http_raw(port, host, method, path, extra);
+    if (!g_adm_cookie[0]) adm_login(port);
+    char hh[100], ex[1500];
+    snprintf(hh, sizeof(hh), SV_ADMIN_HOST ":%d", port);
+    bool mod = strcmp(method, "GET") && strcmp(method, "HEAD") && !(extra && strstr(extra, "Origin:"));
+    snprintf(ex, sizeof(ex), "Cookie: %s\r\n%s%s%s%s", g_adm_cookie, mod ? "Origin: http://" : "", mod ? hh : "",
+             mod ? "\r\nX-SegVault-Admin: 1\r\nSec-Fetch-Site: same-origin\r\n" : "", extra ? extra : "");
+    return http_raw(port, hh, method, path, ex);
+}
+static Resp http_raw(int port, const char* host, const char* method, const char* path, const char* extra) {
     Resp r = {0};
     int fd = connect_to(port);
-    char q[2048], h[300];
-    if (host) snprintf(h, sizeof(h), "%s", host); else snprintf(h, sizeof(h), "localhost:%d", port);
+    char q[4096], h[300];
+    snprintf(h, sizeof(h), "%s", host);
     snprintf(q, sizeof(q), "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s\r\n", method, path, h, extra ? extra : "");
     wr(fd, q);
     size_t cap = 4 << 20, have = 0;
@@ -240,6 +268,7 @@ int main(int argc, char** argv) {
     SvServerConfig cfg = { .port = 0, .quiet = true, .mail = true, .mail_port = 0, .mail_dir = mdir, .static_dir = www };
     char err[300];
     SvServer* s = sv_server_start(&cfg, err, sizeof(err));
+    adm_use(s);
     if (!s) { printf("server: %s\n", err); return 1; }
     pthread_t th;
     pthread_create(&th, NULL, run_server, s);
@@ -284,7 +313,10 @@ int main(int argc, char** argv) {
     // P4.14: flusso di eventi della pagina della posta: un evento entro 100 ms dalla fine di DATA
     {
         int ev = connect_to(port);
-        wr(ev, "GET /.segvault/mail/api/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n");
+        if (!g_adm_cookie[0]) adm_login(port);
+        char evq[600];
+        snprintf(evq, sizeof(evq), "GET /.segvault/mail/api/events HTTP/1.1\r\nHost: " SV_ADMIN_HOST ":%d\r\nCookie: %s\r\nAccept: text/event-stream\r\n\r\n", port, g_adm_cookie);
+        wr(ev, evq);
         char hb[1024] = "";
         size_t hl = 0;
         while (hl < sizeof(hb) - 1 && !strstr(hb, "retry: 2000\n\n")) {
@@ -375,12 +407,52 @@ int main(int argc, char** argv) {
         r = http_host(port, hh, "POST", "/.segvault/mail/api/messages/1/release", "Content-Length: 0\r\n");
         CHECK(!has(&r, "relay") || r.status == 404, "release refused on a site's host: %d %.100s", r.status, r.body);
         free(r.body);
+        // le vecchie URL (localhost, 127.0.0.1): un rimando all'origine delle pagine di amministrazione, mai dati
         snprintf(hh, sizeof(hh), "127.0.0.1:%d", port);
         r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", NULL);
-        CHECK(r.status == 200 && has(&r, "\"total\""), "mail API on 127.0.0.1: %d", r.status);
+        CHECK(r.status == 302 && strstr(r.head, "Location: http://" SV_ADMIN_HOST) && !has(&r, "\"total\""), "old mail URL on 127.0.0.1 redirects: %d %.200s", r.status, r.head);
+        free(r.body);
+        snprintf(hh, sizeof(hh), "localhost:%d", port);
+        r = http_host(port, hh, "GET", "/.segvault/mail/api/messages?to=x", NULL);
+        CHECK(r.status == 302 && strstr(r.head, "/.segvault/mail/api/messages?to=x") && !has(&r, "Reset password"), "old mail URL on localhost redirects: %d %.200s", r.status, r.head);
+        free(r.body);
+        // sull'host di amministrazione: senza cookie niente (nemmeno le letture), con un cookie falso nemmeno
+        snprintf(hh, sizeof(hh), SV_ADMIN_HOST ":%d", port);
+        r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", NULL);
+        CHECK(r.status == 401 && !has(&r, "\"total\""), "admin host without the session cookie: %d", r.status);
+        free(r.body);
+        char forged[200];
+        snprintf(forged, sizeof(forged), "Cookie: sv_admin=1.9999999999.00112233445566778899aabbccddeeff.%064d\r\n", 0);
+        r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", forged);
+        CHECK(r.status == 401, "forged session cookie refused: %d", r.status);
+        free(r.body);
+        // il link monouso: una volta sola; il cookie è HttpOnly, SameSite=Strict, solo di questo host
+        char link[400];
+        CHECK(sv_server_admin_link(s, "/.segvault/mail/", link, sizeof(link)), "admin link");
+        const char* lp = strstr(link, "/.segvault/login");
+        r = http_host(port, hh, "GET", lp ? lp : "/", NULL);
+        CHECK(r.status == 303 && strstr(r.head, "HttpOnly") && strstr(r.head, "SameSite=Strict") && !strstr(r.head, "Domain=") &&
+              strstr(r.head, "Location: /.segvault/mail/"), "login link sets the session cookie: %d %.300s", r.status, r.head);
+        free(r.body);
+        r = http_host(port, hh, "GET", lp ? lp : "/", NULL);
+        CHECK(r.status == 403, "login link works only once: %d", r.status);
+        free(r.body);
+        // una modifica senza X-SegVault-Admin, o con Sec-Fetch-Site di un altro sito: rifiutata anche col cookie
+        char ex[600];
+        snprintf(ex, sizeof(ex), "Cookie: %s\r\nOrigin: http://%s\r\nContent-Length: 0\r\n", g_adm_cookie, hh);
+        r = http_host(port, hh, "POST", "/.segvault/mail/api/messages/1/release", ex);
+        CHECK(r.status == 403, "change without X-SegVault-Admin refused: %d", r.status);
+        free(r.body);
+        snprintf(ex, sizeof(ex), "Cookie: %s\r\nOrigin: http://%s\r\nX-SegVault-Admin: 1\r\nSec-Fetch-Site: same-site\r\n", g_adm_cookie, hh);
+        r = http_host(port, hh, "DELETE", "/.segvault/mail/api/messages/1", ex);
+        CHECK(r.status == 403 && sv_server_mail_count(s) == 2, "change from another site of *.localhost refused: %d", r.status);
+        free(r.body);
+        r = http(port, "GET", "/.segvault/mail/api/messages", NULL);
+        CHECK(r.status == 200 && has(&r, "\"total\"") && strstr(r.head, "X-Frame-Options: SAMEORIGIN") && strstr(r.head, "Cache-Control: no-store"),
+              "mail API with the session: %d %.200s", r.status, r.head);
     }
     free(r.body);
-    r = http(port, "GET", "/", NULL);
+    r = http(port, "GET", "/.segvault/", NULL);
     CHECK(has(&r, "Mail catcher") && has(&r, "2 messages"), "dashboard card: %s", r.body);
     free(r.body);
     r = http(port, "DELETE", "/.segvault/mail/api/messages/2", "Origin: http://evil.example\r\n");
@@ -424,6 +496,7 @@ int main(int argc, char** argv) {
     pthread_join(th, NULL);
     sv_server_free(s);
     s = sv_server_start(&cfg, err, sizeof(err));
+    adm_use(s);
     pthread_create(&th, NULL, run_server, s);
     port = sv_server_port(s);
     mport = sv_server_mail_port(s);
@@ -479,11 +552,14 @@ int main(int argc, char** argv) {
         c2.php_workers = 1;
         c2.self_exe = self;
         s = sv_server_start(&c2, err, sizeof(err));
+        adm_use(s);
         CHECK(s != NULL, "server with PHP: %s", err);
         if (s) {
             pthread_create(&th, NULL, run_server, s);
             port = sv_server_port(s);
-            r = http(port, "GET", "/send.php", NULL);
+            char lh[64];
+            snprintf(lh, sizeof(lh), "localhost:%d", port);
+            r = http_host(port, lh, "GET", "/send.php", NULL);      // (una pagina del sito: sull'host del sito)
             CHECK(r.status == 200 && has(&r, "sent"), "php mail(): %d %s", r.status, r.body);
             free(r.body);
             r = http(port, "GET", "/.segvault/mail/api/messages/latest", NULL);
@@ -496,9 +572,46 @@ int main(int argc, char** argv) {
         printf("(real php-cgi tested: %s)\n", php);
     }
 
+    // programmi e test automatici: le pagine di amministrazione con il segreto come token (senza cookie, senza Origin);
+    // il link monouso via API solo con il segreto, anche dallo stesso utente del sistema
+    {
+        SvServerConfig cb = cfg;
+        cb.token = "tokm";
+        s = sv_server_start(&cb, err, sizeof(err));
+        adm_use(s);
+        CHECK(s != NULL, "server with a token: %s", err);
+        if (s) {
+            pthread_create(&th, NULL, run_server, s);
+            int pb = sv_server_port(s);
+            char hh[64];
+            snprintf(hh, sizeof(hh), SV_ADMIN_HOST ":%d", pb);
+            r = http_raw(pb, hh, "GET", "/.segvault/mail/api/messages", "Authorization: Bearer tokm\r\n");
+            CHECK(r.status == 200 && has(&r, "\"total\""), "mail API with the token: %d %.100s", r.status, r.body);
+            free(r.body);
+            r = http_raw(pb, hh, "GET", "/.segvault/mail/api/messages", "Authorization: Bearer nope\r\n");
+            CHECK(r.status == 401, "wrong token refused: %d", r.status);
+            free(r.body);
+            r = http_raw(pb, hh, "DELETE", "/.segvault/mail/api/messages", "Authorization: Bearer tokm\r\n");
+            CHECK(r.status == 200, "delete with the token (no Origin needed): %d %.100s", r.status, r.body);
+            free(r.body);
+            char lh[64];
+            snprintf(lh, sizeof(lh), "localhost:%d", pb);
+            r = http_raw(pb, lh, "POST", "/api/v1/admin-link", "Content-Length: 0\r\n");
+            CHECK(r.status == 401, "admin link without the token refused: %d", r.status);
+            free(r.body);
+            r = http_raw(pb, lh, "POST", "/api/v1/admin-link", "Authorization: Bearer tokm\r\nContent-Length: 0\r\n");
+            CHECK(r.status == 200 && has(&r, "http://" SV_ADMIN_HOST) && has(&r, "/.segvault/login?code="), "admin link with the token: %d %.200s", r.status, r.body);
+            free(r.body);
+            sv_server_stop(s);
+            pthread_join(th, NULL);
+            sv_server_free(s);
+        }
+    }
+
     // mail spento: niente pagine
     SvServerConfig c3 = { .port = 0, .quiet = true };
     s = sv_server_start(&c3, err, sizeof(err));
+    adm_use(s);
     pthread_create(&th, NULL, run_server, s);
     r = http(sv_server_port(s), "GET", "/.segvault/mail/", NULL);
     CHECK(r.status == 404 && has(&r, "--mail-port"), "mail off: %d %s", r.status, r.body);
