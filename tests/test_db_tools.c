@@ -1,6 +1,6 @@
 // Ricerca in tutto il database e panoramica delle tabelle.
 #include "src/bridge/db_api.h"
-#include "src/widgets/db_tools.h"
+#include "src/app/db_tools.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

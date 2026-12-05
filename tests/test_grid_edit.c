@@ -1,7 +1,7 @@
 // Modifica dei dati nella griglia: analisi dei risultati e SQL generato, eseguito sul motore vero.
 //   make test_grid_edit && ./test_grid_edit
 #include "src/bridge/db_api.h"
-#include "src/widgets/grid_edit.h"
+#include "src/app/grid_edit.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,5 +1,5 @@
 // Encoder PNG: il flusso deflate si decomprime e ridà i dati; chunk e CRC del file sono corretti.
-#include "src/widgets/png_write.h"
+#include "src/app/png_write.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

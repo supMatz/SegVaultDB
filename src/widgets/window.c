@@ -2,14 +2,14 @@
 #include "../platform/platform.h"
 #include "label.h"
 #include "theme.h"
-#include "sql_text.h"
+#include "../app/sql_text.h"
 #include "settings.h"
 #include "result_export.h"
-#include "csv_import.h"
+#include "../app/csv_import.h"
 #include "table_designer.h"
 #include "schema_view.h"
-#include "schema_model.h"
-#include "db_tools.h"
+#include "../app/schema_model.h"
+#include "../app/db_tools.h"
 #include "users_view.h"
 #include "mysql_import.h"
 #include "sql_import.h"
@@ -21,7 +21,7 @@
 #include <ctype.h>
 #include <sys/stat.h>
 #include "platform_compat.h"
-#include "sql_quote.h"
+#include "../app/sql_quote.h"
 #include <errno.h>
 #include <time.h>
 #include <stdatomic.h>

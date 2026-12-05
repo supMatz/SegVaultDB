@@ -17,11 +17,11 @@ SCOPO: server HTTP/1.1 minimo (socket POSIX / Winsock) e API JSON sopra db_api.h
 #include "tls.h"
 #include "h2.h"
 #include "cgi.h"
-#include "../widgets/png_write.h"
+#include "../app/png_write.h"
 #include "../bridge/db_api.h"
 #include "../bridge/auth.h"
 #include "../table/binesc.h"
-#include "../widgets/sql_text.h"
+#include "../app/sql_text.h"
 #include "../../include/common.h"
 
 #include <ctype.h>

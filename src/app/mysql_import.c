@@ -1,5 +1,5 @@
 #include "mysql_import.h"
-#include "../widgets/sql_text.h"
+#include "../app/sql_text.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>

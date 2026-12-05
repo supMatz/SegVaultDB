@@ -1,8 +1,8 @@
 // Dump SQL di un database scritto a blocchi in un file: vedi sql_dump.h (spostato da window.c, CR-M11)
 #include "sql_dump.h"
 #include "../bridge/db_api.h"
-#include "../widgets/grid_edit.h"     // grid_edit_cell_literal: lo stesso quoting della griglia e degli export
-#include "../widgets/sql_quote.h"
+#include "../app/grid_edit.h"     // grid_edit_cell_literal: lo stesso quoting della griglia e degli export
+#include "../app/sql_quote.h"
 #include "../platform_compat.h"
 #include <errno.h>
 #include <stdio.h>

@@ -30,7 +30,7 @@ SCOPO: Layout principale dell'applicazione SegVault.
 #include "splitter.h"
 #include "../bridge/db_api.h"
 #include "server_view.h"
-#include "grid_edit.h"
+#include "../app/grid_edit.h"
 
 #define MENUBAR_H         30   // barra dei menu (File, Edit, ...) sopra la toolbar
 #define TOOLBAR_H         52   // Altezza toolbar in pixel

@@ -1,6 +1,6 @@
 // Designer di tabelle: SQL generato (CREATE / ALTER) ed eseguito sul motore, poi ricaricato dal catalogo.
 #include "src/bridge/db_api.h"
-#include "src/widgets/table_design.h"
+#include "src/app/table_design.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
