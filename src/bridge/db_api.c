@@ -88,6 +88,7 @@ static _Thread_local int g_hold;
 static SvRwLock g_stmt_rw;
 static atomic_int g_ry_live;              // letture in corso che possono cedere
 static atomic_int g_wr_waiting;           // scrittori fermi sul lock del motore (le letture lunghe cedono)
+static _Thread_local bool g_ro_wait_stmt;   // lettura parallela rifiutata per uno statement senza transazione (readonly_exec)
 static atomic_ullong g_reader_yields;     // cessioni delle letture (diagnostica, test)
 static atomic_uint g_ry_poison;           // uno statement non sicuro è passato senza aspettarle: falliscono
 static atomic_int g_stmt_waiting;         // uno statement non sicuro aspetta g_stmt_rw: nessuna lettura nuova lo prende
@@ -5183,6 +5184,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
                 if (!snap_ok) { ok = false; *refused = true; }
                 continue;
             }
+            if (!snap_ok && nh > 0) g_ro_wait_stmt = true;    // (tenuta da uno statement senza transazione: vedi readonly_exec)
             if (snap_ok && g_nsnaps >= SNAP_MAX) snap_ok = false;
             if (snap_ok) snap_ok = sinc_snapshot(nh == 1 ? owner_tx(hs[0]) : 0, 0, q->db, q->table, &g_snaps[g_nsnaps]);   // (incrementale)
             if (snap_ok) g_nsnaps++;
@@ -5271,13 +5273,27 @@ static QueryResult* readonly_exec(const char* sql, const char* dbname, int sess_
     double t0 = get_time_ms();
     // un thread che ha già il lock (esclusivo o in lettura) non lo riprende: la via normale
     if (g_lock_depth || g_rd_depth) { *refused = true; return NULL; }
-    db_rd_lock();
     TokenList* tokens = lexer_tokenize(sql);
     ParseResult* parsed = tokens ? parser_parse(tokens) : NULL;
-    QueryResult* r = readonly_run(tokens, parsed, dbname, sess_db, user, timeout_ms, sink, refused, t0, sess);
+    QueryResult* r = NULL;
+    // P3.15: una tabella letta è tenuta da uno statement senza transazione (di solito un INSERT in autocommit che aspetta
+    // l'fsync del suo COMMIT fuori dal motore): si aspetta fuori dal motore che i lock cambino e si riprova la lettura
+    // parallela, fino a 200 ms. Prima si passava subito alla via normale: motore in esclusiva e lock S sulla tabella, che
+    // fermava gli INSERT seguenti; con 8 INSERT e 12 SELECT sulla stessa tabella, 374 INSERT in 10 s invece di 35 000
+    for (double until = t0 + 200;;) {
+        unsigned long long seq = lk_seq();
+        g_ro_wait_stmt = false;
+        db_rd_lock();
+        r = readonly_run(tokens, parsed, dbname, sess_db, user, timeout_ms, sink, refused, t0, sess);
+        db_rd_unlock(true);
+        bool again = *refused && g_ro_wait_stmt && !r && get_time_ms() < until && (timeout_ms <= 0 || get_time_ms() < t0 + timeout_ms);
+        g_ro_wait_stmt = false;
+        if (!again) break;
+        *refused = false;
+        lk_wait_change(seq, 5);
+    }
     if (parsed) parse_result_free(parsed);
     if (tokens) lexer_free(tokens);
-    db_rd_unlock(true);
     return r;
 }
 
@@ -5407,8 +5423,11 @@ bool db_engine_stats(DbEngineStats* out) {
     return ok;
 }
 
+// (ingresso sicuro: cambia solo lo stato della sessione. Con db_lock ogni statement di scrittura del server, che lo
+// chiama prima di eseguire, aspettava la fine di tutte le letture lunghe sospese e intanto nessuna lettura poteva
+// cedere: con 12 letture da 17 ms, 124 trasferimenti in 10 s invece di 147 000, P3.15)
 bool db_set_user(const char* name) {
-    db_lock();
+    DB_LOCK_SAFE();
     bool ok = !name || !name[0] || auth_user_exists(name);
     if (ok) snprintf(g_session_user, sizeof(g_session_user), "%.63s", name ? name : "");
     db_unlock();
@@ -5417,7 +5436,7 @@ bool db_set_user(const char* name) {
 
 const char* db_session_user(void) {               // copia sotto il lock (g_session_user cambia con la sessione attiva)
     static _Thread_local char buf[sizeof(g_session_user)];
-    db_lock();
+    DB_LOCK_SAFE();
     sv_strlcpy(buf, sizeof(buf), g_session_user);
     db_unlock();
     return buf;
