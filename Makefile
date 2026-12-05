@@ -477,8 +477,12 @@ bench_sql: bench/bench.c $(ENGINE_SRCS)
 #    make bench | make bench-readme (rigenera la sezione del README) | make bench-baseline | make bench-check (CI)
 BENCH_DIR ?= $(CURDIR)/build-bench
 # P3.14: bench sul protocollo MySQL contro MariaDB (MARIADB_DIR=archivio binario estratto, vedi bench/wire.sh)
-bench_wire: bench/wire.c
+bench_wire: bench/wire.c bench/myclient.h
 	$(CC) -std=c11 -O2 -Wall -Wextra -o bench_wire bench/wire.c -pthread
+
+# P3.15: prova di durata con SIGKILL a caso (vedi bench/soak.c e docs/soak-report.md)
+bench_soak: bench/soak.c bench/myclient.h
+	$(CC) -std=c11 -O2 -Wall -Wextra -o bench_soak bench/soak.c -pthread -lm
 
 bench-wire: bench_wire segvault-server
 	BENCH_DIR=$(BENCH_DIR) bench/wire.sh
