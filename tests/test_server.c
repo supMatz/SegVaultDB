@@ -213,12 +213,16 @@ static _Thread_local unsigned g_my_warn;                 // avvisi dell'ultimo O
 static void my_query(My* m, const char* sql, char* out, size_t on) {
     out[0] = '\0';
     size_t ol = 0;
-    uint8_t q[4096];
-    q[0] = 3;
+    uint8_t qb[4096];
     size_t sl = strlen(sql);
+    uint8_t* q = sl + 1 <= sizeof(qb) ? qb : malloc(sl + 1);   // (prima 4 KB fissi: una query più lunga traboccava)
+    if (!q) { snprintf(out, on, "out of memory"); return; }
+    q[0] = 3;
     memcpy(q + 1, sql, sl);
     m->seq = 0;
-    if (!my_wr(m, q, sl + 1)) { snprintf(out, on, "send failed"); return; }
+    bool sent = my_wr(m, q, sl + 1);
+    if (q != qb) free(q);
+    if (!sent) { snprintf(out, on, "send failed"); return; }
     for (bool more = true; more; ) {
         more = false;
         uint8_t* p; size_t n;
@@ -597,6 +601,15 @@ static void* writer(void* arg) {
 // uno statement su una connessione MySQL in un thread (transazioni concorrenti)
 typedef struct { My* m; const char* sql; char out[512]; } CcArg;
 static void* cc_thread(void* p) { CcArg* a = p; char o[512]; my_query(a->m, a->sql, o, sizeof(o)); snprintf(a->out, sizeof(a->out), "%s", o); return NULL; }
+
+// P3.15: scansioni lunghe in un thread finché stop (lettori accanto agli scrittori)
+typedef struct { My* m; atomic_int* stop; int n; } LrArg;
+static void* lr_thread(void* p) {
+    LrArg* a = p;
+    char o[512];
+    while (!atomic_load(a->stop)) { my_query(a->m, "SELECT COUNT(*), MAX(pad) FROM lrbig WHERE pad <> 'x'", o, sizeof(o)); a->n++; }
+    return NULL;
+}
 
 // P1.20: 60 INSERT in autocommit sulla tabella gw<t> di una connessione; ok = quanti riusciti
 typedef struct { My* m; int t; int ok; } GwArg;
@@ -2194,6 +2207,58 @@ int main(void) {
             for (int i = 0; i < 4 && i < nmy; i++) close(mm[i].fd);
             if (s6) { sv_server_stop(s6); pthread_join(th6, NULL); sv_server_free(s6); }
         }
+
+        // P3.15: gli statement di scrittura non aspettano la fine delle letture lunghe. db_set_user, chiamata dal server
+        // prima di ogni statement non di sola lettura, entrava nel motore come "non sicura": aspettava che finissero tutte
+        // le letture sospese e intanto nessuna lettura poteva cedere (prova di durata: 124 trasferimenti in 10 s invece
+        // di 147 000). 100 UPDATE da soli e poi con 4 thread di scansioni lunghe: il secondo tempo resta vicino al primo
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+        {
+            SvServerConfig cfg9 = { .port = 0, .token = "tok9", .quiet = true, .mysql = true, .mysql_port = 0 };
+            SvServer* s9 = sv_server_start(&cfg9, err, sizeof(err));
+            CHECK(s9 != NULL, "server for writers next to long reads: %s", err);
+            pthread_t th9;
+            if (s9) pthread_create(&th9, NULL, run_server, s9);
+            int mp9 = s9 ? sv_server_mysql_port(s9) : 0;
+            My w9, rr[4];
+            bool ok9 = s9 && my_connect(&w9, mp9, "root", "tok9", NULL, e, sizeof(e));
+            if (ok9) {
+                my_query(&w9, "CREATE DATABASE lr", out, sizeof(out));
+                my_query(&w9, "USE lr", out, sizeof(out));
+                my_query(&w9, "CREATE TABLE lrbig (id INT PRIMARY KEY, pad VARCHAR(80))", out, sizeof(out));
+                my_query(&w9, "CREATE TABLE lrw (id INT PRIMARY KEY, n INT)", out, sizeof(out));
+                my_query(&w9, "INSERT INTO lrw VALUES (1, 0)", out, sizeof(out));
+                static char ins9[200000];
+                for (int b9 = 0; b9 < 300000; b9 += 2000) {
+                    int k9 = snprintf(ins9, sizeof(ins9), "INSERT INTO lrbig VALUES ");
+                    for (int i = b9; i < b9 + 2000; i++) k9 += snprintf(ins9 + k9, sizeof(ins9) - (size_t)k9, "%s(%d,'pad%07dxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')", i > b9 ? "," : "", i, i);
+                    my_query(&w9, ins9, out, sizeof(out));
+                }
+                double t0 = now_ms();
+                for (int i = 0; i < 100; i++) my_query(&w9, "UPDATE lrw SET n = n + 1 WHERE id = 1", out, sizeof(out));
+                double alone = now_ms() - t0;
+                atomic_int stop9 = 0;
+                LrArg la[4];
+                pthread_t lt[4];
+                int nr = 0;
+                for (int i = 0; i < 4; i++)
+                    if (my_connect(&rr[i], mp9, "root", "tok9", "lr", e, sizeof(e))) { la[nr] = (LrArg){ &rr[i], &stop9, 0 }; pthread_create(&lt[nr], NULL, lr_thread, &la[nr]); nr++; }
+                usleep(100000);
+                t0 = now_ms();
+                for (int i = 0; i < 100; i++) my_query(&w9, "UPDATE lrw SET n = n + 1 WHERE id = 1", out, sizeof(out));
+                double with = now_ms() - t0;
+                atomic_store(&stop9, 1);
+                int scans = 0;
+                for (int i = 0; i < nr; i++) { pthread_join(lt[i], NULL); scans += la[i].n; close(rr[i].fd); }
+                my_query(&w9, "SELECT n FROM lrw WHERE id = 1", out, sizeof(out));
+                CHECK(!strcmp(out, "200"), "200 updates applied: %s", out);
+                CHECK(nr == 4 && scans >= 4, "4 readers scanned (%d scans)", scans);
+                CHECK(with < alone * 4 + 400, "100 updates next to 4 long scans: %.0f ms (alone %.0f ms)", with, alone);
+                close(w9.fd);
+            }
+            if (s9) { sv_server_stop(s9); pthread_join(th9, NULL); sv_server_free(s9); }
+        }
+#endif
 
         // P2.16: una connessione inattiva costa poco. Ogni thread nuovo azzerava 205 KB di variabili _Thread_local
         // (buffer da 64 KB per thread mai usati da MySQL): 500 client inattivi 122 MB, ora ~64 KB l'uno con il login

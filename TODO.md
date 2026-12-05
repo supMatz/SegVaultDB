@@ -33,7 +33,8 @@ parallelo, C alla fine.
       LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
-- [ ] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova)
+- [~] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova;
+      `bench/soak.c` fatto il 2026-12-05, ha trovato due blocchi scritture/letture, corretti)
 - [ ] **P4.4** binlog, replica, ripristino a un istante
 
 ### Fase B — prodotto
@@ -100,8 +101,15 @@ parallelo, C alla fine.
       (da qui le finestre avviate non compaiono in Hyprland, non riproducibile).
 
 ### Decisioni da prendere (dell'utente)
-- [ ] Livello predefinito `REPEATABLE READ` come MySQL / MariaDB (ora che non blocca chi scrive) o resta `READ COMMITTED`.
-- [ ] Certificato per firmare gli eseguibili (costo annuo) — blocca P4.18 e quindi P4.19.
+- [x] Livello predefinito: **deciso il 2026-12-05 → `REPEATABLE READ`** come MySQL / MariaDB (l'utente ha lasciato la scelta;
+      è quello su cui sono provati WordPress, Laravel, Symfony, e la fotografia MVCC non blocca più chi scrive). Da fare:
+      cambiare il predefinito, prove (test_sessions, fuzzer, soak), nota di rilascio.
+- [x] Certificato per firmare gli eseguibili: **sì** (2026-12-05). L'acquisto è dell'utente; da fare la pipeline (P4.18), poi P4.19.
+- [x] Origine separata per l'amministrazione (vedi "Sicurezza"): **decisa il 2026-12-05, la più sicura**: host dedicato
+      `segvault.localhost` (non una porta a parte: i cookie sono condivisi fra le porte dello stesso host) per cruscotto,
+      posta e ogni pagina /.segvault, più un segreto dell'installazione (cookie solo-host, HttpOnly, SameSite=Strict, da un
+      link monouso aperto dalla GUI o stampato dal server), token CSRF e controllo Sec-Fetch-Site sulle modifiche, CSP
+      frame-ancestors 'none'; le vecchie URL rimandano alla nuova origine e non servono dati.
 - [ ] Quando rilasciare: per esempio 1.9.0 a fine fase 0 + parte di B, 2.0 a fine fase A.
 
 ### 1.8.0
@@ -1086,7 +1094,23 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 
 ---
 
-- [ ] **P3.15 `[TEST]` Nessuna prova di scala: mai provati 100 milioni di righe, ore di carico o centinaia di connessioni** — `[code]` · **Size:** `M` · **Deps:** `P3.14`
+- [~] **P3.15 `[TEST]` Nessuna prova di scala: mai provati 100 milioni di righe, ore di carico o centinaia di connessioni** — `[code]` · **Size:** `M` · **Deps:** `P3.14`
+  - **2026-12-05, `bench/soak.c` (`make bench_soak`):** avvia il server (`synchronous = FULL`), carica una tabella grande,
+    poi trasferimenti in transazione, inserimenti numerati per client, letture (join, top-N, intervalli, scansioni), una DDL
+    ogni 20 s e ~160 connessioni quasi ferme; SIGKILL a caso, riavvio e controlli (somma dei saldi costante, anche letta
+    durante il carico; inserimenti confermati tutti presenti e senza buchi; indice = scansione); CSV ogni 10 s (RSS,
+    file, ops / errori / p50 / p99 per tipo). `--mix` e `--read-kind` per la diagnosi, `-` come server per usarne uno
+    avviato sotto gdb. Prima prova (3 min, 7 SIGKILL): 0 violazioni, recupero medio 28 ms. **Trovati e corretti due
+    blocchi:** (1) `db_set_user`, chiamata dal server prima di ogni statement non di sola lettura, entrava come "non
+    sicura": aspettava tutte le letture sospese e intanto nessuna lettura poteva cedere; con 12 letture da 17 ms 124
+    trasferimenti in 10 s invece di 147 000 → ora `DB_LOCK_SAFE`, 77 968 (test in `tests/test_server.c`: 100 UPDATE
+    accanto a 4 scansioni, 4 822 ms → pochi ms); (2) una lettura parallela rifiutata perché la tabella era tenuta da uno
+    statement in autocommit (un INSERT che aspetta l'fsync del COMMIT) passava alla via normale con motore in esclusiva e
+    lock S, fermando gli INSERT seguenti (374 in 10 s) → ora aspetta fuori dal motore il cambio dei lock e riprova fino a
+    200 ms (8 124). Miscuglio completo: scrittori da ~0 a ~26 000 ogni 10 s. **Resta:** le letture su una tabella con
+    INSERT continui in autocommit aspettano qualche ms (join p50 20 ms): la soluzione vera è dare anche agli statement in
+    autocommit modifiche registrate (come le transazioni) così il lettore usa la versione confermata; la prova di 8 ore e
+    100 milioni di righe su una macchina dedicata; rapporto in `docs/`.
   - **Dove:** il dato più grande provato è 5 milioni di righe (`bench/wire.sh`, release notes 1.8.0); i test di durata
     più lunghi durano secondi (`tests/test_sessions.c`).
   - **Perché:** è uno dei 6 punti per la produzione: perdite di memoria lente, frammentazione del file, log che
