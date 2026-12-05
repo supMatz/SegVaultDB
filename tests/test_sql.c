@@ -2182,6 +2182,34 @@ int main(void) {
         snprintf(deep + k2, sizeof(deep) - (size_t)k2, "'");
         t(deep, "0");
     }
+    {   // P1.14: join in pipeline verso gli aggregati e il LIMIT. Prima ogni join costruiva tutte le combinazioni (al
+        // massimo 10 milioni: "The JOIN produces too many rows") anche per contarle o per prenderne 3
+        t("CREATE TABLE jx1 (id INT PRIMARY KEY, g INT, v INT)", "OK:0");
+        t("CREATE TABLE jx2 (id INT PRIMARY KEY, g INT, w INT)", "OK:0");
+        for (int tb = 1; tb <= 2; tb++) {
+            static char ins[200000];
+            for (int i0 = 0; i0 < 4600; i0 += 1150) {
+                int k2 = snprintf(ins, sizeof(ins), "INSERT INTO jx%d VALUES ", tb);
+                for (int i = i0; i < i0 + 1150; i++) k2 += snprintf(ins + k2, sizeof(ins) - (size_t)k2, "%s(%d,%d,%d)", i > i0 ? "," : "", i, i % 2, tb == 1 ? i : i % 10);
+                t(ins, "OK:1150");
+            }
+        }
+        t("SELECT COUNT(*) FROM jx1 JOIN jx2 ON jx2.g = jx1.g", "10580000");               // 2 x 2300 x 2300
+        t("SELECT jx1.g, COUNT(*), SUM(jx2.w), MIN(jx1.v), MAX(jx2.id) FROM jx1 JOIN jx2 ON jx2.g = jx1.g GROUP BY jx1.g ORDER BY 1",
+          "0|5290000|21160000|0|4598;1|5290000|26450000|1|4599");
+        t("SELECT COUNT(*) FROM jx1 JOIN jx2 ON jx2.g = jx1.g WHERE jx1.v % 10 = jx2.w", "2116000");   // condizione fra le due
+        t("SELECT jx1.g, COUNT(*) FROM jx1 JOIN jx2 ON jx2.g = jx1.g GROUP BY jx1.g HAVING SUM(jx2.w) > 25000000", "1|5290000");
+        t("SELECT jx1.id, jx2.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g LIMIT 3", "0|0;0|2;0|4");
+        t("SELECT jx1.id, jx2.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g WHERE jx2.w > jx1.v LIMIT 2 OFFSET 1", "0|4;0|6");
+        t("SELECT COUNT(*) FROM (SELECT jx1.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g LIMIT 7) q", "7");
+        t("SELECT EXISTS (SELECT 1 FROM jx1 JOIN jx2 ON jx2.g = jx1.g WHERE jx2.w = 9)", "1");
+        t("SELECT COUNT(*), COUNT(jx1.id) FROM jx1 RIGHT JOIN jx2 ON jx2.id = jx1.id + 4000", "4600|600");
+        t("SELECT COUNT(*), COUNT(jx2.id) FROM jx1 LEFT JOIN jx2 ON jx2.id = jx1.id + 4000 WHERE jx1.id < 1000", "1000|600");
+        t("SELECT COUNT(*) FROM jx1 a JOIN jx2 b ON b.id = a.id JOIN jx1 c ON c.g = b.g WHERE a.id < 10", "23000");   // tre tabelle
+        t("SELECT jx1.g, COUNT(*) FROM jx1 FULL JOIN jx2 ON jx2.id = jx1.id + 4500 GROUP BY jx1.g ORDER BY 1", "NULL|4500;0|2300;1|2300");
+        t("DROP TABLE jx1", "OK:0");
+        t("DROP TABLE jx2", "OK:0");
+    }
     {   // P1.14: la scansione copia solo i testi usati dopo i filtri di lettura; ogni altro uso deve vedere il valore
         t("CREATE TABLE pr1 (id INT PRIMARY KEY, a VARCHAR(10), b VARCHAR(10), c TEXT)", "OK:0");
         t("CREATE TABLE pr2 (id INT PRIMARY KEY, a VARCHAR(10), z VARCHAR(10))", "OK:0");

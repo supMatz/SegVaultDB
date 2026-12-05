@@ -2688,6 +2688,246 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
     return fail;
 }
 
+// ── join in pipeline (P1.14) ──
+// Ogni combinazione completa va subito a un "pozzo" invece di riempire un array per passo: con GROUP BY / soli aggregati
+// semplici il pozzo tiene una combinazione e gli accumulatori per gruppo, con LIMIT senza ordinamento si ferma a
+// OFFSET + LIMIT. Prima COUNT(*) di un join da 200 milioni di combinazioni falliva ("over 10 million") e un LIMIT 10 su
+// un join grande le costruiva tutte. L'ordine delle combinazioni è quello di join_step passo per passo: per ogni riga a
+// sinistra le sue corrispondenze in ordine; le righe a destra senza corrispondenza (RIGHT / FULL) di un passo entrano nel
+// passo dopo alla fine, come quando erano in fondo al suo array.
+typedef struct JoinSink {
+    int (*emit)(struct JoinSink* k, Tuple** combo);      // 1 avanti, 0 basta così, -1 errore (in fail)
+    const char* fail;
+} JoinSink;
+
+typedef struct {
+    Tuple** rows;
+    int     nrows;
+    bool    keep_left, hashed, hci;
+    int     kc, os, oc;
+    DataType ot, kt;
+    HMap    map;
+    int*    next;
+    bool*   right_hit;
+    ExprVec* conds;
+    long    out;                                          // combinazioni prodotte dal passo (EXPLAIN ANALYZE)
+} JStep;
+
+typedef struct {
+    EvalCtx* ec;
+    JStep    st[MAX_SOURCES];
+    int      nsteps, w;                                   // passi 1..nsteps (sorgenti 1..nsteps)
+    JoinSink* sink;
+    unsigned long tick;
+    int      rc;                                          // 1 avanti, 0 fermato dal pozzo, -1 errore
+    const char* fail;
+} JPipe;
+
+static void jpipe_free(JPipe* jp) {
+    for (int k = 1; k <= jp->nsteps; k++) { hmap_free(&jp->st[k].map); free(jp->st[k].next); free(jp->st[k].right_hit); }
+}
+
+static bool jpipe_init(JPipe* jp, EvalCtx* ec, SelectPlan* p, Tuple*** frows, const int* fn, JoinSink* sink) {
+    const ASTNode* n = p->n;
+    memset(jp, 0, sizeof(*jp));
+    jp->ec = ec;
+    jp->nsteps = n->select_stmt.num_joins;
+    jp->w = p->nsrc ? p->nsrc : 1;
+    jp->sink = sink;
+    jp->rc = 1;
+    for (int k = 1; k <= jp->nsteps; k++) {
+        JStep* S = &jp->st[k];
+        JoinType jt = n->select_stmt.joins[k - 1].type;
+        S->rows = frows[k];
+        S->nrows = fn[k];
+        S->conds = &p->jcond[k];
+        S->keep_left = jt == JOIN_LEFT || jt == JOIN_FULL;
+        if ((jt == JOIN_RIGHT || jt == JOIN_FULL) && S->nrows) {
+            S->right_hit = sv_calloc((size_t)S->nrows, sizeof(bool));
+            if (!S->right_hit) return false;
+        }
+        S->hashed = find_hash_cond(S->conds, k, ec->src, &S->kc, &S->os, &S->oc);
+        if (!S->hashed) continue;
+        S->next = sv_malloc(sizeof(int) * (size_t)(S->nrows ? S->nrows : 1));
+        if (!S->next) return false;
+        S->kt = ec->src[k].ts->columns[S->kc].type;
+        S->ot = ec->src[S->os].ts->columns[S->oc].type;
+        S->hci = col_is_ci(ec->src[k].ts, S->kc) || col_is_ci(ec->src[S->os].ts, S->oc);
+        for (int r = S->nrows - 1; r >= 0; r--) {           // come join_step: la catena parte dalla prima riga
+            uint64_t h;
+            S->next[r] = -1;
+            if (!col_hash(S->rows[r], S->kc, S->kt, &h, S->hci)) continue;
+            HMap* m = &S->map;
+            size_t j = m->cap ? h & (m->cap - 1) : 0;
+            while (m->cap && m->v[j] >= 0 && m->h[j] != h) j = (j + 1) & (m->cap - 1);
+            if (m->cap && m->v[j] >= 0) { S->next[r] = m->v[j]; m->v[j] = r; continue; }
+            if (!hmap_put(m, h, r)) return false;
+        }
+    }
+    return true;
+}
+
+// base: combinazione con le sorgenti < k impostate (le altre NULL); passo k e seguenti, poi il pozzo
+static void jpipe_feed(JPipe* jp, int k, Tuple** base) {
+    if (jp->rc <= 0) return;
+    if ((++jp->tick & 4095) == 0 && sv_scan_cancelled()) { jp->rc = -1; jp->fail = "Query cancelled"; return; }
+    if (k > jp->nsteps) {
+        int r = jp->sink->emit(jp->sink, base);
+        if (r <= 0) { jp->rc = r; if (r < 0) jp->fail = jp->sink->fail; }   // (NULL: errore in ec->err o memoria)
+        jp->ec->cur = NULL;
+        return;
+    }
+    JStep* S = &jp->st[k];
+    EvalCtx* ec = jp->ec;
+    bool matched = false;
+    int r = 0;
+    if (S->hashed) {
+        uint64_t h;
+        r = -1;
+        if (col_hash(base[S->os], S->oc, S->ot, &h, S->hci) && S->map.cap) {
+            size_t j = h & (S->map.cap - 1);
+            while (S->map.v[j] >= 0 && S->map.h[j] != h) j = (j + 1) & (S->map.cap - 1);
+            r = S->map.v[j];
+        }
+    }
+    for (; jp->rc > 0 && (S->hashed ? r >= 0 : r < S->nrows); r = S->hashed ? S->next[r] : r + 1) {
+        base[k] = S->rows[r];
+        ec->cur = base;
+        bool ok = xv_all_true(S->conds, ec);
+        if (ec->err[0]) { jp->rc = -1; jp->fail = NULL; base[k] = NULL; return; }
+        if (!ok) { base[k] = NULL; continue; }
+        matched = true;
+        if (S->right_hit) S->right_hit[r] = true;
+        S->out++;
+        jpipe_feed(jp, k + 1, base);
+        base[k] = NULL;
+    }
+    if (jp->rc > 0 && !matched && S->keep_left) { base[k] = NULL; S->out++; jpipe_feed(jp, k + 1, base); }
+}
+
+// esegue il join di p dalle righe frows (dopo i filtri) verso il pozzo. NULL = finito (anche fermato dal pozzo)
+static const char* jpipe_run(SelectPlan* p, EvalCtx* ec, Tuple*** frows, const int* fn, JoinSink* sink) {
+    JPipe jp;
+    if (!jpipe_init(&jp, ec, p, frows, fn, sink)) { jpipe_free(&jp); return "Out of memory"; }
+    Tuple* base[MAX_SOURCES];
+    memset(base, 0, sizeof(base));
+    for (int i = 0; jp.rc > 0 && i < fn[0]; i++) { base[0] = frows[0][i]; jpipe_feed(&jp, 1, base); base[0] = NULL; }
+    for (int k = 1; jp.rc > 0 && k <= jp.nsteps; k++) {   // RIGHT / FULL: le righe del passo k mai unite, in ordine
+        JStep* S = &jp.st[k];
+        for (int r = 0; S->right_hit && jp.rc > 0 && r < S->nrows; r++) {
+            if (S->right_hit[r]) continue;
+            memset(base, 0, sizeof(base));
+            base[k] = S->rows[r];
+            S->out++;
+            jpipe_feed(&jp, k + 1, base);
+        }
+    }
+    for (int k = 1; k <= jp.nsteps; k++) p->st_join[k] += jp.st[k].out;
+    const char* f = jp.rc < 0 ? (jp.fail ? jp.fail : ec->err[0] ? NULL : "Out of memory") : NULL;
+    jpipe_free(&jp);
+    ec->cur = NULL;
+    return f;
+}
+
+// pozzo con LIMIT (o EXISTS): il resto della WHERE, poi le combinazioni fino a need
+typedef struct { JoinSink k; EvalCtx* ec; ExprVec* resid; Combos* out; long need; } LimitSink;
+static int limit_emit(JoinSink* k, Tuple** combo) {
+    LimitSink* s = (LimitSink*)k;
+    s->ec->cur = combo;
+    if (s->resid->n && !xv_all_true(s->resid, s->ec)) return s->ec->err[0] ? -1 : 1;
+    if (s->ec->err[0]) return -1;
+    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = s->out->n >= MAX_JOIN_ROWS ? "The JOIN produces too many rows (over 10 million)" : "Out of memory"; return -1; }
+    return s->out->n >= s->need ? 0 : 1;
+}
+
+// pozzo che aggrega: il resto della WHERE, la chiave del gruppo (stessi confronti del raggruppamento di arm_exec), la
+// prima combinazione di un gruppo nuovo tenuta in out, poi un passo per ogni aggregato (come gagg_scan)
+typedef struct {
+    JoinSink k;
+    EvalCtx* ec;
+    SelectPlan* p;
+    ExprVec* resid;
+    Combos* out;
+    struct GroupAggs* g;
+    HMap gm;
+    SortKey* gk;
+    EvalVal* kv;
+    int capg, ng;
+} AggSink;
+static int agg_emit(JoinSink* k, Tuple** combo) {
+    AggSink* s = (AggSink*)k;
+    EvalCtx* ec = s->ec;
+    struct GroupAggs* g = s->g;
+    int ng = s->ng;
+    ec->cur = combo;
+    if (s->resid->n && !xv_all_true(s->resid, ec)) return ec->err[0] ? -1 : 1;
+    uint64_t h = 0x84222325cbf29ce4ULL;
+    for (int i = 0; i < ng; i++) {
+        eval_expr(s->p->n->select_stmt.group_exprs[i], ec, &s->kv[i]);
+        h = mix64(h ^ ev_hash(&s->kv[i]));
+    }
+    if (ec->err[0]) return -1;
+    int found = -1;
+    for (size_t j = s->gm.cap ? h & (s->gm.cap - 1) : 0; s->gm.cap && s->gm.v[j] >= 0; j = (j + 1) & (s->gm.cap - 1))
+        if (s->gm.h[j] == h) {
+            bool eq = true;
+            for (int i = 0; i < ng && eq; i++) eq = ev_eq_key(&s->kv[i], &s->gk[(size_t)s->gm.v[j] * (size_t)ng + (size_t)i]);
+            if (eq) { found = s->gm.v[j]; break; }
+        }
+    if (found < 0) {
+        int ngroups = g->ngroups;
+        if (ngroups >= s->capg) {
+            int nc = s->capg ? s->capg * 2 : 64;
+            SortKey* nk = sv_realloc(s->gk, sizeof(SortKey) * (size_t)nc * (size_t)(ng ? ng : 1));
+            if (!nk) return -1;
+            s->gk = nk;
+            s->capg = nc;
+        }
+        if (ngroups / GAGG_BLOCK >= g->nblocks) {                        // un blocco di accumulatori in più
+            if (g->nblocks == g->capblocks) {
+                int nc = g->capblocks ? g->capblocks * 2 : 8;
+                AggAcc** nb = sv_realloc(g->blocks, sizeof(AggAcc*) * (size_t)nc);
+                if (!nb) return -1;
+                g->blocks = nb;
+                g->capblocks = nc;
+            }
+            g->blocks[g->nblocks] = sv_malloc(sizeof(AggAcc) * (size_t)GAGG_BLOCK * (size_t)g->nagg);
+            if (!g->blocks[g->nblocks]) return -1;
+            g->nblocks++;
+        }
+        if (!combos_push(s->out, combo, -1, NULL)) { k->fail = s->out->n >= MAX_JOIN_ROWS ? "Too many groups (over 10 million)" : "Out of memory"; return -1; }
+        for (int i = 0; i < ng; i++) key_set(&s->gk[(size_t)ngroups * (size_t)ng + (size_t)i], &s->kv[i]);
+        if (!hmap_put(&s->gm, h, ngroups)) return -1;
+        for (int i = 0; i < g->nagg; i++) agg_acc_init(gagg_acc(g, ngroups, i), g->agg[i]);
+        found = ngroups;
+        g->ngroups = ngroups + 1;
+        ec->cur = combo;
+    }
+    for (int i = 0; i < g->nagg; i++) {
+        AggAcc* a = gagg_acc(g, found, i);
+        if (g->agg[i]->nargs == 0) { a->count++; continue; }          // COUNT(*)
+        EvalVal v;
+        eval_expr(g->agg[i]->args[0], ec, &v);
+        if (!v.null && !agg_acc_step(a, &v, ec)) return -1;
+    }
+    return ec->err[0] ? -1 : 1;
+}
+
+// aggregati del piano calcolabili nel pozzo (COUNT / SUM / AVG / MIN / MAX senza DISTINCT su espressioni delle righe):
+// GroupAggs con i posti assegnati, NULL = no
+static struct GroupAggs* join_gaggs(SelectPlan* p) {
+    const ASTNode* n = p->n;
+    struct GroupAggs* gg = sv_try_calloc(1, sizeof(*gg));
+    bool okg = gg != NULL;
+    for (int j = 0; okg && j < p->nout; j++) okg = gagg_collect(p->sel[j], gg);
+    okg = okg && gagg_collect(n->select_stmt.having, gg);
+    for (int j = 0; okg && j < n->select_stmt.num_order; j++) okg = gagg_collect(n->select_stmt.order_exprs[j], gg);
+    for (int j = 0; okg && j < n->select_stmt.num_group; j++) okg = gagg_plain(n->select_stmt.group_exprs[j]);
+    if (!okg || !gg->nagg) { free(gg); return NULL; }
+    for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
+    return gg;
+}
+
 // ── sorgenti laterali ──
 
 static const char* strdup_static(const char* m) {             // messaggio che resta valido dopo la funzione
@@ -3459,10 +3699,61 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
         for (int i = 0; i < lnr; i++)
             if (!combos_push(&st.combos, NULL, 0, lrows[i])) { free(lrows); AFAIL("%s", st.combos.n >= MAX_JOIN_ROWS ? "Too many rows" : "Out of memory"); }
         free(lrows);
+    }
+    // P1.14: join in pipeline verso un pozzo quando il resto non ha bisogno di tutte le combinazioni (vedi JoinSink)
+    bool resid_done = false;
+    int sink_mode = 0;                                         // 1 = LIMIT / EXISTS, 2 = aggregati
+    long sink_need = 0;
+    if (!g_describe && n->select_stmt.num_joins > 0 && p->nsrc == n->select_stmt.num_joins + 1 && !p->correlated &&
+        !p->compound && !p->next_arm && !p->nwins && !n->select_stmt.distinct && !n->select_stmt.calc_found) {
+        bool lat = false;
+        for (int s = 0; s < p->nsrc; s++) if (p->src[s].lateral) lat = true;
+        if (lat) {}
+        else if (!p->grouped && stop_after > 0 && (!apply_order || (!n->select_stmt.num_order && !n->select_stmt.has_limit))) {
+            sink_mode = 1;
+            sink_need = stop_after;
+        } else if (!p->grouped && apply_order && !n->select_stmt.num_order && n->select_stmt.has_limit &&
+                   n->select_stmt.limit >= 0 && n->select_stmt.offset >= 0) {
+            sink_mode = 1;
+            sink_need = (long)n->select_stmt.offset + n->select_stmt.limit;
+        } else if (p->grouped) {
+            struct GroupAggs* gg = join_gaggs(p);
+            if (gg) { gaggs_free(p->gaggs); p->gaggs = gg; sink_mode = 2; }
+        }
+    }
+    if (g_describe || (p->nsrc > 0 && p->src[0].lateral)) {}
+    else if (sink_mode == 1 && sink_need <= 0) resid_done = true;     // LIMIT 0: nessuna combinazione
+    else if (sink_mode == 1) {
+        LimitSink ls = { { limit_emit, NULL }, &ec, &p->resid, &st.combos, sink_need };
+        const char* f = jpipe_run(p, &ec, st.frows, st.fn, &ls.k);
+        if (f) AFAIL("%s", f);
+        if (ec.err[0]) AFAIL("%s", ec.err);
+        resid_done = true;
+    } else if (sink_mode == 2) {
+        p->gaggs->ngroups = 0;
+        AggSink as;
+        memset(&as, 0, sizeof(as));
+        as.k.emit = agg_emit;
+        as.ec = &ec; as.p = p; as.resid = &p->resid; as.out = &st.combos; as.g = p->gaggs;
+        as.ng = n->select_stmt.num_group;
+        as.kv = sv_malloc(sizeof(EvalVal) * (size_t)(as.ng ? as.ng : 1));
+        ASTExpr** sel0 = ec.sel;                               // GROUP BY alias: le espressioni della SELECT
+        int nsel0 = ec.nsel;
+        ec.sel = p->sel; ec.nsel = p->nout;
+        const char* f = as.kv ? jpipe_run(p, &ec, st.frows, st.fn, &as.k) : "Out of memory";
+        ec.sel = sel0; ec.nsel = nsel0;
+        for (size_t i = 0; as.gk && i < (size_t)p->gaggs->ngroups * (size_t)as.ng; i++) free(as.gk[i].str);
+        free(as.gk);
+        free(as.kv);
+        hmap_free(&as.gm);
+        if (f) AFAIL("%s", f);
+        if (ec.err[0]) AFAIL("%s", ec.err);
+        ec.gaggs = p->gaggs;
+        resid_done = true;
     } else
     for (int i = 0; p->nsrc > 0 && i < st.fn[0]; i++)
         if (!combos_push(&st.combos, NULL, 0, st.frows[0][i])) AFAIL("%s", st.combos.n >= MAX_JOIN_ROWS ? "Too many rows" : "Out of memory");
-    for (int j = 0; j < n->select_stmt.num_joins; j++) {
+    for (int j = 0; !resid_done && j < n->select_stmt.num_joins; j++) {
         Combos next = { NULL, 0, 0, w };
         const char* f = p->src[j + 1].lateral
             ? lateral_join_step(p, &ec, &st.combos, &next, j + 1, n->select_stmt.joins[j].type, &p->jcond[j + 1])
@@ -3476,7 +3767,7 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
     }
     bool quick = stop_after > 0 && !p->grouped && !n->select_stmt.distinct && (!apply_order || !n->select_stmt.num_order) &&
                  (!apply_order || !n->select_stmt.has_limit);
-    if (p->resid.n || quick) {
+    if (!resid_done && (p->resid.n || quick)) {
         int kept = 0;
         for (int i = 0; i < st.combos.n; i++) {
             ec.cur = COMBO(&st.combos, i);

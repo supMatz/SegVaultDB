@@ -29,7 +29,8 @@ parallelo, C alla fine.
 - [ ] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
-- [ ] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi
+- [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
+      LIMIT fatto il 2026-12-05)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [ ] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova)
@@ -278,6 +279,16 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
 
 - [~] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
+  - **2026-12-05, join in pipeline:** ogni combinazione passa subito al passo dopo e alla fine a un "pozzo" (`JoinSink`
+    in `select.c`) quando il resto non ha bisogno di tutte: con `GROUP BY` / soli aggregati semplici (COUNT / SUM / AVG /
+    MIN / MAX senza DISTINCT, gli accumulatori di `gagg_scan`) una combinazione e gli accumulatori per gruppo; con
+    `LIMIT` senza ordinamento, o `EXISTS`, si ferma a OFFSET + LIMIT. Stesso ordine delle combinazioni di prima (anche
+    RIGHT / FULL). 1 M righe × 200 000: `COUNT(*)` di un join da 200 milioni di combinazioni prima errore "over 10
+    million", ora 10,6 s a memoria costante; `LIMIT 3` sullo stesso join 49 ms. Fuzzer differenziale con SQLite esteso ai
+    join (INNER / LEFT / RIGHT / FULL, hash e cicli annidati, tre tabelle, LIMIT in una derivata): 237 000 query, 0
+    diverse; due mutazioni dei pozzi trovate (3 908 e 1 272 differenze). **Resta:** `ORDER BY … LIMIT` senza indice
+    (una tabella: +210 MB di picco per 10 righe su 1 M; su un join: tutte le combinazioni, quindi il tetto di 10 milioni),
+    `DISTINCT` / `GROUP_CONCAT` / finestre su join grandi, le sorgenti stesse caricate intere prima del join.
   - **2026-12-01:** le letture per RID (indice, intervallo, albero) passano dalla vista della pagina come la scansione
     (`view_push` / `rids_rows`: filtri sulla vista, copiate solo le colonne di testo usate, pagina tenuta fissata fra
     righe vicine): intervalli di 1 000 righe 2,5 → 3,75 milioni di righe/s (SQLite ~8,6: resta la catena vista →
