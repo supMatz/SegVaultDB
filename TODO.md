@@ -94,7 +94,9 @@ parallelo, C alla fine.
       `Authorization: Bearer <password di root o token>`; X-Frame-Options / CSP frame-ancestors 'self', no-referrer,
       no-store; le vecchie URL su localhost rimandano senza dati. Test in `tests/test_mail.c` (link monouso, cookie falso,
       modifiche senza intestazione o da un altro sito di *.localhost, token), `tests/test_web.c`, `tests/test_tls.c`.
-- [ ] **Trovato il 2026-12-06 facendo la correzione sopra:** l'API del database (`/api/v1/query`) dalla stessa origine
+- [x] **Trovato e corretto il 2026-12-06 facendo la correzione sopra** (con la password di root, cioè le cartelle nuove:
+      dal browser, cioè con `Origin` o `Sec-Fetch-Site` diverso da `none`, l'API vuole `Authorization: Bearer`; i
+      programmi dello stesso utente restano "proprietario"; `--open` invariato; test in `tests/test_server.c`): l'API del database (`/api/v1/query`) dalla stessa origine
       del sito alla radice di `localhost` è aperta allo stesso utente del sistema (modello "proprietario"): il JavaScript
       di quel sito (un plugin, un pacchetto npm, un XSS) può leggere e scrivere ogni database con una fetch, che non
       manda credenziali. Prima idea: l'API risponde senza credenziali solo ai programmi (nessun `Origin`, o

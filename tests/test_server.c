@@ -2105,6 +2105,25 @@ int main(void) {
             Resp r7 = request(hp7, "GET", "/api/v1/databases", NULL, NULL);
             CHECK(r7.status == 200, "API from the same OS user without a token: %d", r7.status);
             resp_free(&r7);
+            {   // stesso utente del sistema, ma da un browser (il sito alla radice di localhost): l'API vuole la password
+                Resp rb = request(hp7, "POST", "/api/v1/query", "Origin: http://localhost\r\nContent-Type: text/plain\r\n", "SELECT 1");
+                CHECK(rb.status == 401, "API from a browser page on localhost without the root password: %d", rb.status);
+                resp_free(&rb);
+                rb = request(hp7, "GET", "/api/v1/databases", "Sec-Fetch-Site: same-origin\r\n", NULL);
+                CHECK(rb.status == 401, "same-origin GET from a browser (no Origin, Sec-Fetch-Site) refused: %d", rb.status);
+                resp_free(&rb);
+                rb = request(hp7, "GET", "/api/v1/databases", "Sec-Fetch-Site: none\r\n", NULL);
+                CHECK(rb.status == 200, "URL typed in the address bar (Sec-Fetch-Site: none) as the owner: %d", rb.status);
+                resp_free(&rb);
+                rb = request(hp7, "GET", "/api/v1/databases", NULL, NULL);
+                CHECK(rb.status == 200, "a program of the same OS user (no browser headers): still the owner: %d", rb.status);
+                resp_free(&rb);
+                char hb[160];
+                snprintf(hb, sizeof(hb), "Origin: http://localhost\r\nContent-Type: text/plain\r\nAuthorization: Bearer %s\r\n", pw);
+                rb = request(hp7, "POST", "/api/v1/query", hb, "SELECT 1");
+                CHECK(rb.status == 200, "API from a browser page with the root password: %d %.100s", rb.status, rb.body ? rb.body : "");
+                resp_free(&rb);
+            }
             setenv("SEGVAULT_TEST_OWNER_UID", "999999", 1);       // ora il client sembra un altro utente del sistema
             CHECK(!my_connect(&m7, mp7, "root", "", "t", e7, sizeof(e7)) && strstr(e7, "1045"), "another OS user without the password: refused (%s)", e7);
             close(m7.fd);
