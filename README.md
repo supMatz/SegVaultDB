@@ -1016,7 +1016,11 @@ al primo avvio su una cartella nuova SegVault genera una password di root (stamp
 `DATI/root-password` leggibile solo da te, copiabile dal pannello Server). Il tuo utente del sistema
 entra come prima senza password dove il sistema lo può dire (socket Unix; su Linux anche TCP locale, quindi
 `new PDO('mysql:host=127.0.0.1;...', 'root', '')` funziona per te); un altro utente del computer deve darla
-(anche all'API HTTP, come `Authorization: Bearer <password>`). Una cartella di una versione precedente, o
+(anche all'API HTTP, come `Authorization: Bearer <password>`). Le richieste all'API che vengono da un browser (con
+`Origin`, o `Sec-Fetch-Site` diverso da `none`) la vogliono sempre, anche dal tuo utente: altrimenti il JavaScript del
+sito alla radice di `localhost` (la cartella web), o un suo plugin, leggerebbe e scriverebbe ogni database con una fetch
+della stessa origine. Cruscotto e posta catturata stanno su un'origine a parte, `http://segvault.localhost:PORTA/.segvault/`,
+con un accesso da link monouso (vedi `docs/API.md`, *Pagine di amministrazione*). Una cartella di una versione precedente, o
 `--open`, resta in modalità aperta: un server locale senza token né `--users` accetta qualunque nome. Le istruzioni di avvio dei driver (`SET NAMES`, `SELECT @@version`,
 `SHOW VARIABLES`, ...) hanno una risposta. **Prepared statement lato server** (`mysqli->prepare`,
 JDBC `PreparedStatement`, `mysql-connector` con `prepared=True`, PDO senza emulazione): righe in
