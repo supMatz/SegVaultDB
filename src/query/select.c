@@ -439,6 +439,8 @@ static bool plan_alloc_src(SelectPlan* p, int ns) {
 
 static void gaggs_free(struct GroupAggs* g) {
     if (!g) return;
+    for (int gi = 0; gi < g->ngroups; gi++)                     // (DISTINCT, GROUP_CONCAT: memoria degli accumulatori)
+        for (int k = 0; k < g->nagg; k++) agg_acc_free(gagg_acc(g, gi, k));
     for (int b = 0; b < g->nblocks; b++) free(g->blocks[b]);
     free(g->blocks);
     free(g);
@@ -2288,9 +2290,9 @@ static bool gagg_collect(ASTExpr* e, struct GroupAggs* g) {
     if (!e) return true;
     if (e->type == EXPR_WINDOW || e->type == EXPR_SUBQUERY) return false;
     if (e->type == EXPR_AGG) {
-        int k = agg_kind(e->func);
-        if (k == AGG_OTHER || e->agg_distinct || e->nargs > 1 || (e->nargs == 1 && !gagg_plain(e->args[0]))) return false;
-        if (e->nargs == 0 && k != AGG_COUNT) return false;
+        // anche DISTINCT e GROUP_CONCAT senza ORDER BY (agg_streamable); argomenti senza aggregati né subquery
+        if (!agg_streamable(e)) return false;
+        for (int i = 0; i < e->nargs; i++) if (!gagg_plain(e->args[i])) return false;
         for (int i = 0; i < g->nagg; i++) if (g->agg[i] == e) return true;
         if (g->nagg >= 64) return false;
         g->agg[g->nagg++] = e;
@@ -2384,13 +2386,8 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
             if (view_push(p, s, ec, cur, cap, view, used, data, len, rid, &sbuf, &scap) < 0) { ok = false; break; }
             cur[s] = view;
         }
-        for (int k = 0; k < g->nagg && ok; k++) {
-            AggAcc* a = gagg_acc(g, found, k);
-            if (g->agg[k]->nargs == 0) { a->count++; continue; }      // COUNT(*)
-            EvalVal v;
-            eval_expr(g->agg[k]->args[0], ec, &v);
-            if (!v.null && !agg_acc_step(a, &v, ec)) ok = false;
-        }
+        for (int k = 0; k < g->nagg && ok; k++)
+            if (!agg_acc_row(gagg_acc(g, found, k), g->agg[k], ec)) ok = false;
         cur[s] = NULL;
         if (ec->err[0]) { sv_strlcpy(p->err, sizeof(p->err), ec->err); ok = false; }
     }
@@ -3147,13 +3144,8 @@ static int agg_emit(JoinSink* k, Tuple** combo) {
         g->ngroups = ngroups + 1;
         ec->cur = combo;
     }
-    for (int i = 0; i < g->nagg; i++) {
-        AggAcc* a = gagg_acc(g, found, i);
-        if (g->agg[i]->nargs == 0) { a->count++; continue; }          // COUNT(*)
-        EvalVal v;
-        eval_expr(g->agg[i]->args[0], ec, &v);
-        if (!v.null && !agg_acc_step(a, &v, ec)) return -1;
-    }
+    for (int i = 0; i < g->nagg; i++)
+        if (!agg_acc_row(gagg_acc(g, found, i), g->agg[i], ec)) return -1;
     return ec->err[0] ? -1 : 1;
 }
 

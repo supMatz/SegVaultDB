@@ -487,7 +487,7 @@ static void run_diff(void) {
     gen_cond(cond, sizeof(cond), 0);
     gen_expr(e1, sizeof(e1), 1);
     gen_expr(e2, sizeof(e2), 1);
-    int form = (int)rn(13);
+    int form = (int)rn(15);
     // P1.14: join (in pipeline verso gli aggregati o il LIMIT, oppure materializzati): INNER / LEFT / RIGHT / FULL,
     // uguaglianza (hash) o confronto (cicli annidati), tre tabelle
     static const char* jt[] = { "", "LEFT ", "RIGHT ", "FULL " };
@@ -502,6 +502,8 @@ static void run_diff(void) {
     else if (form == 10) snprintf(sql, sizeof(sql), "SELECT b, %s FROM dt WHERE %s GROUP BY b, %s", e1, cond, e1);
     else if (form == 11) snprintf(sql, sizeof(sql), "SELECT DISTINCT dt.b, dt2.k, %s FROM dt %sJOIN dt2 ON %s WHERE %s", e1, J, O, cond);
     else if (form == 12) snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM (SELECT DISTINCT dt.b, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s LIMIT %d) q", J, O, cond, (int)rn(12));
+    else if (form == 13) snprintf(sql, sizeof(sql), "SELECT b, COUNT(DISTINCT %s), SUM(DISTINCT c), COUNT(DISTINCT a, c), LENGTH(GROUP_CONCAT(%s)), LENGTH(GROUP_CONCAT(DISTINCT c)) FROM dt WHERE %s GROUP BY b", e1, e2, cond);
+    else if (form == 14) snprintf(sql, sizeof(sql), "SELECT dt.b, COUNT(DISTINCT dt2.v), LENGTH(GROUP_CONCAT(dt2.k)), MIN(DISTINCT %s) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);
     else if (form == 8) snprintf(sql, sizeof(sql), "SELECT dt.id, dt2.k, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s", J, O, cond);
     else if (form == 0) snprintf(sql, sizeof(sql), "SELECT id, %s, %s FROM dt WHERE %s", e1, e2, cond);
     else if (form == 1) snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*), SUM(%s), MIN(%s), MAX(c) FROM dt WHERE %s GROUP BY %s", "b", e1, e2, cond, "b");
@@ -521,6 +523,38 @@ static void run_diff(void) {
     }
     static char ra[65536], rb[65536];
     ra[0] = rb[0] = 0;
+    if (rn(6) == 0) {
+        // P1.14: aggregati durante la lettura / nel pozzo del join contro i gruppi di righe (HAVING con una subquery
+        // costringe la strada vecchia): stessi gruppi, stessi valori, anche l'ordine dentro GROUP_CONCAT
+        char qa[3000], qb[3100];
+        if (rn(2)) snprintf(qa, sizeof(qa), "SELECT b, COUNT(DISTINCT %s), GROUP_CONCAT(%s), GROUP_CONCAT(DISTINCT c SEPARATOR '/'), SUM(DISTINCT a), AVG(c), MAX(%s) FROM dt WHERE %s GROUP BY b", e1, e2, e1, cond);
+        else snprintf(qa, sizeof(qa), "SELECT dt.b, COUNT(*), GROUP_CONCAT(dt2.v, '-', dt2.k), COUNT(DISTINCT dt2.k, c), SUM(DISTINCT %s) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);
+        snprintf(qb, sizeof(qb), "%s HAVING (SELECT 1) = 1", qa);
+        QueryResult* r1 = db_execute(qa);
+        QueryResult* r2 = db_execute(qb);
+        if (r1 && r2 && r1->success && r2->success) {
+            g_diff_checked++;
+            bool same = r1->num_rows == r2->num_rows && r1->num_cols == r2->num_cols;
+            for (int i = 0; same && i < r1->num_rows; i++)
+                for (int j = 0; same && j < r1->num_cols; j++) {
+                    const Cell* x = &r1->rows[i].cells[j];
+                    const Cell* y = &r2->rows[i].cells[j];
+                    same = x->is_null == y->is_null && (x->is_null || !strcmp(x->value, y->value));
+                }
+            if (!same) {
+                g_diff_found++;
+                if (g_diff_found <= 5) printf("DIFF (aggregati) %s\n", qa);
+                FILE* f = fopen("fuzz-diff.txt", "a");
+                if (f) { fprintf(f, "-- aggregati\n%s;\n%s;\n", qa, qb); fclose(f); }
+            }
+        } else if (r1 && r2 && r1->success != r2->success) {       // una sola delle due fallisce: anche questo è diverso
+            g_diff_found++;
+            if (g_diff_found <= 5) printf("DIFF (aggregati, errore) %s\n", qa);
+        }
+        db_result_free(r1);
+        db_result_free(r2);
+        return;
+    }
     if (rn(5) == 0) {
         // P1.14: SegVault contro sé stesso. ORDER BY ... LIMIT k OFFSET o su una tabella senza indice per l'ordinamento
         // tiene solo le migliori durante la lettura (TopGate); con un LIMIT enorme no. Le righe o..o+k della seconda devono

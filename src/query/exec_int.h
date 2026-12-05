@@ -439,7 +439,7 @@ extern int  g_nseq;
 extern const char* const SYSVARS[][2];   // variabili di sistema (@@x), in fondo { NULL, NULL }
 
 // ── accumulatori degli aggregati (eval.c) ──
-enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX };
+enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX, AGG_GCONCAT };
 typedef struct {
     int64_t count, isum;
     double  sum;
@@ -447,6 +447,9 @@ typedef struct {
     int     max_scale, kind;
     Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
     EvalVal best;
+    StrMap* seen;                                 // agg(DISTINCT ...): valori già contati (P1.14, malloc'd)
+    TextBuf gc;                                   // GROUP_CONCAT senza ORDER BY: testo finora (P1.14)
+    bool    gc_any, gc_full;
 } AggAcc;
 #define GAGG_BLOCK 256
 struct GroupAggs {
@@ -460,6 +463,9 @@ static inline AggAcc* gagg_acc(const struct GroupAggs* g, int group, int k) {
 
 void agg_acc_init(AggAcc* a, const ASTExpr* e);
 bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c);
+bool agg_acc_row(AggAcc* a, ASTExpr* e, EvalCtx* c);
+void agg_acc_free(AggAcc* a);
+bool agg_streamable(const ASTExpr* e);
 int agg_kind(const char* f);
 QueryResult* bad_name_error(const char* what);
 bool decimal_round(const char* in, int scale, char* out, size_t n);
