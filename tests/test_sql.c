@@ -2207,6 +2207,10 @@ int main(void) {
         t("SELECT COUNT(*), COUNT(jx2.id) FROM jx1 LEFT JOIN jx2 ON jx2.id = jx1.id + 4000 WHERE jx1.id < 1000", "1000|600");
         t("SELECT COUNT(*) FROM jx1 a JOIN jx2 b ON b.id = a.id JOIN jx1 c ON c.g = b.g WHERE a.id < 10", "23000");   // tre tabelle
         t("SELECT jx1.g, COUNT(*) FROM jx1 FULL JOIN jx2 ON jx2.id = jx1.id + 4500 GROUP BY jx1.g ORDER BY 1", "NULL|4500;0|2300;1|2300");
+        // ORDER BY ... LIMIT sul join: le migliori combinazioni durante il join (TopSink), non tutte e 10,58 milioni
+        t("SELECT jx1.id, jx2.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g ORDER BY jx2.w DESC, jx1.id DESC LIMIT 3", "4599|9;4599|19;4599|29");
+        t("SELECT jx1.id, jx2.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g WHERE jx1.v % 10 = jx2.w ORDER BY jx1.v + jx2.id LIMIT 2", "0|0;1|1");
+        t("SELECT jx1.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g ORDER BY jx1.v DESC LIMIT 2 OFFSET 2299", "4599;4598");
         t("DROP TABLE jx1", "OK:0");
         t("DROP TABLE jx2", "OK:0");
     }

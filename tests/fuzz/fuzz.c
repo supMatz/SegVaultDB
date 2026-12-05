@@ -525,8 +525,15 @@ static void run_diff(void) {
         const char* ord = rn(3) ? ok2[rn(8)] : e1;
         int k = 1 + (int)rn(12), o = (int)rn(6);
         char qa[2400], qb[2400];
-        snprintf(qa, sizeof(qa), "SELECT id, c FROM dt WHERE %s ORDER BY %s LIMIT %d OFFSET %d", cond, ord, k, o);
-        snprintf(qb, sizeof(qb), "SELECT id, c FROM dt WHERE %s ORDER BY %s LIMIT 2000000", cond, ord);
+        if (rn(2)) {
+            snprintf(qa, sizeof(qa), "SELECT id, c FROM dt WHERE %s ORDER BY %s LIMIT %d OFFSET %d", cond, ord, k, o);
+            snprintf(qb, sizeof(qb), "SELECT id, c FROM dt WHERE %s ORDER BY %s LIMIT 2000000", cond, ord);
+        } else {   // anche su un join (pozzo TopSink della pipeline), con le colonne di tutte e due le tabelle
+            static const char* jo[] = { "dt2.v", "dt2.k DESC, c", "dt2.v + c", "b, dt2.k", "c" };
+            const char* jord = rn(3) ? jo[rn(5)] : ord;
+            snprintf(qa, sizeof(qa), "SELECT id, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d", J, O, cond, jord, k, o);
+            snprintf(qb, sizeof(qb), "SELECT id, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s ORDER BY %s LIMIT 2000000", J, O, cond, jord);
+        }
         QueryResult* r1 = db_execute(qa);
         QueryResult* r2 = db_execute(qb);
         if (r1 && r2 && r1->success && r2->success) {
