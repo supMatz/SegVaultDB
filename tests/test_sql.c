@@ -2211,6 +2211,9 @@ int main(void) {
         t("SELECT jx1.id, jx2.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g ORDER BY jx2.w DESC, jx1.id DESC LIMIT 3", "4599|9;4599|19;4599|29");
         t("SELECT jx1.id, jx2.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g WHERE jx1.v % 10 = jx2.w ORDER BY jx1.v + jx2.id LIMIT 2", "0|0;1|1");
         t("SELECT jx1.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g ORDER BY jx1.v DESC LIMIT 2 OFFSET 2299", "4599;4598");
+        // GROUP BY senza aggregati (WordPress: GROUP BY wp_posts.ID su un join): una combinazione per gruppo nel pozzo
+        t("SELECT jx1.g, jx2.w FROM jx1 JOIN jx2 ON jx2.g = jx1.g GROUP BY jx1.g, jx2.w ORDER BY 1, 2", "0|0;0|2;0|4;0|6;0|8;1|1;1|3;1|5;1|7;1|9");
+        t("SELECT jx1.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g GROUP BY jx1.id ORDER BY jx1.id DESC LIMIT 2", "4599;4598");
         t("DROP TABLE jx1", "OK:0");
         t("DROP TABLE jx2", "OK:0");
     }
@@ -2242,6 +2245,8 @@ int main(void) {
             if (!fr || !end || end - fr < 2 || strncmp(end - 2, "|3", 2)) { failed++; printf("FAIL %d: top-N keeps 3 rows: %s\n", tests, got); }
             db_result_free(r);
         }
+        t("SELECT g FROM tn GROUP BY g HAVING g > 7", "8;9");                           // senza aggregati: una riga per gruppo
+        t("SELECT g, s FROM tn WHERE id < 3 GROUP BY g, s ORDER BY g", "0|s00000;1|s00037;2|s00074");
         t("DROP TABLE tn", "OK:0");
     }
     {   // P1.14: la scansione copia solo i testi usati dopo i filtri di lettura; ogni altro uso deve vedere il valore

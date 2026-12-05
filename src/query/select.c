@@ -2372,7 +2372,7 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
                     g->blocks = nb;
                     g->capblocks = nc;
                 }
-                g->blocks[g->nblocks] = sv_malloc(sizeof(AggAcc) * (size_t)GAGG_BLOCK * (size_t)g->nagg);
+                g->blocks[g->nblocks] = sv_malloc(sizeof(AggAcc) * (size_t)GAGG_BLOCK * (size_t)(g->nagg ? g->nagg : 1));
                 if (!g->blocks[g->nblocks]) { ok = false; break; }
                 g->nblocks++;
             }
@@ -2517,7 +2517,8 @@ static bool plan_load(SelectPlan* p) {
             okg = okg && gagg_collect(n->select_stmt.having, gg);
             for (int j = 0; okg && j < n->select_stmt.num_order; j++) okg = gagg_collect(n->select_stmt.order_exprs[j], gg);
             for (int j = 0; okg && j < n->select_stmt.num_group; j++) okg = gagg_plain(n->select_stmt.group_exprs[j]);
-            if (!okg || !gg->nagg) { free(gg); gg = NULL; }
+            // (anche senza aggregati: GROUP BY colonne, una riga per gruppo invece di tutte)
+            if (!okg || (!gg->nagg && !n->select_stmt.num_group)) { free(gg); gg = NULL; }
             else for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
         }
     }
@@ -3134,7 +3135,7 @@ static int agg_emit(JoinSink* k, Tuple** combo) {
                 g->blocks = nb;
                 g->capblocks = nc;
             }
-            g->blocks[g->nblocks] = sv_malloc(sizeof(AggAcc) * (size_t)GAGG_BLOCK * (size_t)g->nagg);
+            g->blocks[g->nblocks] = sv_malloc(sizeof(AggAcc) * (size_t)GAGG_BLOCK * (size_t)(g->nagg ? g->nagg : 1));
             if (!g->blocks[g->nblocks]) return -1;
             g->nblocks++;
         }
@@ -3201,7 +3202,7 @@ static struct GroupAggs* join_gaggs(SelectPlan* p) {
     okg = okg && gagg_collect(n->select_stmt.having, gg);
     for (int j = 0; okg && j < n->select_stmt.num_order; j++) okg = gagg_collect(n->select_stmt.order_exprs[j], gg);
     for (int j = 0; okg && j < n->select_stmt.num_group; j++) okg = gagg_plain(n->select_stmt.group_exprs[j]);
-    if (!okg || !gg->nagg) { free(gg); return NULL; }
+    if (!okg || (!gg->nagg && !n->select_stmt.num_group)) { free(gg); return NULL; }   // (GROUP BY senza aggregati: sì)
     for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
     return gg;
 }
