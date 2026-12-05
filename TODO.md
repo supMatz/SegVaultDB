@@ -303,7 +303,13 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     join da 200 milioni di combinazioni prima errore, ora 14,8 s. `SELECT DISTINCT` su un join: pozzo che tiene
     la prima combinazione per riga d'output (firma di `row_sig`, espressioni pure) e con `LIMIT` senza `ORDER BY` si ferma
     a OFFSET + LIMIT righe distinte (200 milioni di combinazioni: `DISTINCT … LIMIT 3` 128 ms, senza LIMIT 28 s; prima
-    errore). **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `GROUP_CONCAT` / aggregati DISTINCT /
+    errore). `agg(DISTINCT …)` (anche `COUNT(DISTINCT a, b)`) e `GROUP_CONCAT` senza `ORDER BY` interno
+    hanno ora un accumulatore (`agg_acc_row` in `eval.c`: insieme dei valori visti, testo concatenato fino a 1 MB) e
+    vanno con la lettura che aggrega e con il pozzo dei join: 1 M righe, `COUNT(DISTINCT g)` 206 → 54 MB e 166 → 104 ms,
+    `GROUP_CONCAT` per gruppo 206 → 63 MB (136 → 165 ms); `COUNT(DISTINCT)` per gruppo più lento (139 → 225 ms: mille
+    insiemi vivi insieme) per un quarto della memoria. Fuzzer: SQLite più un confronto con la strada vecchia
+    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. **Resta:** `ORDER BY` senza LIMIT su
+    tabelle grandi (ordinamento esterno), `GROUP_CONCAT … ORDER BY` /
     finestre su join grandi, le sorgenti stesse caricate intere prima del join.
   - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
     un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o

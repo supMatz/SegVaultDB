@@ -2836,8 +2836,115 @@ void agg_acc_init(AggAcc* a, const ASTExpr* e) {
     memset(a, 0, sizeof(*a));
     a->all_int = true;
     a->dec_ok = true;
-    a->kind = agg_kind(e->func);
+    a->kind = !strcmp(e->func, "GROUP_CONCAT") ? AGG_GCONCAT : agg_kind(e->func);
     dec_from_i64(0, &a->dsum);
+}
+void agg_acc_free(AggAcc* a) {
+    if (a->seen) { sm_free(a->seen); free(a->seen); a->seen = NULL; }
+    svsb_free(&a->gc);
+}
+// P1.14: aggregato calcolabile riga per riga con un accumulatore: COUNT / SUM / AVG / MIN / MAX (anche DISTINCT;
+// COUNT(DISTINCT a, b, ...)), GROUP_CONCAT senza ORDER BY. Gli argomenti li controlla chi chiama
+bool agg_streamable(const ASTExpr* e) {
+    if (!strcmp(e->func, "GROUP_CONCAT")) {
+        int nv = 1, no = 0;
+        if (sscanf(e->col_name, "#gc %d %d", &nv, &no) < 2) return false;
+        return no == 0 && nv >= 1 && e->nargs == nv + 1;
+    }
+    int k = agg_kind(e->func);
+    if (k == AGG_OTHER) return false;
+    if (e->nargs == 0) return k == AGG_COUNT;
+    if (e->nargs > 1) return k == AGG_COUNT && e->agg_distinct;
+    return true;
+}
+static bool acc_seen(AggAcc* a, const char* key, bool* dup, EvalCtx* c) {
+    if (!a->seen && !(a->seen = sv_try_calloc(1, sizeof(StrMap)))) { ctx_error(c, "%s", "Out of memory"); return false; }
+    SMSlot* sl = sm_slot(a->seen, key, true);
+    if (!sl) { ctx_error(c, "%s", "Out of memory"); return false; }
+    *dup = sl->val >= 0;
+    sl->val = 1;
+    return true;
+}
+// una riga per l'aggregato e (stesse regole della valutazione su un gruppo di righe, eval_aggregate / eval_group_concat);
+// false = memoria esaurita (errore nel contesto)
+bool agg_acc_row(AggAcc* a, ASTExpr* e, EvalCtx* c) {
+    EvalVal v;
+    if (a->kind == AGG_GCONCAT) {
+        if (a->gc_full) return true;
+        int nv = 1, no = 0;
+        sscanf(e->col_name, "#gc %d %d", &nv, &no);
+        const char* sep = e->args[e->nargs - 1]->str_val ? e->args[e->nargs - 1]->str_val : ",";
+        if (nv == 1) {                                           // un valore (il caso comune): niente testo temporaneo
+            eval_expr(e->args[0], c, &v);
+            if (v.null) return true;
+            const char* s1 = ev_s(&v);
+            if (e->agg_distinct) {
+                char key[KEY_BUF];
+                key_text(key, sizeof(key), s1);
+                bool dup = false;
+                if (!acc_seen(a, key, &dup, c)) return false;
+                if (dup) return true;
+            }
+            if (a->gc_any) tb_put(&a->gc, sep, strlen(sep));
+            tb_put(&a->gc, s1, strlen(s1));
+            a->gc_any = true;
+            size_t lim1 = 1024 * 1024;
+            if (!a->gc.oom && a->gc.n > lim1) { a->gc.n = lim1; a->gc.p[lim1] = '\0'; a->gc_full = true; }
+            if (a->gc.oom) { ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
+            return true;
+        }
+        TextBuf tb = {0};
+        for (int i = 0; i < nv; i++) {
+            eval_expr(e->args[i], c, &v);
+            if (v.null) { free(tb.p); return true; }            // una riga con un NULL non conta (come MySQL)
+            const char* s = ev_s(&v);
+            tb_put(&tb, s, strlen(s));
+        }
+        tb_put(&tb, "", 1);
+        if (tb.oom) { free(tb.p); ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
+        if (e->agg_distinct) {
+            char key[KEY_BUF];
+            key_text(key, sizeof(key), tb.p);
+            bool dup = false;
+            if (!acc_seen(a, key, &dup, c)) { free(tb.p); return false; }
+            if (dup) { free(tb.p); return true; }
+        }
+        if (a->gc_any) tb_put(&a->gc, sep, strlen(sep));
+        tb_put(&a->gc, tb.p, strlen(tb.p));
+        free(tb.p);
+        a->gc_any = true;
+        size_t limit = 1024 * 1024;                              // come eval_group_concat
+        if (!a->gc.oom && a->gc.n > limit) { a->gc.n = limit; a->gc.p[limit] = '\0'; a->gc_full = true; }
+        if (a->gc.oom) { ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
+        return true;
+    }
+    if (e->nargs == 0) { a->count++; return true; }              // COUNT(*)
+    if (e->nargs > 1) {                                          // COUNT(DISTINCT a, b, ...): righe con un NULL escluse
+        SvStrBuf kb = {0};
+        for (int i = 0; i < e->nargs; i++) {
+            eval_expr(e->args[i], c, &v);
+            if (v.null) { svsb_free(&kb); return true; }
+            char key[KEY_BUF];
+            distinct_key(&v, key, sizeof(key));
+            svsb_printf(&kb, "%u:%s", (unsigned)strlen(key), key);
+        }
+        if (kb.oom) { svsb_free(&kb); ctx_error(c, "%s", "Out of memory"); return false; }
+        bool dup = false;
+        bool ok = acc_seen(a, kb.p, &dup, c);
+        svsb_free(&kb);
+        if (ok && !dup) a->count++;
+        return ok;
+    }
+    eval_expr(e->args[0], c, &v);
+    if (v.null) return true;
+    if (e->agg_distinct) {
+        char key[KEY_BUF];
+        distinct_key(&v, key, sizeof(key));
+        bool dup = false;
+        if (!acc_seen(a, key, &dup, c)) return false;
+        if (dup) return true;
+    }
+    return agg_acc_step(a, &v, c);
 }
 // un valore non NULL (già filtrato per DISTINCT); false = memoria esaurita (errore già nel contesto)
 bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
@@ -2872,6 +2979,12 @@ bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
     return true;
 }
 static void agg_acc_final(const AggAcc* a, EvalVal* out) {
+    if (a->kind == AGG_GCONCAT) {                                // il testo resta dell'accumulatore (chi lo usa lo copia)
+        if (!a->gc_any) { ev_null(out); return; }
+        out->null = false; out->is_num = out->is_int = false; out->is_dec = false;
+        out->str = a->gc.p ? a->gc.p : "";
+        return;
+    }
     if (a->kind == AGG_COUNT) { ev_int(out, a->count); return; }
     if (a->count == 0) { ev_null(out); return; }                 // SUM/AVG/MIN/MAX di nessun valore = NULL
     if (a->kind == AGG_SUM) {

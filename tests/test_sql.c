@@ -2249,6 +2249,12 @@ int main(void) {
             if (!fr || !end || end - fr < 2 || strncmp(end - 2, "|3", 2)) { failed++; printf("FAIL %d: top-N keeps 3 rows: %s\n", tests, got); }
             db_result_free(r);
         }
+        // agg(DISTINCT ...) e GROUP_CONCAT durante la lettura (accumulatori): prima tutte le righe in memoria
+        t("SELECT g, COUNT(DISTINCT id % 7), GROUP_CONCAT(id) FROM tn WHERE id < 25 GROUP BY g ORDER BY g LIMIT 3", "0|3|0,10,20;1|3|1,11,21;2|3|2,12,22");
+        t("SELECT GROUP_CONCAT(DISTINCT g ORDER BY g DESC) FROM tn WHERE id < 30", "9,8,7,6,5,4,3,2,1,0");   // ORDER BY: strada vecchia
+        t("SELECT COUNT(DISTINCT g, id % 2), SUM(DISTINCT g), AVG(DISTINCT g) FROM tn", "10|45|4.5000");
+        t("SELECT g, GROUP_CONCAT(DISTINCT id % 3 SEPARATOR '') FROM tn WHERE g < 2 GROUP BY g", "0|012;1|120");
+        t("SELECT GROUP_CONCAT(s) FROM tn WHERE id < 0", "NULL");
         t("SELECT g FROM tn GROUP BY g HAVING g > 7", "8;9");                           // senza aggregati: una riga per gruppo
         t("SELECT g, s FROM tn WHERE id < 3 GROUP BY g, s ORDER BY g", "0|s00000;1|s00037;2|s00074");
         {   // ORDER BY alias / posizione di una colonna non pura: la colonna mostrata è quella ordinata (RAND() una volta
