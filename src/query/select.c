@@ -3192,6 +3192,27 @@ static int top_emit(JoinSink* k, Tuple** combo) {
     return 1;
 }
 
+// pozzo DISTINCT: il resto della WHERE, poi la prima combinazione per ogni riga d'output diversa (stessa firma della
+// deduplicazione di arm_exec, che dopo non trova più doppioni); need > 0: basta così a need righe (LIMIT senza ORDER BY)
+typedef struct { JoinSink k; EvalCtx* ec; SelectPlan* p; ExprVec* resid; Combos* out; StrMap seen; OVal* row; char* sig;
+                 size_t sigcap; long need; } DistinctSink;
+static int distinct_emit(JoinSink* k, Tuple** combo) {
+    DistinctSink* s = (DistinctSink*)k;
+    EvalCtx* ec = s->ec;
+    ec->cur = combo;
+    if (s->resid->n && !xv_all_true(s->resid, ec)) return ec->err[0] ? -1 : 1;
+    int nout = s->p->nout;
+    for (int j = 0; j < nout; j++) { EvalVal v; eval_expr(s->p->out[j].e, ec, &v); free(s->row[j].str); s->row[j].str = NULL; key_set(&s->row[j], &v); }
+    if (ec->err[0]) return -1;
+    row_sig(s->row, nout, s->sig, s->sigcap);
+    SMSlot* sl = sm_slot(&s->seen, s->sig, true);
+    if (!sl) return -1;
+    if (sl->val >= 0) return 1;                             // già vista
+    sl->val = s->out->n;
+    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = s->out->n >= MAX_JOIN_ROWS ? "The JOIN produces too many rows (over 10 million)" : "Out of memory"; return -1; }
+    return s->need > 0 && s->out->n >= s->need ? 0 : 1;
+}
+
 // aggregati del piano calcolabili nel pozzo (COUNT / SUM / AVG / MIN / MAX senza DISTINCT su espressioni delle righe):
 // GroupAggs con i posti assegnati, NULL = no
 static struct GroupAggs* join_gaggs(SelectPlan* p) {
@@ -3981,10 +4002,22 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
     int sink_mode = 0;                                         // 1 = LIMIT / EXISTS, 2 = aggregati
     long sink_need = 0;
     if (!g_describe && n->select_stmt.num_joins > 0 && p->nsrc == n->select_stmt.num_joins + 1 && !p->correlated &&
-        !p->compound && !p->next_arm && !p->nwins && !n->select_stmt.distinct && !n->select_stmt.calc_found) {
+        !p->compound && !p->next_arm && !p->nwins && !n->select_stmt.calc_found) {
         bool lat = false;
         for (int s = 0; s < p->nsrc; s++) if (p->src[s].lateral) lat = true;
         if (lat) {}
+        else if (n->select_stmt.distinct) {
+            // SELECT DISTINCT senza raggruppamenti: una combinazione per riga d'output (espressioni pure: la firma si
+            // ricalcola dopo e deve essere la stessa)
+            bool okd = !p->grouped && apply_order;
+            for (int j = 0; okd && j < p->nout; j++) okd = expr_pure_row(p->out[j].e, p->sel, p->nout, 0);
+            if (okd) {
+                sink_mode = 4;
+                if (!n->select_stmt.num_order && n->select_stmt.has_limit && n->select_stmt.limit >= 0 && n->select_stmt.offset >= 0)
+                    sink_need = (long)n->select_stmt.offset + n->select_stmt.limit;
+                if (stop_after > 0 && !n->select_stmt.num_order && !n->select_stmt.has_limit) sink_need = stop_after;
+            }
+        }
         else if (!p->grouped && stop_after > 0 && (!apply_order || (!n->select_stmt.num_order && !n->select_stmt.has_limit))) {
             sink_mode = 1;
             sink_need = stop_after;
@@ -4011,6 +4044,24 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
     else if (sink_mode == 1) {
         LimitSink ls = { { limit_emit, NULL }, &ec, &p->resid, &st.combos, sink_need };
         const char* f = jpipe_run(p, &ec, st.frows, st.fn, &ls.k);
+        if (f) AFAIL("%s", f);
+        if (ec.err[0]) AFAIL("%s", ec.err);
+        resid_done = true;
+    } else if (sink_mode == 4 && n->select_stmt.has_limit && !n->select_stmt.num_order && sink_need <= 0) {
+        resid_done = true;                                     // DISTINCT ... LIMIT 0
+    } else if (sink_mode == 4) {
+        DistinctSink ds;
+        memset(&ds, 0, sizeof(ds));
+        ds.k.emit = distinct_emit;
+        ds.ec = &ec; ds.p = p; ds.resid = &p->resid; ds.out = &st.combos; ds.need = sink_need;
+        ds.sigcap = (size_t)(p->nout ? p->nout : 1) * (EV_STR_MAX + 24) + 1;
+        ds.sig = sv_malloc(ds.sigcap);
+        ds.row = sv_calloc((size_t)(p->nout ? p->nout : 1), sizeof(OVal));
+        const char* f = ds.sig && ds.row ? jpipe_run(p, &ec, st.frows, st.fn, &ds.k) : "Out of memory";
+        for (int j = 0; ds.row && j < p->nout; j++) free(ds.row[j].str);
+        free(ds.row);
+        free(ds.sig);
+        sm_free(&ds.seen);
         if (f) AFAIL("%s", f);
         if (ec.err[0]) AFAIL("%s", ec.err);
         resid_done = true;

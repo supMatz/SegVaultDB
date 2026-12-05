@@ -487,7 +487,7 @@ static void run_diff(void) {
     gen_cond(cond, sizeof(cond), 0);
     gen_expr(e1, sizeof(e1), 1);
     gen_expr(e2, sizeof(e2), 1);
-    int form = (int)rn(11);
+    int form = (int)rn(13);
     // P1.14: join (in pipeline verso gli aggregati o il LIMIT, oppure materializzati): INNER / LEFT / RIGHT / FULL,
     // uguaglianza (hash) o confronto (cicli annidati), tre tabelle
     static const char* jt[] = { "", "LEFT ", "RIGHT ", "FULL " };
@@ -500,6 +500,8 @@ static void run_diff(void) {
     else if (form == 7) snprintf(sql, sizeof(sql), "SELECT x.k, COUNT(*), SUM(y.v), MIN(dt.id) FROM dt %sJOIN dt2 x ON x.k = dt.a %sJOIN dt2 y ON y.v = x.v WHERE %s GROUP BY x.k", J, jt[rn(2)], cond);
     else if (form == 9) snprintf(sql, sizeof(sql), "SELECT dt.b, dt2.k FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b, dt2.k", J, O, cond);   // senza aggregati
     else if (form == 10) snprintf(sql, sizeof(sql), "SELECT b, %s FROM dt WHERE %s GROUP BY b, %s", e1, cond, e1);
+    else if (form == 11) snprintf(sql, sizeof(sql), "SELECT DISTINCT dt.b, dt2.k, %s FROM dt %sJOIN dt2 ON %s WHERE %s", e1, J, O, cond);
+    else if (form == 12) snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM (SELECT DISTINCT dt.b, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s LIMIT %d) q", J, O, cond, (int)rn(12));
     else if (form == 8) snprintf(sql, sizeof(sql), "SELECT dt.id, dt2.k, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s", J, O, cond);
     else if (form == 0) snprintf(sql, sizeof(sql), "SELECT id, %s, %s FROM dt WHERE %s", e1, e2, cond);
     else if (form == 1) snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*), SUM(%s), MIN(%s), MAX(c) FROM dt WHERE %s GROUP BY %s", "b", e1, e2, cond, "b");
