@@ -94,6 +94,7 @@ build-bench/
 svbench_*/
 bench_suite
 bench_wire
+bench_soak
 test_decimal
 build-test-decimal.txt
 test_platform
