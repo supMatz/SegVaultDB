@@ -1286,6 +1286,16 @@ static const FuncDef* find_func(const char* name) {
     return NULL;
 }
 
+// P1.14: funzione predefinita che dà lo stesso valore per gli stessi argomenti per tutto lo statement e non cambia niente
+// (si può valutare più volte sulla stessa riga). Le funzioni dell'utente no: non si sa cosa fanno
+bool func_is_pure(const char* name) {
+    static const char* const impure[] = { "RAND", "UUID", "UUID_SHORT", "SLEEP", "SYSDATE", "GET_LOCK", "RELEASE_LOCK",
+        "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "LAST_INSERT_ID", "NEXTVAL", "SETVAL", "__UVAR", "__UASSIGN" };
+    if (!name || !find_func(name)) return false;
+    for (size_t i = 0; i < sizeof(impure) / sizeof(impure[0]); i++) if (!strcmp(impure[i], name)) return false;
+    return true;
+}
+
 // cerca la colonna nelle sorgenti visibili; 0 = non trovata, -1 = ambigua
 static int find_column(BindCtx* b, const char* qual, const char* col, int* out_src, int* out_col) {
     int found = 0;

@@ -30,7 +30,7 @@ parallelo, C alla fine.
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
 - [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
-      LIMIT fatto il 2026-12-05)
+      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [ ] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova)
@@ -286,9 +286,21 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     RIGHT / FULL). 1 M righe × 200 000: `COUNT(*)` di un join da 200 milioni di combinazioni prima errore "over 10
     million", ora 10,6 s a memoria costante; `LIMIT 3` sullo stesso join 49 ms. Fuzzer differenziale con SQLite esteso ai
     join (INNER / LEFT / RIGHT / FULL, hash e cicli annidati, tre tabelle, LIMIT in una derivata): 237 000 query, 0
-    diverse; due mutazioni dei pozzi trovate (3 908 e 1 272 differenze). **Resta:** `ORDER BY … LIMIT` senza indice
-    (una tabella: +210 MB di picco per 10 righe su 1 M; su un join: tutte le combinazioni, quindi il tetto di 10 milioni),
-    `DISTINCT` / `GROUP_CONCAT` / finestre su join grandi, le sorgenti stesse caricate intere prima del join.
+    diverse; due mutazioni dei pozzi trovate (3 908 e 1 272 differenze).
+  - **2026-12-05, `ORDER BY … LIMIT` senza indice su una tabella:** la lettura tiene un max-heap delle OFFSET + LIMIT
+    righe migliori (`TopGate` in `select.c`): la chiave si calcola sulla vista della pagina e una riga che non batte la
+    peggiore non viene copiata; le righe uscite dall'heap si tolgono ogni need + 32 768. Stesso spareggio di prima
+    (ordine di lettura). Solo espressioni pure (`func_is_pure`: niente `RAND()`, funzioni dell'utente, variabili,
+    sequenze, lock; gli alias seguiti) e fino a 1 M righe da tenere; vale anche quando la lettura nell'ordine dell'albero
+    (`olim_col`) ripiega sulla scansione. 1 M righe: `ORDER BY v LIMIT 10` 131 ms / picco +210 MB → 43 ms / +0 (solo la
+    cache delle pagine), `ORDER BY s LIMIT 5` 164 → 55 ms. EXPLAIN ANALYZE: la riga Filter conta le righe tenute. Fuzzer:
+    confronto di SegVault con sé stesso (LIMIT k OFFSET o contro LIMIT enorme, pareggi compresi), 0 diverse; la mutazione
+    "l'ultima vince i pareggi" trovata (462). **Resta:** `ORDER BY … LIMIT` su un join (tutte le combinazioni, quindi il
+    tetto di 10 milioni), `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `DISTINCT` / `GROUP_CONCAT` /
+    finestre su join grandi, le sorgenti stesse caricate intere prima del join.
+  - **Trovato (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostra r = 0,36 e 0,79 su un
+    milione di righe: `RAND()` si valuta una volta per ordinare e un'altra per l'output (MySQL una volta per riga, e i
+    valori mostrati sono quelli ordinati).
   - **2026-12-01:** le letture per RID (indice, intervallo, albero) passano dalla vista della pagina come la scansione
     (`view_push` / `rids_rows`: filtri sulla vista, copiate solo le colonne di testo usate, pagina tenuta fissata fra
     righe vicine): intervalli di 1 000 righe 2,5 → 3,75 milioni di righe/s (SQLite ~8,6: resta la catena vista →
