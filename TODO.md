@@ -30,7 +30,8 @@ parallelo, C alla fine.
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
 - [ ] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi
-- [ ] **P2.16** connessioni: un budget per servizio non basta più con centinaia di client (ciclo di eventi)
+- [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
+      eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [ ] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova)
 - [ ] **P4.4** binlog, replica, ripristino a un istante
 
@@ -633,12 +634,22 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
-- [~] **P2.16 `[NET]` 64 connections in total for HTTP + MySQL + SMTP: 64 idle MySQL clients take every website down** — `[reproduced]` · **Size:** `M` · **Deps:** `none` (the event-loop part fits P1.17)
+- [x] **P2.16 `[NET]` 64 connections in total for HTTP + MySQL + SMTP: 64 idle MySQL clients take every website down** — `[reproduced]` · **Size:** `M` · **Deps:** `none` (the event-loop part fits P1.17)
   - **Where:** `src/server/server.c:5049` (`max_clients` defaults to 64, 256 with HTTPS), `:5076` (one `conns[]` table for every listener), `:4489-4512` (one thread per connection, 8 MB stack reservation each), `src/server/mysql_wire.c:383` (`@@max_connections` = that same budget).
   - **Why:** probe `/tmp/sv_audit_probe/conns.php` against `segvault-server --mysql-port 13306`: the 65th MySQL connection fails with `1040 Too many connections`, and while 64 MySQL connections are open `GET /api/v1/health` answers `{"ok":false,"error":{"message":"too many connections"}}` — every site on the stack is down too. 64 is easy to reach locally: php-cgi pool + Laravel Horizon / queue workers + `PDO::ATTR_PERSISTENT` + an IDE with several tabs + browser keep-alive. MariaDB's default `max_connections` is 151 [not-verified: value read from a summarised page, mariadb.com/kb/en/server-system-variables/#max_connections].
   - **Do:** separate budgets per listener (HTTP, MySQL, SMTP), MySQL default 151 like MariaDB; when the HTTP table is full, close the least recently used idle keep-alive connection instead of refusing the new request; `--max-connections` and a Settings field; idle connections should cost a small struct, not a thread with an 8 MB reservation — an epoll / IOCP loop parks idle sockets and hands ready requests to a worker pool (same shape as the HTTP/2 inner workers, P2.5). Rejected: only raising the constant (thread stacks and Windows commit charge grow with it).
   - **Done when:** the probe opens 200 MySQL connections while HTTP still answers 200 OK; a `tests/test_server.c` case; limits documented in `docs/API.md`.
   - **Partly fixed (2026-11-28):** `conns[]` holds `max_clients` (HTTP + HTTPS, default 64 / 256) + `max_mysql` (default 151, `--max-connections`, `@@max_connections`) + `max_smtp` (16) slots and `take_slot` (`server.c`) checks the budget of the connection's kind; with the HTTP budget full the oldest idle keep-alive (`conn_idle[]`, set by `serve_one` while it waits for the next request, claimed with a compare-exchange so a request that just arrived is not cut) is shut down and its slot reused. Test in `tests/test_server.c` (4 MySQL slots full + 5th gets 1040, HTTP with its budget full still answers 200 by closing the oldest idle connection); limits in `docs/API.md`. **Still open:** the event loop (idle connections still cost a thread) and a Settings field in the GUI.
+  - **Done (2026-12-05):** measured before writing the event loop. 500 idle MySQL connections (greeting only) took the
+    server from 11 to 122 MB (~220 KB each), and 102 MB of it was touched thread stack. The cause was not the threads but
+    205 KB of `_Thread_local` buffers (`chunk` 64 KB for spooled bodies, `buf` 64 KB in `my_send`, `ini_buf` 50 KB in
+    `svc_php_start`, `target` 8 KB) that glibc zeroes for every new thread. Now heap or stack: TLS 15.5 KB, 500
+    connections 28 MB (greeting only) or 43 MB with login + a query (~64 KB each); HTTP keeps answering. With that cost
+    the event loop is **rejected**: it would mean taking the MySQL session (`DbSession`, thread-local engine state) off
+    its thread for the sake of tens of KB per client; MariaDB too uses a thread per connection by default. GUI:
+    *Settings > Server > MySQL connections at once* (`server_max_mysql`, 10–10 000, default 151). Test in
+    `tests/test_server.c`: 200 logged-in idle connections cost < 160 KB each (fails at 235 KB on the old code; Linux,
+    no sanitizers).
 
 ---
 

@@ -75,6 +75,7 @@ typedef struct {
     int server_mysql_port;  // porte dei servizi (default 3306, 1025, 8443)
     int server_mail_port;
     int server_https_port;
+    int server_max_mysql;   // connessioni MySQL contemporanee, @@max_connections (P2.16, default 151 come MariaDB)
 } Settings;
 
 typedef struct {

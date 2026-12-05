@@ -130,6 +130,8 @@ static SettingDef DEFS[] = {
       SET_INT, S(server_mail_port), 1025, 1, 65535, NULL, 0 },
     { "Server", "server_https_port", "HTTPS port", "https://NAME.localhost:PORT (443 needs administrator rights)",
       SET_INT, S(server_https_port), 8443, 1, 65535, NULL, 0 },
+    { "Server", "server_max_mysql", "MySQL connections at once", "Like max_connections in MySQL / MariaDB (151): one more client gets error 1040. An idle connection costs about 64 KB",
+      SET_INT, S(server_max_mysql), 151, 10, 10000, NULL, 0 },
 };
 
 int settings_count(void) { return N(DEFS); }
