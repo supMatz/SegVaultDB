@@ -2214,6 +2214,10 @@ int main(void) {
         // GROUP BY senza aggregati (WordPress: GROUP BY wp_posts.ID su un join): una combinazione per gruppo nel pozzo
         t("SELECT jx1.g, jx2.w FROM jx1 JOIN jx2 ON jx2.g = jx1.g GROUP BY jx1.g, jx2.w ORDER BY 1, 2", "0|0;0|2;0|4;0|6;0|8;1|1;1|3;1|5;1|7;1|9");
         t("SELECT jx1.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g GROUP BY jx1.id ORDER BY jx1.id DESC LIMIT 2", "4599;4598");
+        // SELECT DISTINCT sul join: una combinazione per riga d'output; con LIMIT senza ORDER BY si ferma prima
+        t("SELECT DISTINCT jx1.g, jx2.w FROM jx1 JOIN jx2 ON jx2.g = jx1.g ORDER BY 1, 2", "0|0;0|2;0|4;0|6;0|8;1|1;1|3;1|5;1|7;1|9");
+        t("SELECT DISTINCT jx2.w FROM jx1 JOIN jx2 ON jx2.g = jx1.g LIMIT 3", "0;2;4");
+        t("SELECT COUNT(*) FROM (SELECT DISTINCT jx1.id FROM jx1 JOIN jx2 ON jx2.g = jx1.g WHERE jx2.w = 3) q", "2300");
         t("DROP TABLE jx1", "OK:0");
         t("DROP TABLE jx2", "OK:0");
     }

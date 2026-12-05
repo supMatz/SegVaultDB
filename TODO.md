@@ -300,7 +300,10 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     memoria costante; il fuzzer confronta anche i join con sé stessi (un errore vero trovato e corretto prima della commit:
     "riga scartata" restituiva 0, che per la pipeline vuol dire "fermati"). GROUP BY senza aggregati (WordPress: `GROUP BY wp_posts.ID` su un join) usa gli stessi
     percorsi (una riga / combinazione per gruppo): su una tabella da 1 M righe `GROUP BY g` resta alla sola cache, su un
-    join da 200 milioni di combinazioni prima errore, ora 14,8 s. **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `DISTINCT` / `GROUP_CONCAT` /
+    join da 200 milioni di combinazioni prima errore, ora 14,8 s. `SELECT DISTINCT` su un join: pozzo che tiene
+    la prima combinazione per riga d'output (firma di `row_sig`, espressioni pure) e con `LIMIT` senza `ORDER BY` si ferma
+    a OFFSET + LIMIT righe distinte (200 milioni di combinazioni: `DISTINCT … LIMIT 3` 128 ms, senza LIMIT 28 s; prima
+    errore). **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `GROUP_CONCAT` / aggregati DISTINCT /
     finestre su join grandi, le sorgenti stesse caricate intere prima del join.
   - **Trovato (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostra r = 0,36 e 0,79 su un
     milione di righe: `RAND()` si valuta una volta per ordinare e un'altra per l'output (MySQL una volta per riga, e i
