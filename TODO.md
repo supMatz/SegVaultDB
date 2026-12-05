@@ -8,7 +8,8 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
 `docs/release-notes-v1.8.1.md`.
 
 ## Ordine di lavoro deciso il 2026-12-05 (vale sul piano qui sotto)
-1. **P3.15** prove di scala: chiudere (prova lunga con SIGKILL, rapporto in `docs/`).
+1. ~~**P3.15** prove di scala: chiudere (prova lunga con SIGKILL, rapporto in `docs/`).~~ Fatto il 2026-12-06 per quanto si
+   può qui (`docs/soak-report.md`, 30 minuti, 22 SIGKILL, 0 violazioni); la prova da 8 ore va su una macchina dedicata.
 2. **Sicurezza: origine separata per l'amministrazione** (`segvault.localhost` + segreto dell'installazione, vedi
    "Decisioni"): passa davanti perché oggi il JavaScript del sito alla radice di `localhost` legge la posta catturata.
 3. **Qualità del codice**, prima ciò che sblocca il pannello: CR-M11 (logica fuori da `src/widgets/`), CR-M6 (dividere
@@ -1125,7 +1126,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     200 ms (8 124). Miscuglio completo: scrittori da ~0 a ~26 000 ogni 10 s. **Resta:** le letture su una tabella con
     INSERT continui in autocommit aspettano qualche ms (join p50 20 ms): la soluzione vera è dare anche agli statement in
     autocommit modifiche registrate (come le transazioni) così il lettore usa la versione confermata; la prova di 8 ore e
-    100 milioni di righe su una macchina dedicata; rapporto in `docs/`.
+    100 milioni di righe su una macchina dedicata.
+  - **2026-12-06, prova di 30 minuti** (`docs/soak-report.md`): 2 M righe, 22 SIGKILL, 439 702 INSERT confermati
+    verificati, **0 violazioni**, recupero medio 188 ms (max 597). Trovato: dopo ogni SIGKILL la memoria sale da ~250 a
+    800-900 MB in un minuto e le scritture quasi si fermano nei primi secondi, perché gli indici si ricostruiscono in
+    memoria leggendo le tabelle (gli alberi su disco dopo un crash non valgono: P1.15).
   - **Dove:** il dato più grande provato è 5 milioni di righe (`bench/wire.sh`, release notes 1.8.0); i test di durata
     più lunghi durano secondi (`tests/test_sessions.c`).
   - **Perché:** è uno dei 6 punti per la produzione: perdite di memoria lente, frammentazione del file, log che
