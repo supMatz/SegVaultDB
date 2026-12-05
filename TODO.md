@@ -305,9 +305,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     a OFFSET + LIMIT righe distinte (200 milioni di combinazioni: `DISTINCT … LIMIT 3` 128 ms, senza LIMIT 28 s; prima
     errore). **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `GROUP_CONCAT` / aggregati DISTINCT /
     finestre su join grandi, le sorgenti stesse caricate intere prima del join.
-  - **Trovato (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostra r = 0,36 e 0,79 su un
-    milione di righe: `RAND()` si valuta una volta per ordinare e un'altra per l'output (MySQL una volta per riga, e i
-    valori mostrati sono quelli ordinati).
+  - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
+    un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o
+    posizione di una colonna non pura (`RAND()`, `UUID()`, funzioni dell'utente, subquery, aggregati) la chiave è il valore
+    della colonna, calcolato una volta per riga come MySQL (con DISTINCT quello della riga già fatta). Test in
+    `tests/test_sql.c` (4 forme, falliscono tutte sul codice vecchio).
   - **2026-12-01:** le letture per RID (indice, intervallo, albero) passano dalla vista della pagina come la scansione
     (`view_push` / `rids_rows`: filtri sulla vista, copiate solo le colonne di testo usate, pagina tenuta fissata fra
     righe vicine): intervalli di 1 000 righe 2,5 → 3,75 milioni di righe/s (SQLite ~8,6: resta la catena vista →

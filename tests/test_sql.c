@@ -2251,6 +2251,24 @@ int main(void) {
         }
         t("SELECT g FROM tn GROUP BY g HAVING g > 7", "8;9");                           // senza aggregati: una riga per gruppo
         t("SELECT g, s FROM tn WHERE id < 3 GROUP BY g, s ORDER BY g", "0|s00000;1|s00037;2|s00074");
+        {   // ORDER BY alias / posizione di una colonna non pura: la colonna mostrata è quella ordinata (RAND() una volta
+            // per riga, come MySQL; prima si ricalcolava per l'output: valori fuori ordine)
+            const char* qs[] = { "SELECT id, RAND() AS r FROM tn ORDER BY r LIMIT 6", "SELECT id, RAND() FROM tn ORDER BY 2 DESC LIMIT 6",
+                                 "SELECT DISTINCT g, RAND() AS r FROM tn WHERE id < 30 ORDER BY r", "SELECT id, UUID() AS u FROM tn WHERE id < 50 ORDER BY u" };
+            for (int qi = 0; qi < 4; qi++) {
+                QueryResult* r = db_execute(qs[qi]);
+                tests++;
+                bool ok = r && r->success && r->num_rows >= 6;
+                for (int i = 1; ok && i < r->num_rows; i++) {
+                    const char* a0 = r->rows[i - 1].cells[1].value;
+                    const char* a1 = r->rows[i].cells[1].value;
+                    int c = qi == 3 ? strcmp(a0, a1) : (atof(a0) < atof(a1) ? -1 : atof(a0) > atof(a1));
+                    if (qi == 1 ? c < 0 : c > 0) ok = false;
+                }
+                if (!ok) { failed++; printf("FAIL %d: %s: the shown column is not the sorted one\n", tests, qs[qi]); }
+                db_result_free(r);
+            }
+        }
         t("DROP TABLE tn", "OK:0");
     }
     {   // P1.14: la scansione copia solo i testi usati dopo i filtri di lettura; ogni altro uso deve vedere il valore

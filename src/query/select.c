@@ -4267,17 +4267,37 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
         for (int i = 0; i < nunits; i++) order[nkeep++] = i;
     }
     if (ec.err[0]) { free(order); orows_free(&all); AFAIL("%s", ec.err); }
+    enum { MAX_OUT_KEYS = 256 };
+    int out_key[MAX_OUT_KEYS];                                 // colonna d'output -> chiave dell'ordinamento che la contiene
+    int key_col[64];                                           // chiave -> colonna d'output (-1 = calcolata a parte)
+    for (int j = 0; j < MAX_OUT_KEYS; j++) out_key[j] = -1;
+    for (int k = 0; k < 64; k++) key_col[k] = -1;
     if (nkeys) {
         st.keys = sv_calloc((size_t)nunits * (size_t)nkeys + 1, sizeof(SortKey));
         if (!st.keys) { free(order); orows_free(&all); AFAIL("Out of memory"); }
         st.nkeys_alloc = nunits * nkeys;
+        // ORDER BY alias / posizione di una colonna d'output non pura (RAND(), UUID(), una funzione dell'utente): la chiave
+        // è il valore della colonna, calcolato una volta sola per riga come in MySQL. Prima si calcolava una volta per
+        // ordinare e un'altra per l'output (SELECT RAND() AS r ... ORDER BY r LIMIT 2 mostrava 0,36 e 0,79 su un milione
+        // di righe). Con DISTINCT il valore è quello della riga già fatta; senza, lo riusa il passo 5 (out_key)
+        for (int k = 0; k < nkeys; k++) {
+            const ASTExpr* o = n->select_stmt.order_exprs[k];
+            int j = o->type == EXPR_INT ? o->int_val - 1 : (o->type == EXPR_COLUMN && o->bound < 0) ? -o->bound - 1 : -1;
+            if (k < 64 && j >= 0 && j < p->nout && j < MAX_OUT_KEYS && out_key[j] < 0 && !expr_pure_row(p->out[j].e, p->sel, p->nout, 0)) {
+                out_key[j] = k;
+                key_col[k] = j;
+            }
+        }
         for (int i = 0; i < nunits; i++) {
             SET_UNIT(st.units[i]);
             for (int k = 0; k < nkeys; k++) {
+                SortKey* dk = &st.keys[(size_t)i * (size_t)nkeys + (size_t)k];
+                int kc = k < 64 ? key_col[k] : -1;
+                if (kc >= 0 && distinct) { oval_copy(dk, &orow(&all, i)[kc]); continue; }
                 EvalVal v;
                 ASTExpr* o = n->select_stmt.order_exprs[k];
-                eval_expr(o->type == EXPR_INT ? p->out[o->int_val - 1].e : o, &ec, &v);
-                key_set(&st.keys[(size_t)i * (size_t)nkeys + (size_t)k], &v);
+                eval_expr(o->type == EXPR_INT ? p->out[o->int_val - 1].e : kc >= 0 ? p->out[kc].e : o, &ec, &v);
+                key_set(dk, &v);
             }
         }
         g_sort.keys = st.keys;
@@ -4332,7 +4352,12 @@ static bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_o
             memset(orow(&all, k), 0, sizeof(OVal) * (size_t)p->nout);   // passati al risultato
         } else {
             SET_UNIT(st.units[k]);
-            for (int j = 0; j < p->nout; j++) { EvalVal v; eval_expr(p->out[j].e, &ec, &v); orows_set(res, &row[j], &v); }
+            for (int j = 0; j < p->nout; j++) {
+                EvalVal v;
+                if (j < MAX_OUT_KEYS && out_key[j] >= 0) ev_from_oval(&v, &st.keys[(size_t)k * (size_t)nkeys + (size_t)out_key[j]]);
+                else eval_expr(p->out[j].e, &ec, &v);
+                orows_set(res, &row[j], &v);
+            }
         }
     }
     free(order);
