@@ -1,8 +1,8 @@
 #include "schema_view.h"
-#include "schema_model.h"
+#include "../app/schema_model.h"
 #include "theme.h"
 #include "line_edit.h"
-#include "png_write.h"
+#include "../app/png_write.h"
 #include "../bridge/db_api.h"
 #include "../../include/common.h"
 #include <ctype.h>

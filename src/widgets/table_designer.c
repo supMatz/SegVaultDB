@@ -1,5 +1,5 @@
 #include "table_designer.h"
-#include "table_design.h"
+#include "../app/table_design.h"
 #include "theme.h"
 #include "line_edit.h"
 #include "../../include/common.h"

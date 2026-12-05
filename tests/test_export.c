@@ -1,6 +1,6 @@
 // Export XLSX e PDF: struttura dei file (zip con CRC giusti, XML, PDF con xref corretta).
 // Con SV_EXPORT_KEEP=cartella i file restano lì per controllarli con altri programmi.
-#include "src/widgets/export_bin.h"
+#include "src/app/export_bin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

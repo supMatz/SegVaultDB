@@ -3,7 +3,7 @@
 #include "textbox.h"
 #include "widget.h"
 #include "theme.h"
-#include "sql_text.h"
+#include "../app/sql_text.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>

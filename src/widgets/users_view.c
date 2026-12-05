@@ -3,7 +3,7 @@
 #include "line_edit.h"
 #include "../bridge/db_api.h"
 #include "../../include/common.h"
-#include "sql_quote.h"
+#include "../app/sql_quote.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>

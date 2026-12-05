@@ -1,6 +1,6 @@
 // Diagramma dello schema: relazioni lette dal catalogo, SQL delle azioni eseguito sul motore, posizioni e layout.
 #include "src/bridge/db_api.h"
-#include "src/widgets/schema_model.h"
+#include "src/app/schema_model.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -18,7 +18,7 @@
 #include "src/server/rewrite.h"
 #include "src/query/regex.h"
 #include "src/query/sqljson.h"
-#include "src/widgets/csv_import.h"
+#include "src/app/csv_import.h"
 #include <sqlite3.h>
 #include <errno.h>
 #include <fcntl.h>

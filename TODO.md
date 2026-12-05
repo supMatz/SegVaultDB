@@ -1607,7 +1607,7 @@ di CR-B10.
     **Resta:** `select.c` ancora sopra le 3 000 righe (piano / esecuzione si possono separare), DML e vincoli
     (`dml.c`), i `-Wredundant-decls` rimasti, e `server.c` / `window.c` / `parser.c`.
 
-- [ ] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
+- [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
   table_design,db_tools,grid_edit}.c` (circa 2 700 righe senza alcun riferimento a `platform.h` / `widget.h`),
   `Makefile:63` e `:101` (`segvault-server` compila `src/widgets/png_write.c` e `src/widgets/sql_text.c`),
@@ -1627,6 +1627,12 @@ di CR-B10.
     (`GET /api/v1/databases/x/dump`) e CLI; per le operazioni amministrative più usate dalla GUI (USE, GRANT,
     REVOKE, DROP) aggiungere funzioni tipizzate in `db_api.h` (`db_use(const char* db)`, `db_grant(...)`) invece di costruire
     testo SQL (la vecchia `db_use` inutilizzata è stata rimossa con CR-B1).
+  - **Fatto, primo passo (2026-12-06):** `csv_import`, `export_bin`, `grid_edit`, `png_write`, `sql_text`, `table_design`,
+    `schema_model`, `db_tools` e `sql_quote.h` spostati in `src/app/` (`git mv`: la storia resta), nessuno include più
+    header di `platform` / `widgets`; il server e i test li prendono da lì. `result_export` resta in `src/widgets/`
+    perché lavora sulla `TableView` della griglia: va prima staccato con una sorgente di righe astratta. **Resta:**
+    quello, `dump_database` fuori da `window.c` (`sv_dump_database` per GUI, API e CLI), funzioni tipizzate in
+    `db_api.h` per USE / GRANT / REVOKE / DROP invece del testo SQL.
 
 ### Basso
 

@@ -3,7 +3,7 @@
 #include "src/app/mysql_import.h"
 #include "src/app/sql_import.h"
 #include "src/app/sql_dump.h"
-#include "src/widgets/sql_text.h"
+#include "src/app/sql_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

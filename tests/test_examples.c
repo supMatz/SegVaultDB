@@ -3,7 +3,7 @@
 //   ./test_examples            controlla
 //   ./test_examples -v         mostra anche i risultati
 #include "src/bridge/db_api.h"
-#include "src/widgets/sql_text.h"
+#include "src/app/sql_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

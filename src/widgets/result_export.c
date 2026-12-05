@@ -1,8 +1,8 @@
 #include "../../include/sv_strbuf.h"
 #include "result_export.h"
 #include "../table/binesc.h"
-#include "grid_edit.h"
-#include "export_bin.h"
+#include "../app/grid_edit.h"
+#include "../app/export_bin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
