@@ -298,7 +298,9 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     "l'ultima vince i pareggi" trovata (462). Sui join lo stesso heap è un pozzo della pipeline (`TopSink`):
     `ORDER BY t.v DESC LIMIT 4` su un join da 200 milioni di combinazioni prima errore "over 10 million", ora 14,9 s a
     memoria costante; il fuzzer confronta anche i join con sé stessi (un errore vero trovato e corretto prima della commit:
-    "riga scartata" restituiva 0, che per la pipeline vuol dire "fermati"). **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `DISTINCT` / `GROUP_CONCAT` /
+    "riga scartata" restituiva 0, che per la pipeline vuol dire "fermati"). GROUP BY senza aggregati (WordPress: `GROUP BY wp_posts.ID` su un join) usa gli stessi
+    percorsi (una riga / combinazione per gruppo): su una tabella da 1 M righe `GROUP BY g` resta alla sola cache, su un
+    join da 200 milioni di combinazioni prima errore, ora 14,8 s. **Resta:** `ORDER BY` senza LIMIT su tabelle grandi (ordinamento esterno), `DISTINCT` / `GROUP_CONCAT` /
     finestre su join grandi, le sorgenti stesse caricate intere prima del join.
   - **Trovato (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostra r = 0,36 e 0,79 su un
     milione di righe: `RAND()` si valuta una volta per ordinare e un'altra per l'output (MySQL una volta per riga, e i
