@@ -10,6 +10,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <pthread.h>
+#include "src/query/regex.h"
 #define SV_HARNESS_TMP_ONLY
 #include "harness.h"
 
@@ -30,6 +32,23 @@ static void render(const QueryResult* r, char* out, size_t n) {
             if (len >= n) return;
         }
     }
+}
+
+// P3.9: una regex profonda su uno stack piccolo (1 MB: il thread principale di Windows, un'applicazione che usa la
+// libreria): l'errore "troppo costosa" invece di uno stack traboccato. Con i gruppi di cattura (come RewriteRule)
+// '(a|b)*c' su 3 000 caratteri esauriva 1 MB prima del vecchio limite di 4 000 livelli
+static int g_rx1m = -1;
+static void* rx_small_stack(void* a) {
+    (void)a;
+    static char s[3001];
+    memset(s, 'a', 3000);
+    char err[200];
+    SvRegex* re = sv_regex_compile("(a|b)*c", false, err, sizeof(err));
+    size_t caps[4][2];
+    bool m = re && sv_regex_search_caps(re, s, 0, caps, 4);
+    g_rx1m = !re ? 2 : m ? 3 : sv_regex_take_limit() ? 1 : 0;
+    sv_regex_free(re);
+    return NULL;
 }
 
 static void t(const char* sql, const char* expect) {
@@ -2164,6 +2183,15 @@ int main(void) {
         CHECK_SQL(now_ms_sql() - rx0 < 2000, "pathological REGEXP stops at the first row (%.0f ms)", now_ms_sql() - rx0);
         t("SELECT COUNT(*) FROM rxd WHERE s REGEXP 'a+$'", "1000");          // dopo l'errore le scansioni ripartono
         t("DROP TABLE rxd", "OK:0");
+        {
+            pthread_attr_t at;
+            pthread_t th;
+            pthread_attr_init(&at);
+            pthread_attr_setstacksize(&at, 1u << 20);
+            bool started = pthread_create(&th, &at, rx_small_stack, NULL) == 0;
+            if (started) pthread_join(th, NULL);
+            CHECK_SQL(started && g_rx1m == 1, "deep regex with captures on a 1 MB stack stops at the limit (%d)", g_rx1m);
+        }
         // JSON_SEARCH: il LIKE era ricorsivo per carattere (stack) ed esponenziale con più %
         int k2 = snprintf(deep, sizeof(deep), "SELECT JSON_SEARCH('[\"");
         for (int i = 0; i < 90000; i++) deep[k2++] = 'a';

@@ -324,9 +324,9 @@ typedef struct {
     size_t len;
     bool icase;
     long steps;
-    int depth;
     size_t (*caps)[2];           // gruppi di cattura (NULL = non servono)
     int ncaps;
+    const char* stack0;          // indirizzo sullo stack all'inizio della ricerca (vedi RX_STACK_MAX)
 } MState;
 
 #define MAX_STEPS 2000000L
@@ -337,7 +337,11 @@ static _Thread_local bool t_rx_limit;
 bool sv_thread_cancelled(void);                   // src/table/heap.c: KILL QUERY / tempo scaduto della connessione
 
 bool sv_regex_take_limit(void) { bool r = t_rx_limit; t_rx_limit = false; return r; }
-#define MAX_DEPTH 4000          // ricorsione massima (lo stack dei thread su Windows è di 1 MB)
+// ricorsione massima in byte di stack dall'inizio della ricerca (P3.9: era un numero di livelli, 4 000, ma un livello
+// costa più di 256 byte e '(a|b)*c' su 1 000 caratteri faceva traboccare uno stack da 1 MB prima del limite: il processo
+// moriva). Con la misura in byte la ricerca si ferma con "troppo complessa" anche su uno stack piccolo; i thread del
+// motore, del server e della GUI hanno 8-16 MB
+#define RX_STACK_MAX ((size_t)768 << 10)
 
 static bool single_char(const RNode* n) { return n->type == RN_CHAR || n->type == RN_ANY || n->type == RN_CLASS; }
 
@@ -396,15 +400,18 @@ static bool m_cont(MState* m, size_t pos, const Cont* k, size_t* end) {
 
 static bool m_node_in(MState* m, const RNode* n, size_t pos, const Cont* k, size_t* end);
 
+static size_t stack_used(const MState* m) {
+    char here;
+    const char* h = &here;
+    return h < m->stack0 ? (size_t)(m->stack0 - h) : (size_t)(h - m->stack0);   // (lo stack cresce verso il basso)
+}
+
 static bool m_node(MState* m, const RNode* n, size_t pos, const Cont* k, size_t* end) {
-    if (++m->steps > MAX_STEPS || m->depth >= MAX_DEPTH || ((m->steps & 8191) == 0 && sv_thread_cancelled())) {
+    if (++m->steps > MAX_STEPS || stack_used(m) > RX_STACK_MAX || ((m->steps & 8191) == 0 && sv_thread_cancelled())) {
         m->steps = MAX_STEPS + 1;
         return false;
     }
-    m->depth++;
-    bool r = m_node_in(m, n, pos, k, end);
-    m->depth--;
-    return r;
+    return m_node_in(m, n, pos, k, end);
 }
 
 static bool m_node_in(MState* m, const RNode* n, size_t pos, const Cont* k, size_t* end) {
@@ -450,7 +457,8 @@ static bool m_node_in(MState* m, const RNode* n, size_t pos, const Cont* k, size
 
 bool sv_regex_search(const SvRegex* re, const char* s, size_t from, size_t* start, size_t* end) {
     if (!re || !s) return false;
-    MState m = { s, strlen(s), re->icase, 0, 0, NULL, 0 };
+    char base;
+    MState m = { s, strlen(s), re->icase, 0, NULL, 0, &base };
     for (size_t p = from; p <= m.len; p++) {
         size_t e;
         if (m_node(&m, re->root, p, NULL, &e)) { *start = p; *end = e; return true; }
@@ -461,7 +469,8 @@ bool sv_regex_search(const SvRegex* re, const char* s, size_t from, size_t* star
 
 bool sv_regex_search_caps(const SvRegex* re, const char* s, size_t from, size_t caps[][2], int ncaps) {
     if (!re || !s || ncaps < 1) return false;
-    MState m = { s, strlen(s), re->icase, 0, 0, caps, ncaps };
+    char base;
+    MState m = { s, strlen(s), re->icase, 0, caps, ncaps, &base };
     for (size_t p = from; p <= m.len; p++) {
         for (int i = 0; i < ncaps; i++) caps[i][0] = caps[i][1] = (size_t)-1;
         size_t e;
