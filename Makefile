@@ -83,6 +83,9 @@ ENGINE_SRCS = \
 	src/index/bptree.c \
 	src/query/lexer.c \
 	src/query/parser.c \
+	src/query/parse_expr.c \
+	src/query/parse_routine.c \
+	src/query/parse_ddl.c \
 	src/query/executor.c \
 	src/query/alter.c \
 	src/query/dml.c \
