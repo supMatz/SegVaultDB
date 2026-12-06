@@ -56,6 +56,7 @@ WIDGET_SRCS = \
 	src/widgets/schema_view.c \
 	src/app/db_tools.c \
 	src/widgets/users_view.c \
+	src/widgets/ui_script.c \
 	src/app/mysql_import.c \
 	src/app/sql_import.c \
 	src/app/sql_dump.c \
