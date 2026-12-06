@@ -1626,6 +1626,11 @@ di CR-B10.
     UPDATE, DELETE anche su più tabelle, colonne generate, INSERT di MySQL, SELECT INTO); l'ultimo conflitto di chiave
     di un INSERT ha ora un tipo (`DupConflict`, `g_dup` in `exec_int.h`). Fuzzer: differenziale 74 825 query, 0 diverse;
     `exec` 3,1 milioni di input senza errori del sanitizer. **Resta:** `db_api.c` (6 142), `parser.c` (6 032).
+  - **Fatto, `parser.c` (2026-12-06):** 6 032 → ~2 830 righe. `parse_expr.c` (espressioni, 1 268), `parse_routine.c`
+    (trigger, procedure, funzioni, eventi), `parse_ddl.c` (vincoli, tipi, colonne, CREATE TABLE, viste, SHOW, ALTER);
+    `ParserState`, `QualSave` e `peek` / `consume` / `match` (static inline: per ogni token) in `parser_int.h`. Fuzzer
+    `sql` 5,8 milioni di input senza errori, differenziale 0 diverse, import di 1,2 M righe invariato (1,9 s).
+    **Resta:** `db_api.c` (6 142).
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
