@@ -334,6 +334,9 @@ typedef struct MyProc {
     atomic_int cancel;
 } MyProc;
 
+#define GZIP_MIN   1024                // corpi più piccoli: la compressione non conviene
+#define GZIP_MAX   (8u << 20)          // corpi più grandi: troppa CPU per richiesta
+
 // buffer di lettura di una connessione; pacchetto del protocollo MySQL
 typedef struct {
     char*  data;
@@ -342,6 +345,49 @@ typedef struct {
 typedef struct { uint8_t* p; size_t n; uint8_t seq; } MyPkt;
 
 // ── funzioni condivise fra i file del server ──
+#ifdef _WIN32
+int sv_win_private(const char* path, int is_dir);      // src/platform/win_acl.c
+#endif
+void proj_procs(SvServer* s, const char* root);
+bool php_xdebug_trigger(const Request* rq);
+FcgiPool* php_xd_swap(SvServer* s, FcgiPool* base, const char* ver);
+void php_wanted(SvServer* s, const Request* rq, char* out, size_t n);
+void php_site_version(SvServer* s, const char* name, const char* root, char* out, size_t n);
+void php_release(SvServer* s, FcgiPool* p);
+bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en, char* where, size_t wn);
+bool php_installed(SvServer* s, const char* ver);
+FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, const char* ver, const char* where);
+FcgiPool* php_acquire(SvServer* s, const char* want, char* used, size_t un, char* err, size_t errsz);
+bool admin_moved(SvServer* s, const Request* rq, Response* rs, const char* path);
+const char* status_text(int st);
+void set_own_headers(Response* rs, const char* text);
+void resolve_site(SvServer* s, Request* rq);
+bool path_is(const char* path, int kind);
+void page_start(JsonBuf* b, const char* title);
+void no_site_page(SvServer* s, Request* rq, Response* rs);
+bool no_site_here(const Request* rq);
+void html_esc(JsonBuf* b, const char* t);
+void handle_web(SvServer* s, Request* rq, Response* rs);
+const Site* find_site(SvServer* s, const char* name, size_t n);
+void dashboard(SvServer* s, Response* rs);
+bool compressible(const char* ctype);
+bool client_is_local(const Request* rq);
+const char* ci_strstr(const char* h, const char* n);
+bool valid_ident(const char* s);
+int url_decode(const char* in, size_t n, char* out, size_t outsz, bool plus_space);
+bool secret_equal(const char* a, const char* b);
+void reaper_start(SvServer* s);
+void reaper_join(SvServer* s);
+bool query_param(const char* q, const char* name, char* out, size_t outsz);
+void qcursor_drop(struct QCursor* c);
+void json_error(Response* rs, int status, const char* fmt, ...);
+void handle_sessions(SvServer* s, Request* rq, Response* rs, const char* rest);
+void handle_query(SvServer* s, Request* rq, Response* rs);
+void handle_endpoint_list(SvServer* s, Request* rq, Response* rs, const char* db);
+void handle_endpoint(SvServer* s, Request* rq, Response* rs, const char* name, const char* db, const char* sql, const char* runas);
+void handle_catalog(SvServer* s, const char* user, const char* rest, Response* rs);
+int endpoint_lookup(SvServer* s, const char* db, const char* name, char** sql_out, bool* is_public, char* runas, size_t runas_n, char* err, size_t errn);
+void audit_sync_tick(SvServer* s);
 int sock_local_port(sock_t fd);
 int peer_same_user(sock_t fd, bool unix_sock, const char* ip, int port, int local_port);
 bool fill(sock_t fd, InBuf* in, size_t need, atomic_int* stop);
