@@ -1,5 +1,18 @@
 # Changelog
 
+## Non rilasciato
+
+- **Pannello dei siti nella GUI:** scheda *SITES* con una scheda per sito (apri, HTTPS, cartella, richieste del sito,
+  versione di PHP, copia indirizzo / password del database, rimozione dall'elenco) e procedura *New site* in tre passi
+  (pagina statica, app PHP, cartella esistente, dev server; database con utente e `.env` facoltativo). Modello senza
+  grafica in `src/app/sites.c` con i suoi test (`tests/test_sites.c`).
+- Il registro delle richieste sa il sito di ogni richiesta (`SvLogEntry.site`).
+- PHP di sistema con `mysqli` / `pdo_mysql` spenti nel `php.ini`: il server li carica.
+- L'indirizzo base dell'API (`/api/v1`) risponde con l'elenco degli endpoint invece di "unknown endpoint".
+- Qualità del codice (CR-M6, CR-M11, CR-M2, P3.11, P3.9): file e funzioni più piccoli, funzioni tipizzate per utenti e
+  permessi, tabella delle funzioni di MySQL; corretti SCAN di Redis che saltava chiavi, impostazioni di `segvault.json`
+  perse oltre certi limiti, percorsi JSON lunghi, regex su stack piccoli.
+
 ## 1.8.1 — 2026-12-03
 
 Release notes: [docs/release-notes-v1.8.1.md](docs/release-notes-v1.8.1.md). Reads over several tables and inside transactions

@@ -22,6 +22,13 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    modello, nome `.localhost` / `.test`, versione di PHP, database con utente e `.env`, HTTPS), per ogni sito bottoni
    per aprire nel browser e nella cartella, log, PHP, database, condivisione; componenti UI/UX più ricchi. Assorbe le
    parti GUI di P4.7, P4.9 (Quick App), P4.14 (posta), P4.22 (porte).
+   **Fatto (2026-12-06), parte offline:** scheda *SITES* e procedura *New site* (progetto in
+   `docs/superpowers/specs/2026-12-06-gui-sites-panel-design.md`): modelli statico / PHP / cartella esistente / dev
+   server, database con utente e `.env`, versione di PHP per sito (menu della GUI di P4.7), richieste per sito, PHP e
+   MySQL accesi quando servono, driver MySQL del PHP di sistema caricati. Verificato a schermo (`SEGVAULT_UI_SCRIPT`) e
+   con `curl`. **Resta:** modelli che scaricano (WordPress, Laravel: P4.9, solo se richiesti), condivisione (P4.12)
+   e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
+   `.test` (serve il file hosts).
 5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), P3.12
    (limiti), CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale).
 6. Poi: `REPEATABLE READ` predefinito, pipeline di firma (P4.18) e aggiornamenti (P4.19), resto del motore (P1.14,
