@@ -1622,6 +1622,10 @@ di CR-B10.
     `select_lateral.c` (LATERAL, JSON_TABLE, GENERATE_SERIES); `Combos`, `ArmState` e i limiti in `exec_int.h`. Fuzzer
     differenziale dopo il taglio: 100 377 query, 0 diverse. **Resta:** `db_api.c` (6 142), `parser.c` (6 032),
     `executor.c` (4 079).
+  - **Fatto, `executor.c` (2026-12-06):** 4 079 → ~2 550 righe. `alter.c` (ALTER TABLE ... COLUMN), `dml.c` (INSERT,
+    UPDATE, DELETE anche su più tabelle, colonne generate, INSERT di MySQL, SELECT INTO); l'ultimo conflitto di chiave
+    di un INSERT ha ora un tipo (`DupConflict`, `g_dup` in `exec_int.h`). Fuzzer: differenziale 74 825 query, 0 diverse;
+    `exec` 3,1 milioni di input senza errori del sanitizer. **Resta:** `db_api.c` (6 142), `parser.c` (6 032).
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,

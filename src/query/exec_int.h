@@ -837,7 +837,43 @@ typedef struct {
     int        nwinv;          // unità per funzione
 } ArmState;
 
+// ultimo conflitto di chiave di un INSERT (per INSERT IGNORE / REPLACE / ON DUPLICATE KEY UPDATE): colonne della
+// chiave e valori della riga proposta (testo; NULL = SQL NULL). Di executor.c, letto da dml.c
+typedef struct {
+    bool  set;
+    int   nkey, keycols[SV_MAX_KEY_COLS];
+    int   ncols;
+    char* text[SV_MAX_COLUMNS];
+} DupConflict;
+extern _Thread_local DupConflict g_dup;
+
 // ── funzioni condivise fra i file delle query (select*.c, explain.c; CR-M6) ──
+void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts, uint8_t* ser, size_t serl);
+void value_copy(Value* dst, const Value* src, DataType t);
+const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple** rows, int nrows, char* msg, size_t mn);
+QueryResult* unknown_column_error(const char* col, const char* clause);
+Tuple* tuple_clone(const Tuple* t, const TableSchema* ts);
+int new_root_page(ExecCtx* ctx, uint32_t* pid);     // radice nuova registrata nel log (P1.11);
+bool is_default_expr(const ASTExpr* e);
+bool has_generated(const TableSchema* ts);
+const char* gen_compute(ExecCtx* ctx, TableSchema* ts, Tuple* t, char* msg, size_t mn);
+QueryResult* exec_update(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_select_into(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_dml_multi(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n);
+const char* ev_store_text(const EvalVal* v);
+void dup_clear(void);
+const char* cs_validate(ChangeSet* cs, char* msg, size_t mn);
+void cs_free(ChangeSet* cs);
+const char* cs_cascade(ChangeSet* cs, char* msg, size_t mn);
+int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail);
+int cs_add(ChangeSet* cs, TableSchema* ts, RID r, Tuple* old, Tuple* nt, bool owns_old, bool direct);
+void col_now_text(const char* fn, DataType t, char* out, size_t n);
+void cap_add(const ExecCtx* ctx, const TableSchema* ts, const Tuple* t);
+const char* add_constraint(ExecCtx* ctx, Database* db, TableSchema* ts, ConstraintDef* d, char* msg, size_t mn);
 void key_set(SortKey* k, const EvalVal* v);
 bool combos_push(Combos* c, Tuple** base, int k, Tuple* row);
 void arm_set_unit(SelectPlan* p, ArmState* st, EvalCtx* ec, int u);

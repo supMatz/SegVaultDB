@@ -84,6 +84,8 @@ ENGINE_SRCS = \
 	src/query/lexer.c \
 	src/query/parser.c \
 	src/query/executor.c \
+	src/query/alter.c \
+	src/query/dml.c \
 	src/query/eval.c \
 	src/query/routine.c \
 	src/query/show.c \
