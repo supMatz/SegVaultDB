@@ -782,7 +782,10 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     container and the document came back unchanged; `JSON_SEARCH` returned paths cut at 1 024 bytes. Buffers now as
     long as the path; tests in `tests/test_sql.c` (all four failed before). Minor, left for CR-B10: `JSON_EXTRACT` and
     `JSON_STORAGE_SIZE` on invalid JSON give NULL / a size where MySQL raises an error; `\u` escapes are not checked
-    for hex digits. **Still to read line by line:** the rest of `parser.c` / `executor.c` (now split into smaller
+    for hex digits. Fuzzer: `SV_FUZZ_LEAKCHECK=N` checks for leaks every N inputs and writes the window to
+    `fuzz-leak.txt` (bisect it in a fresh process); it found `... GROUP BY a WITH ROLLUP UNION SELECT 1`: the UNION arm
+    replaced the ROLLUP arms (total rows missing from the result, the arms leaked); fixed in `parse_query`, test in
+    `tests/test_sql.c`. **Still to read line by line:** the rest of `parser.c` / `executor.c` (now split into smaller
     files, CR-M6) and the widgets.
   - **Pass of 2026-11-16 (written as found):**
     - `tls.c` (read in full): **fixed** — the CA private key (`certs/ca.key`, trusted by the browser after
@@ -1321,11 +1324,18 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Do:** a `GEOMETRY` family stored as MySQL internal WKB (4-byte SRID + WKB) so the wire protocol returns the same bytes as MySQL; functions in two steps: (a) `ST_GeomFromText` / `ST_AsText` / `ST_AsGeoJSON` / `ST_X` / `ST_Y` / `ST_SRID` / `ST_Distance` / `ST_Distance_Sphere` / `MBRContains` / `ST_Within` for points and polygons; (b) an R-tree (or quadtree over the existing B+tree code) for `SPATIAL` indexes. Rejected: linking GEOS (C++ runtime, breaks the zero-dependency single binary).
   - **Done when:** `tests/test_sql.c` covers WKT round trips, `ST_Distance_Sphere` against known city distances (±0.1 %), and a 100 000-point bounding-box query that reads < 1 % of the rows with an `EXPLAIN` showing the spatial index.
 
-- [ ] **P4.3 `[COMPAT]` `FULLTEXT` is a per-row filter: full table scan and a relevance that is always 1** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.15` (index persistence)
+- [~] **P4.3 `[COMPAT]` `FULLTEXT` is a per-row filter: full table scan and a relevance that is always 1** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.15` (index persistence)
   - **Where:** `src/query/executor.c:4779-4800` (`MATCH_AGAINST` evaluated per row), `:3211` (`ft_score`: term matching without document frequencies); `FULLTEXT KEY` parsed but builds no inverted index.
   - **Why:** probe `eng.c` on 3 documents: `MATCH(body) AGAINST('database')` returned score `1` for both matching rows (no ranking), `EXPLAIN` shows "Table scan" + "Filter WHERE MATCH_AGAINST(…)"; boolean mode (`+database -embedded`) works. MariaDB "calculates a relevance for each result" in natural-language and boolean modes (mariadb.com/kb/en/full-text-index-overview/). WordPress search plugins and Laravel Scout's database engine sort by relevance; on a 100 000-post table every search is a full scan of the text.
   - **Do:** an inverted index per `FULLTEXT KEY` (token → posting list of RIDs with term frequency) maintained by `mi_on_insert` / `mi_on_delete` like the other in-memory indexes and written at checkpoint like the B+trees; BM25-style scoring with MySQL's stopword list and `ft_min_word_len` semantics; `IN BOOLEAN MODE` operators over postings; planner uses the index when `MATCH` is in `WHERE`. Rejected: n-gram trigram LIKE acceleration (does not give MySQL's relevance order).
   - **Done when:** relevance order on a fixed corpus matches MariaDB's order for the top 10 of 20 test queries (corpus + expected lists in `tests/fixtures/`); a 100 000-row search reads < 2 % of the pages (`EXPLAIN ANALYZE`).
+  - **Fatto, prima parte (2026-12-06): la pertinenza.** Come InnoDB: TF x IDF^2 con IDF = log10(righe / righe con la
+    parola), log10(1.0001) per una parola presente in tutte le righe (le righe restano, come in MariaDB), le 36 parole vuote
+    predefinite di InnoDB, parole di 3-84 caratteri; prefissi e frasi di BOOLEAN MODE con la stessa formula. N e le righe
+    per parola vengono da una lettura della tabella, una volta per statement (`ft_stats` in `src/query/eval.c`).
+    Confronto con MariaDB 10.11 InnoDB su 300 documenti e 15 ricerche (naturali e booleane): stesse righe e stessi
+    punteggi (a 2e-6) in 15 su 15; test in `tests/test_sql.c` con i valori di MariaDB. **Resta:** l'indice invertito
+    (ricerca che legge < 2 % delle pagine, oggi la tabella intera due volte).
 
 - [ ] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
   - **Where:** missing — `src/query/parser.c:5100` rejects `SHOW BINARY LOGS` / `SHOW MASTER STATUS`; `@@log_bin`, `@@server_id`, `@@binlog_format` unknown (`executor.c:2772-2790`); the WAL (`src/tx/wal.c`) is physical (page / row images by RID), not a logical change stream.

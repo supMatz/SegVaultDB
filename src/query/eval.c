@@ -639,39 +639,182 @@ static bool ft_phrase(const char* const* docs, int nd, const char* ph, size_t pl
     return false;
 }
 
-// punteggio: somma di 1 + ln(occorrenze) per ogni parola trovata. BOOLEAN MODE: +parola obbligatoria,
-// -parola esclusa, parola* prefisso, "frase esatta"; senza + basta una parola trovata
-static double ft_score(const char* const* docs, int nd, char* q, bool boolean) {
-    for (char* p = q; *p; p++) *p = (char)tolower((unsigned char)*p);
-    double score = 0;
-    bool any_req = false, matched = false;
-    char* p = q;
-    while (*p) {
-        while (*p && !ft_wordch((unsigned char)*p) && *p != '"' && !(boolean && (*p == '+' || *p == '-'))) p++;
+// ── rilevanza come InnoDB (P4.3) ──
+// TF x IDF^2 per ogni parola della ricerca, IDF = log10(righe / righe con la parola) (log10(1.0001) se è in tutte);
+// parole di 3-84 caratteri che non sono fra le parole vuote predefinite di InnoDB. N e le righe per parola vengono
+// da una lettura della tabella, una volta per statement (la ricerca senza indice legge comunque tutta la tabella)
+static const char* const FT_STOP[] = { "a", "about", "an", "are", "as", "at", "be", "by", "com", "de", "en", "for", "from",
+    "how", "i", "in", "is", "it", "la", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where",
+    "who", "will", "with", "und", "www" };
+#define FT_MAX_TERMS 32
+#define FT_MAX_PHRASE 16
+typedef struct { char w[256]; size_t wl; bool prefix; long long df; } FtTerm;
+typedef struct { char op; bool phrase; char text[256]; size_t tl; int idx[FT_MAX_PHRASE]; int nidx; } FtItem;
+typedef struct {
+    const ASTExpr* e;
+    unsigned gen;
+    bool boolean, ready;
+    char q[512];
+    FtTerm terms[FT_MAX_TERMS];
+    int nterms;
+    FtItem items[FT_MAX_TERMS];
+    int nitems;
+    long long n;                                    // righe della tabella (0 = statistiche non disponibili)
+} FtQuery;
+static _Thread_local FtQuery g_ftq;
+
+// parola indicizzabile? (lunghezza in caratteri, parole vuote)
+static bool ft_token_ok(const char* w, size_t wl) {
+    size_t chars = 0;
+    for (size_t i = 0; i < wl; i++) if (((unsigned char)w[i] & 0xC0) != 0x80) chars++;
+    if (chars < 3 || chars > 84) return false;
+    for (size_t i = 0; i < sizeof(FT_STOP) / sizeof(FT_STOP[0]); i++)
+        if (strlen(FT_STOP[i]) == wl && !memcmp(FT_STOP[i], w, wl)) return false;
+    return true;
+}
+
+static int ft_term(FtQuery* fq, const char* w, size_t wl, bool prefix) {
+    for (int i = 0; i < fq->nterms; i++)
+        if (fq->terms[i].wl == wl && fq->terms[i].prefix == prefix && !memcmp(fq->terms[i].w, w, wl)) return i;
+    if (fq->nterms >= FT_MAX_TERMS || wl >= sizeof(fq->terms[0].w)) return -1;
+    FtTerm* t = &fq->terms[fq->nterms];
+    memcpy(t->w, w, wl);
+    t->w[wl] = '\0';
+    t->wl = wl;
+    t->prefix = prefix;
+    t->df = 0;
+    return fq->nterms++;
+}
+
+// la ricerca (minuscola in q) in elementi: parole e frasi, con + / - di BOOLEAN MODE
+static void ft_parse(FtQuery* fq) {
+    char* p = fq->q;
+    for (char* c = p; *c; c++) *c = (char)tolower((unsigned char)*c);
+    while (*p && fq->nitems < FT_MAX_TERMS) {
+        while (*p && !ft_wordch((unsigned char)*p) && *p != '"' && !(fq->boolean && (*p == '+' || *p == '-'))) p++;
         if (!*p) break;
-        char op = 0;
-        if (boolean && (*p == '+' || *p == '-')) { op = *p++; while (*p == '~' || *p == '<' || *p == '>') p++; }
-        int cnt;
-        if (*p == '"') {                                    // frase
+        FtItem* it = &fq->items[fq->nitems];
+        memset(it, 0, sizeof(*it));
+        if (fq->boolean && (*p == '+' || *p == '-')) { it->op = *p++; while (*p == '~' || *p == '<' || *p == '>') p++; }
+        if (*p == '"') {                                // frase: le sue parole contano una per una
             char* b = ++p;
             while (*p && *p != '"') p++;
-            cnt = ft_phrase(docs, nd, b, (size_t)(p - b)) ? 1 : 0;
+            it->phrase = true;
+            it->tl = (size_t)(p - b) < sizeof(it->text) ? (size_t)(p - b) : sizeof(it->text) - 1;
+            memcpy(it->text, b, it->tl);
             if (*p) p++;
-        } else {
-            char* b = p;
-            while (*p && ft_wordch((unsigned char)*p)) p++;
-            size_t wl = (size_t)(p - b);
-            bool prefix = boolean && *p == '*';
-            if (prefix) p++;
-            if (!wl) continue;
-            cnt = ft_count(docs, nd, b, wl, prefix);
+            for (char* w = it->text; *w && it->nidx < FT_MAX_PHRASE; ) {
+                while (*w && !ft_wordch((unsigned char)*w)) w++;
+                char* wb = w;
+                while (*w && ft_wordch((unsigned char)*w)) w++;
+                int k = w > wb && ft_token_ok(wb, (size_t)(w - wb)) ? ft_term(fq, wb, (size_t)(w - wb), false) : -1;
+                if (k >= 0) it->idx[it->nidx++] = k;
+            }
+            if (it->tl) fq->nitems++;
+            continue;
         }
-        if (op == '-') { if (cnt) return 0; continue; }
-        if (op == '+') { any_req = true; if (!cnt) return 0; }
-        if (cnt) { matched = true; score += 1.0 + log((double)cnt); }
+        char* b = p;
+        while (*p && ft_wordch((unsigned char)*p)) p++;
+        size_t wl = (size_t)(p - b);
+        bool prefix = fq->boolean && *p == '*';
+        if (prefix) p++;
+        if (!wl || (!prefix && !ft_token_ok(b, wl))) continue;   // corta o parola vuota: ignorata, come InnoDB
+        int k = ft_term(fq, b, wl, prefix);
+        if (k < 0) continue;
+        it->idx[0] = k;
+        it->nidx = 1;
+        fq->nitems++;
     }
-    if (!matched && !any_req) return 0;
-    return round(score * 10000.0) / 10000.0;
+}
+
+// in quante righe della tabella compare ogni parola (e quante righe ha): lettura delle colonne della ricerca
+static void ft_stats(FtQuery* fq, ASTExpr* e, EvalCtx* c, int nc) {
+    fq->n = 0;
+    int s = -1, cols[64];
+    if (nc > 64 || !c->x || !c->x->bp) return;
+    for (int i = 0; i < nc; i++) {
+        ASTExpr* a = e->args[i];
+        if (a->type != EXPR_COLUMN || a->bound <= 0 || a->outer || a->rt_const) return;
+        int si = BOUND_SRC(a->bound);
+        if (s >= 0 && si != s) return;
+        s = si;
+        cols[i] = BOUND_COL(a->bound);
+    }
+    if (s < 0 || s >= c->nsrc) return;
+    Source* S = &c->src[s];
+    if (!S->ts || S->is_view || S->lateral) return;
+    HeapFile* hf = heap_open(c->x->bp, S->ts->root_page_id, S->ts->num_pages);
+    HeapScan* sc = hf ? heap_scan_open(hf, S->ts) : NULL;
+    if (!sc) { free(hf); return; }
+    bool seen[FT_MAX_TERMS];
+    Tuple* t;
+    RID rid;
+    long long n = 0;
+    while ((t = heap_scan_next(sc, &rid)) != NULL) {
+        n++;
+        memset(seen, 0, sizeof(seen));
+        for (int i = 0; i < nc; i++) {
+            if (cols[i] >= t->num_values || cols[i] >= S->ts->num_columns) continue;
+            EvalVal v;
+            ev_from_col(&v, &t->values[cols[i]], &S->ts->columns[cols[i]]);
+            if (v.null) continue;
+            const unsigned char* p = (const unsigned char*)ev_s(&v);
+            while (*p) {
+                while (*p && !ft_wordch(*p)) p++;
+                const unsigned char* b = p;
+                while (*p && ft_wordch(*p)) p++;
+                size_t l = (size_t)(p - b);
+                for (int k = 0; l && k < fq->nterms; k++) {
+                    const FtTerm* ft = &fq->terms[k];
+                    if (seen[k] || l < ft->wl || (!ft->prefix && l != ft->wl)) continue;
+                    size_t m = 0;
+                    while (m < ft->wl && tolower(b[m]) == (unsigned char)ft->w[m]) m++;
+                    if (m == ft->wl) seen[k] = true;
+                }
+            }
+        }
+        for (int k = 0; k < fq->nterms; k++) if (seen[k]) fq->terms[k].df++;
+        tuple_free(t);
+    }
+    heap_scan_close(sc);
+    free(hf);
+    fq->n = n;
+}
+
+static double ft_idf2(const FtQuery* fq, int k) {
+    if (fq->n <= 0) return 1;                           // senza statistiche: conta solo la frequenza nella riga
+    long long df = fq->terms[k].df;
+    if (df <= 0) return 0;
+    double idf = df >= fq->n ? log10(1.0001) : log10((double)fq->n / (double)df);
+    return idf * idf;
+}
+
+// rilevanza di una riga (docs = testi delle colonne della ricerca)
+static double ft_rank(const FtQuery* fq, const char* const* docs, int nd) {
+    double score = 0;
+    bool any_req = false, matched = false;
+    for (int i = 0; i < fq->nitems; i++) {
+        const FtItem* it = &fq->items[i];
+        double part = 0;
+        bool hit;
+        if (it->phrase) {
+            hit = ft_phrase(docs, nd, it->text, it->tl);
+            for (int k = 0; hit && k < it->nidx; k++) {
+                const FtTerm* t = &fq->terms[it->idx[k]];
+                part += ft_count(docs, nd, t->w, t->wl, false) * ft_idf2(fq, it->idx[k]);
+            }
+        } else {
+            const FtTerm* t = &fq->terms[it->idx[0]];
+            int tf = ft_count(docs, nd, t->w, t->wl, t->prefix);
+            hit = tf > 0;
+            part = tf * ft_idf2(fq, it->idx[0]);
+        }
+        if (it->op == '-') { if (hit) return 0; continue; }
+        if (it->op == '+') { any_req = true; if (!hit) return 0; }
+        if (hit) { matched = true; score += part; }
+    }
+    (void)any_req;
+    return matched ? score : 0;
 }
 
 // ultimo AUTO_INCREMENT generato da questo thread (LAST_INSERT_ID(); una connessione MySQL è un thread)
@@ -1442,7 +1585,18 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             if (!v.null && !(docs[i] = sv_strdup(ev_s(&v)))) oom = true;
         }
         if (oom) ctx_error(c, "%s", "Out of memory");
-        double sc = oom ? 0 : ft_score((const char* const*)docs, nc, qs, m.is_int && m.inum == 1);
+        bool boolean = m.is_int && m.inum == 1;
+        FtQuery* fq = &g_ftq;
+        if (!oom && (!fq->ready || fq->e != e || fq->gen != g_stmt_gen || fq->boolean != boolean || strncmp(fq->q, qs, sizeof(fq->q) - 1))) {
+            memset(fq, 0, sizeof(*fq));                // ricerca nuova (o statement nuovo): analisi e statistiche
+            fq->e = e; fq->gen = g_stmt_gen; fq->boolean = boolean;
+            snprintf(fq->q, sizeof(fq->q), "%s", qs);
+            ft_parse(fq);
+            snprintf(fq->q, sizeof(fq->q), "%s", qs);   // (ft_parse l'ha resa minuscola: la chiave resta quella data)
+            ft_stats(fq, e, c, nc);
+            fq->ready = true;
+        }
+        double sc = oom ? 0 : ft_rank(fq, (const char* const*)docs, nc);
         for (int i = 0; docs && i < nc; i++) free(docs[i]);
         free(docs);
         free(qs);

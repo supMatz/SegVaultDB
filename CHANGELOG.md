@@ -9,6 +9,8 @@
 - Modelli **WordPress** (scaricato da wordpress.org con SHA-1 controllato, `wp-config.php` con database e chiavi) e
   **Laravel** (`composer create-project`, se Composer c'è) nella procedura *New site*.
 - Il registro delle richieste sa il sito di ogni richiesta (`SvLogEntry.site`).
+- `MATCH ... AGAINST`: pertinenza come InnoDB (TF x IDF², parole vuote, parole da 3 caratteri), verificata contro MariaDB.
+- Corretto: `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
 - PHP di sistema con `mysqli` / `pdo_mysql` spenti nel `php.ini`: il server li carica.
 - L'indirizzo base dell'API (`/api/v1`) risponde con l'elenco degli endpoint invece di "unknown endpoint".
 - Qualità del codice (CR-M6, CR-M11, CR-M2, P3.11, P3.9): file e funzioni più piccoli, funzioni tipizzate per utenti e
