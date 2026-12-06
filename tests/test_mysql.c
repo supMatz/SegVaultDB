@@ -211,6 +211,11 @@ int main(void) {
     t("INSERT INTO un VALUES (1, 18446744073709551615) ON DUPLICATE KEY UPDATE u = VALUES(u)", "OK:2");
     t("SELECT u FROM un WHERE id = 1", "18446744073709551615");
     t("DROP TABLE un", "OK:0");
+    // FULLTEXT
+    t("CREATE TABLE ft (id INT PRIMARY KEY, t TEXT, FULLTEXT KEY (t))", "OK:0");
+    t("INSERT INTO ft VALUES (1, 'hello world'), (2, 'hello database'), (3, 'world database')", "OK:3");
+    t("SELECT id FROM ft WHERE MATCH(t) AGAINST('hello')", "1;2");
+    t("DROP TABLE ft", "OK:0");
     // il motore predefinito è quello che SHOW ENGINES e SHOW CREATE TABLE mostrano (Adminer lo preseleziona)
     t("SELECT @@default_storage_engine, @@storage_engine", "InnoDB|InnoDB");
     // P3.13: le colonne delle viste in information_schema.COLUMNS e SHOW COLUMNS (Adminer non apriva una vista): quelle

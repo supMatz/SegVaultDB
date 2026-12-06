@@ -33,7 +33,7 @@ void sites_free(SiteInfo* v);
 // nome per un sito nuovo: [a-z0-9-], da 1 a 63, senza '-' all'inizio o alla fine
 bool site_name_ok(const char* name);
 
-typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER, TPL_WORDPRESS, TPL_LARAVEL } SiteTemplate;
+typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER, TPL_WORDPRESS, TPL_LARAVEL, TPL_SYMFONY, TPL_DRUPAL } SiteTemplate;
 
 typedef struct {
     SiteTemplate tpl;
