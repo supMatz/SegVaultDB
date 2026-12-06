@@ -993,6 +993,49 @@ static bool php_lists_module(const char* exe, const char* const* ini, int n_ini,
 }
 #endif
 
+// driver MySQL di un PHP di sistema presenti ma spenti nel suo php.ini (Arch, Fedora: ";extension=pdo_mysql"): le righe
+// "extension=..." che li caricano, in out (max righe da 32). Il risultato resta in memoria per eseguibile (php-cgi -m
+// costa ~30 ms). Windows: lo zip di PHP li accende già fcgi_zero_config
+int fcgi_db_exts(const char* php_cgi, char out[][32], int max) {
+#ifdef _WIN32
+    (void)php_cgi; (void)out; (void)max;
+    return 0;
+#else
+    static const char* const EXT[2] = { "mysqli", "pdo_mysql" };
+    static fc_mutex mx = PTHREAD_MUTEX_INITIALIZER;
+    static struct { char exe[1024]; long long stamp; unsigned mask; } cache[8];
+    static int ncache, next;
+    if (!php_cgi || !php_cgi[0]) return 0;
+    // la risposta cambia se cambiano l'eseguibile o il suo php.ini (driver accesi a mano dopo): nella chiave le date
+    struct stat st;
+    long long stamp = stat(php_cgi, &st) == 0 ? (long long)st.st_mtime : 0;
+    char ini[1200];
+    if (fcgi_php_ini(php_cgi, false, ini, sizeof(ini)) && stat(ini, &st) == 0) stamp = stamp * 31 + (long long)st.st_mtime;
+    unsigned mask = 0;
+    bool found = false;
+    pthread_mutex_lock(&mx);
+    for (int i = 0; i < ncache && !found; i++)
+        if (!strcmp(cache[i].exe, php_cgi) && cache[i].stamp == stamp) { mask = cache[i].mask; found = true; }
+    pthread_mutex_unlock(&mx);
+    if (!found) {
+        for (int k = 0; k < 2; k++) {
+            char line[32];
+            snprintf(line, sizeof(line), "extension=%s", EXT[k]);
+            if (!php_lists_module(php_cgi, NULL, 0, NULL, EXT[k]) && php_lists_module(php_cgi, NULL, 0, line, EXT[k])) mask |= 1u << k;
+        }
+        pthread_mutex_lock(&mx);
+        int slot = ncache < 8 ? ncache++ : next++ % 8;
+        snprintf(cache[slot].exe, sizeof(cache[0].exe), "%s", php_cgi);
+        cache[slot].stamp = stamp;
+        cache[slot].mask = mask;
+        pthread_mutex_unlock(&mx);
+    }
+    int n = 0;
+    for (int k = 0; k < 2 && n < max; k++) if (mask & (1u << k)) snprintf(out[n++], 32, "extension=%s", EXT[k]);
+    return n;
+#endif
+}
+
 bool fcgi_xdebug_find(const char* php_cgi, const char* const* ini, int n_ini, char* zend, size_t zn) {
     zend[0] = '\0';
     if (!php_cgi || !php_cgi[0]) return false;

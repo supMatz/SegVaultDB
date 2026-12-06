@@ -189,6 +189,8 @@ char* platform_get_clipboard(PlatformWindow* win);   // stringa malloc'd (free()
 bool  platform_open_url(const char* url);
 // apre un file di testo esistente (es. php.ini) nell'editor del sistema; false se non c'è o non si può
 bool  platform_open_file(const char* path);
+// apre una cartella esistente nel gestore dei file (pannello dei siti); false se non c'è o non si può
+bool  platform_open_folder(const char* path);
 
 // finestra "Apri" / "Salva con nome" del sistema (Windows: quella di Esplora risorse; Linux: zenity o
 // kdialog, come GNOME e KDE). filter: "SQL files|*.sql;*.txt" ("All files" viene aggiunto); initial:

@@ -801,12 +801,29 @@ void platform_set_cursor(PlatformWindow* win, CursorKind kind) {
 
 // -- appunti (UTF-8 <-> UTF-16, \n <-> \r\n) --
 
+// indirizzo che l'app può aprire: pagine https, il server locale (127.0.0.1, localhost) e i suoi siti
+// (http://NOME.localhost:PORTA/, pannello dei siti); mai comandi o file
+static bool url_allowed(const char* url) {
+    if (!url) return false;
+    if (!strncmp(url, "https://", 8) || !strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://localhost:", 17)) return true;
+    if (strncmp(url, "http://", 7)) return false;
+    const char* h = url + 7;
+    size_t n = strcspn(h, ":/");
+    return n > 10 && !strncmp(h + n - 10, ".localhost", 10) && h[n] == ':';
+}
+
 bool platform_open_url(const char* url) {
-    // solo pagine web (o il server locale di SegVault), mai comandi o file
-    if (!url || (strncmp(url, "https://", 8) && strncmp(url, "http://127.0.0.1:", 17) && strncmp(url, "http://localhost:", 17)))
-        return false;
+    if (!url_allowed(url)) return false;
     for (const char* c = url; *c; c++) if ((unsigned char)*c <= ' ' || *c == '"' || *c == '\'') return false;
     return (INT_PTR)ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL) > 32;
+}
+
+bool platform_open_folder(const char* path) {
+    char full[MAX_PATH];
+    if (!path || !GetFullPathNameA(path, sizeof(full), full, NULL)) return false;
+    DWORD at = GetFileAttributesA(full);
+    if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    return (INT_PTR)ShellExecuteA(NULL, "explore", full, NULL, NULL, SW_SHOWNORMAL) > 32;
 }
 
 bool platform_open_file(const char* path) {

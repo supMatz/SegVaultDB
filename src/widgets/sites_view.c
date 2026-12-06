@@ -1,0 +1,806 @@
+/*
+SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_view.h).
+*/
+#include "sites_view.h"
+#include "theme.h"
+#include "line_edit.h"
+#include "../app/sites.h"
+#include "../server/server.h"
+#include "../../include/common.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#define CARD_W   300
+#define CARD_H   156
+#define GAP      16
+#define PAD      20
+#define MAX_PHP  8
+
+enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE };
+enum { MENU_NONE, MENU_PHP, MENU_MORE };
+enum { MI_COPY_URL = 100, MI_COPY_PW, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
+
+typedef struct { Rect card, open, https, folder, req, php, more; } CardHit;
+
+static const char* const TPL_TITLE[4] = { "Static site", "PHP app", "Existing folder", "Dev server" };
+static const char* const TPL_TEXT[4] = {
+    "HTML, CSS and JavaScript files, served as they are",
+    "An index.php to start from, with an optional database",
+    "A project you already have, wherever it is",
+    "Vite, Next.js, Django... running on a port of this computer" };
+
+struct SitesView {
+    PlatformWindow* win;
+    SiteInfo*  sites;
+    int        n;
+    CardHit*   hits;
+    char       web_dir[1024], default_web[1024], ini_path[1100];
+    int        port, https_port, mysql_port;
+    bool       php_on, mysql_on;
+    char       php[MAX_PHP][24];
+    int        nphp;
+    int        mx, my, scroll, content_h;
+    Rect       area, new_card, empty_btn;
+    char       status[300];
+    bool       status_err;
+    // menu
+    int        menu, menu_site, menu_n;
+    Rect       menu_rect, menu_item[MAX_PHP + 4];
+    int        menu_id[MAX_PHP + 4];
+    char       menu_label[MAX_PHP + 4][48];
+    // procedura
+    bool       wiz;
+    int        step, tpl, php_sel;                 // php_sel: -1 predefinita, altrimenti indice in php[]
+    bool       make_db;
+    LineEdit*  le_name, *le_web, *le_folder, *le_port, *le_cmd;
+    Rect       wiz_panel, wiz_close, tpl_rect[4], btn_back, btn_next, db_box, php_chip[MAX_PHP + 1];
+    char       wiz_err[300];
+    bool       done, done_ok;
+    char       done_msg[400], done_url[200], done_folder[1100];
+    Rect       done_open, done_folder_btn, done_close;
+    // operazione in attesa (copiata dai widget: sites_view_apply gira in un altro thread)
+    int        pend;
+    SiteRequest req;
+    char       p_name[64], p_web[1024], p_folder[1024], p_cmd[512], p_php[24], p_pw[64];
+    SiteInfo   p_site;
+    SiteResult res;
+    SitesApplied applied;
+};
+
+static bool in_rect(Rect r, int x, int y) { return r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
+
+static void text_center(PlatformWindow* win, Rect r, const char* t, Color c, int size, FontStyle st) {
+    int w = platform_measure_text_ex(win, t, -1, size, st);
+    platform_draw_text_ex(win, t, -1, (Point){r.x + (r.w - w) / 2, ui_text_y(win, r, size, st)}, c, size, st);
+}
+
+// 0 = normale, 1 = primario, 2 = pericolo, 3 = solo testo (come i link del pannello)
+static void button(SitesView* v, Rect r, const char* label, int kind) {
+    PlatformWindow* win = v->win;
+    bool hov = in_rect(r, v->mx, v->my);
+    if (kind == 1) platform_fill_rect_rounded(win, r, hov ? TH_ACCENT_HOVER : TH_ACCENT, 6);
+    else if (kind == 2) platform_fill_rect_rounded(win, r, hov ? ui_mix(TH_ERROR, TH_TEXT, 0.15f) : TH_ERROR, 6);
+    else if (kind == 3) { if (hov) platform_fill_rect_rounded(win, r, TH_HOVER, 5); }
+    else ui_round_box(win, r, hov ? TH_ELEVATED_HOVER : TH_ELEVATED, TH_BORDER, 6);
+    FontStyle fs = kind == 1 || kind == 2 ? FONT_UI_BOLD : FONT_UI;
+    int size = kind == 3 ? TH_FONT_SMALL + 1 : TH_FONT_UI;
+    Color c = kind == 1 || kind == 2 ? TH_ON_ACCENT : kind == 3 ? (hov ? TH_TEXT : TH_TEXT_MUTED) : TH_TEXT;
+    text_center(win, r, label, c, size, fs);
+}
+
+// testo su più righe nella larghezza w: a capo sulle parole, o dove capita se una parola (un percorso) non ci sta;
+// ritorna l'altezza usata
+static int text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color c, int size) {
+    int lh = platform_text_height(win, size, FONT_UI) + 3, used = 0;
+    while (*t) {
+        int n = 0, last_space = -1;
+        while (t[n] && t[n] != '\n') {
+            if (t[n] == ' ') last_space = n;
+            if (n > 0 && platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w) { if (last_space > 0) n = last_space; break; }
+            n++;
+        }
+        platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);
+        used += lh;
+        t += n;
+        while (*t == ' ' || *t == '\n') t++;
+    }
+    return used;
+}
+
+static int text_w(SitesView* v, const char* t, int size, FontStyle fs) { return platform_measure_text_ex(v->win, t, -1, size, fs); }
+
+static LineEdit* mk(SitesView* v, const char* ph) {
+    LineEdit* le = line_edit_create(ph);
+    if (le) { le->win = v->win; le->base.visible = false; }
+    return le;
+}
+
+SitesView* sites_view_create(PlatformWindow* win) {
+    SitesView* v = calloc(1, sizeof(SitesView));
+    if (!v) return NULL;
+    v->win = win;
+    v->le_name = mk(v, "my-site");
+    v->le_web = mk(v, "web folder");
+    v->le_folder = mk(v, "/path/to/the/project");
+    v->le_port = mk(v, "5173");
+    v->le_cmd = mk(v, "npm run dev (optional)");
+    v->php_sel = -1;
+    return v;
+}
+
+void sites_view_destroy(SitesView* v) {
+    if (!v) return;
+    LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
+    for (int i = 0; i < 5; i++) if (all[i]) widget_destroy((Widget*)all[i]);
+    sites_free(v->sites);
+    free(v->hits);
+    free(v);
+}
+
+void sites_view_reload(SitesView* v, const SitesEnv* e) {
+    if (!v || !e) return;
+    snprintf(v->web_dir, sizeof(v->web_dir), "%s", e->web_dir ? e->web_dir : "");
+    snprintf(v->default_web, sizeof(v->default_web), "%s", e->default_web_dir ? e->default_web_dir : "");
+    snprintf(v->ini_path, sizeof(v->ini_path), "%s", e->ini_path ? e->ini_path : "");
+    v->port = e->port; v->https_port = e->https_port; v->mysql_port = e->mysql_port;
+    v->php_on = e->php_on; v->mysql_on = e->mysql_on;
+    v->nphp = 0;
+    for (int i = 0; i < e->n_php && v->nphp < MAX_PHP; i++) snprintf(v->php[v->nphp++], sizeof(v->php[0]), "%s", e->php_versions[i]);
+    SiteInfo* s = NULL;
+    int n = sites_list(v->web_dir, v->ini_path, &s);
+    if (n < 0) return;
+    CardHit* h = calloc((size_t)(n ? n : 1), sizeof(CardHit));
+    if (!h) { sites_free(s); return; }
+    sites_free(v->sites);
+    free(v->hits);
+    v->sites = s; v->n = n; v->hits = h;
+    if (v->menu_site >= n) v->menu = MENU_NONE;
+}
+
+static void site_url(const SitesView* v, const SiteInfo* s, bool https, char* out, size_t n) {
+    snprintf(out, n, "%s://%s.localhost:%d/", https ? "https" : "http", s->name, https ? v->https_port : v->port);
+}
+
+// ── schede ──────────────────────────────────────────────────────
+
+static void chip(SitesView* v, int* x, int y, const char* t, Color fg, Color bg) {
+    int w = text_w(v, t, TH_FONT_SMALL, FONT_UI_BOLD) + 14;
+    platform_fill_rect_rounded(v->win, (Rect){*x, y, w, 20}, bg, 10);
+    platform_draw_text_ex(v->win, t, -1, (Point){*x + 7, ui_text_y(v->win, (Rect){0, y, 0, 20}, TH_FONT_SMALL, FONT_UI_BOLD)}, fg, TH_FONT_SMALL, FONT_UI_BOLD);
+    *x += w + 6;
+}
+
+static void draw_card(SitesView* v, int i, Rect c) {
+    PlatformWindow* win = v->win;
+    const SiteInfo* s = &v->sites[i];
+    CardHit* h = &v->hits[i];
+    memset(h, 0, sizeof(*h));
+    h->card = c;
+    bool hov = in_rect(c, v->mx, v->my);
+    ui_round_box(win, c, TH_SURFACE, hov ? TH_BORDER_STRONG : TH_BORDER, 10);
+    // titolo e tipo
+    Color dot = s->kind == SITE_PROXY ? TH_WARNING : TH_SUCCESS;
+    ui_circle(win, c.x + 18, c.y + 22, 4, dot);
+    char title[96];
+    snprintf(title, sizeof(title), "%s.localhost", s->name);
+    const char* kind = s->kind == SITE_PROXY ? "dev server" : s->kind == SITE_NAMED_FOLDER ? "folder" : "web folder";
+    int kw = text_w(v, kind, TH_FONT_SMALL, FONT_UI);
+    ui_text_clipped(win, title, c.x + 30, c.y + 13, c.w - 52 - kw, TH_TEXT, TH_FONT_UI + 1, FONT_UI_BOLD);
+    platform_draw_text_ex(win, kind, -1, (Point){c.x + c.w - 16 - kw, c.y + 16}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+    // percorso o indirizzo
+    char tgt[1100];
+    if (s->kind == SITE_PROXY) snprintf(tgt, sizeof(tgt), "\xe2\x86\x92 %s", s->target);
+    else snprintf(tgt, sizeof(tgt), "%s%s", s->target, s->has_public ? "/public" : "");
+    ui_text_clipped(win, tgt, c.x + 16, c.y + 42, c.w - 32, TH_TEXT_DIM, TH_FONT_SMALL, FONT_MONO);
+    // stato: PHP, database, processo
+    int x = c.x + 14, y = c.y + 66;
+    if (s->kind != SITE_PROXY) {
+        char pl[48];
+        snprintf(pl, sizeof(pl), "PHP %s", s->php[0] ? s->php : "default");
+        int w = text_w(v, pl, TH_FONT_SMALL, FONT_UI_BOLD) + 30;          // posto per la freccia del menu
+        h->php = (Rect){x, y, w, 20};
+        bool ph = in_rect(h->php, v->mx, v->my);
+        Color fg = ph ? TH_TEXT : TH_ACCENT_TEXT;
+        platform_fill_rect_rounded(win, h->php, ph ? TH_HOVER : TH_ACCENT_SOFT, 10);
+        platform_draw_text_ex(win, pl, -1, (Point){x + 8, ui_text_y(win, h->php, TH_FONT_SMALL, FONT_UI_BOLD)}, fg, TH_FONT_SMALL, FONT_UI_BOLD);
+        ui_icon_chevron(win, x + w - 12, y + 10, 7, CHEVRON_DOWN, fg);
+        x += w + 6;
+    }
+    if (s->db[0]) { char dl[80]; snprintf(dl, sizeof(dl), "DB %s", s->db); chip(v, &x, y, dl, TH_TEXT_MUTED, TH_SURFACE_2); }
+    if (s->proc[0]) chip(v, &x, y, "runs a command", TH_TEXT_MUTED, TH_SURFACE_2);
+    if (v->https_port) chip(v, &x, y, "HTTPS", TH_TEXT_MUTED, TH_SURFACE_2);
+    // azioni
+    int by = c.y + c.h - 40, bx = c.x + 12;
+    const char* labels[5] = { "Open", v->https_port ? "HTTPS" : NULL, s->kind != SITE_PROXY ? "Folder" : NULL, "Requests", "\xe2\x80\xa6" };
+    Rect* rects[5] = { &h->open, &h->https, &h->folder, &h->req, &h->more };
+    for (int k = 0; k < 5; k++) {
+        if (!labels[k]) continue;
+        int w = k == 4 ? 30 : text_w(v, labels[k], TH_FONT_SMALL + 1, FONT_UI) + 18;
+        if (k == 4) bx = c.x + c.w - 12 - w;
+        *rects[k] = (Rect){bx, by, w, 28};
+        button(v, *rects[k], labels[k], k == 0 ? 0 : 3);
+        bx += w + 4;
+    }
+}
+
+static void draw_new_card(SitesView* v, Rect c) {
+    PlatformWindow* win = v->win;
+    v->new_card = c;
+    bool hov = in_rect(c, v->mx, v->my);
+    ui_round_box(win, c, hov ? TH_HOVER : TH_EDITOR_BG, hov ? TH_ACCENT : TH_BORDER_STRONG, 10);
+    int cx = c.x + c.w / 2, cy = c.y + c.h / 2 - 12;
+    ui_circle(win, cx, cy, 18, hov ? TH_ACCENT : TH_ACCENT_SOFT);
+    text_center(win, (Rect){cx - 18, cy - 18, 36, 36}, "+", hov ? TH_ON_ACCENT : TH_ACCENT_TEXT, 20, FONT_UI_BOLD);
+    text_center(win, (Rect){c.x, cy + 26, c.w, 22}, "New site", hov ? TH_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI_BOLD);
+}
+
+void sites_view_draw(SitesView* v, Rect a) {
+    if (!v) return;
+    PlatformWindow* win = v->win;
+    v->area = a;
+    v->new_card = v->empty_btn = (Rect){0, 0, 0, 0};
+    platform_fill_rect(win, a, TH_EDITOR_BG);
+    // riga d'intestazione: quanti siti e dove
+    char head[1300];
+    if (v->web_dir[0]) snprintf(head, sizeof(head), "%d site%s \xc2\xb7 web folder %s", v->n, v->n == 1 ? "" : "s", v->web_dir);
+    else snprintf(head, sizeof(head), "%d site%s \xc2\xb7 no web folder yet (New site creates one)", v->n, v->n == 1 ? "" : "s");
+    ui_text_clipped(win, head, a.x + PAD, a.y + 14, a.w - 2 * PAD, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+    if (v->status[0])
+        ui_text_clipped(win, v->status, a.x + PAD, a.y + 34, a.w - 2 * PAD, v->status_err ? TH_ERROR : TH_SUCCESS, TH_FONT_SMALL + 1, FONT_UI);
+    int top = a.y + 58;
+    if (!v->n) {                                         // stato vuoto: un invito
+        int cx = a.x + a.w / 2, cy = a.y + a.h / 2 - 40;
+        ui_icon_logo(win, cx, cy - 30, 40);
+        text_center(win, (Rect){a.x, cy + 6, a.w, 26}, "No sites yet", TH_TEXT, 17, FONT_UI_BOLD);
+        char t[160];
+        snprintf(t, sizeof(t), "A site is a folder served at http://NAME.localhost:%d/, with PHP and its own database if you want", v->port);
+        text_center(win, (Rect){a.x, cy + 34, a.w, 20}, t, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+        int bw = text_w(v, "New site", TH_FONT_UI, FONT_UI_BOLD) + 40;
+        v->empty_btn = (Rect){cx - bw / 2, cy + 66, bw, 38};
+        button(v, v->empty_btn, "New site", 1);
+        v->content_h = 0;
+        return;
+    }
+    int cols = SV_MAX(1, (a.w - 2 * PAD + GAP) / (CARD_W + GAP));
+    int cw = (a.w - 2 * PAD - (cols - 1) * GAP) / cols;
+    int rows = (v->n + 1 + cols - 1) / cols;
+    v->content_h = rows * (CARD_H + GAP);
+    v->scroll = SV_CLAMP(v->scroll, 0, SV_MAX(0, v->content_h - (a.y + a.h - top)));
+    platform_set_clip(win, (Rect){a.x, top, a.w, a.y + a.h - top});
+    for (int k = 0; k <= v->n; k++) {
+        int col = k % cols, row = k / cols;
+        Rect c = { a.x + PAD + col * (cw + GAP), top + row * (CARD_H + GAP) - v->scroll, cw, CARD_H };
+        if (k == 0) draw_new_card(v, c);
+        else draw_card(v, k - 1, c);
+    }
+    for (int i = 0; i < v->n; i++)                       // fuori dalla parte visibile: niente clic
+        if (v->hits[i].card.y + CARD_H <= top || v->hits[i].card.y >= a.y + a.h) memset(&v->hits[i], 0, sizeof(CardHit));
+    platform_reset_clip(win);
+}
+
+// ── menu ────────────────────────────────────────────────────────
+
+static void menu_add(SitesView* v, int id, const char* label) {
+    if (v->menu_n >= (int)(sizeof(v->menu_id) / sizeof(v->menu_id[0]))) return;
+    v->menu_id[v->menu_n] = id;
+    snprintf(v->menu_label[v->menu_n], sizeof(v->menu_label[0]), "%s", label);
+    v->menu_n++;
+}
+
+static void menu_open(SitesView* v, int kind, int site, Rect anchor) {
+    v->menu = kind; v->menu_site = site; v->menu_n = 0;
+    const SiteInfo* s = &v->sites[site];
+    if (kind == MENU_PHP) {
+        menu_add(v, MI_PHP_DEFAULT, "Default PHP");
+        for (int i = 0; i < v->nphp; i++) { char l[48]; snprintf(l, sizeof(l), "PHP %s", v->php[i]); menu_add(v, MI_PHP_DEFAULT + 1 + i, l); }
+    } else {
+        menu_add(v, MI_COPY_URL, "Copy address");
+        if (s->has_env) menu_add(v, MI_COPY_PW, "Copy database password");
+        if (s->kind != SITE_FOLDER) menu_add(v, MI_REMOVE, "Remove from the list");
+    }
+    int w = 230, h = v->menu_n * 30 + 8;
+    v->menu_rect = (Rect){anchor.x, anchor.y + anchor.h + 4, w, h};
+}
+
+static void draw_menu(SitesView* v, int W, int H) {
+    if (v->menu == MENU_NONE) return;
+    PlatformWindow* win = v->win;
+    Rect m = v->menu_rect;
+    if (m.x + m.w > W - 8) m.x = W - 8 - m.w;
+    if (m.y + m.h > H - 8) m.y = m.y - m.h - 36;
+    v->menu_rect = m;
+    ui_round_box(win, m, TH_ELEVATED, TH_BORDER_STRONG, 8);
+    for (int i = 0; i < v->menu_n; i++) {
+        Rect r = { m.x + 4, m.y + 4 + i * 30, m.w - 8, 28 };
+        v->menu_item[i] = r;
+        if (in_rect(r, v->mx, v->my)) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
+        Color c = v->menu_id[i] == MI_REMOVE ? TH_ERROR : TH_TEXT;
+        platform_draw_text_ex(win, v->menu_label[i], -1, (Point){r.x + 12, ui_text_y(win, r, TH_FONT_UI, FONT_UI)}, c, TH_FONT_UI, FONT_UI);
+    }
+}
+
+// DB_PASSWORD del .env di un sito (in out); false se non c'è
+static bool env_password(const SiteInfo* s, char* out, size_t n) {
+    char p[1200];
+    snprintf(p, sizeof(p), "%s/.env", s->target);
+    FILE* f = fopen(p, "rb");
+    if (!f) return false;
+    char line[600];
+    bool ok = false;
+    while (!ok && fgets(line, sizeof(line), f))
+        if (!strncmp(line, "DB_PASSWORD=", 12)) { line[strcspn(line, "\r\n")] = '\0'; snprintf(out, n, "%.199s", line + 12); ok = true; }
+    fclose(f);
+    return ok;
+}
+
+// ── procedura ───────────────────────────────────────────────────
+
+static void wiz_open(SitesView* v) {
+    v->wiz = true; v->step = 0; v->tpl = -1; v->php_sel = -1; v->make_db = false; v->done = false;
+    v->wiz_err[0] = '\0';
+    line_edit_set_text(v->le_name, "");
+    line_edit_set_text(v->le_web, v->web_dir[0] ? v->web_dir : v->default_web);
+    line_edit_set_text(v->le_folder, "");
+    line_edit_set_text(v->le_port, "5173");
+    line_edit_set_text(v->le_cmd, "");
+    v->menu = MENU_NONE;
+}
+
+static LineEdit* wiz_fields(SitesView* v, LineEdit** out) {   // campi del passo 2 per il modello scelto
+    int n = 0;
+    out[n++] = v->le_name;
+    if (v->tpl == TPL_STATIC || v->tpl == TPL_PHP) out[n++] = v->le_web;
+    if (v->tpl == TPL_EXISTING) out[n++] = v->le_folder;
+    if (v->tpl == TPL_DEVSERVER) { out[n++] = v->le_port; out[n++] = v->le_cmd; }
+    out[n] = NULL;
+    return out[0];
+}
+
+static void focus_only(SitesView* v, LineEdit* le) {
+    LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
+    for (int i = 0; i < 5; i++) line_edit_focus(all[i], all[i] == le);
+}
+
+static LineEdit* focused(SitesView* v) {
+    LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
+    for (int i = 0; i < 5; i++) if (all[i]->base.visible && line_edit_focused(all[i])) return all[i];
+    return NULL;
+}
+
+static bool name_used(const SitesView* v, const char* name) {
+    for (int i = 0; i < v->n; i++) if (!strcasecmp(v->sites[i].name, name)) return true;
+    return false;
+}
+
+// il passo corrente si può lasciare? (messaggio in wiz_err)
+static bool step_ok(SitesView* v) {
+    v->wiz_err[0] = '\0';
+    if (v->step == 0 && v->tpl < 0) { snprintf(v->wiz_err, sizeof(v->wiz_err), "Choose what to create"); return false; }
+    if (v->step == 1) {
+        const char* nm = v->le_name->text;
+        if (!site_name_ok(nm)) { snprintf(v->wiz_err, sizeof(v->wiz_err), "Name: lowercase letters, digits and '-' (up to 63)"); return false; }
+        if (name_used(v, nm)) { snprintf(v->wiz_err, sizeof(v->wiz_err), "A site called %.63s already exists", nm); return false; }
+        if ((v->tpl == TPL_STATIC || v->tpl == TPL_PHP) && !v->le_web->text[0]) { snprintf(v->wiz_err, sizeof(v->wiz_err), "Choose the web folder"); return false; }
+        if (v->tpl == TPL_EXISTING && !v->le_folder->text[0]) { snprintf(v->wiz_err, sizeof(v->wiz_err), "Write the folder of the project"); return false; }
+        if (v->tpl == TPL_DEVSERVER) {
+            int p = atoi(v->le_port->text);
+            if (p <= 0 || p > 65535) { snprintf(v->wiz_err, sizeof(v->wiz_err), "Port: 1-65535"); return false; }
+        }
+    }
+    return true;
+}
+
+static void wiz_prepare(SitesView* v) {                  // copia dei campi per sites_view_apply
+    snprintf(v->p_name, sizeof(v->p_name), "%.63s", v->le_name->text);
+    snprintf(v->p_web, sizeof(v->p_web), "%s", v->le_web->text);
+    snprintf(v->p_folder, sizeof(v->p_folder), "%s", v->le_folder->text);
+    snprintf(v->p_cmd, sizeof(v->p_cmd), "%s", v->le_cmd->text);
+    snprintf(v->p_php, sizeof(v->p_php), "%s", v->php_sel >= 0 && v->php_sel < v->nphp ? v->php[v->php_sel] : "");
+    for (size_t n = strlen(v->p_web); n > 1 && (v->p_web[n - 1] == '/' || v->p_web[n - 1] == '\\'); n--) v->p_web[n - 1] = '\0';
+    memset(&v->req, 0, sizeof(v->req));
+    v->req.tpl = (SiteTemplate)v->tpl;
+    v->req.name = v->p_name;
+    v->req.web_dir = v->p_web;
+    v->req.ini_path = v->ini_path;
+    v->req.folder = v->p_folder;
+    v->req.port = atoi(v->le_port->text);
+    v->req.command = v->p_cmd;
+    v->req.php = v->p_php;
+    v->req.make_db = v->make_db && (v->tpl == TPL_PHP || v->tpl == TPL_EXISTING);
+    v->req.mysql_port = v->mysql_port > 0 ? v->mysql_port : 3306;
+    v->pend = PEND_CREATE;
+}
+
+static void field(SitesView* v, LineEdit* le, const char* label, int x, int y, int w) {
+    platform_draw_text_ex(v->win, label, -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    le->base.bounds = (Rect){x, y + 18, w, 32};
+    le->base.visible = true;
+    widget_draw((Widget*)le, v->win);
+}
+
+static void checkbox(PlatformWindow* win, int cx, int cy, bool on, bool hover) {
+    Rect b = { cx - 8, cy - 8, 16, 16 };
+    ui_round_box(win, b, on ? TH_ACCENT : TH_SURFACE, on ? TH_ACCENT : hover ? TH_ACCENT : TH_BORDER_STRONG, 4);
+    if (on) ui_icon_check(win, cx, cy, 11, TH_ON_ACCENT);
+}
+
+static void draw_steps(SitesView* v, Rect P) {           // indicatore 1-2-3
+    static const char* const S[3] = { "What", "Name & settings", "Database" };
+    int x = P.x + 24, y = P.y + 54;
+    for (int i = 0; i < 3; i++) {
+        bool on = i == v->step, past = i < v->step || v->done;
+        Color c = on ? TH_ACCENT : past ? TH_SUCCESS : TH_BORDER_STRONG;
+        ui_circle(v->win, x + 10, y + 10, 10, c);
+        char d[4];
+        snprintf(d, sizeof(d), "%d", i + 1);
+        text_center(v->win, (Rect){x, y, 20, 20}, d, on || past ? TH_ON_ACCENT : TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        platform_draw_text_ex(v->win, S[i], -1, (Point){x + 26, ui_text_y(v->win, (Rect){0, y, 0, 20}, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI)},
+                              on ? TH_TEXT : TH_TEXT_DIM, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI);
+        x += 26 + text_w(v, S[i], TH_FONT_SMALL + 1, FONT_UI_BOLD) + 28;
+    }
+}
+
+static void draw_step1(SitesView* v, Rect P) {
+    int tw = (P.w - 48 - 16) / 2, th = 92, y0 = P.y + 100;
+    for (int i = 0; i < 4; i++) {
+        Rect r = { P.x + 24 + (i % 2) * (tw + 16), y0 + (i / 2) * (th + 14), tw, th };
+        v->tpl_rect[i] = r;
+        bool on = v->tpl == i, hov = in_rect(r, v->mx, v->my);
+        ui_round_box(v->win, r, on ? TH_ACCENT_SOFT : hov ? TH_HOVER : TH_EDITOR_BG, on ? TH_ACCENT : TH_BORDER, 10);
+        platform_draw_text_ex(v->win, TPL_TITLE[i], -1, (Point){r.x + 18, r.y + 18}, on ? TH_ACCENT_TEXT : TH_TEXT, TH_FONT_UI + 1, FONT_UI_BOLD);
+        ui_text_clipped(v->win, TPL_TEXT[i], r.x + 18, r.y + 48, r.w - 36, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+    }
+}
+
+static void draw_step2(SitesView* v, Rect P) {
+    int x = P.x + 24, w = P.w - 48, y = P.y + 100;
+    field(v, v->le_name, "SITE NAME", x, y, w / 2 - 8);
+    char prev[200];
+    const char* nm = v->le_name->text;
+    bool ok = site_name_ok(nm) && !name_used(v, nm);
+    snprintf(prev, sizeof(prev), "http://%.63s.localhost:%d/", nm[0] ? nm : "name", v->port);
+    platform_draw_text_ex(v->win, prev, -1, (Point){x + w / 2 + 8, y + 26}, nm[0] && ok ? TH_ACCENT_TEXT : TH_TEXT_FAINT, TH_FONT_SMALL + 1, FONT_MONO);
+    if (nm[0]) {
+        const char* why = !site_name_ok(nm) ? "lowercase letters, digits and '-'" : !ok ? "already used" : "available";
+        platform_draw_text_ex(v->win, why, -1, (Point){x + w / 2 + 8, y + 46}, ok ? TH_SUCCESS : TH_ERROR, TH_FONT_SMALL, FONT_UI);
+    }
+    y += 70;
+    if (v->tpl == TPL_STATIC || v->tpl == TPL_PHP) {
+        field(v, v->le_web, v->web_dir[0] ? "WEB FOLDER (sites are created here)" : "WEB FOLDER (created and used from now on)", x, y, w);
+        y += 70;
+    }
+    if (v->tpl == TPL_EXISTING) { field(v, v->le_folder, "PROJECT FOLDER (Laravel: the folder that contains public/)", x, y, w); y += 70; }
+    if (v->tpl == TPL_DEVSERVER) {
+        field(v, v->le_port, "PORT OF THE DEV SERVER", x, y, 160);
+        field(v, v->le_cmd, "COMMAND TO KEEP RUNNING (optional, started in the project folder)", x + 176, y, w - 176);
+        y += 70;
+    }
+    memset(v->php_chip, 0, sizeof(v->php_chip));
+    if (v->tpl == TPL_PHP || v->tpl == TPL_EXISTING) {
+        platform_draw_text_ex(v->win, "PHP VERSION", -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        int cx = x;
+        for (int i = -1; i < v->nphp; i++) {
+            char l[40];
+            snprintf(l, sizeof(l), i < 0 ? "Default" : "PHP %s", i < 0 ? "" : v->php[i]);
+            int cw = text_w(v, l, TH_FONT_SMALL + 1, FONT_UI_BOLD) + 24;
+            Rect r = { cx, y + 18, cw, 30 };
+            v->php_chip[i + 1] = r;
+            bool on = v->php_sel == i, hov = in_rect(r, v->mx, v->my);
+            ui_round_box(v->win, r, on ? TH_ACCENT_SOFT : hov ? TH_HOVER : TH_SURFACE, on ? TH_ACCENT : TH_BORDER, 15);
+            text_center(v->win, r, l, on ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI);
+            cx += cw + 8;
+        }
+        if (!v->nphp)
+            platform_draw_text_ex(v->win, "only one PHP installed", -1, (Point){cx, y + 26}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+    }
+}
+
+static void draw_step3(SitesView* v, Rect P) {
+    int x = P.x + 24, w = P.w - 48, y = P.y + 100;
+    bool db_ok = v->tpl == TPL_PHP || v->tpl == TPL_EXISTING;
+    v->db_box = (Rect){0, 0, 0, 0};
+    if (db_ok) {
+        v->db_box = (Rect){x, y, w, 30};
+        checkbox(v->win, x + 9, y + 15, v->make_db, in_rect(v->db_box, v->mx, v->my));
+        platform_draw_text_ex(v->win, "Create a database for this site", -1, (Point){x + 28, ui_text_y(v->win, v->db_box, TH_FONT_UI, FONT_UI_BOLD)},
+                              TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+        y += 38;
+        char dbn[64];
+        snprintf(dbn, sizeof(dbn), "%.63s", v->le_name->text);
+        for (char* q = dbn; *q; q++) if (*q == '-') *q = '_';
+        char t[400];
+        snprintf(t, sizeof(t), "Database and user %s with a random password, written to .env in the site folder "
+                 "(DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD).", dbn);
+        y += text_wrap(v->win, t, x + 28, y, w - 28, v->make_db ? TH_TEXT_DIM : TH_TEXT_FAINT, TH_FONT_SMALL + 1) + 6;
+        if (v->make_db && !v->mysql_on) {
+            snprintf(t, sizeof(t), "The MySQL protocol will be turned on (port %d) so PHP can connect.", v->mysql_port > 0 ? v->mysql_port : 3306);
+            ui_text_clipped(v->win, t, x + 28, y, w - 28, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
+            y += 22;
+        }
+    } else {
+        ui_text_clipped(v->win, v->tpl == TPL_DEVSERVER ? "A dev server keeps its own database settings: nothing to create here."
+                                                        : "A static site has no database.",
+                        x, y, w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+        y += 26;
+    }
+    if ((v->tpl == TPL_PHP || v->tpl == TPL_EXISTING) && !v->php_on) {
+        ui_text_clipped(v->win, "PHP will be turned on.", x + (db_ok ? 28 : 0), y, w, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
+        y += 22;
+    }
+    // riepilogo
+    y += 12;
+    platform_fill_rect(v->win, (Rect){x, y, w, 1}, TH_BORDER);
+    y += 14;
+    char s1[300], s2[1200];
+    snprintf(s1, sizeof(s1), "%s  \xc2\xb7  http://%.63s.localhost:%d/", TPL_TITLE[v->tpl], v->le_name->text, v->port);
+    if (v->tpl == TPL_DEVSERVER) snprintf(s2, sizeof(s2), "Forwards to http://127.0.0.1:%s%s%s", v->le_port->text, v->le_cmd->text[0] ? ", runs " : "", v->le_cmd->text);
+    else if (v->tpl == TPL_EXISTING) snprintf(s2, sizeof(s2), "Serves %s", v->le_folder->text);
+    else snprintf(s2, sizeof(s2), "Creates %s/%s", v->le_web->text, v->le_name->text);
+    ui_text_clipped(v->win, s1, x, y, w, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+    ui_text_clipped(v->win, s2, x, y + 22, w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
+}
+
+static void draw_done(SitesView* v, Rect P) {
+    int cx = P.x + P.w / 2, y = P.y + 120;
+    v->done_open = v->done_folder_btn = (Rect){0, 0, 0, 0};
+    ui_circle(v->win, cx, y, 24, v->done_ok ? TH_SUCCESS : TH_ERROR);
+    if (v->done_ok) ui_icon_check(v->win, cx, y, 22, TH_ON_ACCENT);
+    else ui_icon_cross(v->win, cx, y, 16, TH_ON_ACCENT);
+    char t[200];
+    if (v->done_ok) snprintf(t, sizeof(t), "%s.localhost is ready", v->p_name);
+    else snprintf(t, sizeof(t), "The site was not created");
+    text_center(v->win, (Rect){P.x, y + 36, P.w, 26}, t, TH_TEXT, 17, FONT_UI_BOLD);
+    int mh = text_wrap(v->win, v->done_msg, P.x + 40, y + 70, P.w - 80, TH_TEXT_DIM, TH_FONT_SMALL + 1);
+    int by = y + 80 + mh;
+    if (v->done_ok) {
+        int w1 = text_w(v, "Open site", TH_FONT_UI, FONT_UI_BOLD) + 40, w2 = text_w(v, "Open folder", TH_FONT_UI, FONT_UI) + 40;
+        int bx = cx - (w1 + w2 + 10) / 2;
+        v->done_open = (Rect){bx, by, w1, 38};
+        button(v, v->done_open, "Open site", 1);
+        if (v->done_folder[0]) { v->done_folder_btn = (Rect){bx + w1 + 10, by, w2, 38}; button(v, v->done_folder_btn, "Open folder", 0); }
+    }
+}
+
+static void draw_wizard(SitesView* v, int W, int H) {
+    PlatformWindow* win = v->win;
+    platform_fill_rect(win, (Rect){0, 0, W, H}, ui_alpha(TH_BG, 170));
+    int pw = SV_MIN(760, W - 40), ph = SV_MIN(500, H - 40);
+    Rect P = { (W - pw) / 2, (H - ph) / 2, pw, ph };
+    v->wiz_panel = P;
+    ui_round_box(win, P, TH_SURFACE, TH_BORDER_STRONG, 12);
+    platform_draw_text_ex(win, "New site", -1, (Point){P.x + 24, P.y + 18}, TH_TEXT, 17, FONT_UI_BOLD);
+    v->wiz_close = (Rect){P.x + P.w - 44, P.y + 12, 30, 30};
+    if (in_rect(v->wiz_close, v->mx, v->my)) platform_fill_rect_rounded(win, v->wiz_close, TH_HOVER, 6);
+    ui_icon_cross(win, v->wiz_close.x + 15, v->wiz_close.y + 15, 10, TH_TEXT_MUTED);
+    LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
+    for (int i = 0; i < 5; i++) all[i]->base.visible = false;
+    draw_steps(v, P);
+    v->btn_back = v->btn_next = v->done_close = (Rect){0, 0, 0, 0};
+    memset(v->tpl_rect, 0, sizeof(v->tpl_rect));
+    if (v->done) {
+        draw_done(v, P);
+        int w = text_w(v, "Close", TH_FONT_UI, FONT_UI) + 36;
+        v->done_close = (Rect){P.x + P.w - 24 - w, P.y + P.h - 58, w, 36};
+        button(v, v->done_close, "Close", 0);
+        if (!v->done_ok) { v->btn_back = (Rect){P.x + 24, P.y + P.h - 58, 90, 36}; button(v, v->btn_back, "Back", 0); }
+        return;
+    }
+    if (v->step == 0) draw_step1(v, P);
+    else if (v->step == 1) draw_step2(v, P);
+    else draw_step3(v, P);
+    if (v->wiz_err[0]) ui_text_clipped(win, v->wiz_err, P.x + 24, P.y + P.h - 86, P.w - 48, TH_ERROR, TH_FONT_SMALL + 1, FONT_UI);
+    const char* next = v->step == 2 ? "Create site" : "Next";
+    int nw = text_w(v, next, TH_FONT_UI, FONT_UI_BOLD) + 40;
+    v->btn_next = (Rect){P.x + P.w - 24 - nw, P.y + P.h - 58, nw, 36};
+    button(v, v->btn_next, next, 1);
+    if (v->step > 0) { v->btn_back = (Rect){P.x + 24, P.y + P.h - 58, 90, 36}; button(v, v->btn_back, "Back", 0); }
+}
+
+void sites_view_draw_overlay(SitesView* v, int W, int H) {
+    if (!v) return;
+    draw_menu(v, W, H);
+    if (v->wiz) draw_wizard(v, W, H);
+}
+
+bool sites_view_modal(const SitesView* v) { return v && (v->wiz || v->menu != MENU_NONE); }
+
+// ── eventi ──────────────────────────────────────────────────────
+
+static SitesAction act(SitesActionKind k, const char* arg) {
+    SitesAction a = { k, "" };
+    if (arg) snprintf(a.arg, sizeof(a.arg), "%s", arg);
+    return a;
+}
+
+static SitesAction wiz_next(SitesView* v) {
+    if (!step_ok(v)) return act(SA_REDRAW, NULL);
+    if (v->step < 2) {
+        v->step++;
+        if (v->step == 1) { LineEdit* f[6]; focus_only(v, wiz_fields(v, f)); }
+        else focus_only(v, NULL);
+        return act(SA_REDRAW, NULL);
+    }
+    wiz_prepare(v);
+    return act(SA_APPLY, NULL);
+}
+
+static SitesAction wiz_event(SitesView* v, sEvent* evt) {
+    LineEdit* f = focused(v);
+    if (evt->type == EVT_KEY_DOWN) {
+        if (evt->key == KEY_ESCAPE) { v->wiz = false; focus_only(v, NULL); return act(SA_REDRAW, NULL); }
+        if (evt->key == KEY_ENTER) {
+            if (v->done) { v->wiz = false; return act(SA_REDRAW, NULL); }
+            return wiz_next(v);
+        }
+        if (evt->key == KEY_TAB && v->step == 1) {
+            LineEdit* fl[6];
+            wiz_fields(v, fl);
+            int n = 0, at = 0;
+            while (fl[n]) { if (fl[n] == f) at = n; n++; }
+            focus_only(v, fl[(at + ((evt->modifiers & SV_MOD_SHIFT) ? n - 1 : 1)) % n]);
+            return act(SA_REDRAW, NULL);
+        }
+        if (f) widget_handle_event((Widget*)f, evt);
+        return act(SA_REDRAW, NULL);
+    }
+    if (evt->type == EVT_CHAR) {
+        if (f == v->le_name) {                           // il nome si scrive già nella forma giusta
+            uint32_t c = evt->character;
+            if (c >= 'A' && c <= 'Z') evt->character = c - 'A' + 'a';
+            else if (c == ' ' || c == '_' || c == '.') evt->character = '-';
+        }
+        if (f == v->le_port && (evt->character < '0' || evt->character > '9')) return act(SA_NONE, NULL);
+        if (f) widget_handle_event((Widget*)f, evt);
+        return act(SA_REDRAW, NULL);
+    }
+    if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_UP) {
+        if (f) widget_handle_event((Widget*)f, evt);
+        return act(SA_REDRAW, NULL);
+    }
+    if (evt->type != EVT_MOUSE_DOWN || evt->mouse_button != SV_MOUSE_LEFT) return act(SA_NONE, NULL);
+    int x = evt->mouse_x, y = evt->mouse_y;
+    if (in_rect(v->wiz_close, x, y) || in_rect(v->done_close, x, y) || !in_rect(v->wiz_panel, x, y)) {
+        v->wiz = false; focus_only(v, NULL); return act(SA_REDRAW, NULL);
+    }
+    if (v->done) {
+        if (in_rect(v->done_open, x, y)) { v->wiz = false; return act(SA_OPEN_URL, v->done_url); }
+        if (in_rect(v->done_folder_btn, x, y)) return act(SA_OPEN_FOLDER, v->done_folder);
+        if (in_rect(v->btn_back, x, y)) { v->done = false; v->step = 1; return act(SA_REDRAW, NULL); }
+        return act(SA_NONE, NULL);
+    }
+    LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
+    for (int i = 0; i < 5; i++)
+        if (all[i]->base.visible && widget_contains_point((Widget*)all[i], x, y)) {
+            focus_only(v, all[i]);
+            widget_handle_event((Widget*)all[i], evt);
+            return act(SA_REDRAW, NULL);
+        }
+    for (int i = 0; i < 4 && v->step == 0; i++)
+        if (in_rect(v->tpl_rect[i], x, y)) { v->tpl = i; v->wiz_err[0] = '\0'; return act(SA_REDRAW, NULL); }
+    for (int i = 0; i <= v->nphp && v->step == 1; i++)
+        if (in_rect(v->php_chip[i], x, y)) { v->php_sel = i - 1; return act(SA_REDRAW, NULL); }
+    if (in_rect(v->db_box, x, y)) { v->make_db = !v->make_db; return act(SA_REDRAW, NULL); }
+    if (in_rect(v->btn_back, x, y)) { v->step--; v->wiz_err[0] = '\0'; focus_only(v, NULL); return act(SA_REDRAW, NULL); }
+    if (in_rect(v->btn_next, x, y)) return wiz_next(v);
+    focus_only(v, NULL);
+    return act(SA_REDRAW, NULL);
+}
+
+static SitesAction menu_event(SitesView* v, sEvent* evt) {
+    if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) { v->menu = MENU_NONE; return act(SA_REDRAW, NULL); }
+    if (evt->type != EVT_MOUSE_DOWN) return act(evt->type == EVT_MOUSE_MOVE ? SA_REDRAW : SA_NONE, NULL);
+    int x = evt->mouse_x, y = evt->mouse_y;
+    int site = v->menu_site;
+    v->menu = MENU_NONE;
+    if (site < 0 || site >= v->n) return act(SA_REDRAW, NULL);
+    const SiteInfo* s = &v->sites[site];
+    for (int i = 0; i < v->menu_n; i++) {
+        if (!in_rect(v->menu_item[i], x, y)) continue;
+        int id = v->menu_id[i];
+        if (id == MI_COPY_URL) { char u[200]; site_url(v, s, false, u, sizeof(u)); return act(SA_COPY, u); }
+        if (id == MI_COPY_PW) {
+            char pw[200];
+            if (!env_password(s, pw, sizeof(pw))) { snprintf(v->status, sizeof(v->status), "No DB_PASSWORD in %.250s/.env", s->target); v->status_err = true; return act(SA_REDRAW, NULL); }
+            return act(SA_COPY, pw);
+        }
+        v->p_site = *s;
+        if (id == MI_REMOVE) { v->pend = PEND_REMOVE; return act(SA_APPLY, NULL); }
+        if (id >= MI_PHP_DEFAULT) {
+            int k = id - MI_PHP_DEFAULT - 1;
+            snprintf(v->p_php, sizeof(v->p_php), "%s", k >= 0 && k < v->nphp ? v->php[k] : "");
+            v->pend = PEND_SET_PHP;
+            return act(SA_APPLY, NULL);
+        }
+    }
+    return act(SA_REDRAW, NULL);
+}
+
+SitesAction sites_view_event(SitesView* v, sEvent* evt) {
+    if (!v) return act(SA_NONE, NULL);
+    if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) { v->mx = evt->mouse_x; v->my = evt->mouse_y; }
+    if (v->wiz) return wiz_event(v, evt);
+    if (v->menu != MENU_NONE) return menu_event(v, evt);
+    if (evt->type == EVT_MOUSE_MOVE) return act(SA_REDRAW, NULL);
+    if (evt->type == EVT_MOUSE_WHEEL && in_rect(v->area, evt->mouse_x, evt->mouse_y)) {
+        v->scroll = SV_MAX(0, v->scroll - evt->wheel_delta * 48);
+        return act(SA_REDRAW, NULL);
+    }
+    if (evt->type != EVT_MOUSE_DOWN || evt->mouse_button != SV_MOUSE_LEFT) return act(SA_NONE, NULL);
+    int x = evt->mouse_x, y = evt->mouse_y;
+    if (in_rect(v->new_card, x, y) || in_rect(v->empty_btn, x, y)) { wiz_open(v); return act(SA_REDRAW, NULL); }
+    for (int i = 0; i < v->n; i++) {
+        CardHit* h = &v->hits[i];
+        const SiteInfo* s = &v->sites[i];
+        char u[200];
+        v->status[0] = '\0';
+        if (in_rect(h->open, x, y)) { site_url(v, s, false, u, sizeof(u)); return act(SA_OPEN_URL, u); }
+        if (in_rect(h->https, x, y)) { site_url(v, s, true, u, sizeof(u)); return act(SA_OPEN_URL, u); }
+        if (in_rect(h->folder, x, y)) return act(SA_OPEN_FOLDER, s->target);
+        if (in_rect(h->req, x, y)) return act(SA_SHOW_REQUESTS, s->name);
+        if (in_rect(h->php, x, y)) { menu_open(v, MENU_PHP, i, h->php); return act(SA_REDRAW, NULL); }
+        if (in_rect(h->more, x, y)) { menu_open(v, MENU_MORE, i, h->more); return act(SA_REDRAW, NULL); }
+    }
+    return act(SA_NONE, NULL);
+}
+
+// ── esecuzione (thread della finestra con ui_call: niente widget) ──
+
+bool sites_view_apply(SitesView* v, char* err, size_t en) {
+    memset(&v->applied, 0, sizeof(v->applied));
+    err[0] = '\0';
+    bool ok = false;
+    if (v->pend == PEND_CREATE) {
+        char tok[64];
+        if (v->req.make_db) {
+            if (!sv_random_token(tok, 12)) { snprintf(err, en, "cannot get random bytes for the database password"); return false; }
+            snprintf(v->p_pw, sizeof(v->p_pw), "%s", tok);
+            v->req.db_password = v->p_pw;
+        }
+        ok = site_create(&v->req, &v->res, err, en);
+        if (ok) {
+            bool folder_tpl = v->req.tpl == TPL_STATIC || v->req.tpl == TPL_PHP;
+            if (folder_tpl && strcmp(v->p_web, v->web_dir)) snprintf(v->applied.web_dir, sizeof(v->applied.web_dir), "%s", v->p_web);
+            v->applied.php_on = (v->req.tpl == TPL_PHP || v->req.tpl == TPL_EXISTING) && !v->php_on;
+            v->applied.mysql_on = v->res.db[0] && !v->mysql_on;
+            v->applied.restart = v->res.needs_restart || v->applied.web_dir[0] || v->applied.php_on || v->applied.mysql_on;
+        }
+        memset(v->p_pw, 0, sizeof(v->p_pw));
+    } else if (v->pend == PEND_SET_PHP) {
+        ok = site_set_php(v->ini_path, &v->p_site, v->p_php, err, en);
+        v->applied.restart = ok && v->p_site.kind != SITE_FOLDER;
+    } else if (v->pend == PEND_REMOVE) {
+        ok = site_remove(v->ini_path, v->p_site.name, err, en);
+        v->applied.restart = ok;
+    } else snprintf(err, en, "nothing to do");
+    return ok;
+}
+
+void sites_view_done(SitesView* v, bool ok, const char* msg) {
+    if (!v) return;
+    if (v->pend == PEND_CREATE) {
+        v->done = true;
+        v->done_ok = ok;
+        snprintf(v->done_url, sizeof(v->done_url), "http://%s.localhost:%d/", v->p_name, v->port);
+        snprintf(v->done_folder, sizeof(v->done_folder), "%s", ok ? v->res.folder : "");
+        if (!ok) snprintf(v->done_msg, sizeof(v->done_msg), "%s", msg && msg[0] ? msg : "unknown error");
+        else if (v->res.db[0] && v->res.env_written)
+            snprintf(v->done_msg, sizeof(v->done_msg), "Database %s created; its credentials are in %.250s/.env (the card copies the password).", v->res.db, v->res.folder);
+        else if (v->res.db[0])
+            snprintf(v->done_msg, sizeof(v->done_msg), "Database %s created. The folder already had a .env: copy the password from the card into it.", v->res.db);
+        else snprintf(v->done_msg, sizeof(v->done_msg), "%.399s", v->res.folder[0] ? v->res.folder : v->done_url);
+    } else {
+        snprintf(v->status, sizeof(v->status), "%s", ok ? (v->pend == PEND_REMOVE ? "Removed from the list (the folder is untouched)" : "PHP version saved")
+                                                         : (msg && msg[0] ? msg : "The change was refused"));
+        v->status_err = !ok;
+    }
+    v->pend = PEND_NONE;
+}
+
+void sites_view_applied(const SitesView* v, SitesApplied* out) { *out = v->applied; }
+
+bool sites_view_tick(SitesView* v, uint64_t now_ms) {
+    LineEdit* f = v && v->wiz ? focused(v) : NULL;
+    return f && line_edit_tick(f, now_ms);
+}

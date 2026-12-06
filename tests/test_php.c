@@ -321,7 +321,11 @@ int main(int argc, char** argv) {
         const char* xd = getenv("SV_FAKE_XDEBUG");
         bool loaded = false;
         for (int i = 1; i < argc; i++) loaded = loaded || !strcmp(argv[i], "zend_extension=xdebug");
-        printf("[PHP Modules]\nCore\ndate\n\n[Zend Modules]\n%s\n", xd && !strcmp(xd, argv[0]) && loaded ? "Xdebug" : "");
+        // SV_FAKE_DBEXT: mysqli e pdo_mysql ci sono ma si caricano solo con -d extension=... (php.ini di Arch)
+        bool dbx = getenv("SV_FAKE_DBEXT") != NULL, my = false, pdo = false;
+        for (int i = 1; i < argc; i++) { my = my || !strcmp(argv[i], "extension=mysqli"); pdo = pdo || !strcmp(argv[i], "extension=pdo_mysql"); }
+        printf("[PHP Modules]\nCore\ndate\n%s%s\n[Zend Modules]\n%s\n", dbx && my ? "mysqli\n" : "", dbx && pdo ? "pdo_mysql\n" : "",
+               xd && !strcmp(xd, argv[0]) && loaded ? "Xdebug" : "");
         return 0;
     }
     if (argc >= 3 && !strcmp(argv[argc - 2], "-b")) {
@@ -1329,6 +1333,25 @@ int main(int argc, char** argv) {
         CHECK(r.status == 200 && pid_m3[0] && has(&r, pid_m3), "the plain pool is not stopped for being idle");
         rfree(&r);
         stop(s, th);
+    }
+    {   // PHP di sistema con mysqli / pdo_mysql presenti ma spenti nel suo php.ini (Arch, Fedora): il server li carica,
+        // così l'app PHP con database creata dal pannello dei siti si connette
+        setenv("SV_FAKE_DBEXT", "1", 1);
+        char dw[1200];
+        snprintf(dw, sizeof(dw), "%s/dbwww", dir); mkdir(dw, 0755);
+        put(dw, "index.php", "echo\n");
+        char dbcgi[1300];                                 // un altro nome: la risposta di php-cgi -m resta in memoria per eseguibile
+        snprintf(dbcgi, sizeof(dbcgi), "%s/php-cgi-db", dir);
+        if (symlink(self, dbcgi)) {}
+        SvServerConfig cfg4 = { .port = 0, .static_dir = dw, .quiet = true, .php_cgi = dbcgi, .php_workers = 1, .timeout_ms = 5000 };
+        SvServer* s4 = start(&cfg4, &th);
+        Resp r4 = req(sv_server_port(s4), "GET", "/index.php", NULL, NULL);
+        const char* args = r4.body ? strstr(r4.body, "ARGS=") : NULL;
+        CHECK(r4.status == 200 && args && strstr(args, "-d extension=mysqli") && strstr(args, "-d extension=pdo_mysql"),
+              "MySQL drivers present but off are loaded: %.300s", args ? args : r4.body);
+        rfree(&r4);
+        stop(s4, th);
+        unsetenv("SV_FAKE_DBEXT");
     }
     db_shutdown();
     char cmd[64];

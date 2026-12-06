@@ -1801,8 +1801,12 @@ static int php_ini_build(SvServer* s, const char* cgi, const char** ini, char (*
     int n_ini = 0;
     // PHP senza php.ini (lo zip di PHP per Windows): estensioni presenti e valori da sviluppo
     if (cgi) {
-        int k = fcgi_zero_config(cgi, ini_buf + 2, 30);
+        int k = fcgi_zero_config(cgi, ini_buf + 2, 28);
         for (int i = 0; i < k; i++) ini[n_ini++] = ini_buf[2 + i];
+        // driver MySQL spenti nel php.ini di sistema: caricati (un sito con database deve potersi connettere)
+        char dbx[2][32];
+        int kd = fcgi_db_exts(cgi, dbx, 2);
+        for (int i = 0; i < kd; i++) { snprintf(ini_buf[30 + i], 1400, "%s", dbx[i]); ini[n_ini++] = ini_buf[30 + i]; }
         // un solo limite per gli upload (P2.4): quello del server (--max-body) vale anche per PHP, così un file
         // che il server accetta non viene scartato da post_max_size (e viceversa)
         unsigned mb = (unsigned)((s->cfg.max_body + (1u << 20) - 1) >> 20);

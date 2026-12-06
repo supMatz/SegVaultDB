@@ -1,0 +1,48 @@
+/*
+SCOPO: scheda "Sites" del pannello Server: una scheda grafica per sito (aprire nel browser, cartella, richieste,
+       versione di PHP, copia dell'indirizzo e della password del database, rimozione dall'elenco) e la procedura
+       "New site" in tre passi (modello offline, nome e impostazioni, database). La logica sta in src/app/sites.c;
+       le operazioni che scrivono (creazione, PHP, rimozione) le esegue la finestra in un thread con
+       sites_view_apply (ui_call), poi sites_view_done.
+*/
+#ifndef SV_SITES_VIEW_H
+#define SV_SITES_VIEW_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "../platform/platform.h"
+
+typedef struct SitesView SitesView;
+
+typedef enum { SA_NONE, SA_REDRAW, SA_OPEN_URL, SA_OPEN_FOLDER, SA_SHOW_REQUESTS, SA_COPY, SA_APPLY } SitesActionKind;
+typedef struct { SitesActionKind kind; char arg[1100]; } SitesAction;   // arg: URL, cartella, nome del sito, testo
+
+typedef struct {                       // ambiente del pannello per elenco e procedura
+    const char*        web_dir;        // cartella web impostata ("" = nessuna)
+    const char*        default_web_dir;// proposta della procedura quando non ce n'è una
+    const char*        ini_path;       // server.ini
+    int                port, https_port, mysql_port;   // https_port 0 = HTTPS spento
+    bool               php_on, mysql_on;
+    const char* const* php_versions;   // versioni installate oltre la predefinita
+    int                n_php;
+} SitesEnv;
+
+typedef struct {                       // cosa il pannello deve fare dopo sites_view_apply
+    bool restart;                      // server.ini cambiato (o PHP / MySQL da accendere)
+    bool php_on, mysql_on;             // da accendere
+    char web_dir[1024];                // cartella web da impostare ("" = invariata)
+} SitesApplied;
+
+SitesView*  sites_view_create(PlatformWindow* win);
+void        sites_view_destroy(SitesView* v);
+void        sites_view_reload(SitesView* v, const SitesEnv* env);   // rilegge i siti
+void        sites_view_draw(SitesView* v, Rect area);               // le schede nell'area
+void        sites_view_draw_overlay(SitesView* v, int W, int H);    // menu e procedura sopra tutto
+bool        sites_view_modal(const SitesView* v);                   // procedura o menu aperti: gli eventi vanno qui
+SitesAction sites_view_event(SitesView* v, sEvent* evt);
+bool        sites_view_apply(SitesView* v, char* err, size_t en);   // da un thread: niente widget
+void        sites_view_done(SitesView* v, bool ok, const char* msg);
+void        sites_view_applied(const SitesView* v, SitesApplied* out);
+bool        sites_view_tick(SitesView* v, uint64_t now_ms);
+
+#endif
