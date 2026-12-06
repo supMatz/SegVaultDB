@@ -345,6 +345,11 @@ typedef struct {
 typedef struct { uint8_t* p; size_t n; uint8_t seq; } MyPkt;
 
 // ── funzioni condivise fra i file del server ──
+bool basic_login(SvServer* s, const char* b64, const char* client, char* user, size_t un, double* wait);
+void mail_events(SvServer* s, Request* rq, Response* rs);
+bool is_loopback_host(const char* h);
+void admin_route(SvServer* s, Request* rq, Response* rs);
+bool admin_key_load(SvServer* s);
 #ifdef _WIN32
 int sv_win_private(const char* path, int is_dir);      // src/platform/win_acl.c
 #endif

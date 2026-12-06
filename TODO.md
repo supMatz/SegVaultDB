@@ -1606,6 +1606,12 @@ di CR-B10.
     rimasta dichiarata in due file (sarebbero diventate due variabili diverse senza errori: `nm` sugli oggetti).
     **Resta:** `select.c` ancora sopra le 3 000 righe (piano / esecuzione si possono separare), DML e vincoli
     (`dml.c`), i `-Wredundant-decls` rimasti, e `server.c` / `window.c` / `parser.c`.
+  - **Fatto, `server.c` (2026-12-06):** 7 089 → 2 991 righe. `mysql_server.c` (protocollo MySQL, 1 070), `api.c` (API
+    JSON: parametri, risultati, `/query` con sessioni e cursori, endpoint salvati, catalogo, 1 008), `web.c` (file
+    statici, PHP, siti, elenco delle cartelle, cruscotto, 1 303), `admin.c` (origine delle pagine di amministrazione,
+    cookie, link monouso), `login.c` (Basic e freno ai tentativi); tipi comuni e funzioni condivise in
+    `src/server/server_int.h`. Controllo a ogni taglio con `nm`: nessun simbolo `static` definito in due oggetti.
+    **Resta:** `window.c` (6 386), `db_api.c` (6 142), `parser.c` (6 032), `select.c` (5 320), `executor.c` (4 079).
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
