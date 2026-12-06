@@ -8,7 +8,7 @@
 #include "theme.h"
 #include "../app/sql_text.h"
 #include "settings.h"
-#include "result_export.h"
+#include "view_export.h"
 #include "../app/csv_import.h"
 #include "table_designer.h"
 #include "schema_view.h"

@@ -1,6 +1,7 @@
 // Export XLSX e PDF: struttura dei file (zip con CRC giusti, XML, PDF con xref corretta).
 // Con SV_EXPORT_KEEP=cartella i file restano lì per controllarli con altri programmi.
 #include "src/app/export_bin.h"
+#include "src/app/result_export.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,6 +98,25 @@ int main(void) {
         char f[600];
         snprintf(f, sizeof(f), "%s/t.xlsx", keep); FILE* o = fopen(f, "wb"); if (o) { fwrite(x, 1, xl, o); fclose(o); }
         snprintf(f, sizeof(f), "%s/t.pdf", keep); o = fopen(f, "wb"); if (o) { size_t l2; uint8_t* q = export_pdf(&r, NULL, n, "SELECT * FROM prodotto", &l2); fwrite(q, 1, l2, o); fclose(o); free(q); }
+    }
+    {   // CR-M11: export_rows senza finestra (prima voleva la TableView della griglia): ordine dato e ordine naturale
+        int ord2[2] = { 2, 0 };
+        ExportOptions o = { ',', true, false, false, "t" };
+        char* csv = export_rows(&r, ord2, 2, EXPORT_CSV, &o);
+        CHECK(csv && !strncmp(csv, "id,nome,prezzo", 14) && strstr(csv, "\n3,prodotto 2,") && strstr(csv, "\n1,") &&
+              strstr(csv, "3,prodotto 2,") < strstr(csv, "\n1,"), "csv of two rows in the given order: %s", csv ? csv : "(null)");
+        free(csv);
+        char* js = export_rows(&r, NULL, 2, EXPORT_JSON, &o);
+        CHECK(js && strstr(js, "1") && strstr(js, "prodotto 1") && !strstr(js, "prodotto 2"), "json in the natural order: %.200s", js ? js : "(null)");
+        free(js);
+        char* sql = export_rows(&r, ord2, 1, EXPORT_SQL, &o);
+        CHECK(sql && strstr(sql, "INSERT INTO") && strstr(sql, "NULL"), "sql insert: %.200s", sql ? sql : "(null)");
+        free(sql);
+        size_t bl = 0;
+        unsigned char* bx = export_rows_bin(&r, NULL, 3, EXPORT_XLSX, &o, "t", &bl);
+        CHECK(bx && bl > 100 && rd32(bx) == 0x04034b50, "xlsx through export_rows_bin");
+        free(bx);
+        CHECK(!export_rows(NULL, NULL, 0, EXPORT_CSV, &o), "no result: NULL");
     }
     free(x); free(p); free(p2);
     for (int i = 0; i < n; i++) free(r.rows[i].cells);

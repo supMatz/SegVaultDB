@@ -1663,9 +1663,10 @@ di CR-B10.
     testo SQL (la vecchia `db_use` inutilizzata è stata rimossa con CR-B1).
   - **Fatto, primo passo (2026-12-06):** `csv_import`, `export_bin`, `grid_edit`, `png_write`, `sql_text`, `table_design`,
     `schema_model`, `db_tools` e `sql_quote.h` spostati in `src/app/` (`git mv`: la storia resta), nessuno include più
-    header di `platform` / `widgets`; il server e i test li prendono da lì. `result_export` resta in `src/widgets/`
-    perché lavora sulla `TableView` della griglia: va prima staccato con una sorgente di righe astratta. **Resta:**
-    quello, `dump_database` fuori da `window.c` (`sv_dump_database` per GUI, API e CLI), funzioni tipizzate in
+    header di `platform` / `widgets`; il server e i test li prendono da lì. Poi (stesso giorno) anche `result_export` in
+    `src/app/`: `export_rows(QueryResult*, ordine, n, ...)` / `export_rows_bin` senza la `TableView`; la griglia passa
+    l'ordine visibile (filtro e ordinamento) da `src/widgets/view_export.h`; test senza finestra in `tests/test_export.c`.
+    `dump_database` della GUI usava già `sql_dump_database` di `src/app` (P4.6). **Resta:** `dump_database` fuori da `window.c` (`sv_dump_database` per GUI, API e CLI), funzioni tipizzate in
     `db_api.h` per USE / GRANT / REVOKE / DROP invece del testo SQL.
 
 ### Basso

@@ -34,7 +34,7 @@ WIDGET_SRCS = \
 	src/widgets/widget.c \
 	src/widgets/theme.c \
 	src/widgets/settings.c \
-	src/widgets/result_export.c \
+	src/app/result_export.c \
 	src/app/export_bin.c \
 	src/widgets/chart_view.c \
 	src/app/csv_import.c \
@@ -299,7 +299,7 @@ TEST_DUR_SRCS = tests/test_durability.c $(ENGINE_SRCS)
 test_durability: $(TEST_DUR_SRCS) src/platform_compat.h src/tx/wal.h
 	$(CC) $(CFLAGS) -DSV_FAULT_INJECTION -I. $(BASE_INCLUDES) -o test_durability $(TEST_DUR_SRCS) -lm -pthread
 
-TEST_EXP_SRCS = tests/test_export.c src/app/export_bin.c $(ENGINE_SRCS)
+TEST_EXP_SRCS = tests/test_export.c src/app/export_bin.c src/app/result_export.c src/app/grid_edit.c $(ENGINE_SRCS)
 
 test_export: $(TEST_EXP_SRCS) libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_export $(filter-out $(ENGINE_SRCS),$(TEST_EXP_SRCS)) libsegvault.a -lm -pthread
