@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- **CR-M5 (Engine State Refactoring):** introdotta la struttura `EngineState` (`src/storage/engine_state.h`) per incapsulare lo stato globale del motore come prerequisito per il supporto a scrittori multipli (P1.23).
 - **Pannello dei siti nella GUI:** scheda *SITES* con una scheda per sito (apri, HTTPS, cartella, richieste del sito,
   versione di PHP, copia indirizzo / password del database, rimozione dall'elenco) e procedura *New site* in tre passi
   (pagina statica, app PHP, cartella esistente, dev server; database con utente e `.env` facoltativo). Modello senza
