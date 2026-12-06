@@ -160,21 +160,74 @@ static void admin_page(Response* rs, int status, const char* title, const char* 
     jb_lit(&rs->body, "</p>");
 }
 
+// pagina "Sign in": dove si apre dall'app e il modulo per entrare (con un segreto la password: il file root-password
+// della cartella dei dati o il token; senza, in modalità aperta, un pulsante). next = la pagina chiesta
+static void admin_signin_page(SvServer* s, const char* path, Response* rs, int status, const char* err) {
+    const char* sec = s->token ? s->token : s->root_pw;
+    char next[300] = "/.segvault/";
+    if (path && !strncmp(path, "/.segvault/", 11) && strlen(path) < sizeof(next) && strspn(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-") == strlen(path) && !strstr(path, "//"))
+        snprintf(next, sizeof(next), "%s", path);
+    admin_page(rs, status, "Sign in to SegVault",
+               "In the SegVault app: <b>Server</b> tab, then <b>Admin pages</b> (with the server running). Or here:");
+    if (err) { jb_lit(&rs->body, "<p style=\"color:#b00020\">"); jb_raw(&rs->body, err, strlen(err)); jb_lit(&rs->body, "</p>"); }
+    jb_lit(&rs->body, "<form method=\"post\" action=\"/.segvault/login\"><input type=\"hidden\" name=\"next\" value=\"");
+    jb_raw(&rs->body, next, strlen(next));
+    jb_lit(&rs->body, "\">");
+    if (sec) jb_lit(&rs->body, "<p><label>Root password: in the app, Server tab, <b>Root password</b>, <b>Copy</b> (or the file "
+                               "<code>root-password</code> in the data folder, or the server token)<br>"
+                               "<input type=\"password\" name=\"password\" autocomplete=\"current-password\" autofocus "
+                               "style=\"width:100%;padding:8px;margin-top:6px;font:inherit\"></label></p>");
+    jb_lit(&rs->body, "<p><button style=\"padding:8px 18px;font:inherit\">Sign in</button></p></form>");
+    admin_headers(rs);
+}
+
+// POST /.segvault/login (modulo della pagina "Sign in"): la password giusta lascia il cookie di sessione. Solo dalla
+// stessa origine (Origin / Sec-Fetch-Site, se il browser li manda); dopo 10 tentativi sbagliati in un minuto si aspetta
+static void admin_cookie_reply(SvServer* s, Request* rq, Response* rs, char* next, size_t nn);
+static void admin_form_login(SvServer* s, Request* rq, Response* rs) {
+    bool same = !rq->origin[0] || (!strncmp(rq->origin, "http://", 7) && !strcasecmp(rq->origin + 7, rq->host)) ||
+                (!strncmp(rq->origin, "https://", 8) && !strcasecmp(rq->origin + 8, rq->host));
+    if (!same || (rq->fetch_site[0] && strcmp(rq->fetch_site, "same-origin") && strcmp(rq->fetch_site, "none"))) {
+        admin_page(rs, 403, "Sign in from the SegVault page", "The sign-in form works only from the SegVault admin pages.");
+        admin_headers(rs);
+        return;
+    }
+    const char* form = rq->body ? rq->body : "";
+    char pw[512] = "", next[600] = "";
+    query_param(form, "password", pw, sizeof(pw));
+    query_param(form, "next", next, sizeof(next));
+    const char* sec = s->token ? s->token : s->root_pw;
+    double now = now_ms();
+    mx_lock(&s->conn_mx);
+    if (now - s->admin_fail_t0 > 60000) { s->admin_fail_t0 = now; s->admin_fail_n = 0; }
+    bool wait = s->admin_fail_n >= 10;
+    bool ok = !wait && (!sec || secret_equal(pw, sec));
+    if (!ok && !wait) s->admin_fail_n++;
+    mx_unlock(&s->conn_mx);
+    memset(pw, 0, sizeof(pw));
+    if (wait) { admin_signin_page(s, next, rs, 429, "Too many wrong passwords: wait a minute and try again."); return; }
+    if (!ok) { admin_signin_page(s, next, rs, 401, "Wrong password."); return; }
+    admin_cookie_reply(s, rq, rs, next, sizeof(next));
+}
+
 // GET /.segvault/login?code=...&next=...: un link monouso (sv_server_admin_link) lascia il cookie di sessione
 static void admin_login(SvServer* s, Request* rq, Response* rs) {
+    if (!strcmp(rq->method, "POST")) { admin_form_login(s, rq, rs); return; }
     char code[64] = "", next[600] = "";
     query_param(rq->query, "code", code, sizeof(code));
     query_param(rq->query, "next", next, sizeof(next));
     if (strcmp(rq->method, "GET") || !code[0] || !admin_code_take(s, code)) {
-        admin_page(rs, 403, "This link has expired",
-                   "Admin links work once and for 10 minutes. Open the admin pages again from the SegVault app "
-                   "(Server panel), or ask the server for a new link: <code>POST /api/v1/admin-link</code> with <code>Authorization: Bearer</code> and the root password.");
-        admin_headers(rs);
+        admin_signin_page(s, next, rs, 403, "This link has expired: admin links work once and for 10 minutes.");
         return;
     }
+    admin_cookie_reply(s, rq, rs, next, sizeof(next));
+}
+
+// accesso riuscito: il cookie di sessione e il rimando alla pagina chiesta (solo pagine di /.segvault/)
+static void admin_cookie_reply(SvServer* s, Request* rq, Response* rs, char* next, size_t nn) {
     char ck[200];
     if (!admin_cookie_make(s, ck, sizeof(ck))) { json_error(rs, 500, "cannot create the session"); return; }
-    if (strncmp(next, "/.segvault/", 11) || strpbrk(next, "\r\n\\") || strstr(next, "//")) snprintf(next, sizeof(next), "/.segvault/");
+    if (strncmp(next, "/.segvault/", 11) || strpbrk(next, "\r\n\\") || strstr(next, "//")) snprintf(next, nn, "/.segvault/");
     char h[1200];
     snprintf(h, sizeof(h), "Set-Cookie: sv_admin=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000%s\r\nLocation: %s\r\n",
              ck, rq->https ? "; Secure" : "", next);
@@ -195,10 +248,7 @@ void admin_route(SvServer* s, Request* rq, Response* rs) {
     const char* sec = s->token ? s->token : s->root_pw;
     bool bearer = sec && rq->auth[0] && !strncasecmp(rq->auth, "Bearer ", 7) && secret_equal(rq->auth + 7, sec);
     if (!bearer && (!rq->admin_cookie[0] || !admin_ok(s, rq))) {
-        admin_page(rs, 401, "Sign in to SegVault",
-                   "Open the admin pages from the SegVault app (Server panel), or use the link printed by "
-                   "<code>segvault-server</code> when it starts. A new link: <code>POST /api/v1/admin-link</code> with the root password.");
-        admin_headers(rs);
+        admin_signin_page(s, rq->path, rs, 401, NULL);
         return;
     }
     bool get = !strcmp(rq->method, "GET") || !strcmp(rq->method, "HEAD");

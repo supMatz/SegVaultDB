@@ -426,6 +426,21 @@ int main(int argc, char** argv) {
         r = http_host(port, hh, "GET", "/.segvault/mail/api/messages", forged);
         CHECK(r.status == 401, "forged session cookie refused: %d", r.status);
         free(r.body);
+        // la pagina "Sign in" dice dove cliccare nell'app; senza segreto (modalità aperta) un pulsante basta, ma solo
+        // dalla stessa origine (un sito di *.localhost non entra con un form)
+        r = http_host(port, hh, "GET", "/.segvault/mail/", NULL);
+        CHECK(r.status == 401 && has(&r, "Admin pages") && has(&r, "action=\"/.segvault/login\"") && !has(&r, "name=\"password\""),
+              "sign-in page without a secret: a button, and where the app opens it: %d %.300s", r.status, r.body);
+        free(r.body);
+        char fx[400];
+        snprintf(fx, sizeof(fx), "Origin: http://evil.localhost:%d\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n", port);
+        r = http_host(port, hh, "POST", "/.segvault/login", fx);
+        CHECK(r.status == 403 && !strstr(r.head, "sv_admin="), "sign-in form from another origin refused: %d", r.status);
+        free(r.body);
+        snprintf(fx, sizeof(fx), "Origin: http://%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n", hh);
+        r = http_host(port, hh, "POST", "/.segvault/login", fx);
+        CHECK(r.status == 303 && strstr(r.head, "sv_admin=") && strstr(r.head, "Location: /.segvault/"), "sign-in button without a secret: %d %.200s", r.status, r.head);
+        free(r.body);
         // il link monouso: una volta sola; il cookie è HttpOnly, SameSite=Strict, solo di questo host
         char link[400];
         CHECK(sv_server_admin_link(s, "/.segvault/mail/", link, sizeof(link)), "admin link");
@@ -601,6 +616,37 @@ int main(int argc, char** argv) {
             free(r.body);
             r = http_raw(pb, lh, "POST", "/api/v1/admin-link", "Authorization: Bearer tokm\r\nContent-Length: 0\r\n");
             CHECK(r.status == 200 && has(&r, "http://" SV_ADMIN_HOST) && has(&r, "/.segvault/login?code="), "admin link with the token: %d %.200s", r.status, r.body);
+            free(r.body);
+            // con un segreto la pagina "Sign in" chiede la password (root-password o token); sbagliata: niente cookie;
+            // da un'altra origine: rifiutata; giusta: cookie e la pagina chiesta
+            r = http_raw(pb, hh, "GET", "/.segvault/mail/", NULL);
+            CHECK(r.status == 401 && has(&r, "name=\"password\"") && has(&r, "root-password") && has(&r, "value=\"/.segvault/mail/\""),
+                  "sign-in page asks for the password: %d %.400s", r.status, r.body);
+            free(r.body);
+            char fx[600];
+            snprintf(fx, sizeof(fx), "Origin: http://%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\npassword=nope", hh);
+            r = http_raw(pb, hh, "POST", "/.segvault/login", fx);
+            CHECK(r.status == 401 && !strstr(r.head, "sv_admin=") && has(&r, "Wrong password"), "wrong password: %d %.200s", r.status, r.body);
+            free(r.body);
+            snprintf(fx, sizeof(fx), "Origin: http://evil.localhost:%d\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\npassword=tokm", pb);
+            r = http_raw(pb, hh, "POST", "/.segvault/login", fx);
+            CHECK(r.status == 403 && !strstr(r.head, "sv_admin="), "password form from another origin refused: %d", r.status);
+            free(r.body);
+            const char* fb = "password=tokm&next=%2F.segvault%2Fmail%2F";
+            snprintf(fx, sizeof(fx), "Origin: http://%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", hh, (int)strlen(fb), fb);
+            r = http_raw(pb, hh, "POST", "/.segvault/login", fx);
+            CHECK(r.status == 303 && strstr(r.head, "sv_admin=") && strstr(r.head, "HttpOnly") && strstr(r.head, "Location: /.segvault/mail/"),
+                  "right password signs in: %d %.300s", r.status, r.head);
+            free(r.body);
+            // tentativi a raffica: dopo 10 sbagliati in un minuto si aspetta, anche con quella giusta
+            for (int i = 0; i < 10; i++) {
+                snprintf(fx, sizeof(fx), "Origin: http://%s\r\nContent-Length: 13\r\n\r\npassword=bad%d", hh, i);
+                r = http_raw(pb, hh, "POST", "/.segvault/login", fx);
+                free(r.body);
+            }
+            snprintf(fx, sizeof(fx), "Origin: http://%s\r\nContent-Length: 13\r\n\r\npassword=tokm", hh);
+            r = http_raw(pb, hh, "POST", "/.segvault/login", fx);
+            CHECK(r.status == 429 && !strstr(r.head, "sv_admin="), "too many wrong passwords: wait: %d", r.status);
             free(r.body);
             sv_server_stop(s);
             pthread_join(th, NULL);

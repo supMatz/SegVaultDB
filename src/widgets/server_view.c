@@ -167,7 +167,7 @@ enum {
     HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_COUNT
 };
 
-enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY };
+enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY, ACT_ADMIN };
 
 #define MON_SECS 120             // secondi mostrati nei grafici
 
@@ -201,6 +201,7 @@ struct ServerPanel {
     LineEdit*       port_edit;
     Button*         btn_toggle;      // Start / Stop (F5)
     Button*         btn_copy;        // Copy address
+    Button*         btn_admin;       // Admin pages (cruscotto, posta: un link monouso che lascia il cookie di sessione)
     Button*         btn_editor;      // Open SQL editor
     int             pending;         // azione chiesta da un pulsante (ACT_*)
     Rect            hit[HIT_COUNT];
@@ -240,6 +241,7 @@ struct ServerPanel {
 static void on_toggle(void* ud) { ((ServerPanel*)ud)->pending = ACT_TOGGLE; }
 static void on_editor(void* ud) { ((ServerPanel*)ud)->pending = ACT_EDITOR; }
 static void on_copy(void* ud)   { ((ServerPanel*)ud)->pending = ACT_COPY; }
+static void on_admin(void* ud)  { ((ServerPanel*)ud)->pending = ACT_ADMIN; }
 
 static bool token_required(void);
 static bool token_load(ServerPanel* p, bool regenerate);
@@ -256,6 +258,7 @@ ServerPanel* server_panel_create(PlatformWindow* win) {
     if (p->web_edit) p->web_edit->win = win;
     p->btn_toggle = button_create(0, 0, 0, 0, "Start server", on_toggle, p);
     p->btn_copy   = button_create(0, 0, 0, 0, "Copy address", on_copy, p);
+    p->btn_admin  = button_create(0, 0, 0, 0, "Admin pages", on_admin, p);
     p->btn_editor = button_create(0, 0, 0, 0, "Open SQL editor", on_editor, p);
     if (p->btn_toggle) button_set_hint(p->btn_toggle, "F5");
     p->flash_hit = -1;
@@ -676,6 +679,7 @@ void server_panel_destroy(ServerPanel* p) {
     if (p->port_edit) widget_destroy((Widget*)p->port_edit);
     if (p->btn_toggle) widget_destroy((Widget*)p->btn_toggle);
     if (p->btn_copy) widget_destroy((Widget*)p->btn_copy);
+    if (p->btn_admin) widget_destroy((Widget*)p->btn_admin);
     if (p->btn_editor) widget_destroy((Widget*)p->btn_editor);
     if (p->web_edit) widget_destroy((Widget*)p->web_edit);
     sites_view_destroy(p->sites_view);
@@ -824,6 +828,7 @@ static void draw_toolbar(ServerPanel* p, int W) {
     // i colori dei pulsanti si prendono dal tema quando si imposta lo stile: rifatto a ogni disegno, così seguono un
     // cambio di tema (prima "Copy address" e "Open SQL editor" restavano neri nel tema chiaro)
     if (p->btn_copy) button_set_style(p->btn_copy, p->btn_copy->style);
+    if (p->btn_admin) button_set_style(p->btn_admin, p->btn_admin->style);
     if (p->btn_editor) button_set_style(p->btn_editor, p->btn_editor->style);
     Button* t = p->btn_toggle;
     if (t) {
@@ -841,6 +846,14 @@ static void draw_toolbar(ServerPanel* p, int W) {
         int w = button_preferred_width(p->btn_copy, win);
         p->btn_copy->base.bounds = (Rect){x, cy - 16, w, 32};
         widget_draw((Widget*)p->btn_copy, win);
+        x += w;
+    }
+    if (p->btn_admin) {                                    // le pagine di amministrazione: sempre qui, a server acceso
+        x += 8;
+        button_set_enabled(p->btn_admin, running);
+        int w = button_preferred_width(p->btn_admin, win);
+        p->btn_admin->base.bounds = (Rect){x, cy - 16, w, 32};
+        widget_draw((Widget*)p->btn_admin, win);
         x += w;
     }
 
@@ -1570,6 +1583,14 @@ static void copy_text(ServerPanel* p, int id, const char* text) {
     p->flash_until = platform_time_ms() + 1200;
 }
 
+// pagine di amministrazione nel browser: ogni volta un link monouso nuovo (entra e lascia il cookie di sessione); se il
+// browser non si apre, il link negli appunti
+static void open_admin(ServerPanel* p, int hit, const char* next) {
+    char link[400];
+    const char* u = sv_server_admin_link(p->srv, next, link, sizeof(link)) ? link : next ? p->mail_url : p->dash_url;
+    if (!platform_open_url(u)) copy_text(p, hit, u);
+}
+
 static void commit_port(ServerPanel* p) {
     if (!p->port_edit) return;
     line_edit_focus(p->port_edit, false);
@@ -1645,17 +1666,18 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
         }
     }
     LineEdit* pe = p->port_edit;
-    Widget* btns[3] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_editor };
+    Widget* btns[4] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_editor, (Widget*)p->btn_admin };
 
     // pulsanti della toolbar (stesso widget dell'editor: hover, pressione, click al rilascio)
     if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) {
         p->pending = ACT_NONE;
-        for (int i = 0; i < 3; i++) if (btns[i]) widget_handle_event(btns[i], evt);
+        for (int i = 0; i < 4; i++) if (btns[i]) widget_handle_event(btns[i], evt);
         int act = p->pending;
         p->pending = ACT_NONE;
         if (act == ACT_EDITOR) return VIEW_OPEN_EDITOR;
         if (act == ACT_TOGGLE) { toggle(p); return VIEW_REDRAW; }
         if (act == ACT_COPY && p->srv) { copy_text(p, HIT_COPY_URL, p->url); return VIEW_REDRAW; }
+        if (act == ACT_ADMIN && p->srv) { open_admin(p, HIT_OPEN_DASH, NULL); return VIEW_REDRAW; }
     }
     if (evt->type == EVT_MOUSE_MOVE) {
         p->mx = evt->mouse_x; p->my = evt->mouse_y;
@@ -1799,14 +1821,8 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
         case HIT_OPEN_SITE:
             if (!platform_open_url(p->site_url)) copy_text(p, hit, p->site_url);
             break;
-        case HIT_OPEN_MAIL:
-        case HIT_OPEN_DASH: {                              // ogni clic un link monouso nuovo (entra e lascia il cookie)
-            char link[400];
-            const char* u = sv_server_admin_link(p->srv, hit == HIT_OPEN_MAIL ? "/.segvault/mail/" : NULL, link, sizeof(link))
-                          ? link : hit == HIT_OPEN_MAIL ? p->mail_url : p->dash_url;
-            if (!platform_open_url(u)) copy_text(p, hit, u);
-            break;
-        }
+        case HIT_OPEN_MAIL: open_admin(p, hit, "/.segvault/mail/"); break;
+        case HIT_OPEN_DASH: open_admin(p, hit, NULL); break;
         case HIT_EDIT_PHPINI: {
             // php.ini del php-cgi in uso (creato da php.ini-development se manca); vale dal prossimo avvio
             char php[1024] = "", ini[1200];

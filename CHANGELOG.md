@@ -13,6 +13,13 @@
 - Corretto: `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
 - `ALTER TABLE ... ADD COLUMN ... AFTER x` / `FIRST` mettono la colonna in quella posizione (prima in fondo);
   `MODIFY` / `CHANGE` applicano anche `COMMENT` e `AFTER` / `FIRST`.
+- Pagine di amministrazione più facili da aprire: pulsante **Admin pages** nella scheda Server (prima solo il link "All
+  sites", visibile solo con una cartella web), e la pagina "Sign in" dice dove cliccare e permette di entrare con la
+  password di root.
+- I nomi delle colonne del risultato sono il testo scritto, come in MySQL (`count(*)`, `a+b`; un letterale stringa dà
+  il suo valore). Corretto: nel protocollo MySQL `SELECT 2.50` arrivava come colonna "50" della tabella "2".
+- Corretto: `make test-asan` cadeva in uno stack overflow nelle espressioni regolari (la misura dello stack non valeva
+  con ASan).
 - Adminer funziona per intero: procedure e funzioni (modifica e salvataggio), viste (prima "Not found"), esportazione e
   reimportazione. `information_schema`: parametri delle routine, colonne delle viste, `ROUTINE_DEFINITION` come MySQL.
 - `SET sql_mode` vale per la sessione: senza le modalità strict (come fa WordPress) INSERT e UPDATE salvano il valore che
