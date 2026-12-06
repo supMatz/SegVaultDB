@@ -906,6 +906,12 @@ static bool spool_body(sock_t fd, const char* pre, size_t have, size_t cl, atomi
 // una voce del registro (richieste HTTP, query del protocollo MySQL, messaggi della posta)
 void log_entry(SvServer* s, const char* client, const char* svc, const char* method, const char* path,
                       const char* detail, const char* user, int status, double ms, long long rows) {
+    log_entry_site(s, "", client, svc, method, path, detail, user, status, ms, rows);
+}
+
+// come log_entry, con il sito della richiesta (pannello dei siti della GUI)
+void log_entry_site(SvServer* s, const char* site, const char* client, const char* svc, const char* method, const char* path,
+                    const char* detail, const char* user, int status, double ms, long long rows) {
     time_t now = time(NULL);
     struct tm tmv;
 #ifdef _WIN32
@@ -932,6 +938,7 @@ void log_entry(SvServer* s, const char* client, const char* svc, const char* met
     snprintf(e->method, sizeof(e->method), "%.7s", method);
     one_line(e->path, sizeof(e->path), path);
     snprintf(e->client, sizeof(e->client), "%s", client);
+    snprintf(e->site, sizeof(e->site), "%.47s", site ? site : "");
     one_line(e->detail, sizeof(e->detail), detail);
     snprintf(e->user, sizeof(e->user), "%s", user ? user : "");
     snprintf(e->svc, sizeof(e->svc), "%s", svc);
@@ -955,7 +962,9 @@ void log_entry(SvServer* s, const char* client, const char* svc, const char* met
 }
 
 static void log_request(SvServer* s, const char* client, const Request* rq, const Response* rs, double ms) {
-    log_entry(s, client, rs->svc ? rs->svc : "web", rq->method, rq->path, rs->detail, rq->user, rs->status, ms, rs->rows);
+    bool api = rs->svc && !strcmp(rs->svc, "api");          // l'API non è di un sito, anche chiamata da blog.localhost
+    log_entry_site(s, api ? "" : rq->site, client, rs->svc ? rs->svc : "web", rq->method, rq->path, rs->detail, rq->user,
+                   rs->status, ms, rs->rows);
 }
 
 // posizione di "\r\n" in in->data a partire da pos (i dati possono contenere byte zero)

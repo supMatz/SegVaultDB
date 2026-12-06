@@ -362,6 +362,22 @@ int main(int argc, char** argv) {
     int port = sv_server_port(s);
     Resp r;
 
+    // ogni richiesta del registro sa il suo sito (pannello dei siti della GUI: "Requests" di un sito)
+    {
+        r = get(port, "blog.localhost", "/");
+        free(r.body);
+        r = get(port, "localhost", "/api/v1/health");
+        free(r.body);
+        SvLogEntry lg[SV_LOG_MAX];
+        int nl = sv_server_recent(s, lg, SV_LOG_MAX);
+        bool blog = false, api = false;
+        for (int i = 0; i < nl; i++) {
+            if (!strcmp(lg[i].path, "/") && !strcmp(lg[i].site, "blog")) blog = true;
+            if (!strcmp(lg[i].path, "/api/v1/health") && !lg[i].site[0]) api = true;
+        }
+        CHECK(blog && api, "log entries carry the site (blog: %d, api without a site: %d)", blog, api);
+    }
+
     // P2.4: intestazione mandata a gocce oltre i 10 s: 408 e connessione chiusa (slowloris)
     {
         int fd = connect_to(port);

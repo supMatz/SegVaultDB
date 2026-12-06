@@ -151,6 +151,7 @@ typedef struct {
     char      detail[120];    // primo statement SQL o messaggio d'errore
     char      user[64];       // utente del login ("" = token o nessun login)
     char      svc[8];         // servizio: "web", "php", "api", "proxy", "mysql" (una query), "mail" (un messaggio)
+    char      site[48];       // sito della richiesta HTTP ("blog" per blog.localhost); "" per API, MySQL, posta
     int       status;
     double    ms;
 } SvLogEntry;
