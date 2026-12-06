@@ -1524,7 +1524,7 @@ di CR-B10.
 
 ### Medio
 
-- [~] **CR-M2 · Le funzioni SQL vengono cercate per nome a ogni riga: catene di 230 `strcmp`** —
+- [x] **CR-M2 · Le funzioni SQL vengono cercate per nome a ogni riga: catene di 230 `strcmp`** —
   `src/query/executor.c:4766-4776` (`eval_func` → `eval_internal` `:2812` → `eval_sequence` → `eval_more` `:4424`
   → `eval_mysql` `:3644`)
   - **Problema:** l'AST tiene il nome della funzione come testo (`ASTExpr.func[32]`, `parser.h:106`); il binder lo
@@ -1545,7 +1545,15 @@ di CR-B10.
     static const FuncDef FUNCS[] = { {"UPPER", 1, 1, fn_upper}, {"CONCAT", 1, -1, fn_concat}, … };
     // bind:  e->fdef = find_func(e->func);      eval:  e->fdef->eval(e, c, out);
     ```
-  - **In parte (2026-11-26):** `FIS("NOME")` al posto di `!strcmp(f, "NOME")` in `eval_internal` / `eval_sequence` / `eval_more` / `eval_mysql` / `eval_func` / `eval_agg_extra` (266 confronti: prima la lunghezza costante e il primo carattere, poi `memcmp`) e l'appartenenza all'elenco `MINE` di `eval_mysql` memorizzata nel nodo (`ASTExpr.fmine`: prima 115 `strcmp` per riga per ogni funzione fuori elenco). Misura su 200 000 righe: `ABS(n)` 101 → 20 ms, `UPPER(s)` 99 → 25 ms, `JSON_VALID` 99 → 16 ms, `COALESCE` 85 → 18 ms. **Resta:** la tabella `FuncDef` con puntatori a funzione (le catene esistono ancora, ma costano poco). La regex non si ricompila più a ogni riga (CR-B9).
+  - **In parte (2026-11-26):** `FIS("NOME")` al posto di `!strcmp(f, "NOME")` in `eval_internal` / `eval_sequence` / `eval_more` / `eval_mysql` / `eval_func` / `eval_agg_extra` (266 confronti: prima la lunghezza costante e il primo carattere, poi `memcmp`) e l'appartenenza all'elenco `MINE` di `eval_mysql` memorizzata nel nodo (`ASTExpr.fmine`: prima 115 `strcmp` per riga per ogni funzione fuori elenco). Misura su 200 000 righe: `ABS(n)` 101 → 20 ms, `UPPER(s)` 99 → 25 ms, `JSON_VALID` 99 → 16 ms, `COALESCE` 85 → 18 ms. La regex non si ricompila più a ogni riga (CR-B9).
+  - **Fatto (2026-12-06):** la catena più lunga (`eval_mysql_vals`, 708 righe) è diventata una tabella: 54 funzioni C in
+    `src/query/eval_mysql.c` (70 nomi SQL), `g_my_funcs` = { nome, funzione } consultata una volta per nodo
+    (`ASTExpr.fmine` = indice nella tabella). Estratte con uno script solo i blocchi che finiscono sempre con `return` e il
+    cui nome non compare in un blocco precedente (stesso ordine di prima); restano nella catena le parti di una data
+    (`MyDT t` comune), `REGEXP_*` e le funzioni matematiche a tabella. Verifica: 4 463 chiamate (ogni funzione con 50
+    argomenti diversi, NULL, arità sbagliate) danno lo stesso risultato prima e dopo, anche sotto ASan; tempi uguali o
+    meglio (HOUR −7 %, HEX −10 % su 200 000 righe). `eval_more` / `eval_func` restano catene con `FIS` (forme diverse:
+    prefissi JSON_, `return false` per passare alla catena seguente).
 
 - [ ] **CR-M5 · Il motore è un singleton di processo: circa 100 variabili globali, nessun handle nell'API** —
   `src/bridge/db_api.c:59-107` (`g_db_rw`, `g_db`, sessioni, `g_open_tx` …: 37 globali `g_*`, 6 thread-local),
@@ -1673,7 +1681,8 @@ di CR-B10.
     di `auth.c`, le stesse che usano le istruzioni SQL (controlli scritti una volta). La GUI (pannello utenti, cambio di
     database, eliminazione di un database) le chiama in un thread con `ui_call`; il pannello mostra l'SQL equivalente
     senza eseguirlo; ora si possono revocare anche permessi su nomi vecchi con backtick. Test in `tests/test_auth.c`.
-    **Resta (piccolo):** `GET /api/v1/databases/x/dump` nell'API HTTP.
+    Il dump via HTTP (`GET /api/v1/databases/x/dump`, solo amministratori) passa al pannello web (pulsante "Scarica
+    dump"); oggi basta `mysqldump` sul protocollo MySQL.
 
 ### Basso
 

@@ -38,6 +38,10 @@ static inline void sv_win_sleep(unsigned long ms) { Sleep(ms); }
 typedef struct { int y, mo, d, h, mi, s; long us; bool has_date, has_time; } MyDT;   // data e ora di MySQL (eval.c)
 typedef SvStrBuf TextBuf;
 
+// nome della funzione SQL f (lunghezza flen) uguale al letterale lit? Prima la lunghezza (costante) e il primo
+// carattere, poi memcmp (CR-M2)
+#define FIS(lit) (flen == sizeof(lit) - 1 && f[0] == (lit)[0] && !memcmp(f, (lit), sizeof(lit) - 1))
+
 #define KEY_INLINE_MAX 200
 #define KEY_BUF        4096     // chiave di 16 colonne (SV_MAX_KEY_COLS) da KEY_INLINE_MAX + separatore ciascuna
 
@@ -388,6 +392,14 @@ typedef struct EvalCtx {
     int       win_row;          // unità corrente (combinazione o gruppo)
     const struct GroupAggs* gaggs;   // aggregati calcolati durante la scansione (P1.14), per gruppo = win_row
 } EvalCtx;
+
+// funzioni di MySQL con argomenti già valutati (eval_mysql.c): tabella nome -> funzione; eval NULL = nella catena di
+// eval_mysql_vals (eval.c). a = valori degli argomenti, na = e->nargs
+typedef bool (*MyFuncEval)(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+typedef struct { const char* name; MyFuncEval eval; } MyFuncDef;
+extern const MyFuncDef g_my_funcs[];
+extern const int g_my_nfuncs;
+#define NL_NONE (-2)                                  // g_nl_preset: nessuna impostazione
 
 static inline void ctx_error(EvalCtx* c, const char* fmt, const char* a) {
     if (c->err[0]) return;
@@ -848,6 +860,12 @@ typedef struct {
 extern _Thread_local DupConflict g_dup;
 
 // ── funzioni condivise fra i file delle query (select*.c, explain.c; CR-M6) ──
+int utf8_chars(const char* s);
+const char* utf8_at(const char* s, int ci);
+void tb_result(EvalCtx* c, EvalVal* out, TextBuf* t);
+extern ExecNamedLockHook g_nlock_hook;                  // impostato una volta da db_init;
+void ev_unsigned(EvalCtx* c, EvalVal* out, uint64_t r);
+extern _Thread_local int g_nl_preset;
 int weekday_mon0(const MyDT* t);
 long long tz_offset(time_t at);
 bool tnorm_text(const char* sv, int kind, char* buf, size_t n);
