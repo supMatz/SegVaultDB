@@ -690,6 +690,14 @@ int main(void) {
     r = request(port, "GET", "/api/v1/health", NULL, NULL);
     CHECK(r.status == 200 && resp_ok(&r), "health: %d %s", r.status, r.body);
     resp_free(&r);
+    // l'indirizzo base (quello del pannello): un indice, non "unknown endpoint"
+    r = request(port, "GET", "/api/v1", NULL, NULL);
+    CHECK(r.status == 200 && resp_ok(&r) && strstr(r.body, "\"/api/v1/query\"") && strstr(r.body, "\"/api/v1/databases\""),
+          "base address lists the endpoints: %d %.200s", r.status, r.body);
+    resp_free(&r);
+    r = request(port, "GET", "/api/v1/", NULL, NULL);
+    CHECK(r.status == 200 && resp_ok(&r), "base address with a slash: %d", r.status);
+    resp_free(&r);
 
     // ── schema e dati ──
     r = query(port, "{\"sql\":\"CREATE DATABASE t; USE t; CREATE TABLE p (id INT PRIMARY KEY, nome VARCHAR(60), prezzo FLOAT, ok BOOL);"

@@ -433,6 +433,34 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         jb_lit(&rs->body, "{\"ok\":true,\"server\":\"SegVault\",\"version\":\"" SV_VERSION_STR "\"}");
         return;
     }
+    // l'indirizzo base (quello che il pannello mostra e copia): un indice degli endpoint invece di "unknown endpoint"
+    // aprendolo nel browser. Nessun dato, come /health
+    if (api && (!sub[0] || !strcmp(sub, "/"))) {
+        static const char* const IDX[][3] = {
+            { "GET", "/health", "is the server up" }, { "GET", "/status", "counters and uptime" },
+            { "GET", "/metrics", "Prometheus text format" }, { "POST", "/query", "run SQL: {\"sql\": \"...\"}" },
+            { "GET", "/databases", "databases, /databases/DB/tables, /databases/DB/tables/T" },
+            { "GET", "/endpoints?database=DB", "saved endpoints; /endpoints/NAME runs one" },
+            { "POST", "/sessions", "a session with transactions and cursors" },
+            { "POST", "/admin-link", "one-time link to the admin pages (this computer)" } };
+        rs->status = 200;
+        rs->extra_headers = "Cache-Control: no-store\r\n";
+        jb_lit(&rs->body, "{\"ok\":true,\"server\":\"SegVault\",\"version\":\"" SV_VERSION_STR "\",\"endpoints\":[");
+        for (size_t i = 0; i < sizeof(IDX) / sizeof(IDX[0]); i++) {
+            char path[160];
+            snprintf(path, sizeof(path), "%s%s", s->api, IDX[i][1]);
+            if (i) jb_lit(&rs->body, ",");
+            jb_lit(&rs->body, "{\"method\":");
+            jb_str(&rs->body, IDX[i][0]);
+            jb_lit(&rs->body, ",\"path\":");
+            jb_str(&rs->body, path);
+            jb_lit(&rs->body, ",\"what\":");
+            jb_str(&rs->body, IDX[i][2]);
+            jb_lit(&rs->body, "}");
+        }
+        jb_lit(&rs->body, "],\"auth\":\"Authorization: Bearer <token or root password>, or Basic user:password\"}");
+        return;
+    }
     if (api && !ep_public) {
         // token = accesso completo; utente e password (Basic) = i permessi di quell'utente
         const char* a = rq->auth;
