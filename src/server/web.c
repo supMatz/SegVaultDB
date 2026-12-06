@@ -425,7 +425,7 @@ static void run_php(SvServer* s, Request* rq, Response* rs, const char* script, 
     char want[24], used[24];
     php_wanted(s, rq, want, sizeof(want));                // P4.7: versione del sito
     // P4.24: segvault.json del progetto: la sua versione (dopo --site-php, prima di .php-version) e le sue impostazioni
-    char mver[24], mextra[2048], mwhere[4200];
+    char mver[24], mextra[16384], mwhere[4200];          // (il file è al massimo 16 KB)
     if (php_manifest(rq->root, mver, sizeof(mver), mextra, sizeof(mextra), mwhere, sizeof(mwhere)) && mver[0]) {
         const Site* mst = rq->site[0] ? find_site(s, rq->site, strlen(rq->site)) : NULL;
         if (!(mst && mst->php[0])) snprintf(want, sizeof(want), "%s", mver);

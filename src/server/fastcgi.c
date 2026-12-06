@@ -275,30 +275,38 @@ static bool worker_start(FcgiPool* p, FcgiWorker* w, char* err, size_t errsz) {
         snprintf(bind_arg, sizeof(bind_arg), "127.0.0.1:%d", w->port);
     }
 #ifdef _WIN32
-    char cmd[4400];
-    snprintf(cmd, sizeof(cmd), "\"%s\"%s -b %s", p->exe, p->cmd_ini ? p->cmd_ini : "", bind_arg);
+    // riga di comando della lunghezza che serve (P3.11: 4 400 byte, troncata senza avviso con molte impostazioni -d);
+    // oltre il limite di Windows (32 767) CreateProcess fallisce con un errore
+    size_t cl = strlen(p->exe) + (p->cmd_ini ? strlen(p->cmd_ini) : 0) + strlen(bind_arg) + 16;
+    char* cmd = malloc(cl);
+    if (!cmd) { snprintf(err, errsz, "out of memory"); return false; }
+    snprintf(cmd, cl, "\"%s\"%s -b %s", p->exe, p->cmd_ini ? p->cmd_ini : "", bind_arg);
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
         snprintf(err, errsz, "cannot start %s (error %lu)", p->exe, (unsigned long)GetLastError());
+        free(cmd);
         return false;
     }
+    free(cmd);
     if (p->job) AssignProcessToJobObject(p->job, pi.hProcess);
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     w->proc = pi.hProcess;
 #else
-    char* argv[80];
+    // tutti gli argomenti (P3.11: oltre 76 si perdevano senza avviso); allocato prima di fork
+    char** argv = malloc(sizeof(char*) * (size_t)(p->n_args + 3));
+    if (!argv) { snprintf(err, errsz, "out of memory"); return false; }
     int na = 0;
-    for (int i = 0; i < p->n_args && na < 76; i++) argv[na++] = p->args[i];
+    for (int i = 0; i < p->n_args; i++) argv[na++] = p->args[i];
     argv[na++] = "-b";
     argv[na++] = bind_arg;
     argv[na] = NULL;
     int max_fd = p->max_fd;
     pid_t pid = fork();
-    if (pid < 0) { snprintf(err, errsz, "fork failed: %s", strerror(errno)); return false; }
+    if (pid < 0) { snprintf(err, errsz, "fork failed: %s", strerror(errno)); free(argv); return false; }
     if (pid == 0) {
         // figlio: solo chiamate sicure dopo fork in un processo con più thread
 #ifdef __linux__
@@ -313,6 +321,7 @@ static bool worker_start(FcgiPool* p, FcgiWorker* w, char* err, size_t errsz) {
         execve(argv[0], argv, p->envp);
         _exit(127);
     }
+    free(argv);
     w->pid = pid;
 #endif
     w->started = true;
@@ -452,7 +461,6 @@ FcgiPool* fcgi_pool_spawn(const char* php_cgi, int workers, const char* const* i
     FcgiPool* p = calloc(1, sizeof(FcgiPool));
     if (!p) { snprintf(err, errsz, "out of memory"); return NULL; }
     p->exe = strdup(php_cgi);
-    if (n_ini > 36) n_ini = 36;
     p->args = calloc((size_t)(1 + 2 * n_ini + 1), sizeof(char*));
     if (p->args) {
         p->args[p->n_args++] = p->exe;

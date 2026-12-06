@@ -181,6 +181,36 @@ int main(void) {
     CHECK(!strncmp(out, "[0,[", 4) && strstr(out, "k1") && strstr(out, "k2"), "SCAN: %s", out);
     CHECK(eq(&in, "SELECT 3", "OK") && eq(&in, "GET k1", "(nil)") && eq(&in, "SET k1 three", "OK") && eq(&in, "SELECT 0", "OK") &&
           eq(&in, "GET k1", "v1xx"), "databases are separate");
+    {   // SCAN completo su 5 000 chiavi: ognuna esce una volta (P3.11: un secchio tagliato a metà ne perdeva)
+        q(&in, "SELECT 5", out, sizeof(out));
+        for (int i = 0; i < 5000; i++) {
+            char k[16], v[8];
+            snprintf(k, sizeof(k), "sk%d", i); snprintf(v, sizeof(v), "%d", i);
+            const char* a3[3] = { "SET", k, v };
+            cmdv(in.fd, 3, a3, NULL);
+        }
+        for (int i = 0; i < 5000; i++) reply(&in, out, sizeof(out));
+        static unsigned char seen[5000];
+        static char big[1 << 17];
+        int uniq = 0, dup = 0, rounds = 0;
+        char cur[24] = "0";
+        do {
+            const char* a6[6] = { "SCAN", cur, "MATCH", "sk*", "COUNT", "1000" };
+            cmdv(in.fd, 6, a6, NULL);
+            reply(&in, big, sizeof(big));
+            char* p = big + 1;                                    // "[cursore,[a,b,...]]"
+            char* comma = strchr(p, ',');
+            if (!comma) break;
+            snprintf(cur, sizeof(cur), "%.*s", (int)(comma - p), p);
+            for (char* t = strstr(comma, "sk"); t; t = strstr(t + 2, "sk")) {
+                int id = atoi(t + 2);
+                if (id >= 0 && id < 5000) { if (seen[id]++) dup++; else uniq++; }
+            }
+        } while (strcmp(cur, "0") && ++rounds < 10000);
+        CHECK(uniq == 5000 && !dup, "SCAN COUNT 1000 returns every key once: %d unique, %d repeated, %d rounds", uniq, dup, rounds);
+        q(&in, "FLUSHDB", out, sizeof(out));
+        q(&in, "SELECT 0", out, sizeof(out));
+    }
     // pipeline: tre comandi in una scrittura, tre risposte in ordine
     const char* pipe3 = "*2\r\n$4\r\nINCR\r\n$1\r\np\r\n*2\r\n$4\r\nINCR\r\n$1\r\np\r\nPING\r\n";
     wr(in.fd, pipe3, strlen(pipe3));

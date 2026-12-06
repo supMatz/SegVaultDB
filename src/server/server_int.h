@@ -163,7 +163,7 @@ struct SvServer {
     ProcSup*       psup;                // P4.10: processi dei siti e dei progetti
     char           share_url[200];      // P4.12: indirizzo pubblico del tunnel (con svc_mx)
     char           share_host[160];     // il sito condiviso (NOME.localhost)
-    char*          proc_roots[64];      // cartelle di progetto già guardate per i "procs" (con svc_mx)
+    char**         proc_roots;          // cartelle di progetto già guardate per i "procs" (con svc_mx)
     int            n_proc_roots;
     TlsCtx*        tls;                 // HTTPS (NULL = spento)
     sock_t         https_fd;

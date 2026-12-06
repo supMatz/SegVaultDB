@@ -826,11 +826,21 @@ static void rc_scan(Conn* conn, const Cmd* cmd) {
     // cursore = secchio da cui ripartire (con il dizionario che non cambia, ogni elemento esce una volta)
     size_t b = (size_t)cur;
     long long now = rs_now();
-    DNode* hits[1024];
+    // un secchio si legge sempre tutto (P3.11: con 1 024 risultati il resto del secchio si saltava e il cursore andava
+    // avanti: SCAN non restituiva quelle chiavi); COUNT resta un suggerimento, al massimo ~1 000 per chiamata
+    DNode** hits = NULL;
+    size_t hcap = 0;
     int nh = 0;
     while (b < d->nb && nh < count && nh < 1000) {
-        for (DNode* x = d->b[b]; x && nh < 1024; x = x->next)
-            if ((!keyscan || !((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(pat, pl, x->k, x->kl, false)) hits[nh++] = x;
+        for (DNode* x = d->b[b]; x; x = x->next)
+            if ((!keyscan || !((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(pat, pl, x->k, x->kl, false)) {
+                if ((size_t)nh == hcap) {
+                    DNode** nhp = realloc(hits, sizeof(DNode*) * (hcap = hcap ? hcap * 2 : 64));
+                    if (!nhp) { free(hits); o_err(o, E_OOM); return; }
+                    hits = nhp;
+                }
+                hits[nh++] = x;
+            }
         b++;
     }
     char nc[24];
@@ -843,6 +853,7 @@ static void rc_scan(Conn* conn, const Cmd* cmd) {
         if (!keyscan && ob->type == T_HASH) o_bulk(o, ((Bstr*)hits[i]->v)->p, ((Bstr*)hits[i]->v)->n);
         if (!keyscan && ob->type == T_ZSET) o_dbl(o, *(double*)hits[i]->v);
     }
+    free(hits);
     return;
 }
 
