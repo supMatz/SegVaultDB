@@ -1631,6 +1631,13 @@ di CR-B10.
     `ParserState`, `QualSave` e `peek` / `consume` / `match` (static inline: per ogni token) in `parser_int.h`. Fuzzer
     `sql` 5,8 milioni di input senza errori, differenziale 0 diverse, import di 1,2 M righe invariato (1,9 s).
     **Resta:** `db_api.c` (6 142).
+  - **Fatto, `db_api.c` (2026-12-06):** 6 142 → 2 869 righe. `db_maint.c` (VACUUM, CHECK / ANALYZE / OPTIMIZE /
+    REPAIR), `db_mvcc.c` (isolamento, versioni confermate, viste di lettura, cessione delle letture, REPEATABLE READ),
+    `db_locks.c` (lock di tabella e di riga, chiavi composte, UNIQUE), `db_backup.c` (BACKUP / ripristino); tipi, macro
+    e stato condiviso in `src/bridge/db_int.h` (lo stato globale ha ora dei tipi con nome: `DbEngine`, `ReaderYield`,
+    `RrView`). Trovate e tolte due dichiarazioni provvisorie doppie (`g_num_savepoints`, `g_tx_err`) che separate
+    sarebbero diventate due variabili. **Resta in CR-M6:** `eval.c` (3 257, cresciuto con gli accumulatori
+    di P1.14), le funzioni sopra le 150 righe e il controllo in CI delle dimensioni.
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
