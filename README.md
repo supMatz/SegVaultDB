@@ -507,7 +507,7 @@ delle richieste al posto dei risultati.
 ┌──────────────────────────────────────────────────────────────────────┐
 │ ◆ SegVault v1.8.1 [■ Stop server F5] [Copy address]  ● Running · port 8484 [Open SQL editor]│
 ├────────────────┬─────────────────────────────────────────────────────┤
-│ SERVER         │ REQUESTS ● 4 requests · up 1m   All Web PHP API MySQL Mail │
+│ SERVER         │ SITES REQUESTS MONITOR ● 4 requests · up 1m   All Web PHP API MySQL Mail │
 │ ADDRESS        │ time     service client    method path / query     status ms │
 │ http://127.0…  │ 21:51:51 php     127.0.0.1 GET    /index.php         200   3.1 │
 │ PORT [−][8484][+]│ 21:51:51 mysql   127.0.0.1 SQL    SELECT * FROM wp_… 200   0.2 │
@@ -528,12 +528,23 @@ delle richieste al posto dei risultati.
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
+- **Siti** (la scheda *SITES*, la prima): una scheda per ogni sito, cioè ogni sottocartella della Web folder
+  (`http://NOME.localhost:8484/`) e ogni sito di `server.ini`. Per ciascuno: *Open* (e *HTTPS* se è acceso), *Folder*
+  (la cartella nel gestore dei file), *Requests* (il registro filtrato su quel sito), la versione di PHP (menu: scrive
+  `.php-version` o `site_php.NOME`), e nel menu *…* copia dell'indirizzo, della password del database e *Remove from
+  the list* (solo per i siti di `server.ini`; nessuna cartella viene mai cancellata).
+- **New site** crea un sito in tre passi: *Static site* (`index.html`), *PHP app* (`index.php` che prova la
+  connessione), *Existing folder* (un progetto ovunque sia, anche Laravel con `public/`) o *Dev server* (Vite,
+  Next.js… su una porta, con il comando da tenere acceso); poi nome e versione di PHP; poi, se serve, un database con
+  il suo utente e una password casuale scritti nel `.env` della cartella (`DB_HOST`, `DB_PORT`, `DB_DATABASE`,
+  `DB_USERNAME`, `DB_PASSWORD`). Accende da sola PHP e il protocollo MySQL se servono, propone `~/SegVault/www` come
+  Web folder se non ce n'è una e, se un passo fallisce, non lascia niente a metà. Tutto offline: niente download.
 - **Indirizzi** da copiare: locale e, con *Local network*, quello raggiungibile dagli altri computer.
 - **Opzioni:** porta, *This computer* / *Local network*, *User login* (utente e password per ogni richiesta, con i permessi definiti in *Settings › Users & permissions*), token (obbligatorio in rete o con CORS; *Copy* e *New*, salvato in `<data>/server.token`), *Same origin* / *Any origin* per le web app, limite di tempo. Una modifica riavvia il server.
 - **Registro** in tempo reale delle ultime 200 richieste, con l'SQL così come è stato inviato (con i `?`: i valori dei parametri, come password o dati personali, non compaiono a schermo).
 - **MySQL protocol** (*Port 3306*): le app PHP, Python e Java e il client `mysql` si collegano come a MySQL (`127.0.0.1:3306`); l'indirizzo `mysql://` compare fra quelli da copiare. Se la porta è occupata (MySQL o XAMPP già avviati) il pannello lo dice.
 - **Web folder:** una cartella con il sito (come la `htdocs` di XAMPP) viene servita su `/` insieme all'API su `/api/v1`, sulla stessa porta e quindi senza CORS; *Open site* lo apre nel browser. Il percorso è salvato in `<data>/server.ini`.
-- **PHP** (*Run .php files*): i file `.php` della Web folder vengono eseguiti con `php-cgi`, come in XAMPP (vedi [PHP](#api-usare-segvault-da-siti-web-e-app-desktop) sotto). `php-cgi` viene cercato nella cartella `php/` accanto a SegVault, nel `PATH`, in `C:\xampp\php`, ...; un percorso diverso va in `server.ini` come `php_cgi=...`. Le altre versioni installate (`php/8.3/`, `php-cgi8.3`) si usano da sole per i siti che le chiedono nel file `.php-version`; per un sito di `server.ini` anche con `site_php.NOME=8.3`. Gli avvisi e gli errori di PHP compaiono nel registro delle richieste; con PHP conviene accendere anche *MySQL protocol*.
+- **PHP** (*Run .php files*): i file `.php` della Web folder vengono eseguiti con `php-cgi`, come in XAMPP (vedi [PHP](#api-usare-segvault-da-siti-web-e-app-desktop) sotto). `php-cgi` viene cercato nella cartella `php/` accanto a SegVault, nel `PATH`, in `C:\xampp\php`, ...; un percorso diverso va in `server.ini` come `php_cgi=...`. Le altre versioni installate (`php/8.3/`, `php-cgi8.3`) si usano da sole per i siti che le chiedono nel file `.php-version`; per un sito di `server.ini` anche con `site_php.NOME=8.3`. Gli avvisi e gli errori di PHP compaiono nel registro delle richieste; con PHP conviene accendere anche *MySQL protocol*. Se il `php.ini` di sistema ha `mysqli` e `pdo_mysql` spenti (Arch, Fedora) SegVault li carica da sé.
 - Le opzioni scorrono con la rotella quando la finestra è bassa.
 - Come un server web vero: video e download grandi inviati a pezzi con `Range`, cache del browser
   (`ETag`, `304`), compressione gzip dei testi, `404.html` personalizzata, `/.well-known/` (vedi
