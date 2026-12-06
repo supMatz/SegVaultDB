@@ -406,6 +406,8 @@ void login_succeeded(SvServer* s, const char* user, const char* addr);
 void login_failed(SvServer* s, const char* user, const char* addr);
 double login_blocked(SvServer* s, const char* user, const char* addr);
 void log_entry(SvServer* s, const char* client, const char* svc, const char* method, const char* path, const char* detail, const char* user, int status, double ms, long long rows);
+void log_entry_site(SvServer* s, const char* site, const char* client, const char* svc, const char* method, const char* path,
+                    const char* detail, const char* user, int status, double ms, long long rows);
 void lock_wait_leave(void* ud);
 void lock_wait_enter(void* ud);
 bool in_transaction(void);
