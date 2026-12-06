@@ -1226,9 +1226,9 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
                     oc->e = col;
                     oc->owned = true;
                     oc->src_type = (int)sr->ts->columns[c].type;
-                    if (p->nsrc > 1 && (e->table_name[0] || plan_joined_copy(p, s, c, NULL, NULL) < 0))
-                        snprintf(oc->name, sizeof(oc->name), "%.64s.%.64s", sr->name, col->col_name);
-                    else             sv_strlcpy(oc->name, sizeof(oc->name), col->col_name);
+                    oc->qualified = p->nsrc > 1 && (e->table_name[0] || plan_joined_copy(p, s, c, NULL, NULL) < 0);
+                    if (oc->qualified) snprintf(oc->name, sizeof(oc->name), "%.64s.%.64s", sr->name, col->col_name);
+                    else               sv_strlcpy(oc->name, sizeof(oc->name), col->col_name);
                 }
             }
             if (!any && !p->nsrc) FAIL("SELECT * needs a FROM clause");
@@ -1284,7 +1284,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
             // un nome che è alias di una colonna di output vale l'alias (come MySQL)
             if (o->type == EXPR_COLUMN && !o->table_name[0]) {
                 int k;
-                for (k = 0; k < p->nout; k++) if (p->sel[k]->alias[0] && !strcasecmp(p->sel[k]->alias, o->col_name)) break;
+                for (k = 0; k < p->nout; k++) if (p->sel[k]->alias[0] && !p->sel[k]->alias_auto && !strcasecmp(p->sel[k]->alias, o->col_name)) break;
                 if (k < p->nout) { o->bound = -(k + 1); continue; }
             }
             bind_expr(o, &b);
@@ -1315,8 +1315,10 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
             oc->src_type = (int)p->src[s].ts->columns[c].type;
         }
         if (e->alias[0])                                                   sv_strlcpy(oc->name, sizeof(oc->name), e->alias);
-        else if (e->type == EXPR_COLUMN && p->nsrc > 1 && e->outer == 0 && e->bound > 0)
+        else if (e->type == EXPR_COLUMN && p->nsrc > 1 && e->outer == 0 && e->bound > 0) {
             snprintf(oc->name, sizeof(oc->name), "%.64s.%.64s", p->src[BOUND_SRC(e->bound)].name, e->col_name);
+            oc->qualified = true;
+        }
         else if (e->type == EXPR_COLUMN || (e->type == EXPR_FUNC && e->col_name[0]))   // (colonna di USING in un FULL JOIN)
             sv_strlcpy(oc->name, sizeof(oc->name), e->col_name);
         else                                                               ast_expr_format(e, oc->name, sizeof(oc->name));

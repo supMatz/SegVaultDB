@@ -724,6 +724,7 @@ typedef struct {
     bool     owned;          // creata per espandere *
     char     name[160];
     int      src_type;       // tipo della colonna se è un riferimento diretto, altrimenti -1
+    bool     qualified;      // name = "alias.colonna" scritto da SegVault (colonne omonime di più tabelle)
 } OutCol;
 typedef struct { ASTExpr** v; int n, cap; } ExprVec;
 struct SelectPlan {

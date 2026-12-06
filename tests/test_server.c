@@ -209,6 +209,44 @@ static uint64_t my_lenenc(const uint8_t* p, size_t* pos) {
 
 static _Thread_local unsigned g_my_warn;                 // avvisi dell'ultimo OK di my_query (per thread)
 
+// nomi delle colonne di un risultato come li manda il protocollo: "tabella.nome|..." (tabella vuota: ".nome")
+static void my_colnames(My* m, const char* sql, char* out, size_t on) {
+    out[0] = '\0';
+    uint8_t q[1024];
+    size_t sl = strlen(sql);
+    if (sl + 1 > sizeof(q)) return;
+    q[0] = 3;
+    memcpy(q + 1, sql, sl);
+    m->seq = 0;
+    if (!my_wr(m, q, sl + 1)) return;
+    uint8_t* p; size_t n;
+    if (!my_rd(m, &p, &n)) return;
+    if (p[0] == 0 || p[0] == 0xff) { snprintf(out, on, "%s", p[0] ? "ERR" : "OK"); free(p); return; }
+    size_t pos = 0, ol = 0;
+    int ncols = (int)my_lenenc(p, &pos);
+    free(p);
+    for (int i = 0; i < ncols; i++) {
+        if (!my_rd(m, &p, &n)) return;
+        pos = 0;
+        char f[6][128];
+        for (int k = 0; k < 6; k++) {                      // catalog, schema, table, org_table, name, org_name
+            uint64_t l = my_lenenc(p, &pos);
+            snprintf(f[k], sizeof(f[k]), "%.*s", (int)(l < 127 ? l : 127), (char*)p + pos);
+            pos += (size_t)l;
+        }
+        ol += (size_t)snprintf(out + ol, on - ol, "%s%s.%s", i ? "|" : "", f[2], f[4]);
+        free(p);
+    }
+    if (!my_rd(m, &p, &n)) return;                         // EOF dopo le colonne
+    free(p);
+    for (;;) {                                             // righe fino all'EOF finale
+        if (!my_rd(m, &p, &n)) return;
+        bool end = p[0] == 0xfe && n < 9;
+        free(p);
+        if (end) break;
+    }
+}
+
 // esegue una query: "OK:n" / "ERR:codice messaggio" / righe "a|b;c|d" (più risultati separati da " / ")
 static void my_query(My* m, const char* sql, char* out, size_t on) {
     out[0] = '\0';
@@ -1529,6 +1567,10 @@ int main(void) {
         CHECK(!strcmp(out, "SegVault"), "client variable: %s", out);
         my_query(&m, "SET NAMES utf8mb4", out, sizeof(out));
         CHECK(!strcmp(out, "OK:0"), "set names: %s", out);
+        // nomi delle colonne: "alias.colonna" di SegVault (colonne omonime di due tabelle) diviso in tabella e nome come
+        // MySQL; un letterale con il punto resta com'è (prima 2.50 arrivava come colonna "50" della tabella "2")
+        my_colnames(&m, "SELECT a.id, b.id, 2.50, 'example.com', count(*) FROM p a JOIN p b ON a.id = b.id GROUP BY a.id, b.id LIMIT 1", out, sizeof(out));
+        CHECK(!strcmp(out, "a.id|b.id|.2.50|.example.com|.count(*)"), "column names over the wire: %s", out);
         my_query(&m, "SHOW STATUS LIKE 'Innodb_buffer_pool_read_requests'", out, sizeof(out));
         CHECK(!strncmp(out, "Innodb_buffer_pool_read_requests|", 33) && atoll(out + 33) > 0, "SHOW STATUS has the engine counters: %s", out);
         my_query(&m, "DELETE FROM p", out, sizeof(out));

@@ -227,10 +227,10 @@ static unsigned narrow_type(const QueryResult* r, const char* db, int c, uint32_
 }
 
 static void column_def_ex(MwOut* o, const char* db, const char* table, const char* name, const char* type, bool bin, unsigned extra,
-                          unsigned narrow, uint32_t nlen) {
+                          unsigned narrow, uint32_t nlen, bool qualified) {
     char qtable[80];
     const char* col;
-    if (name && split_qualified(name, qtable, sizeof(qtable), &col)) {
+    if (qualified && name && split_qualified(name, qtable, sizeof(qtable), &col)) {
         if (!table || !table[0]) table = qtable;
         name = col;
     }
@@ -259,7 +259,7 @@ static void column_def_ex(MwOut* o, const char* db, const char* table, const cha
 }
 
 static void column_def(MwOut* o, const char* db, const char* table, const char* name, const char* type, unsigned extra) {
-    column_def_ex(o, db, table, name, type, false, extra, 0, 0);
+    column_def_ex(o, db, table, name, type, false, extra, 0, 0, false);
 }
 
 // flag della colonna c dal catalogo, se il risultato dice da quale tabella e colonna viene (P2.8)
@@ -276,7 +276,8 @@ void mw_resultset_head(MwOut* o, const QueryResult* r, const char* db, unsigned 
         uint32_t nl = 0;
         unsigned nt = narrow_type(r, db, c, &nl);
         column_def_ex(o, db, r->col_tables && r->col_tables[c] ? r->col_tables[c] : "",
-                      r->col_names[c], r->col_types ? r->col_types[c] : NULL, false, result_col_flags(r, db, c), nt, nl);
+                      r->col_names[c], r->col_types ? r->col_types[c] : NULL, false, result_col_flags(r, db, c), nt, nl,
+                      r->col_qualified && r->col_qualified[c]);
     }
     mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
 }
@@ -717,7 +718,7 @@ void mw_prepare_ok(MwOut* o, uint32_t id, int nparams, const QueryResult* meta, 
     mw_u16(o, 0);
     mw_end(o);
     if (nparams > 0) {
-        for (int i = 0; i < nparams; i++) column_def_ex(o, "", "", "?", NULL, true, 0, 0, 0);
+        for (int i = 0; i < nparams; i++) column_def_ex(o, "", "", "?", NULL, true, 0, 0, 0, false);
         mw_eof(o, status);
     }
     if (ncols > 0) {
@@ -725,7 +726,8 @@ void mw_prepare_ok(MwOut* o, uint32_t id, int nparams, const QueryResult* meta, 
             uint32_t nl = 0;
             unsigned nt = narrow_type(meta, db, c, &nl);
             column_def_ex(o, db, meta->col_tables && meta->col_tables[c] ? meta->col_tables[c] : "",
-                          meta->col_names[c], meta->col_types ? meta->col_types[c] : NULL, true, result_col_flags(meta, db, c), nt, nl);
+                          meta->col_names[c], meta->col_types ? meta->col_types[c] : NULL, true, result_col_flags(meta, db, c), nt, nl,
+                          meta->col_qualified && meta->col_qualified[c]);
         }
         mw_eof(o, status);
     }
@@ -794,7 +796,8 @@ static void binary_header(MwOut* o, const QueryResult* r, const char* db) {
         uint32_t nl = 0;
         unsigned nt = narrow_type(r, db, c, &nl);
         column_def_ex(o, db, r->col_tables && r->col_tables[c] ? r->col_tables[c] : "", r->col_names[c],
-                      r->col_types ? r->col_types[c] : NULL, true, result_col_flags(r, db, c), nt, nl);
+                      r->col_types ? r->col_types[c] : NULL, true, result_col_flags(r, db, c), nt, nl,
+                      r->col_qualified && r->col_qualified[c]);
     }
 }
 

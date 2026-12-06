@@ -46,6 +46,7 @@ typedef struct {
     const char* text;
     int         line;
     int         col;
+    int         off, end;   // byte del testo SQL da cui viene (nomi delle colonne del risultato come li ha scritti)
 } Token;
 
 typedef struct {
@@ -54,6 +55,7 @@ typedef struct {
     int    capacity;
     char*  pool;       // testi dei token, uno dopo l'altro
     size_t plen, pcap;
+    const char* src;   // il testo analizzato: di chi chiama lexer_tokenize, valido finché lo tiene (per il parser)
 } TokenList;
 
 TokenList* lexer_tokenize(const char* sql);

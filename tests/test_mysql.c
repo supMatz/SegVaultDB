@@ -187,6 +187,20 @@ int main(void) {
     t("DROP VIEW vbroken", "OK:0");
     t("DROP VIEW vw", "OK:0");
     t("DROP TABLE vb", "OK:0");
+    // nomi delle colonne del risultato come in MySQL: il testo scritto dell'espressione (maiuscole e spazi come sono),
+    // il valore di un letterale stringa; gli alias automatici non cambiano come si risolvono ORDER BY / GROUP BY
+    t("CREATE TABLE nm (a INT, b INT)", "OK:0");
+    t("INSERT INTO nm VALUES (1, 2), (3, 4)", "OK:2");
+    names("SELECT count(*), Upper('x'), a+b, a + b,  1+1 , 'abc', NULL, -1, 2.50, a, nm.b FROM nm", "count(*)|Upper('x')|a+b|a + b|1+1|abc|NULL|-1|2.50|a|b");
+    names("SELECT COUNT(*) AS n, max(a) FROM nm", "n|max(a)");
+    names("SELECT (SELECT max(b) FROM nm)", "(SELECT max(b) FROM nm)");
+    t("SELECT a+b FROM nm ORDER BY a+b DESC", "7;3");
+    t("SELECT a, count(*) FROM nm GROUP BY a ORDER BY a", "1|1;3|1");
+    t("SELECT 'a' FROM nm ORDER BY a DESC LIMIT 1", "a");                 // ORDER BY a: la colonna, non il letterale
+    t("CREATE TABLE nm2 AS SELECT a+b, upper('q') FROM nm", "OK:2");
+    names("SELECT * FROM nm2", "a+b|upper('q')");
+    t("DROP TABLE nm2", "OK:0");
+    t("DROP TABLE nm", "OK:0");
     // MODIFY / CHANGE ridefiniscono la colonna come in MySQL (Adminer manda sempre la definizione intera): COMMENT
     // impostato o tolto, AFTER x / FIRST la spostano; i vincoli seguono la colonna
     t("CREATE TABLE mc (id INT PRIMARY KEY, a VARCHAR(5) COMMENT 'uno', b INT UNIQUE, c INT)", "OK:0");

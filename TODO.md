@@ -1154,9 +1154,13 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     assenti da `COLUMNS` / `SHOW COLUMNS` (Adminer: "Not found"; ora dalla definizione eseguita con `LIMIT 1`, in cache
     finché lo schema non cambia), `MODIFY` / `CHANGE` che ignoravano `COMMENT` e `AFTER` / `FIRST`,
     `@@default_storage_engine` = "SegVault" (ora InnoDB, come `SHOW ENGINES`), messaggio "in the trigger" per il corpo
-    di una procedura. **Resta:** i nomi delle colonne calcolate del risultato (`UPPER('a')`, `1 + 1`) non sono il testo
-    scritto come in MySQL (`upper('a')`, `1+1`): `$row['count(*)']` in PHP non li trova. Poi phpMyAdmin, Java, e un
-    test di Adminer nella CI.
+    di una procedura. Poi, stesso giorno: i nomi delle colonne calcolate del risultato sono il testo scritto, come in
+    MySQL (`count(*)`, `upper('a')`, `1+1`; un letterale stringa dà il suo valore; prima `COUNT(*)`, `UPPER('a')`,
+    `1 + 1`, `'abc'`: `$row['count(*)']` in PHP non li trovava): offset dei token nel lexer, alias automatico
+    (`alias_auto`, che ORDER BY / GROUP BY / HAVING non usano per risolvere i nomi). Nel protocollo MySQL un nome si
+    divide in tabella e colonna solo se è un "alias.colonna" di SegVault (`QueryResult.col_qualified`): prima
+    `SELECT 2.50` arrivava come colonna "50" della tabella "2". **Resta:** phpMyAdmin, Java, un test di Adminer nella
+    CI; nomi automatici oltre 63 byte (restano il testo ricostruito).
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
   - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario

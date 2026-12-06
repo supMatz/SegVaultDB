@@ -2603,6 +2603,8 @@ static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int 
     for (int j = 0; ok && j < nout; j++) {
         r->col_names[j] = sv_strdup(p->out[j].name);
         r->col_types[j] = sv_strdup(out_type_name(p, j, rows, false));
+        if (p->out[j].qualified && !r->col_qualified) r->col_qualified = sv_calloc((size_t)nout, sizeof(bool));
+        if (p->out[j].qualified && r->col_qualified) r->col_qualified[j] = true;
     }
     // ogni riga è un solo blocco: le celle seguite dai testi, scritti prima in un buffer di appoggio
     size_t tcap = one_block ? (size_t)rows->nrows * (size_t)(nout ? nout : 1) * 12 + 4096 : 4096;   // (a blocco: tutte le righe)
