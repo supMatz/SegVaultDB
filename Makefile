@@ -90,6 +90,7 @@ ENGINE_SRCS = \
 	src/query/alter.c \
 	src/query/dml.c \
 	src/query/eval.c \
+	src/query/eval_date.c \
 	src/query/routine.c \
 	src/query/show.c \
 	src/query/memindex.c \
