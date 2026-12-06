@@ -1612,6 +1612,11 @@ di CR-B10.
     cookie, link monouso), `login.c` (Basic e freno ai tentativi); tipi comuni e funzioni condivise in
     `src/server/server_int.h`. Controllo a ogni taglio con `nm`: nessun simbolo `static` definito in due oggetti.
     **Resta:** `window.c` (6 386), `db_api.c` (6 142), `parser.c` (6 032), `select.c` (5 320), `executor.c` (4 079).
+  - **Fatto, `window.c` (2026-12-06):** 6 386 → 2 775 righe. `window_grid.c` (griglia: cella, modifica dei dati,
+    visualizzatore, filtro), `window_exec.c` (esecuzione in background), `window_files.c` (script, finestra Sfoglia,
+    import / export), `window_panels.c` (impostazioni, About, SQL supportato, scorciatoie), `window_find.c` (barra
+    comandi), `window_draw.c` (disegno, grafico, temi), `window_history.c` (cronologia, query salvate); tipi e funzioni
+    condivisi in `src/widgets/window_int.h`. **Resta:** `db_api.c`, `parser.c`, `select.c`, `executor.c`.
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,

@@ -69,6 +69,27 @@ typedef SvStrBuf SBuf;   // buffer comune (CR-B2); oom: un pezzo è andato perso
 typedef struct { const char* path; char* err; size_t errn; bool backup, ok; } BackupJob;
 enum { CTXK_NONE = 0, CTXK_GRID, CTXK_EDITOR, CTXK_MENU, CTXK_TREE };
 // ── funzioni condivise fra i file della finestra ──
+int theme_pill_w(AppWindow* app);
+bool theme_handle_event(AppWindow* app, sEvent* evt);
+void sync_scrollbars(AppWindow* app);
+void set_theme(AppWindow* app, int index, bool announce);
+void saved_show(AppWindow* app);
+void saved_load(AppWindow* app);
+void preview_table(AppWindow* app, const char* db, const char* table);
+const char* page_label(int page, int level);
+void on_tree_activate(TreeNode* node, void* ud);
+void on_results_activate(int row, void* ud);
+void on_history_click(void* ud);
+void layout_toolbar(AppWindow* app);
+void history_toggle(AppWindow* app);
+void history_load(AppWindow* app);
+bool fk_follow(AppWindow* app, bool parent, bool run);
+const char* find_db_name(TreeNode* node);
+void draw_tooltip(AppWindow* app);
+void draw_menubar(AppWindow* app);
+void draw_ctx_menu(AppWindow* app);
+void draw_confirm(AppWindow* app);
+int db_pill_text_w(AppWindow* app);
 void settings_store(AppWindow* app);
 void settings_open_panel(AppWindow* app);
 void settings_handle_event(AppWindow* app, sEvent* evt);
