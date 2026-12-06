@@ -480,6 +480,290 @@ static bool special_word(const char* w) {
     return false;
 }
 
+// parole che valgono "adesso" senza parentesi (CURRENT_TIMESTAMP, ...): vedi sf_no_parens
+static const char* const NOW_WORDS[] = { "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "LOCALTIME", "LOCALTIMESTAMP",
+                                         "UTC_TIMESTAMP", "UTC_DATE", "UTC_TIME", "CURRENT_USER" };
+
+static ASTExpr* sf_no_parens(ParserState* ps, Token t, const char* w, bool call) {
+    for (size_t i = 0; i < sizeof(NOW_WORDS) / sizeof(NOW_WORDS[0]); i++)
+        if (!strcasecmp(w, NOW_WORDS[i])) {
+            consume(ps);
+            ASTExpr* f = new_expr(EXPR_FUNC);
+            if (f) sv_strlcpy(f->func, sizeof(f->func), NOW_WORDS[i]);
+            return f;
+        }
+    // _utf8mb4'x', N'x' (stringa "nazionale"), X'41' resta un testo: introduttori di MySQL
+    if ((w[0] == '_' || ((w[0] == 'N' || w[0] == 'n') && !w[1])) && next_is(ps, 1, TOK_STRING)) { consume(ps); Token st = consume(ps); return mkstr(st.text); }
+    if ((!strcasecmp(w, "DATE") || !strcasecmp(w, "TIME") || !strcasecmp(w, "TIMESTAMP")) && next_is(ps, 1, TOK_STRING)) {
+        consume(ps); Token st = consume(ps); return mkstr(st.text);
+    }
+    if (!strcasecmp(w, "BINARY") && !next_is(ps, 1, TOK_COMMA) && !next_is(ps, 1, TOK_RPAREN) && !next_is(ps, 1, TOK_EOF)) {
+        consume(ps);                                     // BINARY x: confronti che distinguono maiuscole e minuscole
+        ASTExpr* v = parse_unary(ps);
+        return v ? mkfunc2("__COLLATE", v, mkstr("binary")) : NULL;
+    }
+    if (!strcasecmp(w, "INTERVAL") && !next_is(ps, 1, TOK_COMMA) && !next_is(ps, 1, TOK_RPAREN) && !next_is(ps, 1, TOK_EOF)) {
+        consume(ps);
+        ASTExpr* v = parse_unary(ps);
+        char unit[32];
+        if (!v || !parse_unit(ps, unit, sizeof(unit))) { ast_expr_free(v); return NULL; }
+        return mkfunc2("__INTERVAL", v, mkstr(unit));
+    }
+    return NULL;
+}
+
+// CAST(x AS tipo), CONVERT(x, tipo), CONVERT(x USING cs)
+static ASTExpr* sf_cast(ParserState* ps, Token t, const char* w, bool call) {
+    bool cast = !strcasecmp(w, "CAST");
+    consume(ps); consume(ps);
+    ASTExpr* v = parse_expr(ps);
+    if (!v) return NULL;
+    if (!cast && ident_is(ps, "USING")) {
+        consume(ps); consume(ps);
+        if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(v); return NULL; }
+        return v;
+    }
+    if (cast ? !match(ps, TOK_AS) : !match(ps, TOK_COMMA)) {
+        parse_fail(ps, cast ? "Expected AS in CAST" : "Expected ',' in CONVERT", peek(ps));
+        ast_expr_free(v);
+        return NULL;
+    }
+    char ty[64] = "";
+    size_t tl = 0;
+    int depth = 0;
+    while (peek(ps).type != TOK_EOF && (depth > 0 || peek(ps).type != TOK_RPAREN)) {   // tipo, anche DECIMAL(10,2)
+        Token x = consume(ps);
+        if (x.type == TOK_LPAREN) depth++;
+        if (x.type == TOK_RPAREN) depth--;
+        const char* txt = x.type == TOK_LPAREN ? "(" : x.type == TOK_RPAREN ? ")" : x.type == TOK_COMMA ? "," : x.text ? x.text : "";
+        bool space = tl > 0 && x.type != TOK_LPAREN && x.type != TOK_RPAREN && x.type != TOK_COMMA && ty[tl - 1] != '(' && ty[tl - 1] != ',';
+        int k = snprintf(ty + tl, sizeof(ty) - tl, "%s%s", space ? " " : "", txt);
+        if (k > 0) tl += (size_t)k;
+        if (tl >= sizeof(ty)) tl = sizeof(ty) - 1;
+    }
+    if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(v); return NULL; }
+    for (char* q = ty; *q; q++) *q = (char)toupper((unsigned char)*q);
+    return mkfunc2("CAST", v, mkstr(ty));
+}
+
+// TIMESTAMPDIFF(unità, a, b)
+static ASTExpr* sf_timestampdiff(ParserState* ps, Token t, const char* w, bool call) {
+    bool diff = !strcasecmp(w, "TIMESTAMPDIFF");
+    consume(ps); consume(ps);
+    char unit[32];
+    if (!parse_unit(ps, unit, sizeof(unit))) return NULL;
+    if (!match(ps, TOK_COMMA)) { parse_fail(ps, "Expected ','", peek(ps)); return NULL; }
+    ASTExpr* a = parse_expr(ps);
+    if (!a) return NULL;
+    if (!match(ps, TOK_COMMA)) { ast_expr_free(a); parse_fail(ps, "Expected ','", peek(ps)); return NULL; }
+    ASTExpr* b = parse_expr(ps);
+    if (!b) { ast_expr_free(a); return NULL; }
+    if (!match(ps, TOK_RPAREN)) { ast_expr_free(a); ast_expr_free(b); parse_fail(ps, "Expected ')'", peek(ps)); return NULL; }
+    if (!diff) return mkfunc2("DATE_ADD", b, mkfunc2("__INTERVAL", a, mkstr(unit)));
+    return add_arg(mkfunc2("TIMESTAMPDIFF", a, b), mkstr(unit));
+}
+
+// TRIM([LEADING|TRAILING|BOTH] [x] FROM s) / TRIM(s)
+static ASTExpr* sf_trim(ParserState* ps, Token t, const char* w, bool call) {
+    consume(ps); consume(ps);
+    char mode[12] = "BOTH";
+    bool kw = false;
+    if (ident_is(ps, "LEADING") || ident_is(ps, "TRAILING") || ident_is(ps, "BOTH")) {
+        Token m = consume(ps);
+        copy_text(ps, mode, sizeof(mode), m.text);
+        for (char* q = mode; *q; q++) *q = (char)toupper((unsigned char)*q);
+        kw = true;
+    }
+    ASTExpr* rem = NULL;
+    ASTExpr* str = NULL;
+    if (kw && match(ps, TOK_FROM)) str = parse_expr(ps);
+    else {
+        ASTExpr* first = parse_expr(ps);
+        if (!first) return NULL;
+        if (match(ps, TOK_FROM)) { rem = first; str = parse_expr(ps); }
+        else str = first;
+    }
+    if (!str || !match(ps, TOK_RPAREN)) {
+        ast_expr_free(rem); ast_expr_free(str);
+        if (ps->result->success) parse_fail(ps, "Expected ')' to close TRIM", peek(ps));
+        return NULL;
+    }
+    if (!rem && !kw) {
+        ASTExpr* f = new_expr(EXPR_FUNC);
+        if (!f) { ast_expr_free(str); return NULL; }
+        snprintf(f->func, sizeof(f->func), "TRIM");
+        f->args = sv_calloc(1, sizeof(ASTExpr*));
+        if (!f->args) { ast_expr_free(f); ast_expr_free(str); return NULL; }
+        f->args[0] = str; f->nargs = 1; f->depth = str->depth + 1;
+        return f;
+    }
+    return add_arg(mkfunc2("TRIM_EX", str, rem ? rem : mkstr(" ")), mkstr(mode));
+}
+
+// SUBSTRING(s FROM a [FOR b])
+static ASTExpr* sf_substring(ParserState* ps, Token t, const char* w, bool call) {
+    int save = ps->pos;
+    consume(ps); consume(ps);
+    ASTExpr* s0 = parse_expr(ps);
+    if (!s0) return NULL;
+    if (!match(ps, TOK_FROM)) {                            // forma con le virgole: parse_call (MID = SUBSTRING)
+        ast_expr_free(s0);
+        ps->pos = save;
+        if (!strcasecmp(w, "MID")) {
+            consume(ps); consume(ps);
+            ASTExpr* f = new_expr(EXPR_FUNC);
+            if (!f) return NULL;
+            snprintf(f->func, sizeof(f->func), "SUBSTRING");
+            f->args = sv_calloc(3, sizeof(ASTExpr*));
+            if (!f->args) { ast_expr_free(f); return NULL; }
+            do {
+                if (f->nargs >= 3) { parse_fail(ps, "MID takes 2 or 3 arguments", peek(ps)); break; }
+                ASTExpr* a = parse_expr(ps);
+                if (!a) break;
+                f->args[f->nargs++] = a;
+                if (a->depth + 1 > f->depth) f->depth = a->depth + 1;
+            } while (match(ps, TOK_COMMA));
+            if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')'", peek(ps));
+            if (!ps->result->success) { ast_expr_free(f); return NULL; }
+            return f;
+        }
+        return NULL;
+    }
+    ASTExpr* a = parse_expr(ps);
+    ASTExpr* b = NULL;
+    if (a && word_is(ps, "FOR")) { consume(ps); b = parse_expr(ps); }
+    if (!a || !match(ps, TOK_RPAREN)) {
+        ast_expr_free(s0); ast_expr_free(a); ast_expr_free(b);
+        if (ps->result->success) parse_fail(ps, "Expected ')'", peek(ps));
+        return NULL;
+    }
+    ASTExpr* f = mkfunc2("SUBSTRING", s0, a);
+    return b ? add_arg(f, b) : f;
+}
+
+// OVERLAY(s PLACING r FROM n [FOR m]) (standard)
+static ASTExpr* sf_overlay(ParserState* ps, Token t, const char* w, bool call) {
+    int save = ps->pos;
+    consume(ps); consume(ps);
+    ASTExpr* s0 = parse_expr(ps);
+    if (!s0 || !ident_is(ps, "PLACING")) { ast_expr_free(s0); ps->pos = save; ps->result->success = true; ps->result->error[0] = '\0'; return NULL; }
+    consume(ps);
+    ASTExpr* r = parse_expr(ps);
+    ASTExpr* from = NULL;
+    ASTExpr* len = NULL;
+    if (r && match(ps, TOK_FROM)) from = parse_expr(ps);
+    if (from && match(ps, TOK_FOR)) len = parse_expr(ps);
+    if (!from || !match(ps, TOK_RPAREN)) {
+        if (ps->result->success) parse_fail(ps, "Expected OVERLAY(text PLACING text FROM n [FOR m])", peek(ps));
+        ast_expr_free(s0); ast_expr_free(r); ast_expr_free(from); ast_expr_free(len);
+        return NULL;
+    }
+    ASTExpr* fn = json_call("OVERLAY", s0, r);
+    fn = add_arg(fn, from);
+    return len ? add_arg(fn, len) : fn;
+}
+
+// STRING_AGG(e, sep [ORDER BY ...]) (PostgreSQL / SQL Server) e LISTAGG(e [, sep]) [WITHIN GROUP (ORDER BY ...)]
+// (standard, Oracle): come GROUP_CONCAT
+static ASTExpr* sf_string_agg(ParserState* ps, Token t, const char* w, bool call) {
+    bool lst = !strcasecmp(w, "LISTAGG");
+    consume(ps); consume(ps);
+    ASTExpr* e = new_expr(EXPR_AGG);
+    if (!e) return NULL;
+    snprintf(e->func, sizeof(e->func), "GROUP_CONCAT");
+    if (match(ps, TOK_DISTINCT)) e->agg_distinct = true;
+    e->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*));
+    if (!e->args) { ast_expr_free(e); return NULL; }
+    ASTExpr* v = parse_expr(ps);
+    if (!v) { ast_expr_free(e); return NULL; }
+    e->args[e->nargs++] = v;
+    char sep[128] = "";
+    if (match(ps, TOK_COMMA)) {
+        Token st = consume(ps);
+        if (st.type != TOK_STRING) { parse_fail(ps, "Expected a quoted separator", st); ast_expr_free(e); return NULL; }
+        copy_text(ps, sep, sizeof(sep), st.text);
+    } else if (!lst) { parse_fail(ps, "STRING_AGG needs a separator", peek(ps)); ast_expr_free(e); return NULL; }
+    char flags[MAX_FUNC_ARGS + 1] = "";
+    int no = 0;
+    bool within = false;
+    if (ps->result->success && peek(ps).type != TOK_ORDER && !match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(e); return NULL; }
+    else if (peek(ps).type != TOK_ORDER) within = lst && ident_is(ps, "WITHIN");
+    if (within) {                                              // WITHIN GROUP (ORDER BY ...)
+        consume(ps);
+        if (peek(ps).type != TOK_GROUP || !next_is(ps, 1, TOK_LPAREN)) { parse_fail(ps, "Expected WITHIN GROUP (ORDER BY ...)", peek(ps)); ast_expr_free(e); return NULL; }
+        consume(ps); consume(ps);
+    }
+    if (match(ps, TOK_ORDER)) {
+        expect(ps, TOK_BY);
+        do {
+            if (e->nargs >= MAX_FUNC_ARGS - 1) { parse_fail(ps, "Too many ORDER BY keys", peek(ps)); break; }
+            ASTExpr* a = parse_expr(ps);
+            if (!a) break;
+            e->args[e->nargs++] = a;
+            char d = 'A';
+            if (match(ps, TOK_DESC)) d = 'D'; else match(ps, TOK_ASC);
+            flags[no++] = d;
+            flags[no] = '\0';
+        } while (ps->result->success && match(ps, TOK_COMMA));
+        if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')'", peek(ps));
+    }
+    if (!ps->result->success) { ast_expr_free(e); return NULL; }
+    ASTExpr* se = mkstr(sep);
+    if (!se) { ast_expr_free(e); return NULL; }
+    e->args[e->nargs++] = se;
+    snprintf(e->col_name, sizeof(e->col_name), "#gc 1 %d %s", no, flags);
+    for (int i = 0; i < e->nargs; i++) if (e->args[i]->depth + 1 > e->depth) e->depth = e->args[i]->depth + 1;
+    return e;
+}
+
+// GROUP_CONCAT([DISTINCT] e, ... [ORDER BY ...] [SEPARATOR 's'])
+static ASTExpr* sf_group_concat(ParserState* ps, Token t, const char* w, bool call) {
+    consume(ps); consume(ps);
+    ASTExpr* e = new_expr(EXPR_AGG);
+    if (!e) return NULL;
+    snprintf(e->func, sizeof(e->func), "GROUP_CONCAT");
+    if (match(ps, TOK_DISTINCT)) e->agg_distinct = true;
+    e->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*));
+    if (!e->args) { ast_expr_free(e); return NULL; }
+    int nv = 0, no = 0;
+    char flags[MAX_FUNC_ARGS + 1] = "";
+    do {
+        if (e->nargs >= MAX_FUNC_ARGS - 2) { parse_fail(ps, "Too many GROUP_CONCAT arguments", peek(ps)); break; }
+        ASTExpr* a = parse_expr(ps);
+        if (!a) break;
+        e->args[e->nargs++] = a;
+        nv++;
+    } while (ps->result->success && match(ps, TOK_COMMA));
+    if (ps->result->success && match(ps, TOK_ORDER)) {
+        expect(ps, TOK_BY);
+        do {
+            if (e->nargs >= MAX_FUNC_ARGS - 1) { parse_fail(ps, "Too many ORDER BY keys", peek(ps)); break; }
+            ASTExpr* a = parse_expr(ps);
+            if (!a) break;
+            e->args[e->nargs++] = a;
+            char d = 'A';
+            if (match(ps, TOK_DESC)) d = 'D'; else match(ps, TOK_ASC);
+            flags[no++] = d;
+            flags[no] = '\0';
+        } while (ps->result->success && match(ps, TOK_COMMA));
+    }
+    char sep[128] = ",";
+    if (ps->result->success && ident_is(ps, "SEPARATOR")) {
+        consume(ps);
+        Token st = consume(ps);
+        if (st.type != TOK_STRING) parse_fail(ps, "Expected a quoted SEPARATOR", st);
+        else copy_text(ps, sep, sizeof(sep), st.text);
+    }
+    if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' to close GROUP_CONCAT", peek(ps));
+    if (!ps->result->success) { ast_expr_free(e); return NULL; }
+    ASTExpr* se = mkstr(sep);
+    if (!se) { ast_expr_free(e); return NULL; }
+    e->args[e->nargs++] = se;
+    snprintf(e->col_name, sizeof(e->col_name), "#gc %d %d %s", nv, no, flags);   // valori, chiavi, ASC/DESC
+    for (int i = 0; i < e->nargs; i++) if (e->args[i]->depth + 1 > e->depth) e->depth = e->args[i]->depth + 1;
+    return e;
+}
+
 static ASTExpr* parse_special_form(ParserState* ps) {
     Token t = peek(ps);
     if (t.type != TOK_IDENTIFIER || !t.text) return NULL;
@@ -494,67 +778,8 @@ static ASTExpr* parse_special_form(ParserState* ps) {
         return json_call("NEXTVAL", mkstr(sn.text), NULL);
     }
 
-    static const char* const NOW_WORDS[] = { "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "LOCALTIME", "LOCALTIMESTAMP",
-                                             "UTC_TIMESTAMP", "UTC_DATE", "UTC_TIME", "CURRENT_USER" };
-    if (!call) {
-        for (size_t i = 0; i < sizeof(NOW_WORDS) / sizeof(NOW_WORDS[0]); i++)
-            if (!strcasecmp(w, NOW_WORDS[i])) {
-                consume(ps);
-                ASTExpr* f = new_expr(EXPR_FUNC);
-                if (f) sv_strlcpy(f->func, sizeof(f->func), NOW_WORDS[i]);
-                return f;
-            }
-        // _utf8mb4'x', N'x' (stringa "nazionale"), X'41' resta un testo: introduttori di MySQL
-        if ((w[0] == '_' || ((w[0] == 'N' || w[0] == 'n') && !w[1])) && next_is(ps, 1, TOK_STRING)) { consume(ps); Token st = consume(ps); return mkstr(st.text); }
-        if ((!strcasecmp(w, "DATE") || !strcasecmp(w, "TIME") || !strcasecmp(w, "TIMESTAMP")) && next_is(ps, 1, TOK_STRING)) {
-            consume(ps); Token st = consume(ps); return mkstr(st.text);
-        }
-        if (!strcasecmp(w, "BINARY") && !next_is(ps, 1, TOK_COMMA) && !next_is(ps, 1, TOK_RPAREN) && !next_is(ps, 1, TOK_EOF)) {
-            consume(ps);                                     // BINARY x: confronti che distinguono maiuscole e minuscole
-            ASTExpr* v = parse_unary(ps);
-            return v ? mkfunc2("__COLLATE", v, mkstr("binary")) : NULL;
-        }
-        if (!strcasecmp(w, "INTERVAL") && !next_is(ps, 1, TOK_COMMA) && !next_is(ps, 1, TOK_RPAREN) && !next_is(ps, 1, TOK_EOF)) {
-            consume(ps);
-            ASTExpr* v = parse_unary(ps);
-            char unit[32];
-            if (!v || !parse_unit(ps, unit, sizeof(unit))) { ast_expr_free(v); return NULL; }
-            return mkfunc2("__INTERVAL", v, mkstr(unit));
-        }
-        return NULL;
-    }
-    if (!strcasecmp(w, "CAST") || !strcasecmp(w, "CONVERT")) {   // CAST(x AS tipo), CONVERT(x, tipo), CONVERT(x USING cs)
-        bool cast = !strcasecmp(w, "CAST");
-        consume(ps); consume(ps);
-        ASTExpr* v = parse_expr(ps);
-        if (!v) return NULL;
-        if (!cast && ident_is(ps, "USING")) {
-            consume(ps); consume(ps);
-            if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(v); return NULL; }
-            return v;
-        }
-        if (cast ? !match(ps, TOK_AS) : !match(ps, TOK_COMMA)) {
-            parse_fail(ps, cast ? "Expected AS in CAST" : "Expected ',' in CONVERT", peek(ps));
-            ast_expr_free(v);
-            return NULL;
-        }
-        char ty[64] = "";
-        size_t tl = 0;
-        int depth = 0;
-        while (peek(ps).type != TOK_EOF && (depth > 0 || peek(ps).type != TOK_RPAREN)) {   // tipo, anche DECIMAL(10,2)
-            Token x = consume(ps);
-            if (x.type == TOK_LPAREN) depth++;
-            if (x.type == TOK_RPAREN) depth--;
-            const char* txt = x.type == TOK_LPAREN ? "(" : x.type == TOK_RPAREN ? ")" : x.type == TOK_COMMA ? "," : x.text ? x.text : "";
-            bool space = tl > 0 && x.type != TOK_LPAREN && x.type != TOK_RPAREN && x.type != TOK_COMMA && ty[tl - 1] != '(' && ty[tl - 1] != ',';
-            int k = snprintf(ty + tl, sizeof(ty) - tl, "%s%s", space ? " " : "", txt);
-            if (k > 0) tl += (size_t)k;
-            if (tl >= sizeof(ty)) tl = sizeof(ty) - 1;
-        }
-        if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(v); return NULL; }
-        for (char* q = ty; *q; q++) *q = (char)toupper((unsigned char)*q);
-        return mkfunc2("CAST", v, mkstr(ty));
-    }
+    if (!call) return sf_no_parens(ps, t, w, call);
+    if (!strcasecmp(w, "CAST") || !strcasecmp(w, "CONVERT")) return sf_cast(ps, t, w, call);   // CAST(x AS tipo), CONVERT(x, tipo), CONVERT(x USING cs)
     if (!strcasecmp(w, "EXTRACT")) {                            // EXTRACT(unità FROM data)
         consume(ps); consume(ps);
         char unit[32];
@@ -565,21 +790,7 @@ static ASTExpr* parse_special_form(ParserState* ps) {
         if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(v); return NULL; }
         return mkfunc2("EXTRACT", mkstr(unit), v);
     }
-    if (!strcasecmp(w, "TIMESTAMPDIFF") || !strcasecmp(w, "TIMESTAMPADD")) {   // TIMESTAMPDIFF(unità, a, b)
-        bool diff = !strcasecmp(w, "TIMESTAMPDIFF");
-        consume(ps); consume(ps);
-        char unit[32];
-        if (!parse_unit(ps, unit, sizeof(unit))) return NULL;
-        if (!match(ps, TOK_COMMA)) { parse_fail(ps, "Expected ','", peek(ps)); return NULL; }
-        ASTExpr* a = parse_expr(ps);
-        if (!a) return NULL;
-        if (!match(ps, TOK_COMMA)) { ast_expr_free(a); parse_fail(ps, "Expected ','", peek(ps)); return NULL; }
-        ASTExpr* b = parse_expr(ps);
-        if (!b) { ast_expr_free(a); return NULL; }
-        if (!match(ps, TOK_RPAREN)) { ast_expr_free(a); ast_expr_free(b); parse_fail(ps, "Expected ')'", peek(ps)); return NULL; }
-        if (!diff) return mkfunc2("DATE_ADD", b, mkfunc2("__INTERVAL", a, mkstr(unit)));
-        return add_arg(mkfunc2("TIMESTAMPDIFF", a, b), mkstr(unit));
-    }
+    if (!strcasecmp(w, "TIMESTAMPDIFF") || !strcasecmp(w, "TIMESTAMPADD")) return sf_timestampdiff(ps, t, w, call);   // TIMESTAMPDIFF(unità, a, b)
     if (!strcasecmp(w, "POSITION")) {                           // POSITION(sub IN s)
         int save = ps->pos;
         consume(ps); consume(ps);
@@ -590,199 +801,14 @@ static ASTExpr* parse_special_form(ParserState* ps) {
         if (!match(ps, TOK_RPAREN)) { ast_expr_free(a); ast_expr_free(b); parse_fail(ps, "Expected ')'", peek(ps)); return NULL; }
         return mkfunc2("LOCATE", a, b);
     }
-    if (!strcasecmp(w, "TRIM")) {                               // TRIM([LEADING|TRAILING|BOTH] [x] FROM s) / TRIM(s)
-        consume(ps); consume(ps);
-        char mode[12] = "BOTH";
-        bool kw = false;
-        if (ident_is(ps, "LEADING") || ident_is(ps, "TRAILING") || ident_is(ps, "BOTH")) {
-            Token m = consume(ps);
-            copy_text(ps, mode, sizeof(mode), m.text);
-            for (char* q = mode; *q; q++) *q = (char)toupper((unsigned char)*q);
-            kw = true;
-        }
-        ASTExpr* rem = NULL;
-        ASTExpr* str = NULL;
-        if (kw && match(ps, TOK_FROM)) str = parse_expr(ps);
-        else {
-            ASTExpr* first = parse_expr(ps);
-            if (!first) return NULL;
-            if (match(ps, TOK_FROM)) { rem = first; str = parse_expr(ps); }
-            else str = first;
-        }
-        if (!str || !match(ps, TOK_RPAREN)) {
-            ast_expr_free(rem); ast_expr_free(str);
-            if (ps->result->success) parse_fail(ps, "Expected ')' to close TRIM", peek(ps));
-            return NULL;
-        }
-        if (!rem && !kw) {
-            ASTExpr* f = new_expr(EXPR_FUNC);
-            if (!f) { ast_expr_free(str); return NULL; }
-            snprintf(f->func, sizeof(f->func), "TRIM");
-            f->args = sv_calloc(1, sizeof(ASTExpr*));
-            if (!f->args) { ast_expr_free(f); ast_expr_free(str); return NULL; }
-            f->args[0] = str; f->nargs = 1; f->depth = str->depth + 1;
-            return f;
-        }
-        return add_arg(mkfunc2("TRIM_EX", str, rem ? rem : mkstr(" ")), mkstr(mode));
-    }
-    if (!strcasecmp(w, "SUBSTRING") || !strcasecmp(w, "SUBSTR") || !strcasecmp(w, "MID")) {   // SUBSTRING(s FROM a [FOR b])
-        int save = ps->pos;
-        consume(ps); consume(ps);
-        ASTExpr* s0 = parse_expr(ps);
-        if (!s0) return NULL;
-        if (!match(ps, TOK_FROM)) {                            // forma con le virgole: parse_call (MID = SUBSTRING)
-            ast_expr_free(s0);
-            ps->pos = save;
-            if (!strcasecmp(w, "MID")) {
-                consume(ps); consume(ps);
-                ASTExpr* f = new_expr(EXPR_FUNC);
-                if (!f) return NULL;
-                snprintf(f->func, sizeof(f->func), "SUBSTRING");
-                f->args = sv_calloc(3, sizeof(ASTExpr*));
-                if (!f->args) { ast_expr_free(f); return NULL; }
-                do {
-                    if (f->nargs >= 3) { parse_fail(ps, "MID takes 2 or 3 arguments", peek(ps)); break; }
-                    ASTExpr* a = parse_expr(ps);
-                    if (!a) break;
-                    f->args[f->nargs++] = a;
-                    if (a->depth + 1 > f->depth) f->depth = a->depth + 1;
-                } while (match(ps, TOK_COMMA));
-                if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')'", peek(ps));
-                if (!ps->result->success) { ast_expr_free(f); return NULL; }
-                return f;
-            }
-            return NULL;
-        }
-        ASTExpr* a = parse_expr(ps);
-        ASTExpr* b = NULL;
-        if (a && word_is(ps, "FOR")) { consume(ps); b = parse_expr(ps); }
-        if (!a || !match(ps, TOK_RPAREN)) {
-            ast_expr_free(s0); ast_expr_free(a); ast_expr_free(b);
-            if (ps->result->success) parse_fail(ps, "Expected ')'", peek(ps));
-            return NULL;
-        }
-        ASTExpr* f = mkfunc2("SUBSTRING", s0, a);
-        return b ? add_arg(f, b) : f;
-    }
+    if (!strcasecmp(w, "TRIM")) return sf_trim(ps, t, w, call);   // TRIM([LEADING|TRAILING|BOTH] [x] FROM s) / TRIM(s)
+    if (!strcasecmp(w, "SUBSTRING") || !strcasecmp(w, "SUBSTR") || !strcasecmp(w, "MID")) return sf_substring(ps, t, w, call);   // SUBSTRING(s FROM a [FOR b])
     // OVERLAY(s PLACING r FROM n [FOR m]) (standard)
-    if (!strcasecmp(w, "OVERLAY") && next_is(ps, 1, TOK_LPAREN)) {
-        int save = ps->pos;
-        consume(ps); consume(ps);
-        ASTExpr* s0 = parse_expr(ps);
-        if (!s0 || !ident_is(ps, "PLACING")) { ast_expr_free(s0); ps->pos = save; ps->result->success = true; ps->result->error[0] = '\0'; return NULL; }
-        consume(ps);
-        ASTExpr* r = parse_expr(ps);
-        ASTExpr* from = NULL;
-        ASTExpr* len = NULL;
-        if (r && match(ps, TOK_FROM)) from = parse_expr(ps);
-        if (from && match(ps, TOK_FOR)) len = parse_expr(ps);
-        if (!from || !match(ps, TOK_RPAREN)) {
-            if (ps->result->success) parse_fail(ps, "Expected OVERLAY(text PLACING text FROM n [FOR m])", peek(ps));
-            ast_expr_free(s0); ast_expr_free(r); ast_expr_free(from); ast_expr_free(len);
-            return NULL;
-        }
-        ASTExpr* fn = json_call("OVERLAY", s0, r);
-        fn = add_arg(fn, from);
-        return len ? add_arg(fn, len) : fn;
-    }
+    if (!strcasecmp(w, "OVERLAY") && next_is(ps, 1, TOK_LPAREN)) return sf_overlay(ps, t, w, call);
     // STRING_AGG(e, sep [ORDER BY ...]) (PostgreSQL / SQL Server) e LISTAGG(e [, sep]) [WITHIN GROUP (ORDER BY ...)]
     // (standard, Oracle): come GROUP_CONCAT
-    if (!strcasecmp(w, "STRING_AGG") || !strcasecmp(w, "LISTAGG")) {
-        bool lst = !strcasecmp(w, "LISTAGG");
-        consume(ps); consume(ps);
-        ASTExpr* e = new_expr(EXPR_AGG);
-        if (!e) return NULL;
-        snprintf(e->func, sizeof(e->func), "GROUP_CONCAT");
-        if (match(ps, TOK_DISTINCT)) e->agg_distinct = true;
-        e->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*));
-        if (!e->args) { ast_expr_free(e); return NULL; }
-        ASTExpr* v = parse_expr(ps);
-        if (!v) { ast_expr_free(e); return NULL; }
-        e->args[e->nargs++] = v;
-        char sep[128] = "";
-        if (match(ps, TOK_COMMA)) {
-            Token st = consume(ps);
-            if (st.type != TOK_STRING) { parse_fail(ps, "Expected a quoted separator", st); ast_expr_free(e); return NULL; }
-            copy_text(ps, sep, sizeof(sep), st.text);
-        } else if (!lst) { parse_fail(ps, "STRING_AGG needs a separator", peek(ps)); ast_expr_free(e); return NULL; }
-        char flags[MAX_FUNC_ARGS + 1] = "";
-        int no = 0;
-        bool within = false;
-        if (ps->result->success && peek(ps).type != TOK_ORDER && !match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); ast_expr_free(e); return NULL; }
-        else if (peek(ps).type != TOK_ORDER) within = lst && ident_is(ps, "WITHIN");
-        if (within) {                                              // WITHIN GROUP (ORDER BY ...)
-            consume(ps);
-            if (peek(ps).type != TOK_GROUP || !next_is(ps, 1, TOK_LPAREN)) { parse_fail(ps, "Expected WITHIN GROUP (ORDER BY ...)", peek(ps)); ast_expr_free(e); return NULL; }
-            consume(ps); consume(ps);
-        }
-        if (match(ps, TOK_ORDER)) {
-            expect(ps, TOK_BY);
-            do {
-                if (e->nargs >= MAX_FUNC_ARGS - 1) { parse_fail(ps, "Too many ORDER BY keys", peek(ps)); break; }
-                ASTExpr* a = parse_expr(ps);
-                if (!a) break;
-                e->args[e->nargs++] = a;
-                char d = 'A';
-                if (match(ps, TOK_DESC)) d = 'D'; else match(ps, TOK_ASC);
-                flags[no++] = d;
-                flags[no] = '\0';
-            } while (ps->result->success && match(ps, TOK_COMMA));
-            if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')'", peek(ps));
-        }
-        if (!ps->result->success) { ast_expr_free(e); return NULL; }
-        ASTExpr* se = mkstr(sep);
-        if (!se) { ast_expr_free(e); return NULL; }
-        e->args[e->nargs++] = se;
-        snprintf(e->col_name, sizeof(e->col_name), "#gc 1 %d %s", no, flags);
-        for (int i = 0; i < e->nargs; i++) if (e->args[i]->depth + 1 > e->depth) e->depth = e->args[i]->depth + 1;
-        return e;
-    }
-    if (!strcasecmp(w, "GROUP_CONCAT")) {                       // GROUP_CONCAT([DISTINCT] e, ... [ORDER BY ...] [SEPARATOR 's'])
-        consume(ps); consume(ps);
-        ASTExpr* e = new_expr(EXPR_AGG);
-        if (!e) return NULL;
-        snprintf(e->func, sizeof(e->func), "GROUP_CONCAT");
-        if (match(ps, TOK_DISTINCT)) e->agg_distinct = true;
-        e->args = sv_calloc(MAX_FUNC_ARGS, sizeof(ASTExpr*));
-        if (!e->args) { ast_expr_free(e); return NULL; }
-        int nv = 0, no = 0;
-        char flags[MAX_FUNC_ARGS + 1] = "";
-        do {
-            if (e->nargs >= MAX_FUNC_ARGS - 2) { parse_fail(ps, "Too many GROUP_CONCAT arguments", peek(ps)); break; }
-            ASTExpr* a = parse_expr(ps);
-            if (!a) break;
-            e->args[e->nargs++] = a;
-            nv++;
-        } while (ps->result->success && match(ps, TOK_COMMA));
-        if (ps->result->success && match(ps, TOK_ORDER)) {
-            expect(ps, TOK_BY);
-            do {
-                if (e->nargs >= MAX_FUNC_ARGS - 1) { parse_fail(ps, "Too many ORDER BY keys", peek(ps)); break; }
-                ASTExpr* a = parse_expr(ps);
-                if (!a) break;
-                e->args[e->nargs++] = a;
-                char d = 'A';
-                if (match(ps, TOK_DESC)) d = 'D'; else match(ps, TOK_ASC);
-                flags[no++] = d;
-                flags[no] = '\0';
-            } while (ps->result->success && match(ps, TOK_COMMA));
-        }
-        char sep[128] = ",";
-        if (ps->result->success && ident_is(ps, "SEPARATOR")) {
-            consume(ps);
-            Token st = consume(ps);
-            if (st.type != TOK_STRING) parse_fail(ps, "Expected a quoted SEPARATOR", st);
-            else copy_text(ps, sep, sizeof(sep), st.text);
-        }
-        if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' to close GROUP_CONCAT", peek(ps));
-        if (!ps->result->success) { ast_expr_free(e); return NULL; }
-        ASTExpr* se = mkstr(sep);
-        if (!se) { ast_expr_free(e); return NULL; }
-        e->args[e->nargs++] = se;
-        snprintf(e->col_name, sizeof(e->col_name), "#gc %d %d %s", nv, no, flags);   // valori, chiavi, ASC/DESC
-        for (int i = 0; i < e->nargs; i++) if (e->args[i]->depth + 1 > e->depth) e->depth = e->args[i]->depth + 1;
-        return e;
-    }
+    if (!strcasecmp(w, "STRING_AGG") || !strcasecmp(w, "LISTAGG")) return sf_string_agg(ps, t, w, call);
+    if (!strcasecmp(w, "GROUP_CONCAT")) return sf_group_concat(ps, t, w, call);   // GROUP_CONCAT([DISTINCT] e, ... [ORDER BY ...] [SEPARATOR 's'])
     return NULL;
 }
 
