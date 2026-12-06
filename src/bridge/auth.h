@@ -36,6 +36,15 @@ void auth_shutdown(void);
 // mette il risultato in *out (QueryResult* di db_api.h, malloc'd) e ritorna true
 bool auth_statement(const void* tokens, const char* session_user, const char* cur_db, void** out);
 
+// operazioni tipizzate (le usano le istruzioni SQL qui sopra e db_user_* / db_grant di db_api.h); session_user = chi
+// le chiede ("" / NULL = root). false = errore in err. db / table "*" = tutti; option = WITH GRANT OPTION (grant) o
+// REVOKE GRANT OPTION (revoke), solo su *.*
+bool auth_user_set(const char* session_user, const char* name, const char* pw, bool create, bool if_not_exists,
+                   bool native, char* err, size_t errn);
+bool auth_user_drop(const char* session_user, const char* name, bool if_exists, char* err, size_t errn);
+bool auth_grant(const char* session_user, bool grant, unsigned privs, const char* db, const char* table, bool option,
+                const char* name, char* err, size_t errn);
+
 // lo statement è permesso all'utente? (cur_db = database corrente, "" se nessuno)
 bool auth_check(const char* user, const struct ASTNode* stmt, const char* cur_db, char* err, size_t errn);
 

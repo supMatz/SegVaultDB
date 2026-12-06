@@ -530,16 +530,21 @@ static void ui_wait_for(UiExec* u) {
     if (pend_w > 0 && pend_h > 0) app_window_resize(app, pend_w, pend_h);
 }
 
+// USE / DROP DATABASE tipizzati (CR-M11: il nome non diventa SQL) in un thread, come ui_exec: un lock di un'altra
+// sessione non ferma la finestra
+typedef struct { const char* db; bool drop, ok; char err[400]; } DbNameJob;
+static void db_name_job(void* a) {
+    DbNameJob* j = a;
+    j->ok = j->drop ? db_drop_database(j->db, j->err, sizeof(j->err)) : db_use(j->db, j->err, sizeof(j->err));
+}
+
 bool use_database(AppWindow* app, const char* db) {
     const char* cur = db_current_database();
     if (cur && strcmp(cur, db) == 0) return true;
-    char sql[SQL_IDENT_MAX + 8], q[SQL_IDENT_MAX];
-    if (!sql_ident(q, sizeof(q), db)) return false;          // nome che non si può scrivere tra backtick
-    snprintf(sql, sizeof(sql), "USE %s;", q);
-    QueryResult* r = ui_exec(sql);
-    bool ok = r && r->success;
-    if (r) db_result_free(r);
+    DbNameJob j = { db, false, false, "" };
+    ui_call(db_name_job, &j);
     update_session(app);
+    bool ok = j.ok;
     return ok;
 }
 
@@ -1201,15 +1206,18 @@ static void schema_action(AppWindow* app, SchemaViewAction a) {
 
 // ── pannello utenti ─────────────────────────────────────────────
 
+// operazione del pannello utenti in un thread (un lock di un'altra sessione non ferma la finestra)
+typedef struct { UsersView* uv; bool ok; char err[400]; } UvJob;
+static void uv_job(void* a) { UvJob* j = a; j->ok = uv_apply(j->uv, j->err, sizeof(j->err)); }
+
 static void users_event(AppWindow* app, sEvent* evt) {
     switch (uv_event(app->uv, evt)) {
         case UV_CLOSE: uv_close(app->uv); break;
         case UV_EXEC: {
             if (busy_guard(app)) break;
-            int total = 0;
-            char err[400];
-            int done = exec_statements(uv_sql(app->uv), &total, err, sizeof(err));   // la GUI è l'amministratore
-            uv_exec_done(app->uv, done == total, done == total ? "Saved" : err);
+            UvJob j = { app->uv, false, "" };
+            ui_call(uv_job, &j);                                  // la GUI è l'amministratore
+            uv_exec_done(app->uv, j.ok, j.ok ? "Saved" : j.err);
             break;
         }
         default: break;
@@ -1223,7 +1231,7 @@ static void confirm_open(AppWindow* app, const char* db, char* sql, bool drop_db
     app->conf_sql = sql;
     snprintf(app->conf_db, sizeof(app->conf_db), "%.63s", db);
     app->conf_drop_db = drop_db;
-    app->conf_open = sql != NULL;
+    app->conf_open = sql != NULL || drop_db;
     app->ctx_kind = CTXK_NONE;
 }
 
@@ -1276,23 +1284,26 @@ static void confirm_drop_db(AppWindow* app, const char* db) {
     NameList* t = db_list_tables(db);
     int n = t ? t->count : 0;
     if (t) db_namelist_free(t);
-    char q[SQL_IDENT_MAX];
-    char* sql = sql_ident(q, sizeof(q), db) ? malloc(SQL_IDENT_MAX + 32) : NULL;   // il nome tra backtick: mai SQL
-    if (sql) snprintf(sql, SQL_IDENT_MAX + 32, "DROP DATABASE %s", q);
     snprintf(app->conf_title, sizeof(app->conf_title), "Drop database %.60s?", db);
     snprintf(app->conf_text, sizeof(app->conf_text), "Its %d table%s and all their data are deleted. This cannot be undone.", n, n == 1 ? "" : "s");
     snprintf(app->conf_btn, sizeof(app->conf_btn), "Drop database");
     snprintf(app->conf_done, sizeof(app->conf_done), "Database %.60s dropped", db);
-    confirm_open(app, db, sql, true);
+    confirm_open(app, db, NULL, true);                          // db_drop_database: nessun SQL composto qui
 }
 
 static void confirm_run(AppWindow* app) {
     app->conf_open = false;
-    if (!app->conf_sql || busy_guard(app)) return;
+    if ((!app->conf_sql && !app->conf_drop_db) || busy_guard(app)) return;
     if (!app->conf_drop_db && !use_database(app, app->conf_db)) { set_status(app, STATUS_ERROR, "Cannot use the database", app->conf_db); return; }
-    int total = 0;
-    char err[400];
-    int done = exec_statements(app->conf_sql, &total, err, sizeof(err));
+    int total = 1, done = 0;
+    char err[400] = "";
+    if (app->conf_drop_db) {
+        DbNameJob j = { app->conf_db, true, false, "" };
+        ui_call(db_name_job, &j);
+        done = j.ok;
+        snprintf(err, sizeof(err), "%s", j.err);
+    } else done = exec_statements(app->conf_sql, &total, err, sizeof(err));
+    app->conf_drop_db = false;
     update_session(app);
     refresh_tree(app);
     schema_view_invalidate(app->schema);

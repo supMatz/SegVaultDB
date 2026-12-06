@@ -436,6 +436,17 @@ unsigned long db_users_version(void);   // cambia a ogni modifica di utenti o pe
 // solo per un amministratore); false: rifiutato, motivo in err
 bool        db_endpoint_runas(const char* db, const char* definer, char* user_out, size_t un, bool* may_public,
                               char* err, size_t errn);
+// operazioni amministrative tipizzate (db_admin.c): nomi e bit, mai testo SQL composto da chi chiama. false = errore in
+// err (err può essere NULL). Le esegue l'utente della sessione (root nella GUI), con gli stessi controlli delle
+// istruzioni SQL. db_grant / db_revoke: privs = DB_PRIV_*; db NULL = tutti i database (*.*), table NULL = tutte le
+// tabelle del database (db.*); admin = WITH GRANT OPTION (grant) / REVOKE GRANT OPTION (revoke), solo con db NULL
+bool        db_use(const char* db, char* err, size_t n);
+bool        db_drop_database(const char* db, char* err, size_t n);
+bool        db_user_create(const char* user, const char* password, char* err, size_t n);
+bool        db_user_set_password(const char* user, const char* password, char* err, size_t n);
+bool        db_user_drop(const char* user, char* err, size_t n);
+bool        db_grant(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
+bool        db_revoke(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
 int         db_list_users(DbUserInfo* out, int max);
 unsigned    db_user_grant(const char* user, const char* db, const char* table);   // permessi dati proprio lì
 int         db_user_table_grants(const char* user, char (*db)[64], char (*table)[64], unsigned* privs, int max);

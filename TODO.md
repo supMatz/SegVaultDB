@@ -1641,7 +1641,7 @@ di CR-B10.
     grande: `server.c` 2 991). Controllo nella CI: `make check-sizes` (`tools/check_sizes.sh`) fallisce
     se un file di `src/` supera le 3 000 righe. **Resta in CR-M6:** le funzioni sopra le 150 righe.
 
-- [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
+- [x] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
   table_design,db_tools,grid_edit}.c` (circa 2 700 righe senza alcun riferimento a `platform.h` / `widget.h`),
   `Makefile:63` e `:101` (`segvault-server` compila `src/widgets/png_write.c` e `src/widgets/sql_text.c`),
@@ -1666,8 +1666,14 @@ di CR-B10.
     header di `platform` / `widgets`; il server e i test li prendono da lì. Poi (stesso giorno) anche `result_export` in
     `src/app/`: `export_rows(QueryResult*, ordine, n, ...)` / `export_rows_bin` senza la `TableView`; la griglia passa
     l'ordine visibile (filtro e ordinamento) da `src/widgets/view_export.h`; test senza finestra in `tests/test_export.c`.
-    `dump_database` della GUI usava già `sql_dump_database` di `src/app` (P4.6). **Resta:** `dump_database` fuori da `window.c` (`sv_dump_database` per GUI, API e CLI), funzioni tipizzate in
-    `db_api.h` per USE / GRANT / REVOKE / DROP invece del testo SQL.
+    `dump_database` della GUI usava già `sql_dump_database` di `src/app` (P4.6), che usa anche la CLI (`segvault-server
+    --dump`). **Fatto (2026-12-06):** funzioni tipizzate in `db_api.h` (`src/bridge/db_admin.c`): `db_use`,
+    `db_drop_database`, `db_user_create`, `db_user_set_password`, `db_user_drop`, `db_grant`, `db_revoke` (nomi e bit
+    `DB_PRIV_*`, mai testo SQL da chi chiama). Utenti e permessi vanno a `auth_user_set` / `auth_user_drop` / `auth_grant`
+    di `auth.c`, le stesse che usano le istruzioni SQL (controlli scritti una volta). La GUI (pannello utenti, cambio di
+    database, eliminazione di un database) le chiama in un thread con `ui_call`; il pannello mostra l'SQL equivalente
+    senza eseguirlo; ora si possono revocare anche permessi su nomi vecchi con backtick. Test in `tests/test_auth.c`.
+    **Resta (piccolo):** `GET /api/v1/databases/x/dump` nell'API HTTP.
 
 ### Basso
 

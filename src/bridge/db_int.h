@@ -259,6 +259,7 @@ extern _Thread_local void (*g_wait_leave)(void*);
 extern _Thread_local void (*g_wait_enter)(void*);
 
 // ── funzioni condivise fra i file del motore (db_*.c) ──
+void stmt_gate(void);   // lo statement di questo thread non è sicuro per le letture sospese: le aspetta
 void wr_acquire_db(void);
 void wait_outside_engine(unsigned long long seq, double deadline);
 bool uq_lock_deleted(uint64_t after);
