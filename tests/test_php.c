@@ -1276,17 +1276,24 @@ int main(int argc, char** argv) {
         unsetenv("SV_FAKE_XDEBUG");
 
         // ── P4.24: segvault.json del progetto: versione e impostazioni -d, un pool per configurazione, fermo se inattivo ──
-        char mw[1200], m[6][1300], mp[1400];
+        char mw[1200], m[7][1300], mp[1400];
         snprintf(mw, sizeof(mw), "%s/mwww", dir); mkdir(mw, 0755);
-        const char* mn[6] = { "m1", "m2", "m3", "m4", "m5", "m6" };
-        for (int i = 0; i < 6; i++) { snprintf(m[i], sizeof(m[i]), "%s/%s", mw, mn[i]); mkdir(m[i], 0755); }
+        const char* mn[7] = { "m1", "m2", "m3", "m4", "m5", "m6", "m7" };
+        for (int i = 0; i < 7; i++) { snprintf(m[i], sizeof(m[i]), "%s/%s", mw, mn[i]); mkdir(m[i], 0755); }
         snprintf(mp, sizeof(mp), "%s/public", m[4]); mkdir(mp, 0755);
-        for (int i = 0; i < 6; i++) put(i == 4 ? mp : m[i], "index.php", "echo\n");
+        for (int i = 0; i < 7; i++) put(i == 4 ? mp : m[i], "index.php", "echo\n");
         put(m[0], "segvault.json", "{ \"extensions\": [\"redis\"], \"ini\": { \"memory_limit\": \"1G\", \"display_errors\": false } }");
         put(m[1], "segvault.json", "{ \"ini\": { \"memory_limit\": \"256M\" } }");
         put(m[3], "segvault.json", "{ \"php\": \"8.3\" }");
         put(m[4], "segvault.json", "{ \"ini\": { \"memory_limit\": \"2G\", \"x y\": \"1\", \"evil\": \"a\\nb\" }, \"extensions\": [\"bad;name\", \"intl\"] }");
         put(m[5], "segvault.json", "{ not json");
+        {   // 90 impostazioni e un valore lungo (P3.11: oltre 80 righe e da 500 byte in su sparivano senza avviso)
+            char js[8192];
+            int k = snprintf(js, sizeof(js), "{ \"ini\": { \"error_log\": \"/tmp/%0600d\"", 0);
+            for (int i = 0; i < 90; i++) k += snprintf(js + k, sizeof(js) - (size_t)k, ", \"p%02d\": \"%d\"", i, i);
+            snprintf(js + k, sizeof(js) - (size_t)k, " } }");
+            put(m[6], "segvault.json", js);
+        }
         SvServerConfig cfg3 = { .port = 0, .static_dir = mw, .quiet = true, .php_cgi = self, .php_workers = 1, .timeout_ms = 5000,
                                 .php_versions = vers, .n_php_versions = 2, .php_idle_ms = 400 };
         s = start(&cfg3, &th);
@@ -1298,6 +1305,7 @@ int main(int argc, char** argv) {
             { "m4.localhost", p83, NULL, "memory_limit=1G", "\"php\": \"8.3\" chooses the version" },
             { "m5.localhost", self, "-d extension=intl -d memory_limit=2G", "bad", "segvault.json above public/; bad names and values skipped" },
             { "m6.localhost", self, NULL, "memory_limit", "invalid JSON: ignored" },
+            { "m7.localhost", self, "-d p89=89", NULL, "90 settings: none dropped" },
         };
         char pid_m1[40] = "", pid_m3[40] = "";
         for (size_t i = 0; i < sizeof(mc) / sizeof(mc[0]); i++) {

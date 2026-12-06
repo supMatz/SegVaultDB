@@ -853,7 +853,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     - *Windows platform layer* — `[code]`: per-monitor DPI v2 with fallbacks and `WM_DPICHANGED` handling (`src/platform/win32.c:82-112`, `334`) — fine.
     - *Nightly fuzzing is failing* — `[reproduced in CI]`: the scheduled `fuzz` workflow of 2026-11-24 (run 45394474620, target `exec`, seed = run number 8) failed with LeakSanitizer "66 728 byte(s) leaked in 3 allocation(s)" from `parse_select_core` (an `ASTNode` of a nested `SELECT` arm, `src/query/parser.c` via `parse_query`, `db_execute_impl`). The saved `fuzz-crash.bin` (a mangled `MERGE` / upsert) is only the last input — it does not leak on the current tree (replayed under ASan: lexer error, no leak) — so the leaking input is one of the earlier ones in that run. A leak per malformed statement grows a long-running server's memory under hostile or buggy clients. Re-run of the same target and seed on the 1.5.0 tree: see the note below.
 
-- [~] **P3.11 `[ARCH]` Hard-coded caps that silently drop data, rules or rows** — audit 2026-11-17 — all findings fixed 2026-11-24, plus two security findings (identifier injection, login throttle bypass)
+- [x] **P3.11 `[ARCH]` Hard-coded caps that silently drop data, rules or rows** — audit 2026-11-17 — all findings fixed 2026-11-24, plus two security findings (identifier injection, login throttle bypass)
   - **Root cause:** fixed-size arrays sized for "nobody will ever have more than N" with a `&& n < N` guard in the
     loop that fills them. The guard keeps memory safe but discards everything past N **without telling anyone**.
     Raising an engine limit (P1.11: 1024 columns, dynamic table / database lists) does not raise these copies,
@@ -978,6 +978,18 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `hpack_decode` (`src/server/h2.c`) dropped every header after the 512th of a block (the request went on
     without them); now the block is refused (`GOAWAY`), like HTTP/1's 431, and a failed `strdup` no longer
     leaves a NULL value.
+  - **Grep again 2026-12-06 (code added since: Redis, `segvault.json`, procs):** four more silent caps, all fixed with
+    tests. (1) Redis `SCAN` (`src/server/resp.c`): the results of one call stopped at 1 024 inside a hash bucket, but
+    the cursor moved to the next bucket, so the rest of that bucket was never returned; now a bucket is always read
+    whole (dynamic array; COUNT stays a hint, ~1 000 per call). Test: 5 000 keys, every one returned once. (2)
+    `segvault.json` (`src/server/server.c` `php_manifest`): extensions after the 40th, settings after 80 lines and
+    values of 500 bytes or more were skipped; the request buffer for the settings was 2 KB; a file over 16 KB was read
+    in half. Now dynamic, the buffer is 16 KB (the file limit) and a larger file is refused with a message. (3) PHP
+    pools (`src/server/fastcgi.c`): `fcgi_pool_spawn` kept the first 36 `-d` settings, `argv` 76 entries, the Windows
+    command line 4 400 bytes (truncated by `snprintf`); now all dynamic (Windows: CreateProcess reports an error past
+    32 767 characters). Test: a `segvault.json` with 90 settings and a 600-byte value in `tests/test_php.c`. (4) The
+    project folders watched for `procs` stopped at 64 (later projects never started their processes); now a growing
+    list. Remaining hits are the bounded, documented ones above (FastCGI argv 76 is no longer one of them).
 
 - [~] **P3.12 `[ARCH]` Engine limits still sized for the pre-1.5 world (loud, but below MySQL)** — audit 2026-11-17 (1 fixed 2026-11-24)
   - **Why it matters:** these fail with an error, so no data is lost, but they turn a working XAMPP project

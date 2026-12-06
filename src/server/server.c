@@ -1896,8 +1896,10 @@ static JsonVal* manifest_load(const char* root, char* where, size_t wn) {
     if (!f) return NULL;
     char buf[16384];
     size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    bool more = fgetc(f) != EOF;
     fclose(f);
     buf[n] = '\0';
+    if (more) { fprintf(stderr, "[segvault.json] %s is larger than 16 KB: ignored\n", p); return NULL; }   // (P3.11: era letto a metà)
     char err[200];
     JsonVal* j = json_parse(buf, n, err, sizeof(err));
     if (!j || j->type != JSON_OBJECT) { json_free(j); fprintf(stderr, "[segvault.json] %s is not valid JSON: ignored (%s)\n", p, j ? "not an object" : err); return NULL; }
@@ -1911,25 +1913,29 @@ bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en
     const JsonVal* v = json_get(j, "php");
     if (v && v->type == JSON_STRING && fcgi_version_match(v->str, v->str)) snprintf(ver, vn, "%.20s", v->str);
     else if (v && v->type == JSON_NUMBER && v->num_text) snprintf(ver, vn, "%.20s", v->num_text);   // "php": 8.3
-    char* lines[80];
-    int nl = 0;
+    // righe senza tetto (P3.11: oltre 40 estensioni / 80 righe e i valori da 500 byte in su sparivano senza avviso);
+    // il file è al massimo 16 KB
     const JsonVal* ex = json_get(j, "extensions");
-    for (int i = 0; ex && ex->type == JSON_ARRAY && i < ex->count && nl < 40; i++) {
+    const JsonVal* ini = json_get(j, "ini");
+    int cap = (ex && ex->type == JSON_ARRAY ? ex->count : 0) + (ini && ini->type == JSON_OBJECT ? ini->count : 0);
+    char** lines = malloc(sizeof(char*) * (size_t)(cap ? cap : 1));
+    int nl = 0;
+    if (!lines) { json_free(j); return false; }
+    for (int i = 0; ex && ex->type == JSON_ARRAY && i < ex->count; i++) {
         const JsonVal* e = &ex->items[i];
         if (e->type != JSON_STRING || !ini_name_ok(e->str, e->len)) continue;
         bool zend = !strcmp(e->str, "opcache") || !strcmp(e->str, "xdebug");   // estensioni Zend
         size_t l = e->len + 20;
         if ((lines[nl] = malloc(l))) { snprintf(lines[nl], l, "%s=%s", zend ? "zend_extension" : "extension", e->str); nl++; }
     }
-    const JsonVal* ini = json_get(j, "ini");
-    for (int i = 0; ini && ini->type == JSON_OBJECT && i < ini->count && nl < 80; i++) {
+    for (int i = 0; ini && ini->type == JSON_OBJECT && i < ini->count; i++) {
         const char* k = ini->keys[i];
         const JsonVal* x = &ini->items[i];
-        char val[520];
-        if (x->type == JSON_STRING && x->len < 500 && !memchr(x->str, '\n', x->len) && !memchr(x->str, '\r', x->len) && strlen(x->str) == x->len)
-            snprintf(val, sizeof(val), "%s", x->str);
-        else if (x->type == JSON_NUMBER && x->num_text) snprintf(val, sizeof(val), "%.500s", x->num_text);
-        else if (x->type == JSON_BOOL) snprintf(val, sizeof(val), "%s", x->boolean ? "On" : "Off");
+        const char* val;
+        if (x->type == JSON_STRING && !memchr(x->str, '\n', x->len) && !memchr(x->str, '\r', x->len) && strlen(x->str) == x->len)
+            val = x->str;
+        else if (x->type == JSON_NUMBER && x->num_text) val = x->num_text;
+        else if (x->type == JSON_BOOL) val = x->boolean ? "On" : "Off";
         else continue;
         if (!ini_name_ok(k, strlen(k))) continue;
         size_t l = strlen(k) + strlen(val) + 2;
@@ -1938,13 +1944,17 @@ bool php_manifest(const char* root, char* ver, size_t vn, char* extra, size_t en
     json_free(j);
     qsort(lines, (size_t)nl, sizeof(char*), cmp_str);
     size_t at = 0;
+    bool cut = false;
     for (int i = 0; i < nl; i++) {
         size_t l = strlen(lines[i]);
         if (at + l + 2 < en) { memcpy(extra + at, lines[i], l); at += l; extra[at++] = '\n'; }
+        else cut = true;
         free(lines[i]);
     }
+    free(lines);
     if (at) at--;                                          // (senza l'ultimo a capo)
     extra[at] = '\0';
+    if (cut) fprintf(stderr, "[segvault.json] %s: the PHP settings do not fit in %u bytes: some are ignored\n", where, (unsigned)en);
     return true;
 }
 
@@ -2169,17 +2179,20 @@ FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, const cha
     mx_unlock(&s->svc_mx);
     if (!p && !failed) {
         char (*buf)[1400] = malloc(36 * 1400);
-        const char* ini[36 + 80];
+        int nx = 1;
+        for (const char* q = extra; *q; q++) nx += *q == '\n';
+        const char** ini = malloc(sizeof(char*) * (size_t)(36 + nx));   // (P3.11: erano 80 righe al massimo)
         char* ex = strdup(extra);
         char perr[300] = "out of memory";
         FcgiPool* np = NULL;
-        if (buf && ex) {
+        if (buf && ex && ini) {
             int n = php_ini_build(s, path, ini, buf);
-            for (char* l = strtok(ex, "\n"); l && n < 36 + 80; l = strtok(NULL, "\n")) ini[n++] = l;   // (dopo: vincono le loro)
+            for (char* l = strtok(ex, "\n"); l && n < 36 + nx; l = strtok(NULL, "\n")) ini[n++] = l;   // (dopo: vincono le loro)
             np = fcgi_pool_spawn(path, s->cfg.php_workers, ini, n, perr, sizeof(perr));
         }
         free(buf);
         free(ex);
+        free(ini);
         mx_lock(&s->svc_mx);
         if (s->php == def && def) {                       // (PHP non è stato fermato nel frattempo)
             if (slot < 0) for (int i = 0; i < PHP_CFG && slot < 0; i++) if (!s->pcfg[i].key) slot = i;
@@ -2231,7 +2244,13 @@ void proj_procs(SvServer* s, const char* root) {
     mx_lock(&s->svc_mx);
     bool seen = false;
     for (int i = 0; i < s->n_proc_roots && !seen; i++) seen = !strcmp(s->proc_roots[i], root);
-    if (!seen && s->n_proc_roots < 64) s->proc_roots[s->n_proc_roots++] = strdup(root);
+    if (!seen) {                                           // (P3.11: oltre 64 progetti i loro procs non partivano)
+        char** nr = realloc(s->proc_roots, sizeof(char*) * (size_t)(s->n_proc_roots + 1));
+        char* d = nr ? strdup(root) : NULL;
+        if (nr) s->proc_roots = nr;
+        if (d) s->proc_roots[s->n_proc_roots++] = d;
+        else seen = true;                                  // senza memoria: non si avvia (e non si riprova a vuoto)
+    }
     mx_unlock(&s->svc_mx);
     if (seen) return;
     char where[4200];
@@ -2850,6 +2869,7 @@ void sv_server_free(SvServer* s) {
     for (int i = 0; i < s->n_sites; i++) { free(s->sites[i].dir); free(s->sites[i].proc); }
     free(s->sites);
     for (int i = 0; i < s->n_proc_roots; i++) free(s->proc_roots[i]);
+    free(s->proc_roots);
     for (int i = 0; i < PHP_REFS; i++) if (s->php_refs[i].pool) fcgi_pool_free(s->php_refs[i].pool);   // s->php e le altre versioni
     for (int i = 0; i < s->npv; i++) free(s->pv[i].path);
     free(s->php_cgi_path);
