@@ -1,8 +1,8 @@
 #include "../../include/sv_strbuf.h"
 #include "result_export.h"
 #include "../table/binesc.h"
-#include "../app/grid_edit.h"
-#include "../app/export_bin.h"
+#include "grid_edit.h"
+#include "export_bin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,27 +141,30 @@ static void md_text(Buf* b, const char* s) {
     }
 }
 
-unsigned char* export_result_bin(const TableView* tv, ExportFormat f, const ExportOptions* opt, const char* title, size_t* len) {
+unsigned char* export_rows_bin(const QueryResult* r, const int* order, int nr, ExportFormat f, const ExportOptions* opt,
+                               const char* title, size_t* len) {
     if (!export_is_binary(f)) {
-        char* t = export_result(tv, f, opt);
+        char* t = export_rows(r, order, nr, f, opt);
         if (t) *len = strlen(t);
         return (unsigned char*)t;
     }
-    if (!tv || !tv->result || tv->result->num_cols <= 0 || tv->msg_kind != TABLE_MSG_NONE) return NULL;
-    int nr = table_view_row_count(tv);
-    int* order = malloc(sizeof(int) * (size_t)(nr ? nr : 1));
-    if (!order) return NULL;
-    for (int i = 0; i < nr; i++) order[i] = table_view_source_row(tv, i);
-    uint8_t* b = f == EXPORT_XLSX ? export_xlsx(tv->result, order, nr, len) : export_pdf(tv->result, order, nr, title, len);
-    free(order);
+    if (!r || r->num_cols <= 0) return NULL;
+    int* own = NULL;
+    if (!order) {                                   // ordine naturale
+        own = malloc(sizeof(int) * (size_t)(nr ? nr : 1));
+        if (!own) return NULL;
+        for (int i = 0; i < nr; i++) own[i] = i;
+        order = own;
+    }
+    uint8_t* b = f == EXPORT_XLSX ? export_xlsx(r, order, nr, len) : export_pdf(r, order, nr, title, len);
+    free(own);
     return b;
 }
 
-char* export_result(const TableView* tv, ExportFormat f, const ExportOptions* opt) {
+char* export_rows(const QueryResult* r, const int* order, int nr, ExportFormat f, const ExportOptions* opt) {
     if (export_is_binary(f)) return NULL;
-    if (!tv || !tv->result || tv->result->num_cols <= 0 || tv->msg_kind != TABLE_MSG_NONE) return NULL;
-    const QueryResult* r = tv->result;
-    int nc = r->num_cols, nr = table_view_row_count(tv);
+    if (!r || r->num_cols <= 0) return NULL;
+    int nc = r->num_cols;
     ExportOptions def = { ',', true, false, true, "my_table" };
     if (!opt) opt = &def;
     Buf b = {0};
@@ -175,7 +178,7 @@ char* export_result(const TableView* tv, ExportFormat f, const ExportOptions* op
                 puts_(&b, "\r\n");
             }
             for (int i = 0; i < nr; i++) {
-                const Row* row = &r->rows[table_view_source_row(tv, i)];
+                const Row* row = &r->rows[(order ? order[i] : i)];
                 for (int c = 0; c < nc && c < row->num_cells; c++) {
                     if (c) putc_(&b, d);
                     const Cell* cell = &row->cells[c];
@@ -189,7 +192,7 @@ char* export_result(const TableView* tv, ExportFormat f, const ExportOptions* op
         case EXPORT_JSON:
             putc_(&b, '[');
             for (int i = 0; i < nr; i++) {
-                const Row* row = &r->rows[table_view_source_row(tv, i)];
+                const Row* row = &r->rows[(order ? order[i] : i)];
                 puts_(&b, i ? "," : "");
                 puts_(&b, nl);
                 puts_(&b, opt->json_pretty ? "  {" : "{");
@@ -222,7 +225,7 @@ char* export_result(const TableView* tv, ExportFormat f, const ExportOptions* op
             }
             putc_(&b, '\n');
             for (int i = 0; i < nr; i++) {
-                const Row* row = &r->rows[table_view_source_row(tv, i)];
+                const Row* row = &r->rows[(order ? order[i] : i)];
                 puts_(&b, "|");
                 for (int c = 0; c < nc && c < row->num_cells; c++) {
                     putc_(&b, ' ');
@@ -241,7 +244,7 @@ char* export_result(const TableView* tv, ExportFormat f, const ExportOptions* op
             for (int c = 0; c < nc; c++) { puts_(&b, "<th>"); html_text(&b, r->col_names[c] ? r->col_names[c] : ""); puts_(&b, "</th>"); }
             puts_(&b, "</tr>\n");
             for (int i = 0; i < nr; i++) {
-                const Row* row = &r->rows[table_view_source_row(tv, i)];
+                const Row* row = &r->rows[(order ? order[i] : i)];
                 puts_(&b, "<tr>");
                 for (int c = 0; c < nc && c < row->num_cells; c++) {
                     const Cell* cell = &row->cells[c];
@@ -272,7 +275,7 @@ char* export_result(const TableView* tv, ExportFormat f, const ExportOptions* op
             puts_(&head, ") VALUES (");
             if (head.oom) { free(head.p); b.oom = true; break; }
             for (int i = 0; i < nr; i++) {
-                const Row* row = &r->rows[table_view_source_row(tv, i)];
+                const Row* row = &r->rows[(order ? order[i] : i)];
                 puts_(&b, head.p);
                 for (int c = 0; c < nc && c < row->num_cells; c++) {
                     char* lit = export_sql_literal(&row->cells[c]);
