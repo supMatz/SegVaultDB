@@ -54,6 +54,7 @@ test_table_design_asan
 test_schema_model
 test_schema_model_asan
 test_db_tools
+test_sites
 test_db_tools_asan
 test_png
 test_png_asan
