@@ -1617,6 +1617,11 @@ di CR-B10.
     import / export), `window_panels.c` (impostazioni, About, SQL supportato, scorciatoie), `window_find.c` (barra
     comandi), `window_draw.c` (disegno, grafico, temi), `window_history.c` (cronologia, query salvate); tipi e funzioni
     condivisi in `src/widgets/window_int.h`. **Resta:** `db_api.c`, `parser.c`, `select.c`, `executor.c`.
+  - **Fatto, `select.c` (2026-12-06):** 5 320 → 2 893 righe. `select_plan.c` (vettori di espressioni, WITH RECURSIVE,
+    analisi delle condizioni, ordine dei join, 1 407), `select_window.c` (funzioni finestra), `explain.c` (EXPLAIN),
+    `select_lateral.c` (LATERAL, JSON_TABLE, GENERATE_SERIES); `Combos`, `ArmState` e i limiti in `exec_int.h`. Fuzzer
+    differenziale dopo il taglio: 100 377 query, 0 diverse. **Resta:** `db_api.c` (6 142), `parser.c` (6 032),
+    `executor.c` (4 079).
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
