@@ -416,3 +416,15 @@ bool dec_to_i64(const Dec* a, int64_t* v) {
     else { if (m > (uint64_t)INT64_MAX) return false; *v = (int64_t)m; }
     return true;
 }
+
+bool dec_to_u64(const Dec* a, uint64_t* v) {
+    Dec r;
+    if (!dec_round(a, 0, &r) || r.n > 3 || (r.neg && !dec_is_zero(&r))) return false;
+    uint64_t m = 0;
+    for (int i = r.n - 1; i >= 0; i--) {
+        if (m > (UINT64_MAX - r.d[i]) / BASE) return false;
+        m = m * BASE + r.d[i];
+    }
+    *v = m;
+    return true;
+}

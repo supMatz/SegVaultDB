@@ -36,7 +36,7 @@ bool ev_text_long(EvalVal* out, const char* s, size_t n) {
     if (!p) return false;
     memcpy(p, s, n);
     p[n] = '\0';
-    out->null = false; out->is_num = out->is_int = false; out->is_dec = false;
+    out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->is_unsigned = false;
     out->str = p;
     return true;
 }
@@ -158,8 +158,9 @@ static void uservar_get(const char* name, EvalVal* out) {
     if (u->is_int) { ev_int(out, u->inum); return; }
     if (u->is_num && !u->text) { ev_num(out, u->num); return; }
     if (u->is_num) { out->null = false; out->is_num = true; out->is_int = false; out->num = u->num; out->ci = false; out->str = u->text;
+                     out->is_unsigned = false;
                      Dec ud; out->is_dec = u->text && dec_parse(u->text, &ud); return; }   // @v = 0.10: resta esatto
-    out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;
+    out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->is_unsigned = false;
     out->str = u->text ? u->text : "";
 }
 
@@ -230,13 +231,27 @@ static uint64_t bit_operand(const EvalVal* v) {
     return d >= 18446744073709551615.0 ? UINT64_MAX : (uint64_t)llround(d);
 }
 void ev_unsigned(EvalCtx* c, EvalVal* out, uint64_t r) {
-    if (r <= (uint64_t)INT64_MAX) { ev_int(out, (int64_t)r); return; }
+    if (r <= (uint64_t)INT64_MAX) { ev_int(out, (int64_t)r); out->is_unsigned = true; return; }
     char b[24];
     snprintf(b, sizeof(b), "%llu", (unsigned long long)r);
     ev_set_text(c, out, b, strlen(b));
     out->is_num = true;
     out->is_dec = true;                 // intero senza segno oltre 2^63: esatto come decimale
+    out->is_unsigned = true;
     out->num = (double)r;
+}
+
+// + - * con almeno un operando UNSIGNED: il risultato è UNSIGNED e deve stare in [0, 2^64-1], altrimenti MySQL dà
+// l'errore 1690 "BIGINT UNSIGNED value is out of range" (CR-B10). false = operandi non interi, non applicabile
+static bool uint_arith(EvalCtx* c, EvalVal* out, OpType op, const EvalVal* a, const EvalVal* b) {
+    Dec x, y, r;
+    if (!ev_get_dec(a, &x) || !ev_get_dec(b, &y)) return false;
+    bool ok = op == OP_PLUS ? dec_add(&x, &y, &r) : op == OP_MINUS ? dec_sub(&x, &y, &r) : dec_mul(&x, &y, &r);
+    uint64_t u;
+    if (ok && dec_to_u64(&r, &u)) { ev_unsigned(c, out, u); return true; }
+    ctx_error(c, "BIGINT UNSIGNED value is out of range in '%s'", op == OP_PLUS ? "+" : op == OP_MINUS ? "-" : "*");
+    ev_null(out);
+    return true;
 }
 
 // operatori di MySQL e variabili, scritti dal parser come funzioni interne "__..."
@@ -1865,16 +1880,19 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         return;
     }
     if (FIS("MOD")) {
+        bool ures = a[0].is_unsigned && ev_int_operand(&a[1]);       // come l'operatore %: tipo del dividendo
         if (a[0].is_int && a[1].is_int) {
             if (a[1].inum == 0) { ev_null(out); return; }
-            if (a[1].inum == -1) { ev_int(out, 0); return; }
+            if (a[1].inum == -1) { ev_int(out, 0); out->is_unsigned = ures; return; }
             ev_int(out, a[0].inum % a[1].inum);
+            out->is_unsigned = ures;
             return;
         }
         Dec ndy;
         if (ev_dec_pair(&a[0], &a[1], &ndx, &ndy)) {                 // come l'operatore %
             if (dec_is_zero(&ndy) || !dec_mod(&ndx, &ndy, &ndr)) { ev_null(out); return; }
             ev_dec(out, &ndr);
+            out->is_unsigned = ures;
             return;
         }
         double y = ev_as_num(&a[1]);
@@ -2135,6 +2153,7 @@ bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
             EvalVal keep = a->best;
             if (!ev_text_long(&a->best, keep.str, strlen(keep.str))) { ctx_error(c, "%s", "Out of memory"); return false; }
             a->best.is_num = keep.is_num; a->best.is_int = keep.is_int; a->best.is_dec = keep.is_dec;
+            a->best.is_unsigned = keep.is_unsigned;
             a->best.inum = keep.inum; a->best.num = keep.num; a->best.ci = keep.ci;
         }
         a->have_best = true;
@@ -2144,7 +2163,7 @@ bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
 static void agg_acc_final(const AggAcc* a, EvalVal* out) {
     if (a->kind == AGG_GCONCAT) {                                // il testo resta dell'accumulatore (chi lo usa lo copia)
         if (!a->gc_any) { ev_null(out); return; }
-        out->null = false; out->is_num = out->is_int = false; out->is_dec = false;
+        out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->is_unsigned = false;
         out->str = a->gc.p ? a->gc.p : "";
         return;
     }
@@ -2228,12 +2247,13 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
 
 void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     out->ci = false;                       // lo imposta solo la lettura di una colonna _ci (e chi la copia)
+    out->is_unsigned = false;              // lo imposta solo un intero senza segno (CAST, colonna UNSIGNED)
     if (!e) { ev_null(out); return; }
     switch (e->type) {
         case EXPR_NULL:   ev_null(out); return;
         case EXPR_INT:    ev_int(out, e->int_val); return;
         case EXPR_FLOAT:  if (e->col_name[0]) ev_dec_text(out, e->col_name, false); else ev_num(out, e->float_val); return;
-        case EXPR_STRING: out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->str = e->str_val ? e->str_val : ""; return;
+        case EXPR_STRING: out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->is_unsigned = false; out->str = e->str_val ? e->str_val : ""; return;
         case EXPR_COLUMN: {
             if (e->bound < 0) {                                  // alias della SELECT
                 int k = -e->bound - 1;
@@ -2349,6 +2369,9 @@ void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                 case OP_LIKE:     ev_int(out, like_match_cs(ev_s(&a), ev_s(&b), '\\', ck == 1)); return;
                 case OP_NOT_LIKE: ev_int(out, !like_match_cs(ev_s(&a), ev_s(&b), '\\', ck == 1)); return;
                 case OP_PLUS: case OP_MINUS: case OP_MUL: {
+                    // un intero UNSIGNED rende UNSIGNED il risultato: fuori da [0, 2^64-1] è l'errore di MySQL
+                    if ((a.is_unsigned || b.is_unsigned) && ev_int_operand(&a) && ev_int_operand(&b) &&
+                        uint_arith(c, out, e->op, &a, &b)) return;
                     Dec dx, dy, dr;
                     if (ev_dec_pair(&a, &b, &dx, &dy)) {             // decimali esatti (scala: max per + -, somma per *)
                         bool ok = e->op == OP_PLUS ? dec_add(&dx, &dy, &dr) : e->op == OP_MINUS ? dec_sub(&dx, &dy, &dr) : dec_mul(&dx, &dy, &dr);
@@ -2375,15 +2398,20 @@ void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                     return;
                 }
                 case OP_MOD: {                                   // come MOD(a, b)
+                    // MySQL: il resto è UNSIGNED se lo è il dividendo e il divisore è un intero (con un DECIMAL o
+                    // un testo resta con segno). Il valore non può essere negativo con un dividendo unsigned.
+                    bool ures = a.is_unsigned && ev_int_operand(&b);
                     Dec dx, dy, dr;
                     if (ev_dec_pair(&a, &b, &dx, &dy)) {
                         if (dec_is_zero(&dy) || !dec_mod(&dx, &dy, &dr)) { ev_null(out); return; }
                         ev_dec(out, &dr);
+                        out->is_unsigned = ures;
                         return;
                     }
                     if (a.is_int && b.is_int) {
                         if (b.inum == 0) { ev_null(out); return; }
                         ev_int(out, b.inum == -1 ? 0 : a.inum % b.inum);
+                        out->is_unsigned = ures;
                         return;
                     }
                     double y = ev_as_num(&b);

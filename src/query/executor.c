@@ -1661,7 +1661,7 @@ static void dup_record(const TableSchema* ts, const Tuple* row, const int* cols,
     for (int c = 0; c < ts->num_columns; c++) {
         if (row->values[c].is_null) continue;
         EvalVal ev;
-        ev_from_value(&ev, &row->values[c], ts->columns[c].type);
+        ev_from_col(&ev, &row->values[c], &ts->columns[c]);   // BIGINT UNSIGNED oltre 2^63: il valore senza segno
         g_dup.text[c] = sv_strdup(ev_s(&ev));
     }
 }

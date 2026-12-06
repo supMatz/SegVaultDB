@@ -110,6 +110,7 @@ bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_ind
 void key_set(SortKey* k, const EvalVal* v) {
     k->null = v->null; k->is_num = v->is_num; k->is_int = v->is_int; k->inum = v->inum; k->num = v->num; k->ci = v->ci && !v->is_num;
     k->is_dec = !v->null && v->is_dec;
+    k->is_unsigned = !v->null && v->is_unsigned;
     k->str = (v->null || (v->is_num && !v->str)) ? NULL : sv_strdup(ev_s(v));
 }
 
@@ -119,6 +120,7 @@ void ev_from_oval(EvalVal* v, const OVal* o) {
     v->str = o->str ? o->str : (o->is_num ? NULL : "");
     v->ci = o->ci;
     v->is_dec = o->is_dec && v->str;
+    v->is_unsigned = o->is_unsigned;
 }
 
 int key_cmp(const SortKey* a, const SortKey* b) {
@@ -274,6 +276,7 @@ static void orows_set(ORows* r, SortKey* k, const EvalVal* v) {
     if (!r->sarena) { key_set(k, v); return; }
     k->null = v->null; k->is_num = v->is_num; k->is_int = v->is_int; k->inum = v->inum; k->num = v->num; k->ci = v->ci && !v->is_num;
     k->is_dec = !v->null && v->is_dec;
+    k->is_unsigned = !v->null && v->is_unsigned;
     k->str = NULL;
     if (v->null || (v->is_num && !v->str)) return;
     const char* t = ev_s(v);
@@ -2501,9 +2504,9 @@ void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             if (rows->nrows > 1) { ctx_error(c, "%s", "Subquery used as a value returned more than one row"); ev_null(out); break; }
             ev_from_oval(out, orow(rows, 0));
             if (!cached && !out->null && out->str) {         // le righe vengono liberate: il testo va copiato (un NULL resta NULL)
-                bool num = out->is_num, isint = out->is_int, dc = out->is_dec;
+                bool num = out->is_num, isint = out->is_int, dc = out->is_dec, us = out->is_unsigned;
                 if (!ev_text_long(out, out->str, strlen(out->str))) { ctx_error(c, "%s", "Out of memory"); ev_null(out); }
-                else { out->is_num = num; out->is_int = isint; out->is_dec = dc; }
+                else { out->is_num = num; out->is_int = isint; out->is_dec = dc; out->is_unsigned = us; }
             }
             break;
         default: {                                            // ANY / ALL (IN, NOT IN)
@@ -2536,7 +2539,7 @@ void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                     OVal o;
                     memset(&o, 0, sizeof(o));
                     o.null = false; o.is_num = a.is_num; o.is_int = a.is_int; o.inum = a.inum; o.num = a.num; o.ci = a.ci && !a.is_num;
-                    o.is_dec = a.is_dec;
+                    o.is_dec = a.is_dec; o.is_unsigned = a.is_unsigned;
                     o.str = (char*)(a.is_num && !a.is_dec ? NULL : ev_s(&a));
                     char key[KEY_BUF];
                     oval_key(&o, key, sizeof(key));

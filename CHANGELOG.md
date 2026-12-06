@@ -13,6 +13,11 @@
 - Corretto: `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
 - `ALTER TABLE ... ADD COLUMN ... AFTER x` / `FIRST` mettono la colonna in quella posizione (prima in fondo);
   `MODIFY` / `CHANGE` applicano anche `COMMENT` e `AFTER` / `FIRST`.
+- **Aritmetica `UNSIGNED` come MySQL (CR-B10):** con un intero `UNSIGNED` (una colonna o `CAST(... AS UNSIGNED)`) il
+  risultato di `+`, `-`, `*`, `DIV` e `MOD` resta `UNSIGNED`; un risultato negativo o oltre 2^64-1 dà l'errore
+  "BIGINT UNSIGNED value is out of range" invece di un valore con segno (prima `CAST(2 AS UNSIGNED) - 3` dava `-1`).
+  Un `DECIMAL` o un testo restano con segno, come MySQL; il tipo attraversa risultati e subquery e `VALUES()` in
+  `ON DUPLICATE KEY UPDATE` restituisce il valore senza segno. Test in `tests/test_mysql.c`.
 - phpMyAdmin funziona per intero, compresi esportazione e reimportazione: i dump di phpMyAdmin non perdono più
   AUTO_INCREMENT (`ALTER TABLE ... MODIFY ... AUTO_INCREMENT, AUTO_INCREMENT = n`). Nuovi: `USE information_schema`,
   opzioni di tabella in `ALTER TABLE`, `SHOW BINLOG EVENTS` / `REPLICA STATUS` e simili (vuoti), variabili di stato

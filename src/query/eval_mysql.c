@@ -399,8 +399,27 @@ static bool my_rand(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
     return true;
 }
 
+// decimale esatto di un operando di DIV: un DECIMAL, un intero o un testo numerico (MySQL converte il testo)
+static bool intdiv_dec(const EvalVal* v, Dec* d) {
+    if (ev_get_dec(v, d)) return true;
+    return !v->is_num && v->str && dec_parse(v->str, d);
+}
+
 // a DIV b: esatto per interi e decimali (AUD-3: prima un double)
 static bool my_intdiv(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    // con un operando UNSIGNED il risultato è UNSIGNED (anche con un DECIMAL o un testo, come MySQL): un quoziente
+    // negativo o oltre 2^64-1 è l'errore 1690 (CR-B10)
+    if (a[0].is_unsigned || a[1].is_unsigned) {
+        Dec dx, dy, dq;
+        uint64_t uv;
+        if (intdiv_dec(&a[0], &dx) && intdiv_dec(&a[1], &dy)) {
+            if (dec_is_zero(&dy)) { ev_null(out); return true; }
+            if (dec_intdiv(&dx, &dy, &dq) && dec_to_u64(&dq, &uv)) { ev_unsigned(c, out, uv); return true; }
+            ctx_error(c, "%s", "BIGINT UNSIGNED value is out of range in 'DIV'");
+            ev_null(out);
+            return true;
+        }
+    }
     if (a[0].is_int && a[1].is_int) {
         if (a[1].inum == 0) { ev_null(out); return true; }
         if (a[0].inum == INT64_MIN && a[1].inum == -1) { ctx_error(c, "%s", "BIGINT value is out of range in 'DIV'"); ev_null(out); return true; }

@@ -1788,12 +1788,15 @@ di CR-B10.
 
 - [~] **CR-B10 · Differenze da MySQL trovate con le prove del 2026-11-27 (parte aperta)** — le correzioni fatte sono
   nel CHANGELOG (1.5.0–1.5.2 e Unreleased); restano:
-  - l'aritmetica non tiene il tipo unsigned: `CAST(2 AS UNSIGNED) - 3` dà `-1`, MySQL l'errore "BIGINT UNSIGNED value
-    is out of range";
+  - ~~l'aritmetica non tiene il tipo unsigned: `CAST(2 AS UNSIGNED) - 3` dà `-1`, MySQL l'errore "BIGINT UNSIGNED value
+    is out of range"~~ — **corretto 2026-12-06:** `EvalVal.is_unsigned` (impostato da `CAST(... AS UNSIGNED)`, dalle
+    colonne UNSIGNED e da `ev_unsigned`) rende UNSIGNED il risultato di `+`, `-`, `*`, `DIV` e `MOD`; un valore
+    negativo o oltre 2^64-1 dà l'errore 1690, mentre un DECIMAL o un testo restano con segno come MySQL. Il tipo
+    attraversa risultati, subquery e `OVal` (`SortKey.is_unsigned`); test in `tests/test_mysql.c`;
   - ~~`ADD COLUMN … AFTER x` / `FIRST` sono accettati ma la colonna va in fondo~~ — **corretto 2026-12-06:** `ADD COLUMN`
     riscriveva già la tabella, ora con la colonna al suo posto (mappa delle righe e colonne dei vincoli spostate di uno);
-    resta dopo un riavvio e dopo un crash; test in `tests/test_mysql.c`. Resta `MODIFY / CHANGE ... AFTER` (spostare una
-    colonna esistente: accettato senza effetto);
+    resta dopo un riavvio e dopo un crash; test in `tests/test_mysql.c`. Anche `MODIFY / CHANGE ... AFTER|FIRST`
+    spostano la colonna esistente (stessi test);
   - ~~un `DOUBLE` che trabocca dà NULL; `-(-9223372036854775808)` un double~~ — **corretto 2026-11-28:** `+ - * /`,
     `EXP`, `POW` con risultato infinito danno "DOUBLE value is out of range in '…'" (`ev_num_range`), `-(-2^63)`
     l'errore BIGINT (`ABS` era già a posto da AUD-3); test in `tests/test_sql.c`;

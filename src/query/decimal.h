@@ -28,6 +28,7 @@ void   dec_from_u64(uint64_t v, Dec* out);
 size_t dec_format(const Dec* a, char* out, size_t n);  // con esattamente a->scale cifre decimali
 double dec_to_double(const Dec* a);
 bool   dec_to_i64(const Dec* a, int64_t* v);           // solo se intero (scala 0 dopo l'arrotondamento) e nel campo
+bool   dec_to_u64(const Dec* a, uint64_t* v);          // solo se intero non negativo e <= 2^64-1
 int    dec_cmp(const Dec* a, const Dec* b);
 bool   dec_add(const Dec* a, const Dec* b, Dec* out);  // false = oltre 81 cifre
 bool   dec_sub(const Dec* a, const Dec* b, Dec* out);

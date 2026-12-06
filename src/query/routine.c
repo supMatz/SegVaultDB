@@ -374,7 +374,7 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
                 const Cell* cell = &c->res->rows[c->pos].cells[k];
                 EvalVal v2;
                 if (cell->is_null) ev_null(&v2);
-                else { v2.null = false; v2.is_num = v2.is_int = false; v2.ci = false; v2.is_dec = false; v2.str = cell->value ? cell->value : ""; }
+                else { v2.null = false; v2.is_num = v2.is_int = false; v2.ci = false; v2.is_dec = false; v2.is_unsigned = false; v2.str = cell->value ? cell->value : ""; }
                 const char* f = rt_assign(ctx, sc, ts, newt, t->names[k], &v2, msg, mn);
                 if (f) return f;
             }
@@ -911,6 +911,7 @@ void rt_eval_function(ASTExpr* e, EvalCtx* c, EvalVal* out) {
                     const char* tx = tmp.str;
                     ev_set_text(c, out, tx, strlen(tx));
                     out->is_num = tmp.is_num; out->is_int = tmp.is_int; out->num = tmp.num; out->inum = tmp.inum; out->is_dec = tmp.is_dec;
+                    out->is_unsigned = tmp.is_unsigned;
                 } else ev_copy(out, &tmp);
                 if (tv.owns_str) free(tv.str_val);
             }
