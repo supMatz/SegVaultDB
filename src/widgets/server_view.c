@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "line_edit.h"
 #include "button.h"
+#include "sites_view.h"
 #include "../server/server.h"
 #include "../server/fastcgi.h"
 #include "../server/tls.h"
@@ -162,7 +163,7 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
     HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
-    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_COUNT
+    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_COUNT
 };
 
 enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY };
@@ -220,7 +221,13 @@ struct ServerPanel {
     int             flash_hit;
     uint64_t        flash_until;
     // pagina Monitor
-    int             tab;             // 0 = registro delle richieste, 1 = Monitor
+    int             tab;             // 0 = registro delle richieste, 1 = Monitor, 2 = siti (la prima, predefinita)
+    SitesView*      sites_view;      // scheda dei siti (sites_view.c)
+    Rect            sites_area;
+    char            site_filter[64]; // registro: solo le richieste di questo sito ("" = tutte)
+    char            php_names[8][24];// versioni di PHP trovate (per la scheda dei siti)
+    int             n_php_names;
+    uint64_t        last_sites;      // ultima lettura dei siti (nuove cartelle create fuori dall'app)
     SvBucket        series[MON_SECS];
     DbEngineStats   es;
     bool            have_es;
@@ -250,7 +257,59 @@ ServerPanel* server_panel_create(PlatformWindow* win) {
     p->btn_editor = button_create(0, 0, 0, 0, "Open SQL editor", on_editor, p);
     if (p->btn_toggle) button_set_hint(p->btn_toggle, "F5");
     p->flash_hit = -1;
+    p->sites_view = sites_view_create(win);
+    p->tab = 2;
     return p;
+}
+
+static void web_path(ServerPanel* p, char* out, size_t n);
+static void web_save(ServerPanel* p);
+static void save_settings(ServerPanel* p);
+
+// la scheda dei siti rilegge cartelle e server.ini con l'ambiente del pannello
+static void sites_reload(ServerPanel* p) {
+    if (!p->sites_view) return;
+    char ini[600], def[1100];
+    web_path(p, ini, sizeof(ini));
+    const char* home = getenv("HOME");
+#ifdef _WIN32
+    if (!home) home = getenv("USERPROFILE");
+#endif
+    snprintf(def, sizeof(def), "%s/SegVault/www", home && home[0] ? home : ".");
+    const char* names[8];
+    for (int i = 0; i < p->n_php_names; i++) names[i] = p->php_names[i];
+    SitesEnv env = { p->web_dir, def, ini, g_settings.server_port, g_settings.server_https ? g_settings.server_https_port : 0,
+                     g_settings.server_mysql_port, g_settings.server_php != 0, g_settings.server_mysql != 0, names, p->n_php_names };
+    sites_view_reload(p->sites_view, &env);
+}
+
+static void php_names_load(ServerPanel* p) {
+    FcgiPhpVersion found[8];
+    p->n_php_names = fcgi_find_php_versions(found, 8);
+    for (int i = 0; i < p->n_php_names; i++) snprintf(p->php_names[i], sizeof(p->php_names[0]), "%.23s", found[i].version);
+}
+
+SitesView* server_panel_sites(ServerPanel* p) { return p ? p->sites_view : NULL; }
+
+// dopo sites_view_apply (creazione, versione di PHP, rimozione): cartella web, PHP e MySQL da accendere, server.ini
+// riletto, server riavviato se serve, siti riletti
+void server_panel_after_sites(ServerPanel* p) {
+    if (!p || !p->sites_view) return;
+    SitesApplied ap;
+    sites_view_applied(p->sites_view, &ap);
+    bool changed = false;
+    if (ap.web_dir[0]) {
+        snprintf(p->web_dir, sizeof(p->web_dir), "%s", ap.web_dir);
+        if (p->web_edit) line_edit_set_text(p->web_edit, p->web_dir);
+        web_save(p);
+        changed = true;
+    }
+    if (ap.php_on && !g_settings.server_php) { g_settings.server_php = 1; changed = true; }
+    if (ap.mysql_on && !g_settings.server_mysql) { g_settings.server_mysql = 1; changed = true; }
+    web_load(p);
+    if (changed) save_settings(p);
+    if ((changed || ap.restart) && p->srv) { server_panel_stop(p); server_panel_start(p); }
+    sites_reload(p);
 }
 
 void server_panel_set_paths(ServerPanel* p, const char* data_dir, const char* settings_path) {
@@ -261,6 +320,8 @@ void server_panel_set_paths(ServerPanel* p, const char* data_dir, const char* se
     if (!sv_root_password(p->data_dir[0] ? p->data_dir : ".", false, p->root_pw, sizeof(p->root_pw), NULL)) p->root_pw[0] = '\0';
     web_load(p);
     if (p->web_edit) line_edit_set_text(p->web_edit, p->web_dir);
+    php_names_load(p);
+    sites_reload(p);
 }
 
 bool server_panel_running(const ServerPanel* p) { return p && p->srv; }
@@ -307,7 +368,9 @@ static void web_path(ServerPanel* p, char* out, size_t n) {
 }
 
 static void sites_free(ServerPanel* p) {
-    for (int i = 0; i < p->n_sites; i++) { free((char*)p->sites[i].name); free((char*)p->sites[i].target); free((char*)p->sites[i].php); }
+    for (int i = 0; i < p->n_sites; i++) {
+        free((char*)p->sites[i].name); free((char*)p->sites[i].target); free((char*)p->sites[i].php); free((char*)p->sites[i].proc);
+    }
     free(p->sites);
     p->sites = NULL;
     p->n_sites = 0;
@@ -363,12 +426,23 @@ static void web_load(ServerPanel* p) {
             p->sites[p->n_sites].name = name;
             p->sites[p->n_sites].target = target;
             p->sites[p->n_sites].php = NULL;
+            p->sites[p->n_sites].proc = NULL;
             p->n_sites++;             // nome e indirizzo li controlla il server (errore visibile all'avvio)
         }
         line = nl ? nl + 1 : NULL;
     }
     // P4.7: site_php.NOME=8.3, versione di PHP di un sito (dopo i siti: l'ordine delle righe non conta). Non
     // "site.NOME.php", che sarebbe un sito chiamato NOME.php. La versione la controlla il server
+    for (char* line = buf; line < buf + buf_len; line += strlen(line) + 1) {   // site_proc.NOME=comando (dev server)
+        char* eq = strchr(line, '=');
+        if (strncmp(line, "site_proc.", 10) || !eq || eq - line <= 10 || !eq[1]) continue;
+        size_t nl = (size_t)(eq - line - 10);
+        for (int i = 0; i < p->n_sites; i++)
+            if (nl == strlen(p->sites[i].name) && !strncasecmp(p->sites[i].name, line + 10, nl)) {
+                free((char*)p->sites[i].proc);
+                p->sites[i].proc = strdup(eq + 1);
+            }
+    }
     for (char* line = buf; line < buf + buf_len; line += strlen(line) + 1) {
         char* eq = strchr(line, '=');
         if (strncmp(line, "site_php.", 9) || !eq || eq - line <= 9 || !eq[1]) continue;
@@ -600,6 +674,7 @@ void server_panel_destroy(ServerPanel* p) {
     if (p->btn_copy) widget_destroy((Widget*)p->btn_copy);
     if (p->btn_editor) widget_destroy((Widget*)p->btn_editor);
     if (p->web_edit) widget_destroy((Widget*)p->web_edit);
+    sites_view_destroy(p->sites_view);
     sites_free(p);
     free(p);
 }
@@ -617,6 +692,14 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
     if (p->port_edit && line_edit_tick(p->port_edit, now_ms)) redraw = true;
     if (p->web_edit && line_edit_tick(p->web_edit, now_ms)) redraw = true;
     if (p->flash_hit >= 0 && now_ms >= p->flash_until) { p->flash_hit = -1; redraw = true; }
+    if (p->tab == 2 && p->sites_view) {
+        if (sites_view_tick(p->sites_view, now_ms)) redraw = true;
+        if (now_ms - p->last_sites >= 3000 && !sites_view_modal(p->sites_view)) {   // cartelle nuove fatte fuori dall'app
+            p->last_sites = now_ms;
+            sites_reload(p);
+            redraw = true;
+        }
+    }
     if (p->tab == 1 && now_ms - p->last_mon >= 1000) {      // Monitor: dati una volta al secondo
         p->last_mon = now_ms;
         if (p->srv) sv_server_series(p->srv, p->series, MON_SECS);
@@ -1040,13 +1123,14 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
 // schede Requests / Monitor nell'intestazione; ritorna la x dopo le schede
 static int draw_tabs(ServerPanel* p, int x0, Rect st) {
     PlatformWindow* win = p->win;
-    static const char* const T[2] = { "REQUESTS", "MONITOR" };
+    static const char* const T[3] = { "SITES", "REQUESTS", "MONITOR" };
+    static const int TAB[3] = { 2, 0, 1 }, HIT[3] = { HIT_TAB_SITES, HIT_TAB_REQ, HIT_TAB_MON };
     int x = x0 + 10;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 3; i++) {
         int w = platform_measure_text_ex(win, T[i], -1, TH_FONT_SMALL, FONT_UI_BOLD) + 20;
         Rect r = { x, st.y + 7, w, st.h - 14 };
-        p->hit[i == 0 ? HIT_TAB_REQ : HIT_TAB_MON] = r;
-        bool on = p->tab == i, hov = in_rect(r, p->mx, p->my);
+        p->hit[HIT[i]] = r;
+        bool on = p->tab == TAB[i], hov = in_rect(r, p->mx, p->my);
         if (on || hov) platform_fill_rect_rounded(win, r, on ? TH_ACCENT_SOFT : TH_HOVER, 6);
         platform_draw_text_ex(win, T[i], -1, (Point){r.x + 10, ui_text_y(win, r, TH_FONT_SMALL, FONT_UI_BOLD)},
                               on ? TH_ACCENT_TEXT : TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
@@ -1301,6 +1385,7 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
 static const char* const LOG_FILTERS[6] = { "All", "Web", "PHP", "API", "MySQL", "Mail" };
 
 static bool log_match(const ServerPanel* p, const SvLogEntry* e) {
+    if (p->site_filter[0] && strcmp(e->site, p->site_filter)) return false;
     switch (p->log_filter) {
     case 1: return !strcmp(e->svc, "web") || !strcmp(e->svc, "proxy") || !e->svc[0];
     case 2: return !strcmp(e->svc, "php");
@@ -1353,10 +1438,25 @@ static void draw_requests(ServerPanel* p, int SW, int W, int H) {
         }
         right -= 8;
     }
+    if (p->tab == 0 && p->site_filter[0]) {             // filtro del sito (dalla scheda Sites): clic per toglierlo
+        char fl[96];
+        snprintf(fl, sizeof(fl), "%s.localhost  \xc3\x97", p->site_filter);
+        int fw = platform_measure_text_ex(win, fl, -1, TH_FONT_SMALL + 1, FONT_UI_BOLD) + 18;
+        Rect r = { hx + 14, st.y + 8, fw, st.h - 16 };
+        p->hit[HIT_CLEAR_SITE] = r;
+        platform_fill_rect_rounded(win, r, in_rect(r, p->mx, p->my) ? TH_HOVER : TH_ACCENT_SOFT, 5);
+        platform_draw_text_ex(win, fl, -1, (Point){r.x + 9, ui_text_y(win, r, TH_FONT_SMALL + 1, FONT_UI_BOLD)}, TH_ACCENT_TEXT, TH_FONT_SMALL + 1, FONT_UI_BOLD);
+        hx += fw + 8;
+    }
     ui_text_clipped(win, msg, hx + 16, ui_text_y(win, st, TH_FONT_UI, FONT_UI), right - (hx + 16),
                     TH_TEXT, TH_FONT_UI, FONT_UI);
 
     if (p->tab == 1) { draw_monitor(p, x0, cw, top + SP_HEADER_H, bottom); return; }
+    if (p->tab == 2) {
+        p->sites_area = (Rect){x0, top + SP_HEADER_H, cw, bottom - top - SP_HEADER_H};
+        sites_view_draw(p->sites_view, p->sites_area);
+        return;
+    }
 
     // griglia del registro
     static const char* const COLS[8] = { "time", "service", "client", "method", "path / query", "status", "ms", "sql / message" };
@@ -1454,6 +1554,7 @@ void server_panel_draw(ServerPanel* p, int W, int H) {
     draw_sidebar(p, SW, H);
     draw_toolbar(p, W);
     draw_footer(p, W, H);
+    if (p->tab == 2) sites_view_draw_overlay(p->sites_view, W, H);   // menu e procedura sopra tutto
 }
 
 // ── eventi ──────────────────────────────────────────────────────
@@ -1497,8 +1598,38 @@ static void toggle(ServerPanel* p) {
     else server_panel_start(p);
 }
 
+// azione della scheda dei siti
+static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
+    switch (a->kind) {
+    case SA_OPEN_URL:
+        if (!p->srv) server_panel_start(p);              // Open a server fermo: prima lo avvia
+        if (!platform_open_url(a->arg)) { platform_set_clipboard(p->win, a->arg); }
+        return VIEW_REDRAW;
+    case SA_OPEN_FOLDER: platform_open_folder(a->arg); return VIEW_REDRAW;
+    case SA_SHOW_REQUESTS:
+        snprintf(p->site_filter, sizeof(p->site_filter), "%.63s", a->arg);
+        p->tab = 0;
+        p->log_scroll = 0;
+        return VIEW_REDRAW;
+    case SA_COPY: platform_set_clipboard(p->win, a->arg); return VIEW_REDRAW;
+    case SA_APPLY: return VIEW_SITES_APPLY;
+    case SA_REDRAW: return VIEW_REDRAW;
+    default: return VIEW_NONE;
+    }
+}
+
 ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
     if (!p) return VIEW_NONE;
+    if (p->tab == 2 && p->sites_view) {                  // scheda dei siti: procedura e menu prendono tutto
+        bool modal = sites_view_modal(p->sites_view);
+        bool mouse = evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP || evt->type == EVT_MOUSE_WHEEL;
+        bool inside = mouse && in_rect(p->sites_area, evt->mouse_x, evt->mouse_y);
+        if (modal || inside || evt->type == EVT_MOUSE_MOVE) {
+            SitesAction a = sites_view_event(p->sites_view, evt);
+            ViewAction r = sites_action(p, &a);
+            if (modal || inside) return r;
+        }
+    }
     LineEdit* pe = p->port_edit;
     Widget* btns[3] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_editor };
 
@@ -1577,7 +1708,8 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
     }
     int hit = -1;
     for (int i = 0; i < HIT_COUNT && hit < 0; i++) if (in_rect(p->hit[i], x, y)) hit = i;
-    if (hit >= 0 && hit != HIT_TAB_REQ && hit != HIT_TAB_MON && hit != HIT_CLEAR_LOG && (hit < HIT_LF0 || hit > HIT_LF5) && side_hidden(p, x, y)) hit = -1;
+    if (hit >= 0 && hit != HIT_TAB_REQ && hit != HIT_TAB_MON && hit != HIT_TAB_SITES && hit != HIT_CLEAR_SITE && hit != HIT_CLEAR_LOG &&
+        (hit < HIT_LF0 || hit > HIT_LF5) && side_hidden(p, x, y)) hit = -1;
     char ex[400];
     switch (hit) {
         case HIT_COPY_URL: copy_text(p, hit, p->url); break;
@@ -1608,9 +1740,14 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
             p->log_filter = hit - HIT_LF0;
             p->log_scroll = 0;
             break;
-        case HIT_TAB_REQ: case HIT_TAB_MON:
-            p->tab = hit == HIT_TAB_MON;
+        case HIT_TAB_REQ: case HIT_TAB_MON: case HIT_TAB_SITES:
+            p->tab = hit == HIT_TAB_MON ? 1 : hit == HIT_TAB_SITES ? 2 : 0;
             p->last_mon = 0;
+            if (p->tab == 2) sites_reload(p);
+            break;
+        case HIT_CLEAR_SITE:
+            p->site_filter[0] = '\0';
+            p->log_scroll = 0;
             break;
         case HIT_USERS_OFF: case HIT_USERS_ON:
             if (g_settings.server_users != (hit == HIT_USERS_ON)) { g_settings.server_users = hit == HIT_USERS_ON; config_changed(p); }

@@ -15,6 +15,7 @@
 #include "../app/schema_model.h"
 #include "../app/db_tools.h"
 #include "users_view.h"
+#include "sites_view.h"
 #include "mysql_import.h"
 #include "sql_import.h"
 #include "sql_dump.h"

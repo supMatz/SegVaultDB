@@ -58,6 +58,7 @@ WIDGET_SRCS = \
 	src/app/sites.c \
 	src/widgets/users_view.c \
 	src/widgets/ui_script.c \
+	src/widgets/sites_view.c \
 	src/app/mysql_import.c \
 	src/app/sql_import.c \
 	src/app/sql_dump.c \

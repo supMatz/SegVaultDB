@@ -1206,6 +1206,10 @@ static void schema_action(AppWindow* app, SchemaViewAction a) {
 
 // ── pannello utenti ─────────────────────────────────────────────
 
+// operazione della scheda dei siti (creazione, versione di PHP, rimozione) in un thread
+typedef struct { SitesView* v; bool ok; char err[400]; } SitesJob;
+static void sites_job(void* a) { SitesJob* j = a; j->ok = j->v && sites_view_apply(j->v, j->err, sizeof(j->err)); }
+
 // operazione del pannello utenti in un thread (un lock di un'altra sessione non ferma la finestra)
 typedef struct { UsersView* uv; bool ok; char err[400]; } UvJob;
 static void uv_job(void* a) { UvJob* j = a; j->ok = uv_apply(j->uv, j->err, sizeof(j->err)); }
@@ -2379,7 +2383,14 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
     }
     if (app->mode == APP_MODE_SERVER) {
         if (evt->type == EVT_MOUSE_MOVE) platform_set_cursor(app->win, CURSOR_ARROW);
-        if (server_panel_event(app->server, evt) == VIEW_OPEN_EDITOR) app_window_set_mode(app, APP_MODE_EDITOR);
+        ViewAction va = server_panel_event(app->server, evt);
+        if (va == VIEW_OPEN_EDITOR) app_window_set_mode(app, APP_MODE_EDITOR);
+        else if (va == VIEW_SITES_APPLY) {             // scheda dei siti: file e database in un thread (ui_call)
+            SitesJob j = { server_panel_sites(app->server), false, "" };
+            ui_call(sites_job, &j);
+            sites_view_done(j.v, j.ok, j.err);
+            server_panel_after_sites(app->server);
+        }
         return;
     }
 

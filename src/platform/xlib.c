@@ -1038,10 +1038,19 @@ static void close_inherited_fds(void) {
     for (int fd = 3; fd < mx; fd++) close(fd);
 }
 
+// indirizzo che l'app può aprire: pagine https, il server locale (127.0.0.1, localhost) e i suoi siti
+// (http://NOME.localhost:PORTA/, pannello dei siti); mai comandi o file
+static bool url_allowed(const char* url) {
+    if (!url) return false;
+    if (!strncmp(url, "https://", 8) || !strncmp(url, "http://127.0.0.1:", 17) || !strncmp(url, "http://localhost:", 17)) return true;
+    if (strncmp(url, "http://", 7)) return false;
+    const char* h = url + 7;
+    size_t n = strcspn(h, ":/");
+    return n > 10 && !strncmp(h + n - 10, ".localhost", 10) && h[n] == ':';
+}
+
 bool platform_open_url(const char* url) {
-    // solo pagine web (o il server locale di SegVault), mai comandi o file
-    if (!url || (strncmp(url, "https://", 8) && strncmp(url, "http://127.0.0.1:", 17) && strncmp(url, "http://localhost:", 17)))
-        return false;
+    if (!url_allowed(url)) return false;
     for (const char* c = url; *c; c++) if ((unsigned char)*c <= ' ' || *c == '"' || *c == '\'') return false;
     // doppio fork: il browser non resta figlio dell'app (niente processi zombie, nessuna attesa)
     pid_t pid = fork();
@@ -1057,6 +1066,27 @@ bool platform_open_url(const char* url) {
     }
     int st;
     waitpid(pid, &st, 0);
+    return true;
+}
+
+bool platform_open_folder(const char* path) {
+    char full[PATH_MAX];
+    struct stat st;
+    if (!path || !realpath(path, full) || stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    for (const char* c = full; *c; c++) if ((unsigned char)*c < ' ') return false;
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        setsid();
+        if (fork() == 0) {
+            close_inherited_fds();
+            execlp("xdg-open", "xdg-open", full, (char*)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    int st2;
+    waitpid(pid, &st2, 0);
     return true;
 }
 

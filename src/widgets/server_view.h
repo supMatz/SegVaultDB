@@ -12,7 +12,7 @@ SCOPO: le due schermate della GUI oltre all'editor SQL.
 
 #include "../platform/platform.h"
 
-typedef enum { VIEW_NONE = 0, VIEW_REDRAW, VIEW_OPEN_EDITOR, VIEW_OPEN_SERVER } ViewAction;
+typedef enum { VIEW_NONE = 0, VIEW_REDRAW, VIEW_OPEN_EDITOR, VIEW_OPEN_SERVER, VIEW_SITES_APPLY } ViewAction;
 
 // ── schermata iniziale ──
 typedef struct {
@@ -39,5 +39,9 @@ const char*  server_panel_dashboard_url(const ServerPanel* p);   // "" se il ser
 void         server_panel_draw(ServerPanel* p, int w, int h);
 ViewAction   server_panel_event(ServerPanel* p, sEvent* evt);
 bool         server_panel_tick(ServerPanel* p, uint64_t now_ms);   // true se serve ridisegnare
+// scheda dei siti: VIEW_SITES_APPLY = la finestra esegue sites_view_apply in un thread (ui_call), poi sites_view_done
+// e server_panel_after_sites
+struct SitesView* server_panel_sites(ServerPanel* p);
+void         server_panel_after_sites(ServerPanel* p);
 
 #endif
