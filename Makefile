@@ -122,7 +122,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean test test-asan test-tsan test-offline test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
 
 all: full server
 
@@ -504,6 +504,10 @@ bench_wire: bench/wire.c bench/myclient.h
 # P3.15: prova di durata con SIGKILL a caso (vedi bench/soak.c e docs/soak-report.md)
 bench_soak: bench/soak.c bench/myclient.h
 	$(CC) -std=c11 -O2 -Wall -Wextra -o bench_soak bench/soak.c -pthread -lm
+
+# CR-M6: nessun file di src/ oltre 3 000 righe (anche nella CI)
+check-sizes:
+	@sh tools/check_sizes.sh
 
 bench-wire: bench_wire segvault-server
 	BENCH_DIR=$(BENCH_DIR) bench/wire.sh

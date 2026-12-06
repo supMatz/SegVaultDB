@@ -29,6 +29,9 @@ jobs:
       - name: No compiler warnings (Linux)
         run: "! grep -E 'warning:' build.log"
 
+      - name: No source file over 3 000 lines (CR-M6)
+        run: make check-sizes
+
       - name: Engine tests
         run: make test
 
