@@ -1,0 +1,68 @@
+/*
+SCOPO: i siti del server per il pannello della GUI, senza grafica (testabile da solo, tests/test_sites.c): elenco
+       (sottocartelle della cartella web e righe "site.NOME=" di server.ini), creazione dai modelli offline (pagina
+       statica, app PHP, cartella esistente, dev server) con database facoltativo e .env, versione di PHP per sito,
+       rimozione dall'elenco (mai file cancellati). server.ini si riscrive in modo atomico, conservando le righe che
+       non si toccano.
+*/
+#ifndef SV_SITES_H
+#define SV_SITES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef enum { SITE_FOLDER, SITE_NAMED_FOLDER, SITE_PROXY } SiteKind;
+typedef enum { PHP_FROM_DEFAULT, PHP_FROM_FILE, PHP_FROM_INI } PhpFrom;
+
+typedef struct {
+    char     name[64];
+    SiteKind kind;
+    char     target[1024];   // cartella del sito, oppure http://host:porta (SITE_PROXY)
+    char     php[24];        // versione di PHP ("" = la predefinita)
+    PhpFrom  php_from;
+    char     db[64];         // DB_DATABASE del suo .env ("" se non c'è)
+    bool     has_public;     // cartella con public/ (Laravel): il server serve quella
+    bool     has_env;
+    char     proc[512];      // comando tenuto in vita con il sito (site_proc.NOME), "" se nessuno
+} SiteInfo;
+
+// siti ordinati per nome in *out (sites_free); il numero, -1 se manca la memoria. Cartella o file che mancano: 0 siti
+int  sites_list(const char* web_dir, const char* ini_path, SiteInfo** out);
+void sites_free(SiteInfo* v);
+
+// nome per un sito nuovo: [a-z0-9-], da 1 a 63, senza '-' all'inizio o alla fine
+bool site_name_ok(const char* name);
+
+typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER } SiteTemplate;
+
+typedef struct {
+    SiteTemplate tpl;
+    const char*  name;
+    const char*  web_dir;      // cartella web (creata se manca, anche le intermedie)
+    const char*  ini_path;     // server.ini
+    const char*  folder;       // TPL_EXISTING: la cartella del sito
+    int          port;         // TPL_DEVSERVER: porta del dev server su 127.0.0.1
+    const char*  command;      // TPL_DEVSERVER: comando da tenere in vita (NULL / "" = nessuno)
+    const char*  php;          // versione di PHP ("" / NULL = la predefinita)
+    bool         make_db;      // database e utente con il nome del sito ('-' -> '_'), .env nella cartella
+    const char*  db_password;
+    int          mysql_port;   // per DB_PORT del .env
+} SiteRequest;
+
+typedef struct {
+    char folder[1024];         // cartella del sito ("" per un dev server)
+    char db[64], db_user[64];  // "" senza database
+    bool env_written;          // .env scritto (false se c'era già: i valori vanno copiati a mano)
+    bool needs_restart;        // riga nuova in server.ini: il server la legge all'avvio
+} SiteResult;
+
+// crea il sito; false = errore in err e niente lasciato a metà (cartella, file, righe, database, utente tolti)
+bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en);
+// versione di PHP del sito: cartella -> file .php-version; sito di server.ini -> riga site_php.NOME. "" = predefinita
+bool site_set_php(const char* ini_path, const SiteInfo* s, const char* version, char* err, size_t en);
+// toglie dall'elenco un sito di server.ini (site., site_php., site_proc.); i siti cartella non si tolgono da qui
+bool site_remove(const char* ini_path, const char* name, char* err, size_t en);
+// righe KEY=VALUE del file ini: values[i] NULL = togli la riga; le altre righe restano com'erano (anche CRLF)
+bool ini_set_keys(const char* path, const char* const* keys, const char* const* values, int n, char* err, size_t en);
+
+#endif
