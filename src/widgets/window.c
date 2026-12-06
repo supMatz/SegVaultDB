@@ -1442,9 +1442,9 @@ void settings_store(AppWindow* app);
 void apply_settings(AppWindow* app);
 void settings_open_panel(AppWindow* app);
 
-static void ctx_run(AppWindow* app, int a) {
-    TableView* tv = app->results;
-    if (!ctx_enabled(app, a)) return;
+// azioni del menu contestuale divise in tre gruppi (CR-M6: prima un solo switch di 320 righe); false = non è del gruppo
+// griglia dei risultati, filtri, editor
+static bool ctx_run_grid_editor(AppWindow* app, int a, TableView* tv) {
     switch (a) {
         case CTX_VIEW: cell_view_open(app); break;
         case CTX_COPY_VALUE: copy_and_report(app, cell_text(grid_cell(app)), "the value"); break;
@@ -1550,6 +1550,14 @@ static void ctx_run(AppWindow* app, int a) {
         case CTX_RUN:        app_window_run(app, RUN_SCRIPT); break;
         case CTX_RUN_STMT:   app_window_run(app, RUN_CURRENT); break;
         case CTX_STOP:       app_window_cancel(app); break;
+        default: return false;
+    }
+    return true;
+}
+
+// esecuzione, modelli di SQL, file, celle, albero degli oggetti
+static bool ctx_run_query_file_tree(AppWindow* app, int a, TableView* tv) {
+    switch (a) {
         case CTX_EXPLAIN: {
             char* stmt = NULL;
             int base = textbox_get_run_text(app->editor, &stmt);
@@ -1651,6 +1659,14 @@ static void ctx_run(AppWindow* app, int a) {
             bar_open(app, BAR_SEARCH_DB, false);
             break;
         }
+        default: return false;
+    }
+    return true;
+}
+
+// pagine, esportazioni, impostazioni, aiuto
+static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
+    switch (a) {
         case CTX_DB_OVERVIEW: {
             char d[64];
             if (!design_db(app, d, sizeof(d)) || !use_database(app, d)) break;
@@ -1758,8 +1774,17 @@ static void ctx_run(AppWindow* app, int a) {
                 set_status(app, STATUS_ERROR, "Cannot open the browser: the address is in the clipboard", SV_DOCS_URL);
             }
             break;
-        default: break;
+        default: return false;
     }
+    return true;
+}
+
+static void ctx_run(AppWindow* app, int a) {
+    TableView* tv = app->results;
+    if (!ctx_enabled(app, a)) return;
+    if (ctx_run_grid_editor(app, a, tv) ||
+        ctx_run_query_file_tree(app, a, tv) ||
+        ctx_run_view_settings(app, a, tv)) return;
 }
 
 static void ctx_move_hover(AppWindow* app, int dir) {
