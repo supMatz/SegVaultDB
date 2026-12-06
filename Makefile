@@ -280,7 +280,7 @@ test_h2: $(TEST_H2_SRCS) src/server/h2.h
 # codice solo Windows (offset a 64 bit, MoveFileEx, motore): cross-compilato, eseguito con wine (o su Windows)
 WIN_RUN ?= WINEDEBUG=-all DISPLAY= wine   # su Windows (MSYS2): make test-win WIN_CC=gcc WIN_RUN=
 test-win: tests/test_win.c $(ENGINE_SRCS)
-	$(WIN_CC) -std=c11 -D_GNU_SOURCE -O1 $(WIN_EXTRA) -I. $(BASE_INCLUDES) -o test_win.exe tests/test_win.c $(ENGINE_SRCS) -static -lws2_32 -ladvapi32
+	$(WIN_CC) -std=c11 -D_GNU_SOURCE -O1 $(WIN_EXTRA) -I. $(BASE_INCLUDES) -o test_win.exe tests/test_win.c $(ENGINE_SRCS) -static $(WIN_STACK) -lws2_32 -ladvapi32
 	cd /tmp && $(WIN_RUN) $(CURDIR)/test_win.exe
 
 # fuzzer mutazionale sotto ASan + UBSan: make fuzz [FUZZ_TARGET=sql|json|login|page|catalog|exec|all] [FUZZ_SECS=60]
@@ -470,9 +470,12 @@ WIN_OBJS  = $(patsubst %.c,build-win/%.o,$(WIN_SRCS))
 
 WIN_SERVER_OBJS = $(patsubst %.c,build-win/%.o,$(SERVER_SRCS))
 
+# stack del thread principale 16 MB come gli altri thread (P3.9: Windows ne dà 1 MB; segvault-server --import e le prime
+# query della GUI girano lì, e una ricerca regex o una routine annidata profonda lo esauriva)
+WIN_STACK = -Wl,--stack,16777216
 windows: $(WIN_OBJS) $(WIN_SERVER_OBJS)
-	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -liphlpapi -ladvapi32
-	$(WIN_CC) $(CFLAGS) -o segvault-server.exe $(WIN_SERVER_OBJS) -static -lws2_32 -liphlpapi -ladvapi32
+	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -liphlpapi -ladvapi32
+	$(WIN_CC) $(CFLAGS) -o segvault-server.exe $(WIN_SERVER_OBJS) -static $(WIN_STACK) -lws2_32 -liphlpapi -ladvapi32
 	@echo "=== Windows build: segvault.exe, segvault-server.exe ==="
 
 # printf C99 di MinGW (%zu, %lld anche con la msvcrt di Ubuntu); i "may be truncated" di GCC 13 MinGW sono snprintf

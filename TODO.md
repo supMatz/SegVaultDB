@@ -754,6 +754,14 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     with `file:line`. Priorities: (1) executor write paths against the crash harness (P3.1), (2) `tls.c`
     certificate and key handling, (3) `proxy.c` response parsing, (4) `rewrite.c` against hostile `.htaccess`.
   - **Done when:** the "Not read line by line" list at the top of this file is empty.
+  - **Pass of 2026-12-06:** `src/query/regex.c` read in full. Parser fine (250 nested parentheses, `{m,n}` ≤ 1 000,
+    ranges checked, failures free the tree); per-thread cache safe (every caller uses the regex before compiling
+    another). **Fixed:** the recursion limit counted levels (4 000) but one level costs more than 256 bytes of stack:
+    `(a|b)*c` with capture groups (the `RewriteRule` path) on 1 000 characters overflowed a 1 MB stack before the limit
+    and killed the process. Now the limit is 768 KB of stack measured from the start of the search (same reach as
+    before on the 8-16 MB threads); the Windows executables get a 16 MB main thread (`-Wl,--stack`), like the other
+    threads (`segvault-server --import` and the first GUI queries run there). Test in `tests/test_sql.c` (1 MB thread;
+    it crashed before the fix). Minor, left as is: `\n` inside `[ ]` is the letter n, `[:upper:]` ignores the case flag.
   - **Pass of 2026-11-16 (written as found):**
     - `tls.c` (read in full): **fixed** — the CA private key (`certs/ca.key`, trusted by the browser after
       `--trust-ca`) and `sites.key` were created by OpenSSL with the default umask and narrowed with `chmod`
