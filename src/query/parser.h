@@ -105,7 +105,7 @@ typedef struct ASTExpr {
     int      nargs;
     bool     agg_distinct;    // COUNT(DISTINCT x)
     int16_t  agg_slot;        // EXPR_AGG: posizione + 1 negli aggregati calcolati durante la scansione (executor, P1.14)
-    int8_t   fmine;           // EXPR_FUNC: cache dell'executor (0 = da calcolare, 1 / -1 = nome in / fuori dall'elenco di
+    int16_t  fmine;           // EXPR_FUNC: cache dell'executor (0 = da calcolare, k > 0 = g_my_funcs[k - 1], -1 = fuori da
                               // eval_mysql): prima 115 strcmp per riga per ogni funzione fuori elenco (CR-M2)
     char     func[32];        // EXPR_AGG / EXPR_FUNC: nome della funzione (maiuscolo)
     char     alias[64];       // SELECT ... AS alias
