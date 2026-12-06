@@ -106,6 +106,10 @@ ENGINE_SRCS = \
 	src/tx/wal.c \
 	src/tx/transaction.c \
 	src/bridge/db_api.c \
+	src/bridge/db_maint.c \
+	src/bridge/db_mvcc.c \
+	src/bridge/db_locks.c \
+	src/bridge/db_backup.c \
 	src/bridge/locks.c \
 	src/bridge/auth.c \
 	src/platform/win_acl.c
