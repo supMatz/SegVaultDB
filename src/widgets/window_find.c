@@ -1,0 +1,316 @@
+/*
+SCOPO: barra comandi: trova, sostituisci, vai alla riga e le altre richieste di una riga (per esempio il percorso di un backup).
+       Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
+*/
+#include "window_int.h"
+
+// ── barra comandi: trova / sostituisci / vai alla riga ───────────
+
+
+bool bar_visible(const AppWindow* app) { return app->bar_mode != BAR_NONE; }
+
+const char* bar_label(const AppWindow* app) {
+    switch (app->bar_mode) {
+        case BAR_GOTO:    return "Go to line";
+        case BAR_OPEN:    return "Open file";
+        case BAR_SAVE_AS: return "Save as";
+        case BAR_EXPORT:  return "Export results";
+        case BAR_IMPORT_CSV: return "Import CSV";
+        case BAR_RUN_FILE: return "Run SQL file";
+        case BAR_DUMP:    return "Database dump";
+        case BAR_BACKUP:  return "Backup all data";
+        case BAR_RESTORE: return "Restore backup";
+        case BAR_SEARCH_DB: return "Search in database";
+        case BAR_SAVE_QUERY: return "Save query as";
+        default:       return NULL;
+    }
+}
+
+void layout_bar(AppWindow* app) {
+    for (int i = 0; i < BAR_BTN_COUNT; i++) app->bar_btn[i] = (Rect){0, 0, 0, 0};
+    app->bar_input->base.visible = app->bar_replace_input->base.visible = false;
+    if (!bar_visible(app)) { app->bar_rect = (Rect){0, 0, 0, 0}; return; }
+
+    int center_w = app->win_w - app->side_w;
+    int bw = SV_MIN(560, center_w - 40);
+    bool two_rows = app->bar_mode == BAR_FIND && app->bar_replace;
+    int bh = (two_rows ? 2 : 1) * BAR_ROW_H + 12 + (two_rows ? 4 : 0);
+    Rect r = {app->win_w - SCROLLBAR_W - 14 - bw, TOP_H + 8, bw, bh};
+    app->bar_rect = r;
+
+    int y1 = r.y + 6, y2 = y1 + BAR_ROW_H + 4;
+    int ih = BAR_ROW_H - 4;
+    int right = r.x + r.w - 6;
+    Rect* b = app->bar_btn;
+
+    b[BAR_BTN_CLOSE] = (Rect){right - BAR_BTN_W, y1 + 2, BAR_BTN_W, ih};
+    int in_x = r.x + 8;
+    int in_r;
+    if (app->bar_mode == BAR_FIND) {
+        b[BAR_BTN_TOGGLE_REPLACE] = (Rect){r.x + 6, y1 + 2, 20, two_rows ? ih * 2 + 4 + 4 : ih};
+        in_x = r.x + 30;
+        b[BAR_BTN_NEXT] = (Rect){b[BAR_BTN_CLOSE].x - 2 - BAR_BTN_W, y1 + 2, BAR_BTN_W, ih};
+        b[BAR_BTN_PREV] = (Rect){b[BAR_BTN_NEXT].x - 2 - BAR_BTN_W, y1 + 2, BAR_BTN_W, ih};
+        int info_w = 84;
+        b[BAR_BTN_WORD] = (Rect){b[BAR_BTN_PREV].x - 6 - info_w - BAR_BTN_W, y1 + 2, BAR_BTN_W, ih};
+        b[BAR_BTN_CASE] = (Rect){b[BAR_BTN_WORD].x - 2 - BAR_BTN_W, y1 + 2, BAR_BTN_W, ih};
+        in_r = b[BAR_BTN_CASE].x - 6;
+        if (two_rows) {
+            int aw = 44, rw = 72;
+            b[BAR_BTN_REPLACE_ALL] = (Rect){right - aw, y2 + 2, aw, ih};
+            b[BAR_BTN_REPLACE]     = (Rect){b[BAR_BTN_REPLACE_ALL].x - 4 - rw, y2 + 2, rw, ih};
+            app->bar_replace_input->base.bounds  = (Rect){in_x, y2 + 2, in_r - in_x, ih};
+            app->bar_replace_input->base.visible = true;
+        }
+    } else {
+        in_x = r.x + 12 + app->bar_label_w + 10;
+        in_r = b[BAR_BTN_CLOSE].x - 96;
+    }
+    app->bar_input->base.bounds  = (Rect){in_x, y1 + 2, SV_MAX(60, in_r - in_x), ih};
+    app->bar_input->base.visible = true;
+}
+
+void bar_apply_search(AppWindow* app, bool select_first) {
+    LineEdit* in = app->bar_input;
+    textbox_set_search(app->editor, in->text, app->find_case, app->find_word);
+    if (!in->text[0]) { in->error = false; return; }
+    bool found = select_first ? textbox_find_next(app->editor, false, true) : textbox_search_count(app->editor, NULL) > 0;
+    in->error = !found;
+}
+
+void bar_open(AppWindow* app, BarMode mode, bool replace) {
+    bool was_find = app->bar_mode == BAR_FIND;
+    app->bar_mode = mode;
+    if (mode == BAR_FIND) app->bar_replace = replace || (was_find && app->bar_replace);
+    const char* lbl = bar_label(app);
+    app->bar_label_w = lbl ? platform_measure_text_ex(app->win, lbl, -1, TH_FONT_UI, FONT_UI_BOLD) : 0;
+
+    if (mode == BAR_FIND) {
+        // precompila con la selezione o la parola sotto il cursore
+        char* w = textbox_word_or_selection(app->editor);
+        if (w && w[0]) line_edit_set_text(app->bar_input, w);
+        free(w);
+        app->bar_input->placeholder = "Find";
+        bar_apply_search(app, false);
+    } else if (mode == BAR_GOTO) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", app->editor->cursor_line + 1);
+        line_edit_set_text(app->bar_input, buf);
+        app->bar_input->placeholder = "Line number";
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_EXPORT) {
+        char buf[1100];
+        join_path(buf, sizeof(buf), app->data_dir[0] ? app->data_dir : ".", "result.csv");
+        line_edit_set_text(app->bar_input, buf);
+        app->bar_input->placeholder = "File path: .csv .tsv .json .md .html .sql .xlsx .pdf choose the format";
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_SAVE_QUERY) {
+        line_edit_set_text(app->bar_input, "");
+        app->bar_input->placeholder = "Name for the statement under the cursor (or the selection)";
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_SEARCH_DB) {
+        char* w = textbox_word_or_selection(app->editor);
+        line_edit_set_text(app->bar_input, w && textbox_has_selection(app->editor) ? w : "");
+        free(w);
+        static char ph[120];
+        snprintf(ph, sizeof(ph), "Text to find in every table of %.60s (any column, any case)", app->search_db);
+        app->bar_input->placeholder = ph;
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_BACKUP || mode == BAR_RESTORE) {
+        char buf[1100], name[100];
+        time_t t = time(NULL);
+        struct tm* tm = localtime(&t);
+        if (mode == BAR_BACKUP && tm) strftime(name, sizeof(name), "backups/segvault-%Y%m%d-%H%M%S", tm);
+        else snprintf(name, sizeof(name), "backups/");
+        join_path(buf, sizeof(buf), app->data_dir[0] ? app->data_dir : ".", name);
+        line_edit_set_text(app->bar_input, buf);
+        app->bar_input->placeholder = mode == BAR_BACKUP ? "New folder for the backup (all databases, users included)"
+                                    : "Backup folder to restore (the current data is kept in before-restore)";
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_IMPORT_CSV || mode == BAR_RUN_FILE || mode == BAR_DUMP) {
+        char buf[1100];
+        const char* db = db_current_database();
+        char name[200];
+        if (mode == BAR_DUMP) snprintf(name, sizeof(name), "%.100s_dump.sql", db && db[0] ? db : "database");
+        else name[0] = '\0';
+        join_path(buf, sizeof(buf), app->data_dir[0] ? app->data_dir : ".", name);
+        line_edit_set_text(app->bar_input, buf);
+        app->bar_input->placeholder = mode == BAR_IMPORT_CSV ? "Path of the .csv file (the table takes the file name)"
+                                    : mode == BAR_RUN_FILE   ? "Path of the .sql file to execute"
+                                                             : "Path of the .sql dump to write";
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_OPEN || mode == BAR_SAVE_AS) {
+        char buf[1100];
+        if (app->file_path[0] && mode == BAR_SAVE_AS) {
+            snprintf(buf, sizeof(buf), "%s", app->file_path);
+        } else if (app->file_path[0]) {
+            snprintf(buf, sizeof(buf), "%s", app->file_path);
+            char* b = (char*)base_name(buf);
+            *b = '\0';                               // solo la cartella
+        } else {
+            join_path(buf, sizeof(buf), app->data_dir[0] ? app->data_dir : ".",
+                      mode == BAR_SAVE_AS ? "script.sql" : "");
+        }
+        line_edit_set_text(app->bar_input, buf);
+        app->bar_input->placeholder = "Path of the .sql file";
+        textbox_set_search(app->editor, NULL, false, false);
+    }
+    layout_bar(app);
+    textbox_focus(app->editor, false);
+    line_edit_focus(app->bar_replace_input, false);
+    line_edit_focus(app->bar_input, true);
+    if (mode == BAR_OPEN || mode == BAR_SAVE_AS || mode == BAR_EXPORT || mode == BAR_IMPORT_CSV ||
+        mode == BAR_RUN_FILE || mode == BAR_DUMP || mode == BAR_BACKUP || mode == BAR_RESTORE) app->bar_input->anchor = -1; // cursore in fondo
+    else line_edit_select_all(app->bar_input);
+}
+
+void bar_close(AppWindow* app) {
+    if (!bar_visible(app)) return;
+    app->bar_mode = BAR_NONE;
+    app->tip_target = -1;
+    textbox_set_search(app->editor, NULL, false, false);
+    line_edit_focus(app->bar_input, false);
+    line_edit_focus(app->bar_replace_input, false);
+    app->bar_input->error = false;
+    layout_bar(app);
+    textbox_focus(app->editor, true);
+}
+
+void bar_find(AppWindow* app, bool backwards) {
+    if (!app->bar_input->text[0]) return;
+    textbox_set_search(app->editor, app->bar_input->text, app->find_case, app->find_word);
+    app->bar_input->error = !textbox_find_next(app->editor, backwards, false);
+}
+
+void bar_replace_one(AppWindow* app) {
+    if (!app->bar_input->text[0]) return;
+    bar_apply_search(app, false);
+    textbox_replace_current(app->editor, app->bar_replace_input->text);
+}
+
+void bar_replace_all(AppWindow* app) {
+    if (!app->bar_input->text[0]) return;
+    bar_apply_search(app, false);
+    int n = textbox_replace_all(app->editor, app->bar_replace_input->text);
+    char msg[96];
+    snprintf(msg, sizeof(msg), n ? "Replaced %d occurrence%s" : "No occurrences to replace", n, n == 1 ? "" : "s");
+    set_status(app, n ? STATUS_OK : STATUS_INFO, msg, "");
+}
+
+// Invio nel campo principale: dipende dalla modalità
+void bar_submit(AppWindow* app, bool shift, bool ctrl) {
+    LineEdit* in = app->bar_input;
+    switch (app->bar_mode) {
+        case BAR_FIND:
+            if (line_edit_focused(app->bar_replace_input)) {
+                if (ctrl) bar_replace_all(app); else bar_replace_one(app);
+            } else {
+                bar_find(app, shift);
+            }
+            break;
+        case BAR_GOTO: {
+            char* end = NULL;
+            long l = strtol(in->text, &end, 10);
+            while (end && *end == ' ') end++;
+            if (!in->text[0] || (end && *end) || l < 1) { in->error = true; return; }
+            textbox_goto_line(app->editor, (int)l - 1);
+            bar_close(app);
+            break;
+        }
+        case BAR_OPEN:
+        case BAR_SAVE_AS: {
+            char path[1024];
+            expand_path(in->text, path, sizeof(path));
+            size_t pl = strlen(path);
+            if (!pl || path[pl - 1] == '/' || path[pl - 1] == '\\') { in->error = true; return; }
+            bool ok = app->bar_mode == BAR_OPEN ? open_from(app, path) : save_to(app, path);
+            if (ok) bar_close(app); else in->error = true;
+            break;
+        }
+        case BAR_EXPORT: {
+            char path[1024];
+            expand_path(in->text, path, sizeof(path));
+            if (!path[0]) { in->error = true; return; }
+            ExportFormat fmt = export_format_from_path(path);
+            csv_table_name_from_path(path, app->export_table, sizeof(app->export_table));
+            ExportOptions o = export_options(app->export_table);
+            size_t olen = 0;
+            const char* title = app->results->result && app->results->result->sql ? app->results->result->sql : "SegVault export";
+            unsigned char* out = export_result_bin(app->results, fmt, &o, title, &olen);
+            if (!out) { set_status(app, STATUS_INFO, "Nothing to export: run a query first", ""); bar_close(app); return; }
+            FILE* ef = fopen(path, "wb" SV_FE);
+            bool ok = ef && fwrite(out, 1, olen, ef) == olen;
+            if (ef && fclose(ef) != 0) ok = false;
+            free(out);
+            char msg[1200];
+            if (ok) {
+                snprintf(msg, sizeof(msg), "Exported %d rows as %s to %s", table_view_row_count(app->results),
+                         export_format_name(fmt), path);
+                set_status(app, STATUS_OK, msg, "");
+                bar_close(app);
+            } else {
+                snprintf(msg, sizeof(msg), "Cannot write %s: %s", path, strerror(errno));
+                set_status(app, STATUS_ERROR, msg, "");
+                in->error = true;
+            }
+            break;
+        }
+        case BAR_SAVE_QUERY:
+            if (saved_add(app, in->text)) bar_close(app); else in->error = true;
+            break;
+        case BAR_SEARCH_DB: {
+            if (!in->text[0]) { in->error = true; return; }
+            if (busy_guard(app)) return;
+            if (!use_database(app, app->search_db)) { set_status(app, STATUS_ERROR, "Cannot use the database", app->search_db); return; }
+            int tables = 0;
+            bool truncated = false;
+            uint64_t t0 = platform_time_ms();
+            QueryResult* r = dbt_search(app->search_db, in->text, 1000, &tables, &truncated);
+            if (!r) { in->error = true; return; }
+            r->exec_time_ms = (double)(platform_time_ms() - t0);
+            int found = r->num_rows;
+            show_result(app, r);
+            char msg[300], meta[96];
+            if (found) snprintf(msg, sizeof(msg), "'%.100s': %d value%s found in %d table%s%s", in->text, found, found == 1 ? "" : "s",
+                                tables, tables == 1 ? "" : "s", truncated ? " (first 1000 shown)" : "");
+            else snprintf(msg, sizeof(msg), "'%.100s' was not found in %.60s", in->text, app->search_db);
+            snprintf(meta, sizeof(meta), "%.1f ms", r->exec_time_ms);
+            set_status(app, found ? STATUS_OK : STATUS_INFO, msg, meta);
+            in->error = found == 0;
+            break;
+        }
+        case BAR_BACKUP: case BAR_RESTORE: {
+            char path[1024], err[600], msg[1300];
+            expand_path(in->text, path, sizeof(path));
+            size_t pl = strlen(path);
+            while (pl > 1 && (path[pl - 1] == '/' || path[pl - 1] == '\\')) path[--pl] = '\0';
+            if (!pl) { in->error = true; return; }
+            if (busy_guard(app)) return;
+            bool backup = app->bar_mode == BAR_BACKUP;
+            BackupJob bj = { path, err, sizeof(err), backup, false };
+            ui_call(backup_job, &bj);                  // fuori dal thread dell'interfaccia (CR-A3)
+            bool ok = bj.ok;
+            if (ok) snprintf(msg, sizeof(msg), backup ? "Backup written to %.900s" : "Data restored from %.900s (previous data in before-restore)", path);
+            else snprintf(msg, sizeof(msg), "%s failed: %.600s", backup ? "Backup" : "Restore", err);
+            set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
+            if (ok && !backup) refresh_tree(app);
+            if (ok) bar_close(app); else in->error = true;
+            break;
+        }
+        case BAR_IMPORT_CSV: case BAR_RUN_FILE: case BAR_DUMP: {
+            char path[1024];
+            expand_path(in->text, path, sizeof(path));
+            size_t pl = strlen(path);
+            if (!pl || path[pl - 1] == '/' || path[pl - 1] == '\\') { in->error = true; return; }
+            if (busy_guard(app)) return;   // il motore non è thread-safe: niente accessi durante una query
+            bool ok = app->bar_mode == BAR_IMPORT_CSV ? import_csv(app, path)
+                    : app->bar_mode == BAR_RUN_FILE   ? run_file(app, path)
+                                                      : dump_database(app, path);
+            if (ok) bar_close(app); else in->error = true;
+            break;
+        }
+        default: break;
+    }
+}
+
+
