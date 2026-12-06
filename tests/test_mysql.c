@@ -167,6 +167,50 @@ int main(void) {
     t("ALTER TABLE ac ADD w INT AFTER nope", "ERR:Unknown column 'nope'");
     t("DROP TABLE acc", "OK:0");
     t("DROP TABLE ac", "OK:0");
+    // CR-B10: aritmetica UNSIGNED: con un intero UNSIGNED il risultato resta UNSIGNED e un valore negativo o oltre
+    // 2^64-1 è l'errore 1690 di MySQL (prima CAST(2 AS UNSIGNED) - 3 dava -1); un DECIMAL o un testo restano con segno
+    t("SELECT CAST(2 AS UNSIGNED) - 3", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(2 AS UNSIGNED) - 1", "1");
+    t("SELECT 3 - CAST(2 AS UNSIGNED)", "1");
+    t("SELECT CAST(2 AS UNSIGNED) + 3", "5");
+    t("SELECT CAST(2 AS UNSIGNED) * 3", "6");
+    t("SELECT CAST(0 AS UNSIGNED) - 1", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(18446744073709551615 AS UNSIGNED) + 1", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(18446744073709551615 AS UNSIGNED)", "18446744073709551615");
+    t("SELECT CAST(-1 AS UNSIGNED)", "18446744073709551615");
+    t("SELECT CAST(2 AS UNSIGNED) - -3", "5");
+    t("SELECT CAST(5 AS UNSIGNED) + -3", "2");
+    t("SELECT CAST(2 AS UNSIGNED) + -3", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(0 AS UNSIGNED) * -1", "0");
+    t("SELECT CAST(2 AS UNSIGNED) * -1", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(2 AS UNSIGNED) - 3.5", "-1.5");                            // un DECIMAL resta con segno
+    t("SELECT CAST(2 AS UNSIGNED) - '3'", "-1");                              // come un testo
+    t("SELECT (CAST(2 AS UNSIGNED) + 1) - 5", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT (SELECT CAST(2 AS UNSIGNED)) - 3", "ERR:BIGINT UNSIGNED value is out of range");   // anche da una subquery
+    t("SELECT CAST(5 AS UNSIGNED) DIV 2", "2");
+    t("SELECT CAST(5 AS UNSIGNED) DIV 2.5", "2");                             // DIV resta UNSIGNED anche con un DECIMAL
+    t("SELECT (CAST(5 AS UNSIGNED) DIV 2.5) - 3", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(5 AS UNSIGNED) DIV '2'", "2");                             // e con un testo numerico
+    t("SELECT CAST(5 AS UNSIGNED) DIV -1", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT (CAST(5 AS UNSIGNED) DIV 2) - 3", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT CAST(5 AS UNSIGNED) MOD -2", "1");
+    t("SELECT (CAST(5 AS UNSIGNED) MOD 2) - 3", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT (CAST(5 AS UNSIGNED) MOD 2.5) - 1", "-1.0");
+    // le colonne UNSIGNED (anche oltre 2^63) si comportano allo stesso modo, anche dopo un riavvio (il tipo è nel catalogo)
+    t("CREATE TABLE un (id INT PRIMARY KEY, u BIGINT UNSIGNED)", "OK:0");
+    t("INSERT INTO un VALUES (1, 0), (2, 18446744073709551615)", "OK:2");
+    t("SELECT u - 1 FROM un WHERE id = 1", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT u + 1 FROM un WHERE id = 1", "1");
+    t("SELECT u + 1 FROM un WHERE id = 2", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT u - 1 FROM un WHERE id = 2", "18446744073709551614");
+    t("UPDATE un SET u = u + 1 WHERE id = 1", "OK:1");
+    t("SELECT u FROM un WHERE id = 1", "1");
+    t("UPDATE un SET u = u - 2 WHERE id = 1", "ERR:BIGINT UNSIGNED value is out of range");
+    t("SELECT u FROM un WHERE id = 1", "1");
+    // VALUES(u) in ON DUPLICATE KEY UPDATE restituisce il valore senza segno, non i bit negativi
+    t("INSERT INTO un VALUES (1, 18446744073709551615) ON DUPLICATE KEY UPDATE u = VALUES(u)", "OK:2");
+    t("SELECT u FROM un WHERE id = 1", "18446744073709551615");
+    t("DROP TABLE un", "OK:0");
     // il motore predefinito è quello che SHOW ENGINES e SHOW CREATE TABLE mostrano (Adminer lo preseleziona)
     t("SELECT @@default_storage_engine, @@storage_engine", "InnoDB|InnoDB");
     // P3.13: le colonne delle viste in information_schema.COLUMNS e SHOW COLUMNS (Adminer non apriva una vista): quelle

@@ -56,11 +56,13 @@ typedef struct {
     const char* str;       // testo (stringhe e numeri formattati); punta a buf o a memoria della tupla
     bool        ci;        // testo di una colonna con collation _ci: confronti senza maiuscole (MySQL)
     bool        is_dec;    // decimale esatto (P1.9): str = il testo esatto, num = l'approssimazione double
+    bool        is_unsigned; // intero senza segno (CAST ... AS UNSIGNED, colonna UNSIGNED): l'aritmetica intera
+                             // resta senza segno e un risultato negativo è un errore come in MySQL (CR-B10)
     char        buf[EV_STR_MAX + 1];
 } EvalVal;
 
 // valore tipizzato conservato (risultati, chiavi di ordinamento, funzioni finestra)
-typedef struct SortKey { bool null, is_num, is_int, ci, is_dec; int64_t inum; double num; char* str; } SortKey;
+typedef struct SortKey { bool null, is_num, is_int, ci, is_dec, is_unsigned; int64_t inum; double num; char* str; } SortKey;
 
 // colonna di testo di una tabella con collation *_ci (creata da un'applicazione MySQL): i confronti,
 // gli indici, GROUP BY e ORDER BY ignorano maiuscole e minuscole, come in MySQL
@@ -86,33 +88,33 @@ static inline char* ci_fold(const char* s) {
     return o;
 }
 
-static inline void ev_null(EvalVal* v) { v->null = true; v->is_num = v->is_int = false; v->str = ""; v->ci = false; v->is_dec = false; }
+static inline void ev_null(EvalVal* v) { v->null = true; v->is_num = v->is_int = false; v->str = ""; v->ci = false; v->is_dec = false; v->is_unsigned = false; }
 
 // i numeri vengono convertiti in testo solo quando serve (ev_s): confronti, aritmetica e
 // filtri lavorano sui valori binari, senza snprintf per ogni riga
 static inline void ev_int(EvalVal* v, int64_t x) {
-    v->null = false; v->is_num = v->is_int = true; v->inum = x; v->num = (double)x; v->str = NULL; v->ci = false; v->is_dec = false;
+    v->null = false; v->is_num = v->is_int = true; v->inum = x; v->num = (double)x; v->str = NULL; v->ci = false; v->is_dec = false; v->is_unsigned = false;
 }
 
 static inline void ev_num(EvalVal* v, double x) {
     if (x != x || x - x != 0) { ev_null(v); return; }        // NaN / infinito: NULL
-    v->null = false; v->is_num = true; v->is_int = false; v->num = x; v->str = NULL; v->ci = false; v->is_dec = false;
+    v->null = false; v->is_num = true; v->is_int = false; v->num = x; v->str = NULL; v->ci = false; v->is_dec = false; v->is_unsigned = false;
 }
 
 // decimale esatto (P1.9): text deve restare valido finché si usa il valore (letterale dell'albero, colonna
 // della tupla) oppure copy = true (risultato calcolato: nel buffer). Testo che non è un decimale: come numero
 static inline void ev_dec_text(EvalVal* v, const char* text, bool copy) {
     Dec d;
-    if (!dec_parse(text, &d)) { v->null = false; v->is_int = false; v->is_dec = false; v->ci = false;
+    if (!dec_parse(text, &d)) { v->null = false; v->is_int = false; v->is_dec = false; v->ci = false; v->is_unsigned = false;
                                 v->is_num = true; v->num = strtod(text, NULL); v->str = NULL; return; }
-    v->null = false; v->is_num = true; v->is_int = false; v->is_dec = true; v->ci = false;
+    v->null = false; v->is_num = true; v->is_int = false; v->is_dec = true; v->ci = false; v->is_unsigned = false;
     v->num = dec_to_double(&d);
     if (copy) { snprintf(v->buf, sizeof(v->buf), "%s", text); v->str = v->buf; }
     else v->str = text;
 }
 
 static inline void ev_dec(EvalVal* v, const Dec* d) {
-    v->null = false; v->is_num = true; v->is_int = false; v->is_dec = true; v->ci = false;
+    v->null = false; v->is_num = true; v->is_int = false; v->is_dec = true; v->ci = false; v->is_unsigned = false;
     dec_format(d, v->buf, sizeof(v->buf));
     v->str = v->buf;
     v->num = dec_to_double(d);
@@ -151,7 +153,7 @@ static inline const char* ev_s(const EvalVal* cv) {
 
 // testo: copia nel buffer (false se più lungo di EV_STR_MAX)
 static inline bool ev_text(EvalVal* v, const char* s, size_t n) {
-    v->null = false; v->is_num = v->is_int = false; v->is_dec = false;
+    v->null = false; v->is_num = v->is_int = false; v->is_dec = false; v->is_unsigned = false;
     if (n > EV_STR_MAX) return false;
     memcpy(v->buf, s, n);
     v->buf[n] = '\0';
@@ -219,10 +221,17 @@ static inline void ev_from_col(EvalVal* out, const Value* v, const Column* col) 
         Dec d;
         dec_from_u64((uint64_t)v->bigint_val, &d);
         ev_dec(out, &d);
+        out->is_unsigned = true;
         return;
     }
     ev_from_value(out, v, col->type);
+    if ((col->flags & COLF_UNSIGNED) && !out->null && (col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT))
+        out->is_unsigned = true;
 }
+
+// operando intero per l'aritmetica UNSIGNED: un intero con segno (is_int) o un valore unsigned, anche oltre 2^63
+// (salvato come decimale esatto). Un DECIMAL con virgola, un double o un testo non lo sono (CR-B10)
+static inline bool ev_int_operand(const EvalVal* v) { return v->is_int || v->is_unsigned; }
 
 // valore di una colonna della tupla
 static inline void ev_from_value(EvalVal* out, const Value* v, DataType type) {
@@ -236,6 +245,7 @@ static inline void ev_from_value(EvalVal* out, const Value* v, DataType type) {
         case SV_TYPE_DECIMAL: {   // salvato come testo: decimale esatto (testi di versioni precedenti: come numero)
             out->null = false;
             out->str = v->str_val ? v->str_val : "";
+            out->is_unsigned = false;
             Dec dd;
             if (dec_parse(out->str, &dd)) { out->is_dec = true; out->is_num = true; out->is_int = false; out->num = dec_to_double(&dd); return; }
             double d;
@@ -246,7 +256,7 @@ static inline void ev_from_value(EvalVal* out, const Value* v, DataType type) {
             return;
         }
         default:
-            out->null = false; out->is_num = out->is_int = false; out->is_dec = false;
+            out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->is_unsigned = false;
             out->str = v->str_val ? v->str_val : "";
             return;
     }

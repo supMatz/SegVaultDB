@@ -1069,7 +1069,7 @@ QueryResult* exec_select_into(ExecCtx* ctx, ASTNode* n) {
         EvalVal v;
         if (cell->is_null) ev_null(&v);
         else {
-            v.null = false; v.ci = false; v.is_num = v.is_int = false; v.is_dec = false;
+            v.null = false; v.ci = false; v.is_num = v.is_int = false; v.is_dec = false; v.is_unsigned = false;
             v.str = cell->value ? cell->value : "";
             double d;
             const char* ct = r->col_types ? r->col_types[k] : NULL;   // colonne numeriche: valori numerici (per @x)
