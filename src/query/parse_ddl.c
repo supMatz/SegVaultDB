@@ -1067,9 +1067,12 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     def->type = NODE_CREATE_TABLE;
                     n->alter_table.add_column = def;
                     parse_column_def(ps, def);
-                    // AFTER colonna | FIRST di MySQL: accettati (la colonna nuova va in fondo)
-                    if (match(ps, TOK_AFTER)) consume(ps);
-                    else if (ident_is(ps, "FIRST")) consume(ps);
+                    // AFTER colonna | FIRST di MySQL: la posizione della colonna nuova (CR-B10; prima andava in fondo)
+                    if (match(ps, TOK_AFTER)) {
+                        Token ac = consume(ps);
+                        if (ac.type != TOK_IDENTIFIER || !ac.text) { parse_fail(ps, "Expected a column name after AFTER", ac); return; }
+                        copy_text(ps, n->alter_table.add_after, sizeof(n->alter_table.add_after), ac.text);
+                    } else if (ident_is(ps, "FIRST")) { consume(ps); n->alter_table.add_first = true; }
                     return;
                 }
                 ConstraintDef* c = &n->alter_table.add;

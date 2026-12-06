@@ -147,6 +147,26 @@ int main(void) {
     t("SET sql_mode = DEFAULT", "OK:0");
     t("SELECT @@sql_mode", "PIPES_AS_CONCAT,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE");
     t("DROP TABLE sm", "OK:0");
+    // CR-B10: ADD COLUMN ... AFTER col / FIRST mettono la colonna in quel posto (prima andava sempre in fondo); i vincoli
+    // sulle colonne spostate restano validi
+    t("CREATE TABLE ac (id INT PRIMARY KEY, c INT UNIQUE)", "OK:0");
+    t("INSERT INTO ac VALUES (1, 3)", "OK:1");
+    t("ALTER TABLE ac ADD COLUMN b INT DEFAULT 2 AFTER id", "OK:0");
+    t("SELECT * FROM ac", "1|2|3");
+    t("ALTER TABLE ac ADD z VARCHAR(5) DEFAULT 'z' FIRST", "OK:0");
+    t("SELECT * FROM ac", "z|1|2|3");
+    t("SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_NAME = 'ac'", "z,id,b,c");
+    t("INSERT INTO ac (id, c) VALUES (2, 3)", "ERR:");                       // UNIQUE su c ancora controllato
+    t("INSERT INTO ac (id, c) VALUES (1, 4)", "ERR:");                       // e la chiave primaria su id
+    t("INSERT INTO ac (id, c) VALUES (2, 4)", "OK:1");
+    t("SELECT z, id, b, c FROM ac WHERE id = 2", "z|2|2|4");
+    t("CREATE TABLE acc (k INT PRIMARY KEY, ac_id INT, FOREIGN KEY (ac_id) REFERENCES ac(id))", "OK:0");
+    t("ALTER TABLE acc ADD note TEXT FIRST", "OK:0");
+    t("INSERT INTO acc (k, ac_id) VALUES (1, 99)", "ERR:");                  // chiave esterna ancora controllata
+    t("INSERT INTO acc (k, ac_id) VALUES (1, 2)", "OK:1");
+    t("ALTER TABLE ac ADD w INT AFTER nope", "ERR:Unknown column 'nope'");
+    t("DROP TABLE acc", "OK:0");
+    t("DROP TABLE ac", "OK:0");
     // P3.12: più di 32 argomenti (WordPress post__in: ORDER BY FIELD(ID, ...); prima "Too many function arguments",
     // e oltre il 32° FIELD li ignorava)
     t("SELECT FIELD(35, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), GREATEST(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), LEAST(40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1), ELT(40, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), COALESCE(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,7)", "35|40|1|40|7");

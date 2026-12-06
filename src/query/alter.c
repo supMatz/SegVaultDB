@@ -366,6 +366,26 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
             for (int i = 0; i < ts->num_columns; i++) map[i] = i;
             map[ns->num_columns] = -1;
             ns->num_columns++;
+            // AFTER colonna / FIRST (CR-B10): la colonna nuova, preparata in fondo, va al suo posto; mappa delle righe e
+            // colonne dei vincoli spostate di uno (indici, trigger e colonne calcolate usano i nomi)
+            int pos = ns->num_columns - 1;
+            if (n->alter_table.add_first) pos = 0;
+            else if (n->alter_table.add_after[0]) {
+                int ai = catalog_get_col_index(ts, n->alter_table.add_after);
+                if (ai < 0) { snprintf(msg, sizeof(msg), "Unknown column '%.64s' in AFTER", n->alter_table.add_after); fail = msg; }
+                else pos = ai + 1;
+            }
+            if (!fail && pos < ns->num_columns - 1) {
+                Column nc = ns->columns[ns->num_columns - 1];
+                bool def_here = def == ns->columns[ns->num_columns - 1].default_val;   // (def punta dentro la colonna)
+                for (int i = ns->num_columns - 1; i > pos; i--) { ns->columns[i] = ns->columns[i - 1]; map[i] = map[i - 1]; }
+                ns->columns[pos] = nc;
+                map[pos] = -1;
+                if (def_here) def = ns->columns[pos].default_val;
+                for (int k = 0; k < ns->num_constraints; k++)
+                    for (int q = 0; q < ns->constraints[k].ncols; q++)
+                        if (ns->constraints[k].cols[q] >= pos) ns->constraints[k].cols[q]++;
+            }
         }
     } else {
         const char* name = n->alter_table.drop_column;
