@@ -249,27 +249,34 @@ static void usage(const char* argv0) {
            SV_VERSION_STR, argv0);
 }
 
-int main(int argc, char** argv) {
-    // "segvault-server --sendmail PORTA [-f mittente] [-t] [-i]": il sendmail_path di PHP (vedi mail.h)
-    if (argc >= 3 && !strcmp(argv[1], "--sendmail")) return mail_sendmail_main(atoi(argv[2]), argc - 3, argv + 3);
-    SvServerConfig cfg = { .bind_addr = "127.0.0.1", .port = 8484, .timeout_ms = 30000, .dir_listing = true, .http2 = true };
-    static SvSite sites[64];
-    static char site_buf[64][1200];
-    char auto_token[65];
-    const char* data_dir = "./data";
-    bool no_auth = false;
-    bool open_root = false;                 // --open: modalità aperta anche su una cartella dei dati nuova (P4.21)
-    static char root_pw[64];
-    const char* sync_mode = NULL;
-    const char* php_arg = NULL;
-    static SvPhpVersion php_vers[16];                   // P4.7
-    static FcgiPhpVersion php_found[16];
-    static char php_ver_buf[16][1100];
-    static char site_php_buf[64][160];
-    int n_site_php = 0;
-    static char site_proc_buf[64][1100];                  // P4.10: --site-proc NOME=COMANDO
-    int n_site_proc = 0;
-    bool trust_ca = false, renew_ca = false, background = false;
+// opzioni e stato dell'avvio, condivisi dalle fasi di main (CR-M6: prima 380 righe in main). Statico in main: gli
+// elenchi dei siti e delle versioni di PHP (~180 KB) non stanno sullo stack
+typedef struct {
+    SvServerConfig cfg;
+    SvSite         sites[64];
+    char           site_buf[64][1200];
+    char           auto_token[65];
+    const char*    data_dir;
+    bool           no_auth, open_root;                // --open: modalità aperta anche su una cartella dei dati nuova (P4.21)
+    char           root_pw[64];
+    const char*    sync_mode, *php_arg;
+    SvPhpVersion   php_vers[16];                      // P4.7
+    FcgiPhpVersion php_found[16];
+    char           php_ver_buf[16][1100];
+    char           site_php_buf[64][160];
+    int            n_site_php;
+    char           site_proc_buf[64][1100];           // P4.10: --site-proc NOME=COMANDO
+    int            n_site_proc;
+    bool           trust_ca, renew_ca, background;
+    char           php_path[1024];
+    const char*    import_path, *dump_db, *dump_path;
+    bool           import_force;
+    bool           root_created;                      // password di root appena creata (si mostra una volta)
+} MainOpts;
+
+
+// opzioni della riga di comando in o; -1 = si prosegue, altrimenti il codice di uscita (--help, errore, servizio)
+static int parse_args(MainOpts* o, int argc, char** argv) {
     // servizio dell'utente: stessa riga di comando, senza questa opzione
     for (int i = 1; i < argc; i++) {
         char out[8000];
@@ -284,180 +291,186 @@ int main(int argc, char** argv) {
             return r;
         }
     }
-    char php_path[1024];
-    cfg.token = getenv("SEGVAULT_TOKEN");
-    const char* import_path = NULL;
-    const char* dump_db = NULL, *dump_path = NULL;
-    bool import_force = false;
+    o->cfg.token = getenv("SEGVAULT_TOKEN");
 
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
         bool has_next = i + 1 < argc;
         #define ARG(s, l) ((!strcmp(a, s) || !strcmp(a, l)) && has_next)
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(argv[0]); return 0; }
-        else if (ARG("-p", "--port"))     cfg.port = atoi(argv[++i]);
-        else if (ARG("-b", "--bind"))     cfg.bind_addr = argv[++i];
-        else if (ARG("-t", "--token"))    cfg.token = argv[++i];
-        else if (ARG("-d", "--database")) cfg.default_db = argv[++i];
-        else if (ARG("--cors", "--cors")) cfg.cors_origin = argv[++i];
-        else if (ARG("--static", "--static")) cfg.static_dir = argv[++i];
-        else if (ARG("--php", "--php")) php_arg = argv[++i];
-        else if (ARG("--php-fcgi", "--php-fcgi")) cfg.php_fcgi = argv[++i];
-        else if (ARG("--php-workers", "--php-workers")) cfg.php_workers = atoi(argv[++i]);
-        else if (ARG("--api-prefix", "--api-prefix")) cfg.api_prefix = argv[++i];
-        else if (ARG("--max-body", "--max-body")) cfg.max_body = (size_t)atoi(argv[++i]) << 20;
-        else if (ARG("--max-header-size", "--max-header-size")) cfg.max_header = (size_t)atoi(argv[++i]) << 10;
-        else if (ARG("--max-per-address", "--max-per-address")) cfg.max_per_addr = atoi(argv[++i]);
-        else if (ARG("--max-connections", "--max-connections")) cfg.max_mysql = atoi(argv[++i]);
-        else if (ARG("--max-http-connections", "--max-http-connections")) cfg.max_clients = atoi(argv[++i]);
-        else if (ARG("--timeout", "--timeout")) cfg.timeout_ms = atoi(argv[++i]) * 1000;
-        else if (!strcmp(a, "--no-auth")) no_auth = true;
-        else if (!strcmp(a, "--open")) open_root = true;
-        else if (!strcmp(a, "--users")) cfg.require_login = true;
-        else if (ARG("--synchronous", "--synchronous")) sync_mode = argv[++i];
+        else if (ARG("-p", "--port"))     o->cfg.port = atoi(argv[++i]);
+        else if (ARG("-b", "--bind"))     o->cfg.bind_addr = argv[++i];
+        else if (ARG("-t", "--token"))    o->cfg.token = argv[++i];
+        else if (ARG("-d", "--database")) o->cfg.default_db = argv[++i];
+        else if (ARG("--cors", "--cors")) o->cfg.cors_origin = argv[++i];
+        else if (ARG("--static", "--static")) o->cfg.static_dir = argv[++i];
+        else if (ARG("--php", "--php")) o->php_arg = argv[++i];
+        else if (ARG("--php-fcgi", "--php-fcgi")) o->cfg.php_fcgi = argv[++i];
+        else if (ARG("--php-workers", "--php-workers")) o->cfg.php_workers = atoi(argv[++i]);
+        else if (ARG("--api-prefix", "--api-prefix")) o->cfg.api_prefix = argv[++i];
+        else if (ARG("--max-body", "--max-body")) o->cfg.max_body = (size_t)atoi(argv[++i]) << 20;
+        else if (ARG("--max-header-size", "--max-header-size")) o->cfg.max_header = (size_t)atoi(argv[++i]) << 10;
+        else if (ARG("--max-per-address", "--max-per-address")) o->cfg.max_per_addr = atoi(argv[++i]);
+        else if (ARG("--max-connections", "--max-connections")) o->cfg.max_mysql = atoi(argv[++i]);
+        else if (ARG("--max-http-connections", "--max-http-connections")) o->cfg.max_clients = atoi(argv[++i]);
+        else if (ARG("--timeout", "--timeout")) o->cfg.timeout_ms = atoi(argv[++i]) * 1000;
+        else if (!strcmp(a, "--no-auth")) o->no_auth = true;
+        else if (!strcmp(a, "--open")) o->open_root = true;
+        else if (!strcmp(a, "--users")) o->cfg.require_login = true;
+        else if (ARG("--synchronous", "--synchronous")) o->sync_mode = argv[++i];
         else if (ARG("--cache-size", "--cache-size")) db_set_cache_size(atol(argv[++i]));
         else if (ARG("--index-memory", "--index-memory")) db_set_index_memory(atoll(argv[++i]) << 20);
         else if (ARG("--backup-dir", "--backup-dir")) g_bk_dir = argv[++i];
-        else if (ARG("--audit", "--audit")) cfg.audit_file = argv[++i];
-        else if (ARG("--mysql-port", "--mysql-port")) { cfg.mysql = true; cfg.mysql_port = atoi(argv[++i]); }
-        else if (ARG("--mysql-socket", "--mysql-socket")) cfg.mysql_socket = argv[++i];
+        else if (ARG("--audit", "--audit")) o->cfg.audit_file = argv[++i];
+        else if (ARG("--mysql-port", "--mysql-port")) { o->cfg.mysql = true; o->cfg.mysql_port = atoi(argv[++i]); }
+        else if (ARG("--mysql-socket", "--mysql-socket")) o->cfg.mysql_socket = argv[++i];
         else if (ARG("--backup-every", "--backup-every")) g_bk_every = atoi(argv[++i]);
         else if (ARG("--backup-keep", "--backup-keep")) g_bk_keep = atoi(argv[++i]);
-        else if (!strcmp(a, "-q") || !strcmp(a, "--quiet")) cfg.quiet = true;
+        else if (!strcmp(a, "-q") || !strcmp(a, "--quiet")) o->cfg.quiet = true;
         else if (ARG("--site", "--site")) {
             const char* v = argv[++i];
             const char* eq = strchr(v, '=');
-            if (!eq || eq == v || !eq[1] || cfg.n_sites >= 64 || strlen(v) >= sizeof(site_buf[0])) {
+            if (!eq || eq == v || !eq[1] || o->cfg.n_sites >= 64 || strlen(v) >= sizeof(o->site_buf[0])) {
                 fprintf(stderr, "--site NAME=FOLDER or --site NAME=http://127.0.0.1:PORT\n");
                 return 2;
             }
-            snprintf(site_buf[cfg.n_sites], sizeof(site_buf[0]), "%s", v);
-            site_buf[cfg.n_sites][eq - v] = '\0';
-            sites[cfg.n_sites].name = site_buf[cfg.n_sites];
-            sites[cfg.n_sites].target = site_buf[cfg.n_sites] + (eq - v) + 1;
-            cfg.n_sites++;
-            cfg.sites = sites;
+            snprintf(o->site_buf[o->cfg.n_sites], sizeof(o->site_buf[0]), "%s", v);
+            o->site_buf[o->cfg.n_sites][eq - v] = '\0';
+            o->sites[o->cfg.n_sites].name = o->site_buf[o->cfg.n_sites];
+            o->sites[o->cfg.n_sites].target = o->site_buf[o->cfg.n_sites] + (eq - v) + 1;
+            o->cfg.n_sites++;
+            o->cfg.sites = o->sites;
         }
-        else if (!strcmp(a, "--no-auto-sites")) cfg.no_auto_sites = true;
+        else if (!strcmp(a, "--no-auto-sites")) o->cfg.no_auto_sites = true;
         else if (ARG("--php-version", "--php-version")) {
             const char* v = argv[++i];
             const char* eq = strchr(v, '=');
-            if (!eq || eq == v || !eq[1] || cfg.n_php_versions >= 16 || strlen(v) >= sizeof(php_ver_buf[0])) {
+            if (!eq || eq == v || !eq[1] || o->cfg.n_php_versions >= 16 || strlen(v) >= sizeof(o->php_ver_buf[0])) {
                 fprintf(stderr, "--php-version VERSION=PATH_OF_PHP_CGI (e.g. --php-version 8.3=/usr/bin/php-cgi8.3)\n");
                 return 2;
             }
-            snprintf(php_ver_buf[cfg.n_php_versions], sizeof(php_ver_buf[0]), "%s", v);
-            php_ver_buf[cfg.n_php_versions][eq - v] = '\0';
-            php_vers[cfg.n_php_versions].version = php_ver_buf[cfg.n_php_versions];
-            php_vers[cfg.n_php_versions].php_cgi = php_ver_buf[cfg.n_php_versions] + (eq - v) + 1;
-            cfg.n_php_versions++;
-            cfg.php_versions = php_vers;
+            snprintf(o->php_ver_buf[o->cfg.n_php_versions], sizeof(o->php_ver_buf[0]), "%s", v);
+            o->php_ver_buf[o->cfg.n_php_versions][eq - v] = '\0';
+            o->php_vers[o->cfg.n_php_versions].version = o->php_ver_buf[o->cfg.n_php_versions];
+            o->php_vers[o->cfg.n_php_versions].php_cgi = o->php_ver_buf[o->cfg.n_php_versions] + (eq - v) + 1;
+            o->cfg.n_php_versions++;
+            o->cfg.php_versions = o->php_vers;
         }
         else if (ARG("--site-php", "--site-php")) {
             const char* v = argv[++i];
             const char* eq = strchr(v, '=');
-            if (!eq || eq == v || !eq[1] || n_site_php >= 64 || strlen(v) >= sizeof(site_php_buf[0])) {
+            if (!eq || eq == v || !eq[1] || o->n_site_php >= 64 || strlen(v) >= sizeof(o->site_php_buf[0])) {
                 fprintf(stderr, "--site-php NAME=VERSION (e.g. --site-php shop=8.3)\n");
                 return 2;
             }
-            snprintf(site_php_buf[n_site_php++], sizeof(site_php_buf[0]), "%s", v);
+            snprintf(o->site_php_buf[o->n_site_php++], sizeof(o->site_php_buf[0]), "%s", v);
         }
         else if (ARG("--site-proc", "--site-proc")) {
             const char* v = argv[++i];
             const char* eq = strchr(v, '=');
-            if (!eq || eq == v || !eq[1] || n_site_proc >= 64 || strlen(v) >= sizeof(site_proc_buf[0])) {
+            if (!eq || eq == v || !eq[1] || o->n_site_proc >= 64 || strlen(v) >= sizeof(o->site_proc_buf[0])) {
                 fprintf(stderr, "--site-proc NAME=COMMAND (e.g. --site-proc app=\"npm run dev\")\n");
                 return 2;
             }
-            snprintf(site_proc_buf[n_site_proc++], sizeof(site_proc_buf[0]), "%s", v);
+            snprintf(o->site_proc_buf[o->n_site_proc++], sizeof(o->site_proc_buf[0]), "%s", v);
         }
-        else if (!strcmp(a, "--allow-procs")) cfg.allow_procs = true;
-        else if (ARG("--share", "--share")) cfg.share = argv[++i];
-        else if (ARG("--mail-port", "--mail-port")) { cfg.mail = true; cfg.mail_port = atoi(argv[++i]); }
-        else if (ARG("--redis-port", "--redis-port")) { cfg.redis = true; cfg.redis_port = atoi(argv[++i]); }
-        else if (ARG("--redis-max-mb", "--redis-max-mb")) cfg.redis_max_mb = atoi(argv[++i]);
-        else if (ARG("--mail-dir", "--mail-dir")) cfg.mail_dir = argv[++i];
-        else if (ARG("--mail-max-mb", "--mail-max-mb")) cfg.mail_max_mb = atoi(argv[++i]);
-        else if (ARG("--mail-relay", "--mail-relay")) cfg.mail_relay = argv[++i];
-        else if (ARG("--mail-relay-ca", "--mail-relay-ca")) cfg.mail_relay_ca = argv[++i];
-        else if (ARG("--https-port", "--https-port")) { cfg.https = true; cfg.https_port = atoi(argv[++i]); }
-        else if (ARG("--cert-dir", "--cert-dir")) cfg.cert_dir = argv[++i];
-        else if (!strcmp(a, "--no-http2")) cfg.http2 = false;
-        else if (!strcmp(a, "--trust-ca")) trust_ca = true;
-        else if (!strcmp(a, "--renew-ca")) renew_ca = true;
-        else if (!strcmp(a, "--background")) background = true;
-        else if (!strcmp(a, "--no-dir-listing")) cfg.dir_listing = false;
-        else if (!strcmp(a, "--no-htaccess")) cfg.no_htaccess = true;
-        else if (!strcmp(a, "--cgi")) cfg.cgi = true;
-        else if (ARG("--import", "--import")) import_path = argv[++i];
-        else if (!strcmp(a, "--dump") && i + 2 < argc) { dump_db = argv[++i]; dump_path = argv[++i]; }
-        else if (!strcmp(a, "--force")) import_force = true;
+        else if (!strcmp(a, "--allow-procs")) o->cfg.allow_procs = true;
+        else if (ARG("--share", "--share")) o->cfg.share = argv[++i];
+        else if (ARG("--mail-port", "--mail-port")) { o->cfg.mail = true; o->cfg.mail_port = atoi(argv[++i]); }
+        else if (ARG("--redis-port", "--redis-port")) { o->cfg.redis = true; o->cfg.redis_port = atoi(argv[++i]); }
+        else if (ARG("--redis-max-mb", "--redis-max-mb")) o->cfg.redis_max_mb = atoi(argv[++i]);
+        else if (ARG("--mail-dir", "--mail-dir")) o->cfg.mail_dir = argv[++i];
+        else if (ARG("--mail-max-mb", "--mail-max-mb")) o->cfg.mail_max_mb = atoi(argv[++i]);
+        else if (ARG("--mail-relay", "--mail-relay")) o->cfg.mail_relay = argv[++i];
+        else if (ARG("--mail-relay-ca", "--mail-relay-ca")) o->cfg.mail_relay_ca = argv[++i];
+        else if (ARG("--https-port", "--https-port")) { o->cfg.https = true; o->cfg.https_port = atoi(argv[++i]); }
+        else if (ARG("--cert-dir", "--cert-dir")) o->cfg.cert_dir = argv[++i];
+        else if (!strcmp(a, "--no-http2")) o->cfg.http2 = false;
+        else if (!strcmp(a, "--trust-ca")) o->trust_ca = true;
+        else if (!strcmp(a, "--renew-ca")) o->renew_ca = true;
+        else if (!strcmp(a, "--background")) o->background = true;
+        else if (!strcmp(a, "--no-dir-listing")) o->cfg.dir_listing = false;
+        else if (!strcmp(a, "--no-htaccess")) o->cfg.no_htaccess = true;
+        else if (!strcmp(a, "--cgi")) o->cfg.cgi = true;
+        else if (ARG("--import", "--import")) o->import_path = argv[++i];
+        else if (!strcmp(a, "--dump") && i + 2 < argc) { o->dump_db = argv[++i]; o->dump_path = argv[++i]; }
+        else if (!strcmp(a, "--force")) o->import_force = true;
         else if (a[0] == '-') { fprintf(stderr, "unknown or incomplete option: %s (see --help)\n", a); return 2; }
-        else data_dir = a;
+        else o->data_dir = a;
         #undef ARG
     }
-    if (cfg.port < 0 || cfg.port > 65535) { fprintf(stderr, "invalid port\n"); return 2; }
-    if (php_arg && cfg.php_fcgi) { fprintf(stderr, "use either --php or --php-fcgi\n"); return 2; }
-    if ((php_arg || cfg.php_fcgi) && !cfg.static_dir && !cfg.n_sites) { fprintf(stderr, "PHP runs the files of the web folder: add --static DIR\n"); return 2; }
-    if (php_arg) {
-        if (!strcmp(php_arg, "auto")) {
-            if (!fcgi_find_php_cgi(php_path, sizeof(php_path))) {
+    return -1;
+}
+
+// controlli e valori dedotti dalle opzioni (PHP, siti, backup, token); -1 = si prosegue
+static int check_args(MainOpts* o) {
+    if (o->cfg.port < 0 || o->cfg.port > 65535) { fprintf(stderr, "invalid port\n"); return 2; }
+    if (o->php_arg && o->cfg.php_fcgi) { fprintf(stderr, "use either --php or --php-fcgi\n"); return 2; }
+    if ((o->php_arg || o->cfg.php_fcgi) && !o->cfg.static_dir && !o->cfg.n_sites) { fprintf(stderr, "PHP runs the files of the web folder: add --static DIR\n"); return 2; }
+    if (o->php_arg) {
+        if (!strcmp(o->php_arg, "auto")) {
+            if (!fcgi_find_php_cgi(o->php_path, sizeof(o->php_path))) {
                 fprintf(stderr, "php-cgi not found: put PHP in a php/ folder next to segvault-server, add it to the PATH,\n"
                                 "or give its path with --php /path/to/php-cgi\n");
                 return 2;
             }
-            cfg.php_cgi = php_path;
-        } else cfg.php_cgi = php_arg;
+            o->cfg.php_cgi = o->php_path;
+        } else o->cfg.php_cgi = o->php_arg;
         // P4.7: le altre versioni installate (dopo quelle date a mano, che vincono sulla stessa versione)
-        int nf = fcgi_find_php_versions(php_found, 16);
-        for (int k = 0; k < nf && cfg.n_php_versions < 16; k++) {
-            php_vers[cfg.n_php_versions].version = php_found[k].version;
-            php_vers[cfg.n_php_versions].php_cgi = php_found[k].path;
-            cfg.n_php_versions++;
-            cfg.php_versions = php_vers;
+        int nf = fcgi_find_php_versions(o->php_found, 16);
+        for (int k = 0; k < nf && o->cfg.n_php_versions < 16; k++) {
+            o->php_vers[o->cfg.n_php_versions].version = o->php_found[k].version;
+            o->php_vers[o->cfg.n_php_versions].php_cgi = o->php_found[k].path;
+            o->cfg.n_php_versions++;
+            o->cfg.php_versions = o->php_vers;
         }
     }
-    for (int k = 0; k < n_site_php; k++) {                // --site-php NAME=V: un sito dato con --site
-        char* eq = strchr(site_php_buf[k], '=');
+    for (int k = 0; k < o->n_site_php; k++) {                // --site-php NAME=V: un sito dato con --site
+        char* eq = strchr(o->site_php_buf[k], '=');
         *eq = '\0';
         int found = -1;
-        for (int j = 0; j < cfg.n_sites; j++) if (!strcasecmp(sites[j].name, site_php_buf[k])) found = j;
+        for (int j = 0; j < o->cfg.n_sites; j++) if (!strcasecmp(o->sites[j].name, o->site_php_buf[k])) found = j;
         if (found < 0) {
             fprintf(stderr, "--site-php %s: no --site with that name (for a folder of --static, write the version in\n"
-                            "its .php-version file)\n", site_php_buf[k]);
+                            "its .php-version file)\n", o->site_php_buf[k]);
             return 2;
         }
-        sites[found].php = eq + 1;
+        o->sites[found].php = eq + 1;
     }
-    for (int k = 0; k < n_site_proc; k++) {               // --site-proc NAME=COMMAND: un sito dato con --site
-        char* eq = strchr(site_proc_buf[k], '=');
+    for (int k = 0; k < o->n_site_proc; k++) {               // --site-proc NAME=COMMAND: un sito dato con --site
+        char* eq = strchr(o->site_proc_buf[k], '=');
         *eq = '\0';
         int found = -1;
-        for (int j = 0; j < cfg.n_sites; j++) if (!strcasecmp(sites[j].name, site_proc_buf[k])) found = j;
-        if (found < 0) { fprintf(stderr, "--site-proc %s: no --site with that name\n", site_proc_buf[k]); return 2; }
-        sites[found].proc = eq + 1;
+        for (int j = 0; j < o->cfg.n_sites; j++) if (!strcasecmp(o->sites[j].name, o->site_proc_buf[k])) found = j;
+        if (found < 0) { fprintf(stderr, "--site-proc %s: no --site with that name\n", o->site_proc_buf[k]); return 2; }
+        o->sites[found].proc = eq + 1;
     }
-    if (cfg.timeout_ms < 0) cfg.timeout_ms = 0;
+    if (o->cfg.timeout_ms < 0) o->cfg.timeout_ms = 0;
     if (g_bk_dir && g_bk_every <= 0) g_bk_every = 60;
     if (g_bk_keep < 1) g_bk_keep = 1;
     if (g_bk_every > 0 && !g_bk_dir) { fprintf(stderr, "--backup-every needs --backup-dir\n"); return 2; }
-    if (cfg.token && !strcmp(cfg.token, "auto")) {
-        if (!sv_random_token(auto_token, 24)) { fprintf(stderr, "cannot generate a random token\n"); return 1; }
-        cfg.token = auto_token;
-        printf("token: %s\n", auto_token);
+    if (o->cfg.token && !strcmp(o->cfg.token, "auto")) {
+        if (!sv_random_token(o->auto_token, 24)) { fprintf(stderr, "cannot generate a random token\n"); return 1; }
+        o->cfg.token = o->auto_token;
+        printf("token: %s\n", o->auto_token);
     }
 
     // una porta aperta sulla rete senza token = chiunque esegue SQL arbitrario
-    bool local = !strncmp(cfg.bind_addr, "127.", 4);
-    if (!local && !(cfg.token && cfg.token[0]) && !cfg.require_login && !no_auth) {
+    bool local = !strncmp(o->cfg.bind_addr, "127.", 4);
+    if (!local && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login && !o->no_auth) {
         fprintf(stderr, "refusing to listen on %s without a token: anyone on the network could run any SQL.\n"
-                        "Use --token TOKEN (or SEGVAULT_TOKEN), --users (logins), or --no-auth if you really mean it.\n", cfg.bind_addr);
+                        "Use --token TOKEN (or SEGVAULT_TOKEN), --users (logins), or --no-auth if you really mean it.\n", o->cfg.bind_addr);
         return 2;
     }
 
+    return -1;
+}
+
+// cartella dei dati, certificati (--renew-ca / --trust-ca escono qui), registro, socket, chiavi; -1 = si prosegue
+static int prepare_dirs(MainOpts* o) {
     {                                       // anche le cartelle intermedie (come mkdir -p)
         char part[1024];
-        snprintf(part, sizeof(part), "%s", data_dir);
+        snprintf(part, sizeof(part), "%s", o->data_dir);
         for (char* q = part + 1; ; q++) {
             if (*q == '/' || *q == '\\' || !*q) {
                 char c = *q;
@@ -473,111 +486,108 @@ int main(int argc, char** argv) {
         }
     }
     static char cert_dir_buf[1200];
-    if (!cfg.cert_dir) {
-        snprintf(cert_dir_buf, sizeof(cert_dir_buf), "%s/certs", data_dir);
-        cfg.cert_dir = cert_dir_buf;
+    if (!o->cfg.cert_dir) {
+        snprintf(cert_dir_buf, sizeof(cert_dir_buf), "%s/certs", o->data_dir);
+        o->cfg.cert_dir = cert_dir_buf;
     }
-    if (renew_ca) {                     // CA nuova con i name constraints (P3.10) ed esce
+    if (o->renew_ca) {                     // CA nuova con i name constraints (P3.10) ed esce
         char out[2000];
-        int r = tls_renew_ca(cfg.cert_dir, out, sizeof(out));
+        int r = tls_renew_ca(o->cfg.cert_dir, out, sizeof(out));
         fputs(out, r ? stderr : stdout);
         return r;
     }
-    if (trust_ca) {                     // installa la CA locale tra quelle fidate ed esce
+    if (o->trust_ca) {                     // installa la CA locale tra quelle fidate ed esce
         char out[4000];
-        int r = tls_trust_ca(cfg.cert_dir, out, sizeof(out));
+        int r = tls_trust_ca(o->cfg.cert_dir, out, sizeof(out));
         fputs(out, r ? stderr : stdout);
         return r;
     }
-    if (background) {                   // avviato all'accesso (servizio su Windows): niente console, registro in un file
+    if (o->background) {                   // avviato all'accesso (servizio su Windows): niente console, registro in un file
         static char logp[1200];
-        snprintf(logp, sizeof(logp), "%s/segvault-server.log", data_dir);
+        snprintf(logp, sizeof(logp), "%s/segvault-server.log", o->data_dir);
         sv_service_background(logp);
     }
 #ifndef _WIN32
     static char mysql_sock_buf[1200];                    // MySQL anche su <dati>/mysql.sock: mysqli('localhost') di PHP
-    if (cfg.mysql && !cfg.mysql_socket) {
-        snprintf(mysql_sock_buf, sizeof(mysql_sock_buf), "%s/mysql.sock", data_dir);
-        if (strlen(mysql_sock_buf) < 100) cfg.mysql_socket = mysql_sock_buf;
+    if (o->cfg.mysql && !o->cfg.mysql_socket) {
+        snprintf(mysql_sock_buf, sizeof(mysql_sock_buf), "%s/mysql.sock", o->data_dir);
+        if (strlen(mysql_sock_buf) < 100) o->cfg.mysql_socket = mysql_sock_buf;
     }
 #endif
     static char admin_key_buf[1200];            // chiave delle pagine di amministrazione (solo il proprietario)
-    snprintf(admin_key_buf, sizeof(admin_key_buf), "%s/admin-key", data_dir);
-    cfg.admin_key_file = admin_key_buf;
+    snprintf(admin_key_buf, sizeof(admin_key_buf), "%s/admin-key", o->data_dir);
+    o->cfg.admin_key_file = admin_key_buf;
     static char mail_dir_buf[1200];
-    if (cfg.mail && !cfg.mail_dir) {
-        snprintf(mail_dir_buf, sizeof(mail_dir_buf), "%s/mail", data_dir);
-        cfg.mail_dir = mail_dir_buf;
+    if (o->cfg.mail && !o->cfg.mail_dir) {
+        snprintf(mail_dir_buf, sizeof(mail_dir_buf), "%s/mail", o->data_dir);
+        o->cfg.mail_dir = mail_dir_buf;
     }
+    return -1;
+}
+
+// apre il motore: password di root, --synchronous, --import / --dump (escono qui), primo utente; -1 = si prosegue
+static int open_engine(MainOpts* o) {
     bool fresh_data;                        // cartella dei dati nuova: riceve la password di root (P4.21)
     {
         char dbf[1200];
-        snprintf(dbf, sizeof(dbf), "%s/segvault.db", data_dir);
+        snprintf(dbf, sizeof(dbf), "%s/segvault.db", o->data_dir);
         FILE* t = fopen(dbf, "rb");
         fresh_data = t == NULL;
         if (t) fclose(t);
     }
-    if (!db_init(data_dir)) {
-        fprintf(stderr, "cannot open the data directory '%s': %s\n", data_dir, db_init_error());
+    if (!db_init(o->data_dir)) {
+        fprintf(stderr, "cannot open the data directory '%s': %s\n", o->data_dir, db_init_error());
         return 1;
     }
     // P4.21: password di root. Cartella nuova: generata e salvata (DATA_DIR/root-password, solo il proprietario);
     // cartella che ne ha già una: quella; cartella di prima senza file, o --open: modalità aperta come prima
-    bool root_created = false;
-    if (!open_root && !(cfg.token && cfg.token[0]) && !cfg.require_login &&
-        sv_root_password(data_dir, fresh_data, root_pw, sizeof(root_pw), &root_created))
-        cfg.root_password = root_pw;
-    else if (fresh_data && !open_root && !(cfg.token && cfg.token[0]) && !cfg.require_login)
-        fprintf(stderr, "warning: cannot create %s/root-password: the server runs in open mode\n", data_dir);
-    if (sync_mode && !db_set_synchronous(sync_mode)) {
+    if (!o->open_root && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login &&
+        sv_root_password(o->data_dir, fresh_data, o->root_pw, sizeof(o->root_pw), &o->root_created))
+        o->cfg.root_password = o->root_pw;
+    else if (fresh_data && !o->open_root && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login)
+        fprintf(stderr, "warning: cannot create %s/root-password: the server runs in open mode\n", o->data_dir);
+    if (o->sync_mode && !db_set_synchronous(o->sync_mode)) {
         fprintf(stderr, "--synchronous must be OFF, NORMAL or FULL\n");
         db_shutdown();
         return 1;
     }
-    if (import_path) return run_import(import_path, cfg.default_db, import_force);
-    if (dump_db) {
+    if (o->import_path) return run_import(o->import_path, o->cfg.default_db, o->import_force);
+    if (o->dump_db) {
         SqlDumpStats st;
         char err[400];
-        bool ok = sql_dump_database(dump_db, dump_path, &st, err, sizeof(err));
-        if (ok) fprintf(stderr, "dump of %s: %d tables, %lld rows written to %s\n", dump_db, st.tables, st.rows, dump_path);
+        bool ok = sql_dump_database(o->dump_db, o->dump_path, &st, err, sizeof(err));
+        if (ok) fprintf(stderr, "dump of %s: %d tables, %lld rows written to %s\n", o->dump_db, st.tables, st.rows, o->dump_path);
         else fprintf(stderr, "dump not written: %s\n", err);
         db_shutdown();
         return ok ? 0 : 1;
     }
 
     // --users senza utenti né token: nessuno potrebbe entrare per creare il primo utente
-    if (cfg.require_login && !(cfg.token && cfg.token[0]) && !db_has_users()) {
-        if (!sv_random_token(auto_token, 24)) { fprintf(stderr, "cannot generate a random token\n"); db_shutdown(); return 1; }
-        cfg.token = auto_token;
+    if (o->cfg.require_login && !(o->cfg.token && o->cfg.token[0]) && !db_has_users()) {
+        if (!sv_random_token(o->auto_token, 24)) { fprintf(stderr, "cannot generate a random token\n"); db_shutdown(); return 1; }
+        o->cfg.token = o->auto_token;
         printf("no users yet: create the first one with this token (Authorization: Bearer %s),\n"
-               "  e.g. CREATE USER admin IDENTIFIED BY '...'; GRANT ALL ON *.* TO admin WITH GRANT OPTION\n", auto_token);
+               "  e.g. CREATE USER admin IDENTIFIED BY '...'; GRANT ALL ON *.* TO admin WITH GRANT OPTION\n", o->auto_token);
     }
 
-    char err[256];
-    g_server = sv_server_start(&cfg, err, sizeof(err));
-    if (!g_server) {
-        fprintf(stderr, "%s\n", err);
-        db_shutdown();
-        return 1;
-    }
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-#ifndef _WIN32
-    signal(SIGPIPE, SIG_IGN);
-#endif
+    return -1;
+}
+
+// indirizzi e servizi attivi
+static void print_banner(MainOpts* o) {
     // 0.0.0.0 non si apre nel browser: si mostra l'indirizzo locale
-    const char* host = strcmp(cfg.bind_addr, "0.0.0.0") ? cfg.bind_addr : "127.0.0.1";
+    const char* host = strcmp(o->cfg.bind_addr, "0.0.0.0") ? o->cfg.bind_addr : "127.0.0.1";
     int port = sv_server_port(g_server);
-    printf("SegVault %s server (data: %s%s)\n", SV_VERSION_STR, data_dir,
-           cfg.require_login ? ", login required" : cfg.token && cfg.token[0] ? ", token required" : "");
-    if (cfg.static_dir) printf("  web site: http://%s:%d/          (files of %s)\n", host, port, cfg.static_dir);
-    if (cfg.static_dir && !cfg.no_auto_sites)
+    printf("SegVault %s server (data: %s%s)\n", SV_VERSION_STR, o->data_dir,
+           o->cfg.require_login ? ", login required" : o->cfg.token && o->cfg.token[0] ? ", token required" : "");
+    if (o->cfg.static_dir) printf("  web site: http://%s:%d/          (files of %s)\n", host, port, o->cfg.static_dir);
+    if (o->cfg.static_dir && !o->cfg.no_auto_sites)
         printf("  sites:    http://FOLDER.localhost:%d/  (every folder of the web site; list on the admin page below)\n", port);
-    for (int i = 0; i < cfg.n_sites; i++)
-        printf("  site:     http://%s%s:%d/  -> %s\n", cfg.sites[i].name, strchr(cfg.sites[i].name, '.') ? "" : ".localhost", port, cfg.sites[i].target);
+    for (int i = 0; i < o->cfg.n_sites; i++)
+        printf("  site:     http://%s%s:%d/  -> %s\n", o->cfg.sites[i].name, strchr(o->cfg.sites[i].name, '.') ? "" : ".localhost", port, o->cfg.sites[i].target);
     if (sv_server_php(g_server)[0]) {
         printf("  PHP:      %s\n", sv_server_php(g_server));
-        if (!cfg.mysql) printf("            (scripts reach the database with mysqli / PDO if you add --mysql-port 3306)\n");
+        if (!o->cfg.mysql) printf("            (scripts reach the database with mysqli / PDO if you add --mysql-port 3306)\n");
     }
     if (sv_server_https_port(g_server))
         printf("  https:    https://localhost:%d/  (%s; trust it once with --trust-ca)\n", sv_server_https_port(g_server), sv_server_tls_info(g_server));
@@ -594,13 +604,13 @@ int main(int argc, char** argv) {
     }
     if (sv_server_api_prefix(g_server)[0]) printf("  API:      http://%s:%d%s\n", host, port, sv_server_api_prefix(g_server));
     else printf("  API:      off (--api-prefix none)\n");
-    if (cfg.mysql) printf("  MySQL:    %s:%d   (e.g. mysql -h %s -P %d -u root%s)\n", host, sv_server_mysql_port(g_server), host,
-                          sv_server_mysql_port(g_server), cfg.root_password ? " -p" : "");
-    if (cfg.root_password && root_created)
-        printf("  root:     password %s  (new data directory; saved in %s/root-password, readable only by you)\n", root_pw, data_dir);
-    else if (cfg.root_password)
-        printf("  root:     password in %s/root-password\n", data_dir);
-    if (cfg.root_password)
+    if (o->cfg.mysql) printf("  MySQL:    %s:%d   (e.g. mysql -h %s -P %d -u root%s)\n", host, sv_server_mysql_port(g_server), host,
+                          sv_server_mysql_port(g_server), o->cfg.root_password ? " -p" : "");
+    if (o->cfg.root_password && o->root_created)
+        printf("  root:     password %s  (new data directory; saved in %s/root-password, readable only by you)\n", o->root_pw, o->data_dir);
+    else if (o->cfg.root_password)
+        printf("  root:     password in %s/root-password\n", o->data_dir);
+    if (o->cfg.root_password)
         printf("            (your own OS user logs in without it over the Unix socket%s; --open turns it off)\n",
 #ifdef __linux__
                " and local TCP"
@@ -608,6 +618,33 @@ int main(int argc, char** argv) {
                ""
 #endif
         );
+}
+
+int main(int argc, char** argv) {
+    // "segvault-server --sendmail PORTA [-f mittente] [-t] [-i]": il sendmail_path di PHP (vedi mail.h)
+    if (argc >= 3 && !strcmp(argv[1], "--sendmail")) return mail_sendmail_main(atoi(argv[2]), argc - 3, argv + 3);
+    static MainOpts mo = { .cfg = { .bind_addr = "127.0.0.1", .port = 8484, .timeout_ms = 30000, .dir_listing = true, .http2 = true },
+                           .data_dir = "./data" };
+    MainOpts* o = &mo;
+    int rc;
+    if ((rc = parse_args(o, argc, argv)) >= 0) return rc;
+    if ((rc = check_args(o)) >= 0) return rc;
+    if ((rc = prepare_dirs(o)) >= 0) return rc;
+    if ((rc = open_engine(o)) >= 0) return rc;
+
+    char err[256];
+    g_server = sv_server_start(&o->cfg, err, sizeof(err));
+    if (!g_server) {
+        fprintf(stderr, "%s\n", err);
+        db_shutdown();
+        return 1;
+    }
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+#ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN);
+#endif
+    print_banner(o);
     if (g_bk_dir) {
 #ifdef _WIN32
         _mkdir(g_bk_dir);
