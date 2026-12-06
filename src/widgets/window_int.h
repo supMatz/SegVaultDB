@@ -63,7 +63,68 @@ typedef struct RunJob {
 typedef SvStrBuf SBuf;   // buffer comune (CR-B2); oom: un pezzo è andato perso e i successivi sono ignorati
 #define sb_add svsb_puts
 
+#define BAR_ROW_H  32             // barra comandi (trova / sostituisci / vai alla riga)
+#define BAR_BTN_W  26
+
+typedef struct { const char* path; char* err; size_t errn; bool backup, ok; } BackupJob;
+enum { CTXK_NONE = 0, CTXK_GRID, CTXK_EDITOR, CTXK_MENU, CTXK_TREE };
 // ── funzioni condivise fra i file della finestra ──
+void settings_store(AppWindow* app);
+void settings_open_panel(AppWindow* app);
+void settings_handle_event(AppWindow* app, sEvent* evt);
+bool saved_add(AppWindow* app, const char* name_in);
+void refresh_widget_colors(AppWindow* app);
+void layout_widgets(AppWindow* app);
+void history_trim(AppWindow* app, int keep);
+ExportOptions export_options(const char* table);
+void draw_settings(AppWindow* app);
+void draw_info(AppWindow* app);
+void draw_help(AppWindow* app);
+void backup_job(void* a);
+void apply_settings(AppWindow* app);
+bool write_text_file(const char* path, const char* text);
+char* ui_read_file(const char* path, size_t* out_len);
+void ui_call(void (*fn)(void* arg), void* arg);
+bool save_to(AppWindow* app, const char* path);
+extern atomic_int*  s_ui_cancel;
+extern atomic_llong s_prog_done, s_prog_total;
+bool run_file(AppWindow* app, const char* path);
+char* read_whole_file(const char* path, size_t* out_len);
+char* read_text_file(const char* path, bool* truncated);
+bool open_from(AppWindow* app, const char* path);
+void on_bar_input_change(LineEdit* le, void* ud);
+void now_str(char* buf, size_t n);
+void layout_bar(AppWindow* app);
+void join_path(char* out, size_t n, const char* dir, const char* name);
+bool import_csv(AppWindow* app, const char* path);
+bool file_pick_tick(AppWindow* app);
+void file_pick_start(AppWindow* app);
+void expand_path(const char* in, char* out, size_t n);
+bool dump_database(AppWindow* app, const char* path);
+void draw_bar(AppWindow* app);
+void cmd_new(AppWindow* app);
+const char* base_name(const char* p);
+bool bar_visible(const AppWindow* app);
+void bar_submit(AppWindow* app, bool shift, bool ctrl);
+void bar_replace_one(AppWindow* app);
+void bar_replace_all(AppWindow* app);
+void bar_open_file(AppWindow* app, BarMode mode);
+void bar_open(AppWindow* app, BarMode mode, bool replace);
+const char* bar_label(const AppWindow* app);
+bool bar_handle_event(AppWindow* app, sEvent* evt);
+void bar_find(AppWindow* app, bool backwards);
+void bar_close(AppWindow* app);
+void bar_apply_search(AppWindow* app, bool select_first);
+void update_session(AppWindow* app);
+void style_run_button(AppWindow* app);
+void show_result(AppWindow* app, QueryResult* r);
+void set_result_tabs(AppWindow* app, QueryResult** rs, int n, int select);
+extern AppWindow* s_ui_app;          // finestra principale (per ui_exec delle funzioni senza app);
+void run_text(AppWindow* app, char* text, int base, bool from_editor, const char* label);
+void refresh_tree(AppWindow* app);
+extern bool g_next_run_import;          // il prossimo run_text viene da un file (dump / script);
+void finish_run(AppWindow* app);
+bool busy_guard(AppWindow* app);
 bool use_database(AppWindow* app, const char* db);
 QueryResult* ui_exec(const char* sql);
 char* win_sql_literal(const Cell* c);
