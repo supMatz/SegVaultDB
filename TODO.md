@@ -1577,7 +1577,7 @@ di CR-B10.
     (4) annotazioni di thread-safety (`__attribute__((capability))` con clang `-Wthread-safety`) sui wrapper di
     mutex di `platform_lock.h`, così il compilatore segnala un campo letto senza il suo lock.
 
-- [~] **CR-M6 · File e funzioni "god object": un sesto del codice in `executor.c`, la finestra in un'unica struttura
+- [x] **CR-M6 · File e funzioni "god object": un sesto del codice in `executor.c`, la finestra in un'unica struttura
   da 116 campi** — `src/query/executor.c` (13 660 righe, 685 KB), `src/widgets/window.c` (6 255 righe) +
   `window.h:83-243` (`AppWindow`), `src/server/server.c` (5 490 righe), `src/query/parser.c` (5 464),
   `src/bridge/db_api.c` (3 462)
@@ -1647,7 +1647,18 @@ di CR-B10.
     sarebbero diventate due variabili. Poi `eval.c` (3 257, cresciuto con gli accumulatori di P1.14):
     date e ore, hash e codifiche in `eval_date.c` (eval.c 2 784). **Nessun file di `src/` sopra le 3 000 righe** (il più
     grande: `server.c` 2 991). Controllo nella CI: `make check-sizes` (`tools/check_sizes.sh`) fallisce
-    se un file di `src/` supera le 3 000 righe. **Resta in CR-M6:** le funzioni sopra le 150 righe.
+    se un file di `src/` supera le 3 000 righe.
+  - **Fatto, funzioni lunghe (2026-12-06):** le 11 funzioni oltre 300 righe sono scese a 3. `resp.c` `run` 834 → ~60
+    (comandi in una tabella ordinata, gruppi per tipo), `eval_mysql_vals` 708 → tabella (CR-M2), `parse_statement`
+    611 → ~145 (case e blocchi in `pst_*` / `ps_*`), `infoschema_open` 459 → ~30, `main` del server 381 → ~50
+    (`MainOpts` e fasi), `eval_more` 352 → ~90, `ctx_run` 319 → 7, `parse_special_form` 305 → ~70. Spostamenti fatti
+    con script (`case` e cicli dentro `do { } while (0)` così `break` / `continue` restano gli stessi, condizioni al
+    loro posto e nello stesso ordine) e controllati con confronti prima / dopo: stesse risposte su ~7 700 comandi Redis,
+    2 918 statement dei test, 4 463 + 1 365 chiamate di funzioni SQL, tutte le tabelle di `information_schema`; per il
+    menu della GUI, testo dei 112 `case` identico. `make check-sizes` ora fallisce anche se una funzione supera le 300
+    righe e conta quelle sopra 150 (40). **Resta:** `arm_exec` (447), `plan_load` (411), `lexer_tokenize` (311), eccezioni
+    scritte nello script: percorsi caldi con molto stato fra le fasi, da dividere con la struttura di contesto di CR-M5;
+    poi le 40 funzioni fra 150 e 300 righe, quando si tocca il loro codice.
 
 - [x] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,

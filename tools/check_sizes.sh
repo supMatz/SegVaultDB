@@ -1,7 +1,14 @@
 #!/bin/sh
-# CR-M6: nessun file sorgente di src/ oltre MAX righe (predefinito 3 000). Un file così è il segno che va diviso per
-# responsabilità (vedi TODO.md, CR-M6); il controllo gira nella CI (make check-sizes).
+# CR-M6: nessun file sorgente di src/ oltre MAX righe (predefinito 3 000) e nessuna funzione oltre FMAX righe
+# (predefinito 300). Un file o una funzione così sono il segno che vanno divisi per responsabilità (vedi TODO.md, CR-M6);
+# il controllo gira nella CI (make check-sizes). Si contano anche le funzioni oltre 150 righe (l'obiettivo di CR-M6),
+# solo come numero.
+#
+# Eccezioni (funzione file): percorsi caldi con molto stato condiviso fra le fasi; dividerli bene vuol dire una struttura
+# di contesto per l'esecuzione, che arriva con CR-M5 (ExecCtx al posto delle globali). Non aggiungerne altre.
+EXCEPT="arm_exec:src/query/select.c plan_load:src/query/select.c lexer_tokenize:src/query/lexer.c"
 MAX=${MAX:-3000}
+FMAX=${FMAX:-300}
 bad=0
 for f in $(find src -name '*.c' -o -name '*.h' | sort); do
     n=$(wc -l < "$f")
@@ -10,5 +17,24 @@ for f in $(find src -name '*.c' -o -name '*.h' | sort); do
         bad=1
     fi
 done
-[ "$bad" -eq 0 ] && echo "check-sizes: every file in src/ has at most $MAX lines"
+# funzioni: una riga a colonna 0 che inizia con un nome e finisce con ") {", fino alla prima "}" a colonna 0
+long=$(for f in $(find src -name '*.c' | sort); do
+    awk -v file="$f" '
+        /^[A-Za-z_].*\)[ \t]*\{[ \t]*$/ && !/^(if|for|while|switch|else|typedef|struct|enum)[^A-Za-z0-9_]/ && !in_fn {
+            in_fn = 1; start = NR; name = $0
+            sub(/\(.*/, "", name); n = split(name, w, /[ \t*]+/); name = w[n]
+            next
+        }
+        in_fn && /^\}/ { print NR - start + 1, name ":" file; in_fn = 0 }
+    ' "$f"
+done)
+over150=$(printf '%s\n' "$long" | awk '$1 > 150' | grep -c .)
+printf '%s\n' "$long" | awk -v max="$FMAX" '$1 > max' | while read -r len id; do
+    case " $EXCEPT " in
+        *" $id "*) ;;
+        *) echo "${id#*:}: function ${id%%:*} has $len lines (limit $FMAX): split it (CR-M6)"; echo bad > .check_sizes_bad ;;
+    esac
+done
+if [ -f .check_sizes_bad ]; then rm -f .check_sizes_bad; bad=1; fi
+[ "$bad" -eq 0 ] && echo "check-sizes: every file in src/ has at most $MAX lines, every function at most $FMAX (3 known exceptions); $over150 functions over 150 lines"
 exit $bad
