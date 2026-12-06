@@ -848,6 +848,26 @@ typedef struct {
 extern _Thread_local DupConflict g_dup;
 
 // ── funzioni condivise fra i file delle query (select*.c, explain.c; CR-M6) ──
+int weekday_mon0(const MyDT* t);
+long long tz_offset(time_t at);
+bool tnorm_text(const char* sv, int kind, char* buf, size_t n);
+bool str_to_date(const char* s, const char* fmt, MyDT* t);
+int mysql_week(const MyDT* t, int mode, int* year_out);
+void mydt_text(const MyDT* t, bool with_time, char* out, size_t n);
+long long mydt_secs(const MyDT* t);
+void mydt_from_secs(long long secs, MyDT* t);
+bool mydt_add(MyDT* t, const char* unit, const char* val, int sign);
+void md5_bytes(const uint8_t* msg, size_t len, uint8_t out[16]);
+void local_now(MyDT* t, bool utc);
+void hex_into(TextBuf* tb, const uint8_t* p, size_t n);
+int days_in_month(int y, int m);
+long long days_from_civil(long long y, int m, int d);
+int day_of_year(const MyDT* t);
+void date_format_into(const MyDT* t, const char* fmt, TextBuf* tb);
+uint32_t crc32_bytes(const uint8_t* p, size_t n);
+extern const char* const MONTH_NAMES[];
+extern const char* const DAY_NAMES[];
+extern const char B64[];
 void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts, uint8_t* ser, size_t serl);
 void value_copy(Value* dst, const Value* src, DataType t);
 const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple** rows, int nrows, char* msg, size_t mn);
