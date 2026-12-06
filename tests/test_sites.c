@@ -86,6 +86,8 @@ int main(void) {
     t = slurp("www/shop-two/.env");
     CHECK(t && strstr(t, "DB_CONNECTION=mysql\n") && strstr(t, "DB_HOST=127.0.0.1\n") && strstr(t, "DB_PORT=3306\n") &&
           strstr(t, "DB_DATABASE=shop_two\n") && strstr(t, "DB_USERNAME=shop_two\n") && strstr(t, "DB_PASSWORD=pw-123456789012\n"), ".env: %s", t ? t : "");
+    struct stat est;
+    CHECK(stat("www/shop-two/.env", &est) == 0 && (est.st_mode & 077) == 0, ".env with the password is private (mode %o)", (unsigned)(est.st_mode & 0777));
     t = slurp("www/shop-two/.php-version");
     CHECK(t && !strncmp(t, "8.3", 3), "PHP version written");
     CHECK(db_login("shop_two", "pw-123456789012"), "the user logs in with the password of .env");
