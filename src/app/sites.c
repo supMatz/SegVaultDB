@@ -59,15 +59,17 @@ static char* read_all(const char* path) {
     return buf;
 }
 
-static bool write_new(const char* path, const char* text) {
+// private = solo il proprietario (0600 / ACL del proprietario): per il .env con la password del database
+static bool write_file(const char* path, const char* text, bool private_file) {
     char tmp[1200];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE* f = fopen(tmp, "wb" SV_FE);
+    FILE* f = private_file ? sv_fopen_private(tmp, "wb") : fopen(tmp, "wb" SV_FE);
     if (!f) return false;
     bool ok = fputs(text, f) >= 0;
     if (!ok) { fclose(f); remove(tmp); return false; }
     return sv_fclose_replace(f, tmp, path);
 }
+static bool write_new(const char* path, const char* text) { return write_file(path, text, false); }
 
 // valore della chiave key in un testo KEY=VALUE (righe con \n o \r\n); false se non c'è
 static bool kv_get(const char* text, const char* key, char* out, size_t on) {
@@ -277,7 +279,9 @@ static void undo_all(Undo* u) {
 }
 
 static bool undo_file(Undo* u, const char* path, const char* text, char* err, size_t en) {
-    if (!write_new(path, text)) { snprintf(err, en, "cannot write %s", path); return false; }
+    size_t pl = strlen(path);
+    bool secret = pl >= 5 && !strcmp(path + pl - 5, "/.env");
+    if (!write_file(path, text, secret)) { snprintf(err, en, "cannot write %s", path); return false; }
     if (u->nfiles < 4) snprintf(u->files[u->nfiles++], sizeof(u->files[0]), "%s", path);
     return true;
 }

@@ -1353,6 +1353,27 @@ int main(int argc, char** argv) {
         stop(s4, th);
         unsetenv("SV_FAKE_DBEXT");
     }
+    {   // PHP senza php.ini con tutte le estensioni (lo zip per Windows): 29 impostazioni, nessuna persa (anche opcache)
+        char zc[1200], zx[1300], zcgi[1300];
+        snprintf(zc, sizeof(zc), "%s/zc", dir); mkdir(zc, 0755);
+        snprintf(zx, sizeof(zx), "%s/ext", zc); mkdir(zx, 0755);
+        static const char* const EXTS[] = { "mysqli", "pdo_mysql", "openssl", "mbstring", "curl", "fileinfo", "gd", "intl", "zip",
+                                            "exif", "sodium", "sqlite3", "pdo_sqlite", "bz2", "gettext", "xsl", "ftp", "opcache" };
+        for (size_t i = 0; i < sizeof(EXTS) / sizeof(EXTS[0]); i++) { char f[64]; snprintf(f, sizeof(f), "%s.so", EXTS[i]); put(zx, f, ""); }
+        snprintf(zcgi, sizeof(zcgi), "%s/php-cgi", zc);
+        if (symlink(self, zcgi)) {}
+        char zw[1200];
+        snprintf(zw, sizeof(zw), "%s/zwww", dir); mkdir(zw, 0755);
+        put(zw, "index.php", "echo\n");
+        SvServerConfig cfg5 = { .port = 0, .static_dir = zw, .quiet = true, .php_cgi = zcgi, .php_workers = 1, .timeout_ms = 5000 };
+        SvServer* s5 = start(&cfg5, &th);
+        Resp r5 = req(sv_server_port(s5), "GET", "/index.php", NULL, NULL);
+        const char* a5 = r5.body ? strstr(r5.body, "ARGS=") : NULL;
+        CHECK(r5.status == 200 && a5 && strstr(a5, "extension=ftp") && strstr(a5, "zend_extension=opcache") &&
+              strstr(a5, "opcache.revalidate_freq=0"), "PHP without php.ini: every setting kept: %.200s", a5 ? a5 : r5.body);
+        rfree(&r5);
+        stop(s5, th);
+    }
     db_shutdown();
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
