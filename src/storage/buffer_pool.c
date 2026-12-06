@@ -2,6 +2,7 @@
   #include <windows.h>                   // prima di buffer_pool.h -> platform_lock.h
 #endif
 #include "buffer_pool.h"
+#include "engine_state.h"
 #include "platform_compat.h"
 #include "sv_alloc.h"
 #include <stddef.h>
@@ -25,18 +26,15 @@
 #ifndef BP_BIG_MAP
   #define BP_BIG_MAP 1
 #endif
-// regioni già a zero restituite da una cache chiusa: la prossima apertura le riprende (chiudere e riaprire un
-// database costava 32 munmap / mmap e i page fault delle pagine toccate)
-#define BIG_KEEP 64
-static struct { void* p; size_t n; } g_big[BIG_KEEP];
-static int g_nbig;
-static SvRwLock g_big_lock = SV_RWLOCK_INIT;
+// ── cache delle allocazioni grandi (P1.10) ──────────────────────
+// regioni già a zero restituite da una cache chiusa: la prossima apertura le riprende
 static void* big_zalloc(size_t n) {
+    EngineState* st = engine_state_default();
     if (!BP_BIG_MAP || n < (256u << 10)) return calloc(1, n);
-    sv_rw_wr(&g_big_lock);
-    for (int i = 0; i < g_nbig; i++)
-        if (g_big[i].n == n) { void* p = g_big[i].p; g_big[i] = g_big[--g_nbig]; sv_rw_wrunlock(&g_big_lock); return p; }
-    sv_rw_wrunlock(&g_big_lock);
+    sv_rw_wr(&st->big_lock);
+    for (int i = 0; i < st->nbig; i++)
+        if (st->big_cache[i].n == n) { void* p = st->big_cache[i].p; st->big_cache[i] = st->big_cache[--st->nbig]; sv_rw_wrunlock(&st->big_lock); return p; }
+    sv_rw_wrunlock(&st->big_lock);
 #ifdef _WIN32
     return VirtualAlloc(NULL, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
@@ -46,12 +44,13 @@ static void* big_zalloc(size_t n) {
 }
 // zeroed: la regione è di nuovo tutta a zero (chi chiama ha azzerato ciò che ha scritto): si tiene per riusarla
 static void big_free_ex(void* p, size_t n, bool zeroed) {
+    EngineState* st = engine_state_default();
     if (!p) return;
     if (!BP_BIG_MAP || n < (256u << 10)) { free(p); return; }
     if (zeroed) {
-        sv_rw_wr(&g_big_lock);
-        if (g_nbig < BIG_KEEP) { g_big[g_nbig].p = p; g_big[g_nbig].n = n; g_nbig++; sv_rw_wrunlock(&g_big_lock); return; }
-        sv_rw_wrunlock(&g_big_lock);
+        sv_rw_wr(&st->big_lock);
+        if (st->nbig < BIG_KEEP) { st->big_cache[st->nbig].p = p; st->big_cache[st->nbig].n = n; st->nbig++; sv_rw_wrunlock(&st->big_lock); return; }
+        sv_rw_wrunlock(&st->big_lock);
     }
 #ifdef _WIN32
     (void)n;
@@ -512,9 +511,8 @@ static int cmp_dirty(const void* a, const void* b) {
 }
 
 // (per processo, non per cache: dopo chiudi + riapri il file è lo stesso e l'ultimo fsync vale ancora)
-static unsigned long g_synced_writes;
-static bool g_synced_once;
 static int flush_all_locked(BufferPool* bp) {
+    EngineState* st = engine_state_default();
     int used = 0;
     for (int k = 0; k < bp->nparts; k++) used += bp->parts[k].hwm;
     DirtyRef* dirty = sv_malloc(sizeof(DirtyRef) * (size_t)(used > 0 ? used : 1));
@@ -560,12 +558,12 @@ static int flush_all_locked(BufferPool* bp) {
     // scrittura di pagine dall'ultimo fsync riuscito non serve (prima ~0,5 ms a ogni chiusura a vuoto su btrfs)
     unsigned long w = page_data_writes();
     if (bp->io_error) ok = false;
-    else if (w == g_synced_writes && g_synced_once) { }
+    else if (w == st->synced_writes && st->synced_once) { }
     else if (sv_fsync(bp->db_fd) != 0) {
         fprintf(stderr, "[SegVault] cannot sync the data file to disk\n");
         bp->io_error = true;
         ok = false;
-    } else { bp->ov_unsynced = false; g_synced_writes = w; g_synced_once = true; }
+    } else { bp->ov_unsynced = false; st->synced_writes = w; st->synced_once = true; }
     // tutto su disco: da qui ogni pagina ha un contenuto che solo un'immagine protegge da una scrittura
     // interrotta (anche le righe scritte senza log, come la riscrittura di ALTER TABLE)
     if (ok)

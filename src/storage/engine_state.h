@@ -2,12 +2,30 @@
 #define ENGINE_STATE_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include "../platform_lock.h"
+
+#define BIG_KEEP 64
+
+typedef struct BigEntry {
+    void* p;
+    size_t n;
+} BigEntry;
+
+struct BufferPool;
 
 typedef struct EngineState {
-    void* buffer_pool;
+    struct BufferPool* buffer_pool;
     void* catalog;
     void* tx_table;
     bool  initialized;
+
+    // Buffer pool cache / allocation globals
+    BigEntry big_cache[BIG_KEEP];
+    int nbig;
+    SvRwLock big_lock;
+    unsigned long synced_writes;
+    bool synced_once;
 } EngineState;
 
 EngineState* engine_state_default(void);
