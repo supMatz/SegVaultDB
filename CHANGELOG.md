@@ -11,6 +11,8 @@
 - Il registro delle richieste sa il sito di ogni richiesta (`SvLogEntry.site`).
 - `MATCH ... AGAINST`: pertinenza come InnoDB (TF x IDF², parole vuote, parole da 3 caratteri), verificata contro MariaDB.
 - Corretto: `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
+- `SET sql_mode` vale per la sessione: senza le modalità strict (come fa WordPress) INSERT e UPDATE salvano il valore che
+  salverebbe MySQL (testo troncato, numeri entro i limiti, date non valide a zero) invece di fallire.
 - PHP di sistema con `mysqli` / `pdo_mysql` spenti nel `php.ini`: il server li carica.
 - L'indirizzo base dell'API (`/api/v1`) risponde con l'elenco degli endpoint invece di "unknown endpoint".
 - Qualità del codice (CR-M6, CR-M11, CR-M2, P3.11, P3.9): file e funzioni più piccoli, funzioni tipizzate per utenti e

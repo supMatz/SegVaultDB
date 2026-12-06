@@ -187,10 +187,35 @@ const char* const SYSVARS[][2] = {
 // sql_mode che descrive i controlli che il motore fa davvero (P4.5; prima ''): errori sui valori fuori tipo
 // (STRICT_TRANS_TABLES: tutte le tabelle sono transazionali), mese o giorno 0 rifiutati ma '0000-00-00' accettato
 // (NO_ZERO_IN_DATE senza NO_ZERO_DATE), divisione per zero = NULL, GROUP BY permissivo. Fuori dal protocollo
-// MySQL || concatena (PIPES_AS_CONCAT). SET sql_mode è accettato ma non cambia questi controlli
+// MySQL || concatena (PIPES_AS_CONCAT). SET sql_mode cambia il valore della sessione; senza una modalità strict
+// (STRICT_TRANS_TABLES, STRICT_ALL_TABLES, TRADITIONAL) INSERT e UPDATE correggono i valori invece di fallire
 bool executor_mysql_mode(void);
+static _Thread_local char g_sql_mode[256];
+static _Thread_local bool g_sql_mode_set;
 const char* sql_mode_value(void) {
+    if (g_sql_mode_set) return g_sql_mode;
     return executor_mysql_mode() ? "STRICT_TRANS_TABLES,NO_ZERO_IN_DATE" : "PIPES_AS_CONCAT,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE";
+}
+bool sql_mode_strict(void) {
+    if (!g_sql_mode_set) return true;
+    return strstr(g_sql_mode, "STRICT_TRANS_TABLES") || strstr(g_sql_mode, "STRICT_ALL_TABLES") || strstr(g_sql_mode, "TRADITIONAL");
+}
+// SET sql_mode = v (NULL = DEFAULT): elementi in maiuscolo, senza spazi e senza elementi vuoti, come li mostra MySQL
+void sql_mode_set(const char* v) {
+    if (!v) { g_sql_mode_set = false; g_sql_mode[0] = '\0'; return; }
+    size_t k = 0;
+    for (const char* p = v; *p; ) {
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        const char* b = p;
+        while (*p && *p != ',') p++;
+        const char* e = p;
+        while (e > b && isspace((unsigned char)e[-1])) e--;
+        if (e == b) continue;
+        if (k && k + 1 < sizeof(g_sql_mode)) g_sql_mode[k++] = ',';
+        for (; b < e && k + 1 < sizeof(g_sql_mode); b++) g_sql_mode[k++] = (char)toupper((unsigned char)*b);
+    }
+    g_sql_mode[k] = '\0';
+    g_sql_mode_set = true;
 }
 static const char* sysvar_value(const char* name) {
     for (size_t i = 0; SYSVARS[i][0]; i++) if (!strcasecmp(SYSVARS[i][0], name)) return SYSVARS[i][1];
@@ -836,11 +861,16 @@ void executor_session_state(ExecSessionState* out) {
     out->last_insert_id = g_last_insert_id;
     out->found_rows = g_found_rows;
     out->row_count = g_row_count;
+    memcpy(out->sql_mode, g_sql_mode, sizeof(out->sql_mode));
+    out->sql_mode_set = g_sql_mode_set;
 }
 void executor_set_session_state(const ExecSessionState* in) {
     g_last_insert_id = in->last_insert_id;
     g_found_rows = in->found_rows;
     g_row_count = in->row_count;
+    memcpy(g_sql_mode, in->sql_mode, sizeof(g_sql_mode));
+    g_sql_mode[sizeof(g_sql_mode) - 1] = '\0';
+    g_sql_mode_set = in->sql_mode_set;
 }
 
 // ── valutazione ──

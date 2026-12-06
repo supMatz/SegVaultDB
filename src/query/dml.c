@@ -85,6 +85,7 @@ const char* gen_compute(ExecCtx* ctx, TableSchema* ts, Tuple* t, char* msg, size
 typedef struct {
     int* map; char (*vals)[EV_STR_MAX + 1]; char (*now_buf)[24];
     const char** text; bool* given; bool* direct; Value* dv;
+    char** coerced; int ncoerced;                // valori corretti senza strict (P4.5), liberati a ogni riga
 } InsScratch;
 
 static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S);
@@ -93,7 +94,8 @@ QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n) {
     InsScratch S;
     memset(&S, 0, sizeof(S));
     QueryResult* r = exec_insert_in(ctx, n, &S);
-    free(S.map); free(S.vals); free(S.now_buf); free(S.text); free(S.given); free(S.direct); free(S.dv);
+    for (int i = 0; i < S.ncoerced; i++) free(S.coerced[i]);
+    free(S.map); free(S.vals); free(S.now_buf); free(S.text); free(S.given); free(S.direct); free(S.dv); free(S.coerced);
     return r;
 }
 
@@ -122,6 +124,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
     bool* given = S->given = sv_malloc(ncap);
     bool* direct = S->direct = sv_malloc(ncap);           // numero già pronto (niente conversione in testo e ritorno)
     Value* dv = S->dv = sv_malloc(sizeof(Value) * ncap);
+    char** coerced = S->coerced = sv_calloc(ncap, sizeof(char*));
     for (int i = 0; i < ncols; i++) {
         if (n->insert_stmt.num_cols == 0) { map[i] = i; continue; }
         int ci = catalog_get_col_index(ts, n->insert_stmt.columns[i]);
@@ -207,6 +210,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
             if (v.null) { text[ci] = NULL; continue; }
             DataType ty = ts->columns[ci].type;
             if (v.is_int && (ty == SV_TYPE_BIGINT || (ty == SV_TYPE_INT && v.inum >= INT32_MIN && v.inum <= INT32_MAX))) {
+                if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED) && !sql_mode_strict()) v.inum = 0;   // (P4.5)
                 if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED)) {   // i bit negativi sono
                     snprintf(fail_buf, sizeof(fail_buf), "Value %lld is out of range for column '%.64s' (UNSIGNED)",   // valori oltre 2^63
                              (long long)v.inum, ts->columns[ci].name);
@@ -272,7 +276,12 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
                 }
                 continue;
             }
-            if (!direct[i] && check_value(c, text[i], msg, sizeof(msg))) { fail = msg; break; }
+            if (!direct[i] && check_value(c, text[i], msg, sizeof(msg))) {
+                char* fixed = sql_mode_strict() ? NULL : coerce_value(c, text[i]);   // senza strict: il valore di MySQL (P4.5)
+                if (!fixed) { fail = msg; break; }
+                if (S->ncoerced < nc) coerced[S->ncoerced++] = fixed; else { free(fixed); fail = msg; break; }
+                text[i] = fixed;
+            }
         }
         if (fail) break;
         tuples[r] = tuple_create(nc);
@@ -281,6 +290,8 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
             if (direct[i]) tuples[r]->values[i] = dv[i];
             else column_set_from_text(&tuples[r]->values[i], &ts->columns[i], text[i]);
         }
+        for (int i = 0; i < S->ncoerced; i++) { free(coerced[i]); coerced[i] = NULL; }   // (column_set_from_text copia)
+        S->ncoerced = 0;
         if (has_generated(ts)) { fail = gen_compute(ctx, ts, tuples[r], msg, sizeof(msg)); if (fail) break; }
     }
     // trigger BEFORE (possono cambiare NEW o rifiutare la riga), poi i vincoli: CHECK,
@@ -478,8 +489,13 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
                 fail = msg;
                 break;
             }
-            if (text && check_value(c, text, msg, sizeof(msg))) { fail = msg; break; }
+            char* fixed = NULL;
+            if (text && check_value(c, text, msg, sizeof(msg))) {
+                if (sql_mode_strict() || !(fixed = coerce_value(c, text))) { fail = msg; break; }   // senza strict (P4.5)
+                text = fixed;
+            }
             column_set_from_text(&nt[i]->values[ci], c, text);
+            free(fixed);
         }
         if (!fail && has_generated(ts)) fail = gen_compute(ctx, ts, nt[i], msg, sizeof(msg));
     }

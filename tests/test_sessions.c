@@ -912,6 +912,16 @@ int main(void) {
         CHECK(pthread_create(&lt, NULL, li_thread, &la) == 0, "thread for the session");
         pthread_join(lt, NULL);
         CHECK(la.v == 1, "sa resumed on another thread keeps LAST_INSERT_ID: %lld", la.v);
+        // P4.5: sql_mode è della sessione (WordPress lo cambia sulla sua connessione, le altre restano strict)
+        char sm[300] = "";
+        CHECK(db_session_enter(sa) && ok("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'"), "sa sets sql_mode");
+        db_session_leave(sa);
+        CHECK(db_session_enter(sb) && text("SELECT @@sql_mode", sm, sizeof(sm)) && strstr(sm, "STRICT_TRANS_TABLES"),
+              "sb keeps the default sql_mode: %s", sm);
+        db_session_leave(sb);
+        CHECK(db_session_enter(sa) && text("SELECT @@sql_mode", sm, sizeof(sm)) && !strcmp(sm, "NO_ENGINE_SUBSTITUTION"),
+              "sa keeps its sql_mode: %s", sm);
+        db_session_leave(sa);
         db_session_end(sa);
         db_session_end(sb);
         ok("DROP TABLE ai1"); ok("DROP TABLE ai2");

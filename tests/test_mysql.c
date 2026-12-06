@@ -126,6 +126,27 @@ int main(void) {
     t("SHOW GLOBAL STATUS WHERE Variable_name = 'Innodb_deadlocks'", "Innodb_deadlocks|0");
     t("SELECT VARIABLE_VALUE > 0 FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = 'Open_tables'", "1");
     t("SELECT @@sql_mode", "PIPES_AS_CONCAT,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE");
+    // P4.5: SET sql_mode cambia i controlli della sessione. Senza STRICT_* (WordPress toglie le modalità strict) INSERT e
+    // UPDATE correggono il valore come MySQL invece di fallire: testo troncato, numero portato entro i limiti, testo non
+    // numerico a 0 (o il numero iniziale), data non valida a zero
+    t("CREATE TABLE sm (id INT PRIMARY KEY, s VARCHAR(5), n TINYINT, d DATE, i INT, u INT UNSIGNED, x DECIMAL(4,1), dt DATETIME)", "OK:0");
+    t("INSERT INTO sm (id, s) VALUES (1, 'abcdefgh')", "ERR:too long");
+    t("SET SESSION sql_mode = 'no_engine_substitution, ,error_for_division_by_zero'", "OK:0");
+    t("SELECT @@sql_mode", "NO_ENGINE_SUBSTITUTION,ERROR_FOR_DIVISION_BY_ZERO");
+    t("INSERT INTO sm VALUES (1, 'abcdefgh', 300, '2024-13-45', '12abc', -5, 12345.6, 'yesterday')", "OK:1");
+    t("SELECT * FROM sm", "1|abcde|127|0000-00-00|12|0|999.9|0000-00-00 00:00:00");
+    t("UPDATE sm SET s = 'zzzzzzzz', n = -1000, i = 'x' WHERE id = 1", "OK:1");
+    t("SELECT s, n, i FROM sm", "zzzzz|-128|0");
+    t("SET @@session.sql_mode = (SELECT CONCAT(@@sql_mode, ',STRICT_TRANS_TABLES'))", "OK:0");
+    t("SELECT @@sql_mode", "NO_ENGINE_SUBSTITUTION,ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES");
+    t("UPDATE sm SET s = 'zzzzzzzz'", "ERR:too long");
+    t("SET sql_mode = ''", "OK:0");
+    t("SELECT @@sql_mode", "");
+    t("INSERT INTO sm (id, s) VALUES (2, 'αβγδεζη')", "OK:1");                  // troncato a 5 caratteri, non byte
+    t("SELECT s FROM sm WHERE id = 2", "αβγδε");
+    t("SET sql_mode = DEFAULT", "OK:0");
+    t("SELECT @@sql_mode", "PIPES_AS_CONCAT,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE");
+    t("DROP TABLE sm", "OK:0");
     // P3.12: più di 32 argomenti (WordPress post__in: ORDER BY FIELD(ID, ...); prima "Too many function arguments",
     // e oltre il 32° FIELD li ignorava)
     t("SELECT FIELD(35, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), GREATEST(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), LEAST(40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1), ELT(40, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), COALESCE(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,7)", "35|40|1|40|7");
