@@ -167,6 +167,74 @@ int main(void) {
     t("ALTER TABLE ac ADD w INT AFTER nope", "ERR:Unknown column 'nope'");
     t("DROP TABLE acc", "OK:0");
     t("DROP TABLE ac", "OK:0");
+    // il motore predefinito è quello che SHOW ENGINES e SHOW CREATE TABLE mostrano (Adminer lo preseleziona)
+    t("SELECT @@default_storage_engine, @@storage_engine", "InnoDB|InnoDB");
+    // P3.13: le colonne delle viste in information_schema.COLUMNS e SHOW COLUMNS (Adminer non apriva una vista): quelle
+    // che vengono da una colonna ne prendono la definizione, le calcolate il tipo del risultato; una vista guasta non
+    // ha colonne ma non fa fallire la lettura
+    t("CREATE TABLE vb (id INT PRIMARY KEY, name VARCHAR(20) NOT NULL, price DECIMAL(6,2))", "OK:0");
+    t("CREATE VIEW vw AS SELECT id, name AS n, price * 2 AS p2 FROM vb", "OK:0");
+    t("INSERT INTO vb VALUES (1, 'a', 1.50)", "OK:1");
+    t("SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ' ', COLUMN_TYPE, ' ', IS_NULLABLE) ORDER BY ORDINAL_POSITION SEPARATOR ', ') "
+      "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vw'", "id int NO, n varchar(20) NO, p2 decimal(65,30) YES");
+    t("SHOW COLUMNS FROM vw", "id|int|NO||NULL|;n|varchar(20)|NO||NULL|;p2|decimal(65,30)|YES||NULL|");
+    t("CREATE TABLE vgone (a INT)", "OK:0");
+    t("CREATE VIEW vbroken AS SELECT a FROM vgone", "OK:0");
+    t("DROP TABLE vgone", "OK:0");
+    t("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('vw', 'vbroken')", "3");
+    t("ALTER TABLE vb MODIFY name VARCHAR(30) NOT NULL", "OK:0");           // la cache segue lo schema
+    t("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vw' AND COLUMN_NAME = 'n'", "varchar(30)");
+    t("DROP VIEW vbroken", "OK:0");
+    t("DROP VIEW vw", "OK:0");
+    t("DROP TABLE vb", "OK:0");
+    // MODIFY / CHANGE ridefiniscono la colonna come in MySQL (Adminer manda sempre la definizione intera): COMMENT
+    // impostato o tolto, AFTER x / FIRST la spostano; i vincoli seguono la colonna
+    t("CREATE TABLE mc (id INT PRIMARY KEY, a VARCHAR(5) COMMENT 'uno', b INT UNIQUE, c INT)", "OK:0");
+    t("INSERT INTO mc VALUES (1, 'x', 2, 3)", "OK:1");
+    t("ALTER TABLE mc MODIFY a VARCHAR(10) COMMENT 'due' AFTER c", "OK:0");
+    t("SELECT * FROM mc", "1|2|3|x");
+    t("SELECT GROUP_CONCAT(CONCAT(COLUMN_NAME, ':', COLUMN_COMMENT) ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS "
+      "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mc'", "id:,b:,c:,a:due");
+    t("ALTER TABLE mc CHANGE c cc BIGINT FIRST", "OK:0");
+    t("SELECT * FROM mc", "3|1|2|x");
+    t("INSERT INTO mc (id, b) VALUES (2, 2)", "ERR:");                       // UNIQUE su b ancora controllato
+    t("INSERT INTO mc (id, b) VALUES (1, 5)", "ERR:");                       // e la chiave primaria su id
+    t("ALTER TABLE mc MODIFY a VARCHAR(10)", "OK:0");
+    t("SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mc' AND COLUMN_NAME = 'a'", "");
+    t("ALTER TABLE mc MODIFY a VARCHAR(10) AFTER nope", "ERR:Unknown column 'nope'");
+    t("SELECT cc, id, b, a FROM mc", "3|1|2|x");
+    t("DROP TABLE mc", "OK:0");
+    // P3.13 (Adminer): ROUTINES.DTD_IDENTIFIER e i parametri delle routine in PARAMETERS, come MySQL (la riga 0 di
+    // una funzione è il tipo restituito, senza nome e senza modo)
+    t("CREATE PROCEDURE rp(IN n VARCHAR(40), INOUT p DECIMAL(8,2), OUT k INT) BEGIN SET k = 1; END", "OK:0");
+    t("CREATE FUNCTION rf(x INT, `y z` TEXT) RETURNS VARCHAR(10) DETERMINISTIC RETURN 'a'", "OK:0");
+    t("SELECT ROUTINE_NAME, ROUTINE_TYPE, IFNULL(DTD_IDENTIFIER, '-') FROM information_schema.ROUTINES "
+      "WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME IN ('rp', 'rf') ORDER BY 1", "rf|FUNCTION|varchar(10);rp|PROCEDURE|-");
+    t("SELECT ORDINAL_POSITION, IFNULL(PARAMETER_MODE, '-'), IFNULL(PARAMETER_NAME, '-'), DATA_TYPE, DTD_IDENTIFIER, "
+      "IFNULL(COLLATION_NAME, '-'), ROUTINE_TYPE FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = DATABASE() "
+      "AND SPECIFIC_NAME IN ('rp', 'rf') ORDER BY SPECIFIC_NAME, ORDINAL_POSITION",
+      "0|-|-|varchar|varchar(10)|utf8mb4_bin|FUNCTION;1|-|x|int|int|-|FUNCTION;2|-|y z|text|text|utf8mb4_bin|FUNCTION;"
+      "1|IN|n|varchar|varchar(40)|utf8mb4_bin|PROCEDURE;2|INOUT|p|decimal|decimal(8,2)|-|PROCEDURE;3|OUT|k|int|int|-|PROCEDURE");
+    // ROUTINES come in MySQL: ROUTINE_DEFINITION è solo il corpo, le caratteristiche nelle loro colonne,
+    // EXTERNAL_LANGUAGE (Adminer); SHOW CREATE ridà il testo intero
+    t("CREATE FUNCTION rg(a INT) RETURNS INT DETERMINISTIC READS SQL DATA SQL SECURITY INVOKER COMMENT 'doppio' RETURN a * 2", "OK:0");
+    t("SELECT ROUTINE_NAME, ROUTINE_DEFINITION, IS_DETERMINISTIC, SQL_DATA_ACCESS, SECURITY_TYPE, ROUTINE_COMMENT, EXTERNAL_LANGUAGE "
+      "FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME IN ('rp', 'rf', 'rg') ORDER BY 1",
+      "rf|RETURN 'a'|YES|CONTAINS SQL|DEFINER||SQL;rg|RETURN a * 2|YES|READS SQL DATA|INVOKER|doppio|SQL;"
+      "rp|BEGIN SET k = 1; END|NO|CONTAINS SQL|DEFINER||SQL");
+    t("SHOW CREATE FUNCTION rg", "rg||CREATE FUNCTION `rg`(a INT) RETURNS INT DETERMINISTIC READS SQL DATA SQL SECURITY INVOKER COMMENT 'doppio' RETURN a * 2|utf8mb4|utf8mb4_general_ci|utf8mb4_general_ci");
+    t("SELECT rg(4)", "8");
+    t("DROP FUNCTION rg", "OK:0");
+    // un corpo tagliato al primo ';' (client che dividono il testo senza DELIMITER): il messaggio parla del blocco,
+    // non di un trigger
+    t("CREATE PROCEDURE rcut() BEGIN SELECT 1", "ERR:Expected ';' after the statement in the BEGIN ... END block");
+    t("CREATE PROCEDURE rcut2() BEGIN SELECT 1;", "ERR:Expected END to close the BEGIN ... END block");
+    t("CREATE PROCEDURE rcol(IN n VARCHAR(10) COLLATE 'utf8mb4_bin', m CHAR(2) CHARACTER SET utf8mb4, OUT u INT UNSIGNED) BEGIN END", "OK:0");
+    t("SELECT GROUP_CONCAT(DTD_IDENTIFIER ORDER BY ORDINAL_POSITION SEPARATOR ' / ') FROM information_schema.PARAMETERS "
+      "WHERE SPECIFIC_SCHEMA = DATABASE() AND SPECIFIC_NAME = 'rcol'", "varchar(10) / char(2) / int unsigned");
+    t("DROP PROCEDURE rcol", "OK:0");
+    t("DROP PROCEDURE rp", "OK:0");
+    t("DROP FUNCTION rf", "OK:0");
     // P3.12: più di 32 argomenti (WordPress post__in: ORDER BY FIELD(ID, ...); prima "Too many function arguments",
     // e oltre il 32° FIELD li ignorava)
     t("SELECT FIELD(35, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), GREATEST(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), LEAST(40,39,38,37,36,35,34,33,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1), ELT(40, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40), COALESCE(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,7)", "35|40|1|40|7");

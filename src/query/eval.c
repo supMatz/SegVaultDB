@@ -173,7 +173,7 @@ const char* const SYSVARS[][2] = {
         { "interactive_timeout", "28800" }, { "lower_case_table_names", "1" }, { "transaction_isolation", "READ-COMMITTED" },
         { "tx_isolation", "READ-COMMITTED" }, { "transaction_read_only", "0" }, { "time_zone", "SYSTEM" }, { "system_time_zone", "UTC" },
         { "auto_increment_increment", "1" }, { "auto_increment_offset", "1" }, { "max_connections", "64" },
-        { "default_storage_engine", "SegVault" }, { "storage_engine", "SegVault" }, { "sql_auto_is_null", "0" },
+        { "default_storage_engine", "InnoDB" }, { "storage_engine", "InnoDB" }, { "sql_auto_is_null", "0" },
         { "sql_select_limit", "18446744073709551615" }, { "group_concat_max_len", "1024" }, { "max_sp_recursion_depth", "16" },
         { "hostname", "localhost" }, { "port", "3306" }, { "license", "MIT" }, { "warning_count", "0" }, { "error_count", "0" },
         { "foreign_key_checks", "ON" }, { "unique_checks", "ON" }, { "sql_safe_updates", "OFF" }, { "innodb_strict_mode", "ON" },

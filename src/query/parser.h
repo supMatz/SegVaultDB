@@ -381,6 +381,8 @@ typedef struct ASTNode {
             ColumnDef  alter_def;             // tipo e dimensione (TYPE) o valore (SET DEFAULT)
             int8_t     modify_nn;             // MODIFY / CHANGE: 1 NOT NULL, -1 NULL, 0 non detto (applicati con il tipo,
             bool       modify_def;            // nella stessa riscrittura: AUD-9) e DEFAULT in alter_def.default_val
+            bool       modify_full;           // MODIFY / CHANGE di MySQL: COMMENT di alter_def (vuoto = tolto); AFTER /
+                                              // FIRST in add_after / add_first spostano la colonna
             bool       noop;                  // l'operazione è nel nodo next (ADD INDEX / DROP INDEX)
         } alter_table;
         struct {

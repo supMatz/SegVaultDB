@@ -1142,6 +1142,21 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     "FOR EACH ROW"), `information_schema.COLUMN_STATISTICS` (vuota: niente istogrammi), `SHOW CREATE TABLE` di una
     vista come MySQL, colonne di `information_schema.FILES`, `FLUSH ...` accettato (non `WITH READ LOCK`), `SHOW MASTER /
     BINARY LOG STATUS` vuoti (niente binlog, P4.4). Provato con la sequenza di query di mysqldump contro il server.
+  - **2026-12-06, Adminer 6.3.2** (a mano, con `--users`: con `--open` o con lo stesso utente del sistema Adminer vede
+    che "il server accetta qualsiasi password" e rifiuta il login, giustamente): login, elenco, struttura, dati,
+    inserimento / modifica / cancellazione di righe, comando SQL, creazione e modifica di tabelle, procedure e funzioni
+    (modulo di modifica e salvataggio), viste, trigger, esportazione SQL e reimportazione in un altro database (dati,
+    vista, procedura, funzione e trigger funzionanti dopo il giro). Trovato e corretto: `ROUTINES.DTD_IDENTIFIER` /
+    `EXTERNAL_LANGUAGE` mancanti (pagina della routine: errore 500 di PHP), `ROUTINE_DEFINITION` con parametri e
+    caratteristiche (ora solo il corpo, come MySQL; `IS_DETERMINISTIC`, `SQL_DATA_ACCESS`, `SECURITY_TYPE`,
+    `ROUTINE_COMMENT` dalle caratteristiche; il testo intero in `SV_DEFINITION` per `SHOW CREATE`),
+    `information_schema.PARAMETERS` vuota (ora i parametri, con la riga 0 del tipo restituito), colonne delle viste
+    assenti da `COLUMNS` / `SHOW COLUMNS` (Adminer: "Not found"; ora dalla definizione eseguita con `LIMIT 1`, in cache
+    finché lo schema non cambia), `MODIFY` / `CHANGE` che ignoravano `COMMENT` e `AFTER` / `FIRST`,
+    `@@default_storage_engine` = "SegVault" (ora InnoDB, come `SHOW ENGINES`), messaggio "in the trigger" per il corpo
+    di una procedura. **Resta:** i nomi delle colonne calcolate del risultato (`UPPER('a')`, `1 + 1`) non sono il testo
+    scritto come in MySQL (`upper('a')`, `1+1`): `$row['count(*)']` in PHP non li trova. Poi phpMyAdmin, Java, e un
+    test di Adminer nella CI.
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
   - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario
