@@ -400,9 +400,11 @@ static bool m_cont(MState* m, size_t pos, const Cont* k, size_t* end) {
 
 static bool m_node_in(MState* m, const RNode* n, size_t pos, const Cont* k, size_t* end);
 
+// indirizzo del frame (non di una variabile locale: con ASan le locali stanno in uno stack finto nello heap, la misura
+// non valeva e '(a*)*b' faceva traboccare il vero stack di test_sql_asan)
+#define RX_FRAME() ((const char*)__builtin_frame_address(0))
 static size_t stack_used(const MState* m) {
-    char here;
-    const char* h = &here;
+    const char* h = RX_FRAME();
     return h < m->stack0 ? (size_t)(m->stack0 - h) : (size_t)(h - m->stack0);   // (lo stack cresce verso il basso)
 }
 
@@ -457,8 +459,7 @@ static bool m_node_in(MState* m, const RNode* n, size_t pos, const Cont* k, size
 
 bool sv_regex_search(const SvRegex* re, const char* s, size_t from, size_t* start, size_t* end) {
     if (!re || !s) return false;
-    char base;
-    MState m = { s, strlen(s), re->icase, 0, NULL, 0, &base };
+    MState m = { s, strlen(s), re->icase, 0, NULL, 0, RX_FRAME() };
     for (size_t p = from; p <= m.len; p++) {
         size_t e;
         if (m_node(&m, re->root, p, NULL, &e)) { *start = p; *end = e; return true; }
@@ -469,8 +470,7 @@ bool sv_regex_search(const SvRegex* re, const char* s, size_t from, size_t* star
 
 bool sv_regex_search_caps(const SvRegex* re, const char* s, size_t from, size_t caps[][2], int ncaps) {
     if (!re || !s || ncaps < 1) return false;
-    char base;
-    MState m = { s, strlen(s), re->icase, 0, caps, ncaps, &base };
+    MState m = { s, strlen(s), re->icase, 0, caps, ncaps, RX_FRAME() };
     for (size_t p = from; p <= m.len; p++) {
         for (int i = 0; i < ncaps; i++) caps[i][0] = caps[i][1] = (size_t)-1;
         size_t e;
