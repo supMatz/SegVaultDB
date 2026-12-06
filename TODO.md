@@ -1,6 +1,6 @@
 # SegVaultDB — Engineering Roadmap
 
-## Stato attuale — versione 1.8.1, aggiornato al 2026-12-03
+## Stato attuale — versione 1.8.1, aggiornato al 2026-12-06
 
 **1.8.1** (3 dicembre): letture su più tabelle e dentro le transazioni che non fermano né aspettano gli scrittori,
 `REPEATABLE READ` con fotografia come InnoDB, una versione di PHP per sito (P4.7, prima parte), cruscotto rifatto,
@@ -12,8 +12,12 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    può qui (`docs/soak-report.md`, 30 minuti, 22 SIGKILL, 0 violazioni); la prova da 8 ore va su una macchina dedicata.
 2. ~~**Sicurezza: origine separata per l'amministrazione**~~ fatto il 2026-12-06 (vedi "Sicurezza"); trovato e annotato
    lì il caso dell'API del database dalla stessa origine del sito alla radice di `localhost`.
-3. **Qualità del codice**, prima ciò che sblocca il pannello: CR-M11 (logica fuori da `src/widgets/`), CR-M6 (dividere
-   `window.c`, `select.c`, `server.c`), poi CR-M5 (stato del motore in una struttura), CR-M2, P3.9, P3.11.
+3. ~~**Qualità del codice**~~ fatto il 2026-12-06: CR-M11 (logica in `src/app/`, funzioni tipizzate in `db_api.h`), CR-M6
+   (nessun file oltre 3 000 righe, funzioni oltre 300 da 11 a 3, controllo nella CI), CR-M2 (tabella delle funzioni di
+   MySQL), P3.11 (quattro tetti silenziosi nel codice nuovo), P3.9 (`regex.c`, `sqljson.c`: tre errori silenziosi e un
+   crash su stack piccolo). Restano, spostati: CR-M5 va con P1.23 al punto 6 (serve a più scrittori insieme e a
+   dividere `arm_exec` / `plan_load` / `lexer_tokenize`); il resto di P3.9 (parser, executor, widget riga per riga) si fa
+   quando si tocca quel codice.
 4. **Pannello web server nella GUI** (nuova area): creare e aprire un sito con un clic (procedura guidata: cartella o
    modello, nome `.localhost` / `.test`, versione di PHP, database con utente e `.env`, HTTPS), per ogni sito bottoni
    per aprire nel browser e nella cartella, log, PHP, database, condivisione; componenti UI/UX più ricchi. Assorbe le
