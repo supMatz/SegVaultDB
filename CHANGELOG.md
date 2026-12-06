@@ -13,6 +13,10 @@
 - Corretto: `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
 - `ALTER TABLE ... ADD COLUMN ... AFTER x` / `FIRST` mettono la colonna in quella posizione (prima in fondo);
   `MODIFY` / `CHANGE` applicano anche `COMMENT` e `AFTER` / `FIRST`.
+- phpMyAdmin funziona per intero, compresi esportazione e reimportazione: i dump di phpMyAdmin non perdono più
+  AUTO_INCREMENT (`ALTER TABLE ... MODIFY ... AUTO_INCREMENT, AUTO_INCREMENT = n`). Nuovi: `USE information_schema`,
+  opzioni di tabella in `ALTER TABLE`, `SHOW BINLOG EVENTS` / `REPLICA STATUS` e simili (vuoti), variabili di stato
+  per la pagina di stato.
 - Pagine di amministrazione più facili da aprire: pulsante **Admin pages** nella scheda Server (prima solo il link "All
   sites", visibile solo con una cartella web), e la pagina "Sign in" dice dove cliccare e permette di entrare con la
   password di root.

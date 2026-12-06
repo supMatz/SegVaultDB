@@ -250,7 +250,20 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
         if (ai < 0 || ai == ci) { snprintf(msg, sizeof(msg), "Unknown column '%.64s' in AFTER", n->alter_table.add_after); return result_error_msg(msg); }
         pos = ai < ci ? ai + 1 : ai;                              // (togliendo la colonna, quelle dopo scalano di uno)
     }
-    if (col->auto_increment && nc.type != SV_TYPE_INT && nc.type != SV_TYPE_BIGINT) {
+    // AUTO_INCREMENT di MODIFY / CHANGE (MySQL: la definizione intera, senza l'attributo si toglie): intera, una sola per
+    // tabella, una chiave (PRIMARY KEY o UNIQUE di una colonna)
+    if (n->alter_table.modify_full) {
+        if (d->auto_increment && !col->auto_increment) {
+            bool key = in_pk || col->primary_key;
+            for (int k = 0; !key && k < ts->num_constraints; k++)
+                if (ts->constraints[k].kind == CONS_UNIQUE && ts->constraints[k].ncols == 1 && ts->constraints[k].cols[0] == ci) key = true;
+            for (int i = 0; i < ts->num_columns; i++)
+                if (i != ci && ts->columns[i].auto_increment) { snprintf(msg, sizeof(msg), "Column '%.64s' is already AUTO_INCREMENT: a table has only one", ts->columns[i].name); return result_error_msg(msg); }
+            if (!key) { snprintf(msg, sizeof(msg), "AUTO_INCREMENT column '%.64s' must be a key: add PRIMARY KEY or UNIQUE first", name); return result_error_msg(msg); }
+        }
+        nc.auto_increment = d->auto_increment;
+    }
+    if (nc.auto_increment && nc.type != SV_TYPE_INT && nc.type != SV_TYPE_BIGINT) {
         snprintf(msg, sizeof(msg), "Column '%.64s' is AUTO_INCREMENT: it must stay an integer", name);
         return result_error_msg(msg);
     }
@@ -490,6 +503,11 @@ QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
     if (n->alter_table.add_column || n->alter_table.drop_column[0] || n->alter_table.rename_from[0])
         return alter_column(ctx, db, ts, n);
     if (n->alter_table.alter_kind) return alter_column_attr(ctx, db, ts, n);
+    if (n->alter_table.table_opts) {                                  // COMMENT / AUTO_INCREMENT (le altre senza effetto)
+        if (n->alter_table.opt_has_comment) sv_strlcpy(ts->comment, sizeof(ts->comment), n->alter_table.opt_comment);
+        if (n->alter_table.opt_auto_inc >= 0) ts->auto_increment = (uint64_t)n->alter_table.opt_auto_inc;
+        return result_ok_msg(0);
+    }
     // RENAME TO
     if (n->alter_table.new_name[0]) {
         const char* nn = n->alter_table.new_name;

@@ -382,6 +382,17 @@ QueryResult* exec_show(ExecCtx* ctx, ASTNode* n) {
     bool full = !strcmp(n->select_stmt.table_name, "FULL TABLES");
     if (full || !strcmp(n->select_stmt.table_name, "TABLES")) {     // come MySQL: anche le viste
         Database* db = catalog_current_db(ctx->catalog);
+        if (!db && catalog_current_index(ctx->catalog) == CATALOG_DB_INFOSCHEMA) {   // USE information_schema
+            const char* NAMES[] = { "Tables_in_information_schema", "Table_type" };
+            QueryResult* r = text_result(full ? 2 : 1, NAMES);
+            int cap = 0;
+            for (int i = 0; r && infoschema_table_name(i); i++) {
+                const char* v[2] = { infoschema_table_name(i), "SYSTEM VIEW" };
+                if (n->select_stmt.has_show_like && !like_match_esc(v[0], n->select_stmt.show_like, '\\')) continue;
+                if (!text_row(r, &cap, v)) { db_result_free(r); r = NULL; }
+            }
+            return r ? r : result_error_msg("Out of memory");
+        }
         if (!db) return result_error_msg("No database selected");
         char head[80];                                             // come MySQL: Tables_in_<database>
         snprintf(head, sizeof(head), "Tables_in_%.63s", db->name);

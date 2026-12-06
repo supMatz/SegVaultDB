@@ -937,8 +937,8 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
             break;
         case NODE_BEGIN: case NODE_COMMIT: case NODE_ROLLBACK: case NODE_SAVEPOINT: case NODE_ROLLBACK_TO: case NODE_SET:
             break;
-        case NODE_USE:
-            if (!any_in_db(user, stmt->use_stmt.db_name)) {
+        case NODE_USE:                                     // (information_schema: tutti, ognuno vede i suoi database)
+            if (strcasecmp(stmt->use_stmt.db_name, "information_schema") && !any_in_db(user, stmt->use_stmt.db_name)) {
                 snprintf(err, errn, "Access denied for user '%.63s' to database '%.63s'", user, stmt->use_stmt.db_name);
                 k.ok = false;
             }

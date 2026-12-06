@@ -262,11 +262,15 @@ bool backup_target_ok(const char* dir, char* err, size_t errn);
 
 // statement con shop.prodotto: gira nel database shop (solo per questo statement e questo thread)
 QueryResult* exec_one(ASTNode* stmt) {
-    if (!stmt->qual_db[0]) return exec_one_in(stmt);
+    // USE information_schema: le letture senza prefisso vanno sulle tabelle virtuali (le scritture trovano "nessun
+    // database" e falliscono)
+    bool in_is = !stmt->qual_db[0] && catalog_current_index(g_db.catalog) == CATALOG_DB_INFOSCHEMA &&
+                 (stmt->type == NODE_SELECT || stmt->type == NODE_EXPLAIN);
+    if (!stmt->qual_db[0] && !in_is) return exec_one_in(stmt);
     char err[300];
     Database* cur = catalog_current_db(g_db.catalog);
     int ci = cur ? (int)(cur - g_db.catalog->databases) : -1;
-    int q = qual_db_index(stmt, ci, err, sizeof(err));
+    int q = in_is ? QUAL_INFOSCHEMA : qual_db_index(stmt, ci, err, sizeof(err));
     if (q == QUAL_INFOSCHEMA) {                          // tutti la leggono; ognuno vede i suoi database
         executor_set_infoschema(true);
         executor_set_db_filter(g_session_user[0] ? see_db_of_session : NULL);

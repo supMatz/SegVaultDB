@@ -706,6 +706,7 @@ void trees_on_write(ExecCtx* ctx, TableSchema* ts);
 bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, int ncols, char* buf, size_t n);
 
 bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn);
+const char* infoschema_table_name(int i);           // tabelle di information_schema (NULL oltre l'ultima)
 bool source_push(Source* s, Tuple* t, RID rid, int* cap);
 extern _Thread_local bool g_infoschema;
 extern _Thread_local bool g_mysql_mode;

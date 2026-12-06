@@ -1446,6 +1446,11 @@ int main(void) {
         QueryResult* q;
         q = db_execute("CREATE USER mia IDENTIFIED BY 'mia-pass'"); db_result_free(q);
         q = db_execute("GRANT SELECT, INSERT ON t.* TO mia"); db_result_free(q);
+        // un altro database con una vista e una procedura (letture da t: l'esportazione di phpMyAdmin)
+        static const char* const VX[] = { "CREATE DATABASE vx", "USE vx", "CREATE TABLE vt (a INT, b VARCHAR(5))",
+                                          "CREATE VIEW vv AS SELECT a, b FROM vt", "CREATE PROCEDURE vp() BEGIN END",
+                                          "GRANT SELECT ON vx.* TO mia", "USE t" };
+        for (size_t i = 0; i < sizeof(VX) / sizeof(VX[0]); i++) { q = db_execute(VX[i]); db_result_free(q); }
         // P2.6: utenti per i metodi di login; poi un riavvio del motore, così SHA256(SHA256(pw)) di caching_sha2
         // non è in memoria per nessuno (come dopo il riavvio del server)
         q = db_execute("CREATE USER nat IDENTIFIED WITH mysql_native_password BY 'nat-pass'"); db_result_free(q);
@@ -1569,10 +1574,52 @@ int main(void) {
         CHECK(!strcmp(out, "OK:0"), "set names: %s", out);
         // nomi delle colonne: "alias.colonna" di SegVault (colonne omonime di due tabelle) diviso in tabella e nome come
         // MySQL; un letterale con il punto resta com'è (prima 2.50 arrivava come colonna "50" della tabella "2")
+        // da un altro database (l'esportazione di phpMyAdmin): SHOW CREATE PROCEDURE db.nome cerca in db, e le colonne
+        // di una vista si calcolano nel suo database anche da una lettura in parallelo
+        my_query(&m, "SHOW CREATE PROCEDURE `vx`.`vp`", out, sizeof(out));
+        CHECK(strstr(out, "CREATE PROCEDURE `vp`()") != NULL, "SHOW CREATE PROCEDURE of another database: %s", out);
+        my_query(&m, "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'vx' AND TABLE_NAME = 'vv'", out, sizeof(out));
+        CHECK(!strcmp(out, "a,b"), "columns of a view of another database: %s", out);
+        // SHOW INDEXES nel protocollo MySQL: il formato di MySQL come SHOW INDEX / KEYS (phpMyAdmin: SHOW INDEXES FROM
+        // `db`.`t` e FROM t FROM db); nella GUI e nell'API resta il formato di SegVault (indice costruito, chiavi distinte)
+        my_colnames(&m, "SHOW INDEXES FROM `t`.`p`", out, sizeof(out));
+        CHECK(strstr(out, ".Key_name|") && strstr(out, ".Column_name|"), "SHOW INDEXES FROM db.t over MySQL: %s", out);
+        my_query(&m, "SHOW INDEXES FROM p FROM t", out, sizeof(out));
+        CHECK(!strncmp(out, "p|0|PRIMARY|1|id|", 17), "SHOW INDEXES FROM t FROM db: %s", out);
+        // USE information_schema anche per un utente normale, col comando del protocollo (mysqli::select_db di
+        // phpMyAdmin) e con lo statement; poi di nuovo il suo database
+        {
+            uint8_t ib[64];
+            int il = snprintf((char*)ib + 1, sizeof(ib) - 1, "information_schema");
+            ib[0] = 2;                                         // COM_INIT_DB
+            m.seq = 0;
+            uint8_t* rp = NULL; size_t rn = 0;
+            bool okk = my_wr(&m, ib, (size_t)il + 1) && my_rd(&m, &rp, &rn) && rp && rp[0] == 0;
+            free(rp);
+            CHECK(okk, "COM_INIT_DB information_schema");
+            my_query(&m, "SELECT DATABASE(), COUNT(*) > 0 FROM TABLES WHERE TABLE_SCHEMA = 't'", out, sizeof(out));
+            CHECK(!strcmp(out, "information_schema|1"), "inside information_schema: %s", out);
+            my_query(&m, "USE t", out, sizeof(out));
+            my_query(&m, "USE information_schema", out, sizeof(out));
+            CHECK(!strcmp(out, "OK:0"), "USE information_schema: %s", out);
+            my_query(&m, "USE t", out, sizeof(out));
+            CHECK(!strcmp(out, "OK:0"), "back to t: %s", out);
+        }
         my_colnames(&m, "SELECT a.id, b.id, 2.50, 'example.com', count(*) FROM p a JOIN p b ON a.id = b.id GROUP BY a.id, b.id LIMIT 1", out, sizeof(out));
         CHECK(!strcmp(out, "a.id|b.id|.2.50|.example.com|.count(*)"), "column names over the wire: %s", out);
         my_query(&m, "SHOW STATUS LIKE 'Innodb_buffer_pool_read_requests'", out, sizeof(out));
         CHECK(!strncmp(out, "Innodb_buffer_pool_read_requests|", 33) && atoll(out + 33) > 0, "SHOW STATUS has the engine counters: %s", out);
+        // le variabili che la pagina di stato di phpMyAdmin legge (prima: errore interno per Bytes_received mancante)
+        my_query(&m, "SHOW GLOBAL STATUS LIKE 'Bytes_received'", out, sizeof(out));
+        CHECK(!strncmp(out, "Bytes_received|", 15) && atoll(out + 15) > 100, "Bytes_received counts the protocol: %s", out);
+        my_query(&m, "SHOW GLOBAL STATUS LIKE 'Bytes_sent'", out, sizeof(out));
+        CHECK(!strncmp(out, "Bytes_sent|", 11) && atoll(out + 11) > 100, "Bytes_sent counts the protocol: %s", out);
+        my_query(&m, "SHOW GLOBAL STATUS LIKE 'Connections'", out, sizeof(out));
+        CHECK(!strncmp(out, "Connections|", 12) && atoll(out + 12) >= 2, "Connections since start: %s", out);
+        my_query(&m, "SHOW GLOBAL STATUS LIKE 'Aborted_connects'", out, sizeof(out));
+        CHECK(!strncmp(out, "Aborted_connects|", 17) && atoll(out + 17) >= 1, "Aborted_connects counts the refused logins: %s", out);
+        my_query(&m, "SHOW GLOBAL STATUS LIKE 'Key_%'", out, sizeof(out));
+        CHECK(strstr(out, "Key_reads|0") && strstr(out, "Key_blocks_used|0"), "MyISAM key cache counters (none here): %s", out);
         my_query(&m, "DELETE FROM p", out, sizeof(out));
         CHECK(strstr(out, "ERR:1142"), "privileges enforced: %s", out);
         my_query(&m, "SELECT * FROM nessuna", out, sizeof(out));
