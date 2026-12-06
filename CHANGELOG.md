@@ -6,6 +6,8 @@
   versione di PHP, copia indirizzo / password del database, rimozione dall'elenco) e procedura *New site* in tre passi
   (pagina statica, app PHP, cartella esistente, dev server; database con utente e `.env` facoltativo). Modello senza
   grafica in `src/app/sites.c` con i suoi test (`tests/test_sites.c`).
+- Modelli **WordPress** (scaricato da wordpress.org con SHA-1 controllato, `wp-config.php` con database e chiavi) e
+  **Laravel** (`composer create-project`, se Composer c'è) nella procedura *New site*.
 - Il registro delle richieste sa il sito di ogni richiesta (`SvLogEntry.site`).
 - PHP di sistema con `mysqli` / `pdo_mysql` spenti nel `php.ini`: il server li carica.
 - L'indirizzo base dell'API (`/api/v1`) risponde con l'elenco degli endpoint invece di "unknown endpoint".

@@ -151,6 +151,78 @@ int main(void) {
           strstr(t, "site.shop=http://127.0.0.1:5173\r\n"), "only ext's lines gone: %s", t ? t : "");
     CHECK(exists("/tmp") , "(sanity)");
 
+    // ── WordPress (archivio locale al posto del download: i test non vanno in rete) ──
+    if (system("mkdir -p wpsrc/wordpress && printf '<?php echo 1;' > wpsrc/wordpress/index.php") != 0) return 1;
+    put("wpsrc/wordpress/wp-config-sample.php",
+        "<?php\ndefine( 'DB_NAME', 'database_name_here' );\ndefine( 'DB_USER', 'username_here' );\n"
+        "define( 'DB_PASSWORD', 'password_here' );\ndefine( 'DB_HOST', 'localhost' );\n"
+        "define( 'AUTH_KEY',         'put your unique phrase here' );\ndefine( 'SECURE_AUTH_KEY',  'put your unique phrase here' );\n"
+        "define( 'LOGGED_IN_KEY',    'put your unique phrase here' );\ndefine( 'NONCE_KEY',        'put your unique phrase here' );\n"
+        "define( 'AUTH_SALT',        'put your unique phrase here' );\ndefine( 'SECURE_AUTH_SALT', 'put your unique phrase here' );\n"
+        "define( 'LOGGED_IN_SALT',   'put your unique phrase here' );\ndefine( 'NONCE_SALT',       'put your unique phrase here' );\n");
+    if (system("tar -czf wp.tar.gz -C wpsrc wordpress && sha1sum wp.tar.gz | cut -c1-40 > wp.sha1") != 0) return 1;
+    char sha[64] = "";
+    t = slurp("wp.sha1");
+    if (t) snprintf(sha, sizeof(sha), "%.40s", t);
+    char salts[8 * 64 + 1];
+    for (int i = 0; i < 8 * 64; i++) salts[i] = "abcdef0123456789"[(i * 7 + 3) % 16];
+    salts[8 * 64] = '\0';
+    char chunk2[65];                                      // la seconda chiave: i 64 caratteri dopo i primi 64
+    memcpy(chunk2, salts + 64, 64);
+    chunk2[64] = '\0';
+    rq = (SiteRequest){ .tpl = TPL_WORDPRESS, .name = "press", .web_dir = "www", .ini_path = "server.ini", .php = "",
+                        .make_db = true, .db_password = "pw-123456789012", .mysql_port = 3307,
+                        .archive = "wp.tar.gz", .archive_sha1 = sha, .salts = salts };
+    CHECK(site_create(&rq, &res, err, sizeof(err)), "WordPress from the archive: %s", err);
+    t = slurp("www/press/wp-config.php");
+    CHECK(t && strstr(t, "'DB_NAME', 'press'") && strstr(t, "'DB_USER', 'press'") && strstr(t, "'DB_PASSWORD', 'pw-123456789012'") &&
+          strstr(t, "'DB_HOST', '127.0.0.1:3307'") && !strstr(t, "put your unique phrase here") && strstr(t, chunk2),
+          "wp-config.php written: %.300s", t ? t : "");
+    CHECK(exists("www/press/index.php") && !exists("www/press/wordpress") && has_db("press") && !exists("www/press/.env"),
+          "files at the root of the site, database made, no .env");
+    n = sites_list("www", "server.ini", &v);
+    const SiteInfo* pr = find(v, n, "press");
+    CHECK(pr && !strcmp(pr->db, "press"), "the card shows the database of wp-config.php (%s)", pr ? pr->db : "-");
+    sites_free(v);
+    char badsha[64];
+    snprintf(badsha, sizeof(badsha), "%s", sha);
+    badsha[0] = badsha[0] == '0' ? '1' : '0';
+    rq.name = "press-two";
+    rq.archive_sha1 = badsha;
+    CHECK(!site_create(&rq, &res, err, sizeof(err)) && strstr(err, "SHA-1") && !exists("www/press-two") && !has_db("press_two"),
+          "wrong checksum: refused, nothing left (%s)", err);
+
+    // ── Laravel con un composer finto nel PATH ──
+    if (system("mkdir -p fakebin") != 0) return 1;
+    put("fakebin/composer",
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'Composer version 2.8.0'; exit 0; }\n"
+        "eval name=\\${$#}\nmkdir -p \"$name/public\" || exit 1\necho '<?php echo 1;' > \"$name/public/index.php\"\n"
+        "printf 'APP_NAME=Laravel\\nDB_CONNECTION=sqlite\\n# DB_HOST=127.0.0.1\\n# DB_DATABASE=laravel\\nAPP_KEY=base64:x\\n' > \"$name/.env\"\n"
+        "[ -n \"$FAKE_COMPOSER_FAIL\" ] && exit 3\nexit 0\n");
+    if (system("chmod +x fakebin/composer") != 0) return 1;
+    char oldpath[4096], np[5200], cwd[1024];
+    snprintf(oldpath, sizeof(oldpath), "%s", getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
+    if (!getcwd(cwd, sizeof(cwd))) return 1;
+    setenv("PATH", "/nonexistent-dir", 1);
+    CHECK(!sites_composer_available(), "no composer in the PATH");
+    rq = (SiteRequest){ .tpl = TPL_LARAVEL, .name = "lara", .web_dir = "www", .ini_path = "server.ini", .php = "" };
+    CHECK(!site_create(&rq, &res, err, sizeof(err)) && strstr(err, "Composer") && !exists("www/lara"), "Laravel without composer: %s", err);
+    snprintf(np, sizeof(np), "%s/fakebin:%s", cwd, oldpath);
+    setenv("PATH", np, 1);
+    CHECK(sites_composer_available(), "composer found");
+    rq = (SiteRequest){ .tpl = TPL_LARAVEL, .name = "lara", .web_dir = "www", .ini_path = "server.ini", .php = "",
+                        .make_db = true, .db_password = "pw-123456789012", .mysql_port = 3306 };
+    CHECK(site_create(&rq, &res, err, sizeof(err)) && exists("www/lara/public/index.php"), "Laravel created: %s", err);
+    t = slurp("www/lara/.env");
+    CHECK(t && strstr(t, "APP_NAME=Laravel\n") && strstr(t, "APP_KEY=base64:x\n") && strstr(t, "DB_CONNECTION=mysql\n") &&
+          strstr(t, "DB_DATABASE=lara\n") && strstr(t, "DB_PASSWORD=pw-123456789012\n") && !strstr(t, "sqlite") && !strstr(t, "# DB_HOST"),
+          "Laravel .env merged: %s", t ? t : "");
+    setenv("FAKE_COMPOSER_FAIL", "1", 1);
+    rq.name = "lara-two";
+    CHECK(!site_create(&rq, &res, err, sizeof(err)) && !exists("www/lara-two") && !has_db("lara_two"), "composer failing: nothing left (%s)", err);
+    unsetenv("FAKE_COMPOSER_FAIL");
+    setenv("PATH", oldpath, 1);
+
     db_shutdown();
     if (g_fail) { printf("sites tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
     printf("OK: %d/%d sites checks passed\n", g_tests, g_tests);

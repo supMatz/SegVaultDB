@@ -4,6 +4,7 @@
 #include "line_edit.h"
 #include "button.h"
 #include "sites_view.h"
+#include "../app/sites.h"
 #include "../server/server.h"
 #include "../server/fastcgi.h"
 #include "../server/tls.h"
@@ -227,6 +228,7 @@ struct ServerPanel {
     char            site_filter[64]; // registro: solo le richieste di questo sito ("" = tutte)
     char            php_names[8][24];// versioni di PHP trovate (per la scheda dei siti)
     int             n_php_names;
+    bool            have_composer;   // composer nel PATH (modello Laravel della procedura)
     uint64_t        last_sites;      // ultima lettura dei siti (nuove cartelle create fuori dall'app)
     SvBucket        series[MON_SECS];
     DbEngineStats   es;
@@ -279,7 +281,8 @@ static void sites_reload(ServerPanel* p) {
     const char* names[8];
     for (int i = 0; i < p->n_php_names; i++) names[i] = p->php_names[i];
     SitesEnv env = { p->web_dir, def, ini, g_settings.server_port, g_settings.server_https ? g_settings.server_https_port : 0,
-                     g_settings.server_mysql_port, g_settings.server_php != 0, g_settings.server_mysql != 0, names, p->n_php_names };
+                     g_settings.server_mysql_port, g_settings.server_php != 0, g_settings.server_mysql != 0, p->have_composer,
+                     names, p->n_php_names };
     sites_view_reload(p->sites_view, &env);
 }
 
@@ -287,6 +290,7 @@ static void php_names_load(ServerPanel* p) {
     FcgiPhpVersion found[8];
     p->n_php_names = fcgi_find_php_versions(found, 8);
     for (int i = 0; i < p->n_php_names; i++) snprintf(p->php_names[i], sizeof(p->php_names[0]), "%.23s", found[i].version);
+    p->have_composer = sites_composer_available();
 }
 
 SitesView* server_panel_sites(ServerPanel* p) { return p ? p->sites_view : NULL; }
@@ -367,7 +371,7 @@ static void web_path(ServerPanel* p, char* out, size_t n) {
     snprintf(out, n, "%s%s%s", p->data_dir, p->data_dir[0] ? "/" : "", "server.ini");
 }
 
-static void sites_free(ServerPanel* p) {
+static void panel_sites_free(ServerPanel* p) {
     for (int i = 0; i < p->n_sites; i++) {
         free((char*)p->sites[i].name); free((char*)p->sites[i].target); free((char*)p->sites[i].php); free((char*)p->sites[i].proc);
     }
@@ -396,7 +400,7 @@ static void web_load(ServerPanel* p) {
     char path[600];
     p->web_dir[0] = '\0';
     p->php_cgi[0] = '\0';
-    sites_free(p);
+    panel_sites_free(p);
     web_path(p, path, sizeof(path));
     bool too_big;
     char* buf = web_read(path, &too_big);
@@ -675,7 +679,7 @@ void server_panel_destroy(ServerPanel* p) {
     if (p->btn_editor) widget_destroy((Widget*)p->btn_editor);
     if (p->web_edit) widget_destroy((Widget*)p->web_edit);
     sites_view_destroy(p->sites_view);
-    sites_free(p);
+    panel_sites_free(p);
     free(p);
 }
 
@@ -1601,10 +1605,20 @@ static void toggle(ServerPanel* p) {
 // azione della scheda dei siti
 static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
     switch (a->kind) {
-    case SA_OPEN_URL:
-        if (!p->srv) server_panel_start(p);              // Open a server fermo: prima lo avvia
-        if (!platform_open_url(a->arg)) { platform_set_clipboard(p->win, a->arg); }
+    case SA_OPEN_URL: {
+        char m[900];
+        if (!p->srv && !server_panel_start(p)) {         // Open a server fermo: prima lo avvia; se non parte, niente browser
+            snprintf(m, sizeof(m), "The server did not start: %.700s", p->error[0] ? p->error : "see the left column");
+            sites_view_status(p->sites_view, m, true);
+            return VIEW_REDRAW;
+        }
+        if (!platform_open_url(a->arg)) {
+            platform_set_clipboard(p->win, a->arg);
+            snprintf(m, sizeof(m), "No browser could be opened: the address %.300s is in the clipboard", a->arg);
+            sites_view_status(p->sites_view, m, true);
+        } else sites_view_status(p->sites_view, "", false);
         return VIEW_REDRAW;
+    }
     case SA_OPEN_FOLDER: platform_open_folder(a->arg); return VIEW_REDRAW;
     case SA_SHOW_REQUESTS:
         snprintf(p->site_filter, sizeof(p->site_filter), "%.63s", a->arg);
