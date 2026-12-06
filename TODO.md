@@ -762,6 +762,15 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     before on the 8-16 MB threads); the Windows executables get a 16 MB main thread (`-Wl,--stack`), like the other
     threads (`segvault-server --import` and the first GUI queries run there). Test in `tests/test_sql.c` (1 MB thread;
     it crashed before the fix). Minor, left as is: `\n` inside `[ ]` is the letter n, `[:upper:]` ignores the case flag.
+    `src/query/sqljson.c` read in full. Every function validates the document first (128 levels), so the recursive
+    helpers cannot overflow (checked with 300 000-level documents on all 19 JSON functions). **Fixed, silent wrong
+    results:** keys longer than 255 bytes were never found (`JSON_EXTRACT` gave NULL, `JSON_SET` an error); a path over
+    1 024 bytes was truncated in `JSON_SET` / `INSERT` / `REPLACE` / `REMOVE`, so the change looked for another
+    container and the document came back unchanged; `JSON_SEARCH` returned paths cut at 1 024 bytes. Buffers now as
+    long as the path; tests in `tests/test_sql.c` (all four failed before). Minor, left for CR-B10: `JSON_EXTRACT` and
+    `JSON_STORAGE_SIZE` on invalid JSON give NULL / a size where MySQL raises an error; `\u` escapes are not checked
+    for hex digits. **Still to read line by line:** the rest of `parser.c` / `executor.c` (now split into smaller
+    files, CR-M6) and the widgets.
   - **Pass of 2026-11-16 (written as found):**
     - `tls.c` (read in full): **fixed** — the CA private key (`certs/ca.key`, trusted by the browser after
       `--trust-ca`) and `sites.key` were created by OpenSSL with the default umask and narrowed with `chmod`

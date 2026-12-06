@@ -2192,6 +2192,27 @@ int main(void) {
             if (started) pthread_join(th, NULL);
             CHECK_SQL(started && g_rx1m == 1, "deep regex with captures on a 1 MB stack stops at the limit (%d)", g_rx1m);
         }
+        {   // P3.9: chiavi oltre 255 byte e percorsi oltre 1 024 (prima: NULL, errore, documento invariato, percorso troncato)
+            static char q[32768], doc[8192], path[4096], k300[301];
+            memset(k300, 'k', 300); k300[300] = '\0';
+            snprintf(q, sizeof(q), "SELECT JSON_EXTRACT('{\"%s\": 42}', '$.%s')", k300, k300);
+            t(q, "42");
+            snprintf(q, sizeof(q), "SELECT JSON_SET('{\"%s\": 1}', '$.%s', 2) = '{\"%s\": 2}'", k300, k300, k300);
+            t(q, "1");
+            int kd = 0, kp = snprintf(path, sizeof(path), "$");
+            for (int i = 0; i < 12; i++) {
+                char key[110];
+                snprintf(key, sizeof(key), "a%03d%096d", i, 0);
+                kd += snprintf(doc + kd, sizeof(doc) - (size_t)kd, "{\"%s\": ", key);
+                kp += snprintf(path + kp, sizeof(path) - (size_t)kp, ".%s", key);
+            }
+            kd += snprintf(doc + kd, sizeof(doc) - (size_t)kd, "{\"t\": \"1\"}");
+            for (int i = 0; i < 12; i++) kd += snprintf(doc + kd, sizeof(doc) - (size_t)kd, "}");
+            snprintf(q, sizeof(q), "SELECT JSON_UNQUOTE(JSON_EXTRACT(JSON_SET('%s', '%s.t', 'five'), '%s.t'))", doc, path, path);
+            t(q, "five");
+            snprintf(q, sizeof(q), "SELECT JSON_SEARCH('%s', 'one', '1') = JSON_QUOTE('%s.t')", doc, path);
+            t(q, "1");
+        }
         // JSON_SEARCH: il LIKE era ricorsivo per carattere (stack) ed esponenziale con più %
         int k2 = snprintf(deep, sizeof(deep), "SELECT JSON_SEARCH('[\"");
         for (int i = 0; i < 90000; i++) deep[k2++] = 'a';

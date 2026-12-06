@@ -75,6 +75,8 @@ static bool key_equals(const char* p, const char* e, const char* key, size_t kn)
     return eq;
 }
 
+static bool sj_walk(const char** pp, const char* q, char* key);
+
 bool sj_extract(const char* doc, const char* path, const char** start, size_t* len) {
     if (!doc || !path) return false;
     if (!sj_valid(doc)) return false;
@@ -83,17 +85,32 @@ bool sj_extract(const char* doc, const char* path, const char** start, size_t* l
     while (*q == ' ') q++;
     if (*q != '$') return false;
     q++;
+    // una chiave è lunga al massimo quanto il percorso (P3.9: era 255 byte, una chiave più lunga non si trovava mai)
+    char* key = sv_malloc(strlen(q) + 1);
+    if (!key) return false;
+    bool ok = sj_walk(&p, q, key);
+    free(key);
+    if (!ok) return false;
+    const char* e = skip_value(p, 0);
+    if (!e) return false;
+    *start = p;
+    *len = (size_t)(e - p);
+    return true;
+}
+
+// segue il percorso q (dopo '$') dentro il documento valido *pp; key = spazio per una chiave lunga quanto q
+static bool sj_walk(const char** pp, const char* q, char* key) {
+    const char* p = *pp;
     while (*q) {
         if (*q == '.') {                                   // .chiave o ."chiave"
             q++;
-            char key[256];
             size_t kn = 0;
             if (*q == '"') {
-                for (q++; *q && *q != '"' && kn < sizeof(key) - 1; q++) key[kn++] = *q;
+                for (q++; *q && *q != '"'; q++) key[kn++] = *q;
                 if (*q != '"') return false;
                 q++;
             } else {
-                while (*q && *q != '.' && *q != '[' && kn < sizeof(key) - 1) key[kn++] = *q++;
+                while (*q && *q != '.' && *q != '[') key[kn++] = *q++;
             }
             if (!kn || *p != '{') return false;
             const char* m = ws(p + 1);
@@ -130,10 +147,7 @@ bool sj_extract(const char* doc, const char* path, const char** start, size_t* l
             if (!found) return false;
         } else return false;
     }
-    const char* e = skip_value(p, 0);
-    if (!e) return false;
-    *start = p;
-    *len = (size_t)(e - p);
+    *pp = p;
     return true;
 }
 
@@ -314,6 +328,8 @@ static bool find_member(const char* c, const char* key, long idx, const char** v
     return false;
 }
 
+static char* modify_at(const char* doc, const char* path, const char* val, int op, char* parent, char* key, size_t pln);
+
 // op: 0 SET, 1 INSERT, 2 REPLACE, 3 REMOVE, 4 ARRAY_APPEND, 5 ARRAY_INSERT. NULL se documento o percorso non validi
 char* sj_modify(const char* doc, const char* path, const char* val, int op) {
     if (!sj_valid(doc)) return NULL;
@@ -335,9 +351,21 @@ char* sj_modify(const char* doc, const char* path, const char* val, int op) {
         sb_puts(&b, t + tl);
         return sb_done(&b);
     }
-    char parent[1024], key[256];
+    // percorso del contenitore e ultima chiave lunghi quanto serve (P3.9: 1 024 / 256 byte; un percorso più lungo veniva
+    // troncato e la modifica cercava un altro contenitore: documento lasciato com'era senza errore)
+    size_t pln = strlen(path) + 1;
+    char* parent = sv_malloc(pln);
+    char* key = sv_malloc(pln);
+    char* r = NULL;
+    if (parent && key) r = modify_at(doc, path, val, op, parent, key, pln);
+    free(parent);
+    free(key);
+    return r;
+}
+
+static char* modify_at(const char* doc, const char* path, const char* val, int op, char* parent, char* key, size_t pln) {
     long idx;
-    if (!split_last(path, parent, sizeof(parent), key, sizeof(key), &idx)) {
+    if (!split_last(path, parent, pln, key, pln, &idx)) {
         // "$": SET / REPLACE sostituiscono tutto il documento
         const char* q = path; while (*q == ' ') q++;
         if (!strcmp(q, "$") && (op == 0 || op == 2)) return sv_strdup(val);
@@ -583,7 +611,8 @@ static bool sj_like(const char* t, const char* p) {
     return !*p;
 }
 
-static void search(SjBuf* out, int* found, bool all, const char* v, const char* pat, char* path, size_t pl) {
+// path: percorso fin qui, senza tetto (P3.9: 1 024 byte, i percorsi più lunghi tornavano troncati)
+static void search(SjBuf* out, int* found, bool all, const char* v, const char* pat, SjBuf* path) {
     if (*found && !all) return;
     v = ws(v);
     if (*v == '"') {
@@ -591,7 +620,7 @@ static void search(SjBuf* out, int* found, bool all, const char* v, const char* 
         char* s = e ? sj_unquote(v, (size_t)(e - v)) : NULL;
         if (s && sj_like(s, pat)) {
             if ((*found)++) sb_puts(out, ", ");
-            char* q = sj_quote(path);
+            char* q = sj_quote(path->p ? path->p : "$");
             if (q) { sb_puts(out, q); free(q); }
         }
         free(s);
@@ -603,18 +632,19 @@ static void search(SjBuf* out, int* found, bool all, const char* v, const char* 
     const char* m = ws(v + 1);
     long i = 0;
     while (*m && *m != close) {
-        size_t base = strlen(path);
+        size_t base = path->n;
         if (obj) {
             const char* ke = skip_string(m);
             if (!ke) return;
             char* k = sj_unquote(m, (size_t)(ke - m));
             bool plain = k && k[0] && strspn(k, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(k);
-            snprintf(path + base, pl - base, plain ? ".%s" : ".\"%s\"", k ? k : "");
+            svsb_printf(path, plain ? ".%s" : ".\"%s\"", k ? k : "");
             free(k);
             m = ws(ws(ke) + 1);
-        } else snprintf(path + base, pl - base, "[%ld]", i);
-        search(out, found, all, m, pat, path, pl);
-        path[base] = '\0';
+        } else svsb_printf(path, "[%ld]", i);
+        search(out, found, all, m, pat, path);
+        path->n = base;
+        if (path->p) path->p[base] = '\0';
         const char* e = skip_value(m, 0);
         if (!e) return;
         m = ws(e); if (*m == ',') m = ws(m + 1);
@@ -625,10 +655,12 @@ static void search(SjBuf* out, int* found, bool all, const char* v, const char* 
 // percorsi delle stringhe che corrispondono a pat (LIKE): "$.a" con one, ["$.a", "$.b"] con all; NULL se nessuna
 char* sj_search(const char* doc, bool all, const char* pat) {
     if (!sj_valid(doc)) return NULL;
-    SjBuf b = {0};
-    char path[1024] = "$";
+    SjBuf b = {0}, path = {0};
+    sb_puts(&path, "$");
     int found = 0;
-    search(&b, &found, all, doc, pat, path, sizeof(path));
+    search(&b, &found, all, doc, pat, &path);
+    free(path.p);
+    if (path.oom) { free(b.p); return NULL; }
     char* r = sb_done(&b);
     if (!r || !found) { free(r); return NULL; }
     if (found == 1 || !all) return r;
