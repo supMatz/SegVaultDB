@@ -23,6 +23,7 @@ typedef struct {                       // ambiente del pannello per elenco e pro
     const char*        ini_path;       // server.ini
     int                port, https_port, mysql_port;   // https_port 0 = HTTPS spento
     bool               php_on, mysql_on;
+    bool               have_composer;  // composer nel PATH (modello Laravel)
     const char* const* php_versions;   // versioni installate oltre la predefinita
     int                n_php;
 } SitesEnv;
@@ -43,6 +44,7 @@ SitesAction sites_view_event(SitesView* v, sEvent* evt);
 bool        sites_view_apply(SitesView* v, char* err, size_t en);   // da un thread: niente widget
 void        sites_view_done(SitesView* v, bool ok, const char* msg);
 void        sites_view_applied(const SitesView* v, SitesApplied* out);
+void        sites_view_status(SitesView* v, const char* msg, bool err);   // riga di stato sopra le schede
 bool        sites_view_tick(SitesView* v, uint64_t now_ms);
 
 #endif

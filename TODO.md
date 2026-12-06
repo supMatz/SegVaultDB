@@ -26,7 +26,9 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    `docs/superpowers/specs/2026-12-06-gui-sites-panel-design.md`): modelli statico / PHP / cartella esistente / dev
    server, database con utente e `.env`, versione di PHP per sito (menu della GUI di P4.7), richieste per sito, PHP e
    MySQL accesi quando servono, driver MySQL del PHP di sistema caricati. Verificato a schermo (`SEGVAULT_UI_SCRIPT`) e
-   con `curl`. **Resta:** modelli che scaricano (WordPress, Laravel: P4.9, solo se richiesti), condivisione (P4.12)
+   con `curl`. Poi (stesso giorno, chiesti dall'utente) WordPress e Laravel (P4.9): WordPress verificato da capo a fondo
+   (download reale, SHA-1, pagina d'installazione 200 collegata al database); Laravel solo con un composer finto nei test
+   (qui Composer non c'è). **Resta:** Symfony / Drupal, condivisione (P4.12)
    e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
    `.test` (serve il file hosts).
 5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), P3.12

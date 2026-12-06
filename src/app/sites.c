@@ -3,6 +3,7 @@ SCOPO: i siti del server per il pannello della GUI (vedi sites.h).
 */
 #include "sites.h"
 #include "../bridge/db_api.h"
+#include "../bridge/auth.h"
 #include "../platform_compat.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -13,6 +14,13 @@ SCOPO: i siti del server per il pannello della GUI (vedi sites.h).
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 
 #define INI_MAX (1 << 20)
@@ -153,6 +161,14 @@ static void folder_details(SiteInfo* s) {
         kv_get(t, "DB_DATABASE", s->db, sizeof(s->db));
         free(t);
     }
+    snprintf(p, sizeof(p), "%s/wp-config.php", s->target);   // WordPress: il database è in wp-config.php
+    if (!s->db[0] && (t = read_all(p))) {
+        char* k = strstr(t, "'DB_NAME'");
+        char* a = k ? strchr(k + 9, '\'') : NULL;
+        char* b = a ? strchr(a + 1, '\'') : NULL;
+        if (b && b - a - 1 < (long)sizeof(s->db)) snprintf(s->db, sizeof(s->db), "%.*s", (int)(b - a - 1), a + 1);
+        free(t);
+    }
 }
 
 static int name_cmp(const void* a, const void* b) { return strcasecmp(((const SiteInfo*)a)->name, ((const SiteInfo*)b)->name); }
@@ -228,6 +244,160 @@ int sites_list(const char* web_dir, const char* ini_path, SiteInfo** out) {
 
 void sites_free(SiteInfo* v) { free(v); }
 
+// ── comandi esterni (curl, tar, composer): senza shell, con un limite di tempo ──
+
+// esegue argv (cercato nel PATH) nella cartella cwd (NULL = quella attuale), uscita e errori in log (NULL = scartati);
+// il codice di uscita, -1 se non parte o supera timeout_s secondi (fermato)
+static int run_wait(const char* const* argv, const char* cwd, const char* log, int timeout_s) {
+#ifdef _WIN32
+    char cmd[8192];
+    size_t k = 0;
+    bool bat = !strcmp(argv[0], "composer");             // composer.bat: solo tramite cmd /c
+    if (bat) k += (size_t)snprintf(cmd, sizeof(cmd), "cmd.exe /c ");
+    for (int i = 0; argv[i] && k < sizeof(cmd) - 4; i++)
+        k += (size_t)snprintf(cmd + k, sizeof(cmd) - k, "%s\"%s\"", i ? " " : "", argv[i]);
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE out = CreateFileA(log ? log : "NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, NULL);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = out;
+    si.hStdInput = INVALID_HANDLE_VALUE;
+    BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd, &si, &pi);
+    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (!ok) return -1;
+    DWORD w = WaitForSingleObject(pi.hProcess, (DWORD)timeout_s * 1000);
+    DWORD code = (DWORD)-1;
+    if (w == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    else TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return w == WAIT_OBJECT_0 ? (int)code : -1;
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int fd = open(log ? log : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int in = open("/dev/null", O_RDONLY);
+        if (in >= 0) dup2(in, 0);
+        if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); }
+        for (int i = 3; i < 1024; i++) close(i);
+        if (cwd && chdir(cwd) != 0) _exit(126);
+        execvp(argv[0], (char* const*)argv);
+        _exit(127);
+    }
+    int st = 0;
+    for (long waited = 0; ; waited += 50) {
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        if (r < 0) return -1;
+        if (waited >= (long)timeout_s * 1000) { kill(pid, SIGKILL); waitpid(pid, &st, 0); return -1; }
+        struct timespec ts = { 0, 50 * 1000000L };
+        nanosleep(&ts, NULL);
+    }
+#endif
+}
+
+bool sites_composer_available(void) {
+    const char* argv[] = { "composer", "--version", NULL };
+    return run_wait(argv, NULL, NULL, 60) == 0;
+}
+
+// cartella e tutto il suo contenuto (solo per la cartella di un sito creata in questa operazione); i collegamenti si
+// tolgono senza seguirli
+static void rm_tree(const char* path) {
+    DIR* d = opendir(path);
+    struct dirent* e;
+    while (d && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[1400];
+        snprintf(p, sizeof(p), "%s/%s", path, e->d_name);
+        struct stat st;
+#ifdef _WIN32
+        bool dir = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+#else
+        bool dir = lstat(p, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+        if (dir) rm_tree(p);
+        else remove(p);
+    }
+    if (d) closedir(d);
+    rmdir(path);
+}
+
+// SHA-1 di un file in esadecimale minuscolo (40 + '\0'); false se non si legge
+static bool file_sha1(const char* path, char hex[41]) {
+    FILE* f = fopen(path, "rb" SV_FE);
+    if (!f) return false;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
+    long n = ftell(f);
+    rewind(f);
+    unsigned char* buf = n > 0 && n < (256L << 20) ? malloc((size_t)n) : NULL;
+    bool ok = buf && fread(buf, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    if (ok) {
+        uint8_t d[20];
+        auth_sha1(buf, (size_t)n, d);
+        for (int i = 0; i < 20; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+    }
+    free(buf);
+    return ok;
+}
+
+static bool download(const char* url, const char* out, char* err, size_t en) {
+    const char* argv[] = { "curl", "-fsSL", "--proto", "=https", "--max-time", "600", "-o", out, url, NULL };
+    int r = run_wait(argv, NULL, NULL, 660);
+    if (r != 0) { snprintf(err, en, r == -1 ? "curl is missing or did not finish downloading %s" : "Download failed (%s): check the connection", url); return false; }
+    return true;
+}
+
+// testo con ogni occorrenza di from sostituita (le occorrenze di "put your unique phrase here" ognuna con 64 caratteri
+// diversi di salts); malloc'd
+static char* replace_all(const char* text, const char* from, const char* to, const char* salts) {
+    size_t fl = strlen(from), tl = to ? strlen(to) : 64, n = 0;
+    for (const char* q = strstr(text, from); q; q = strstr(q + fl, from)) n++;
+    char* out = malloc(strlen(text) + n * (tl + 1) + 1);
+    if (!out) return NULL;
+    size_t k = 0, i = 0;
+    for (const char* q = text; ; ) {
+        const char* h = strstr(q, from);
+        if (!h) { strcpy(out + k, q); break; }
+        memcpy(out + k, q, (size_t)(h - q)); k += (size_t)(h - q);
+        if (to) { memcpy(out + k, to, tl); k += tl; }
+        else { memcpy(out + k, salts + (i % 8) * 64, 64); k += 64; i++; }
+        q = h + fl;
+    }
+    return out;
+}
+
+// righe KEY=VALUE del .env (anche "# KEY=..." commentate): sostituite dai valori nuovi; le altre restano. Privato
+static bool env_merge(const char* path, const char* const* keys, const char* const* values, int n, char* err, size_t en) {
+    char* old = read_all(path);
+    size_t cap = (old ? strlen(old) : 0) + 2048;
+    char* out = malloc(cap);
+    if (!out) { free(old); snprintf(err, en, "out of memory"); return false; }
+    size_t k = 0;
+    for (const char* l = old; l && *l; ) {
+        const char* nl = strchr(l, '\n');
+        size_t len = nl ? (size_t)(nl + 1 - l) : strlen(l);
+        const char* c = l;
+        while (*c == '#' || *c == ' ') c++;
+        bool drop = false;
+        for (int i = 0; i < n && !drop; i++) { size_t kl = strlen(keys[i]); drop = !strncmp(c, keys[i], kl) && c[kl] == '='; }
+        if (!drop) { memcpy(out + k, l, len); k += len; if (!nl) out[k++] = '\n'; }
+        l = nl ? nl + 1 : NULL;
+    }
+    for (int i = 0; i < n; i++) k += (size_t)snprintf(out + k, cap - k, "%s=%s\n", keys[i], values[i]);
+    out[k] = '\0';
+    free(old);
+    bool ok = write_file(path, out, true);
+    free(out);
+    if (!ok) snprintf(err, en, "cannot write %s", path);
+    return ok;
+}
+
 // ── creazione ──
 
 static const char* STATIC_PAGE =
@@ -252,6 +422,7 @@ static const char* PHP_PAGE =
 
 typedef struct {                                          // cosa annullare se un passo fallisce
     char dir[1100];                                       // cartella creata (la prima di quelle create)
+    char tree[1100];                                      // cartella del sito creata qui e riempita (WordPress, Laravel)
     char files[4][1200];
     int  nfiles;
     char ini_keys[3][96];
@@ -271,6 +442,7 @@ static void undo_all(Undo* u) {
         ini_set_keys(u->ini_path, k, nv, u->nkeys, e, sizeof(e));
     }
     for (int i = u->nfiles - 1; i >= 0; i--) remove(u->files[i]);
+    if (u->tree[0]) rm_tree(u->tree);
     if (u->dir[0]) {                                      // solo cartelle vuote create qui (rmdir non toglie altro)
         char p[1100];
         snprintf(p, sizeof(p), "%s", u->dir);
@@ -280,7 +452,7 @@ static void undo_all(Undo* u) {
 
 static bool undo_file(Undo* u, const char* path, const char* text, char* err, size_t en) {
     size_t pl = strlen(path);
-    bool secret = pl >= 5 && !strcmp(path + pl - 5, "/.env");
+    bool secret = (pl >= 5 && !strcmp(path + pl - 5, "/.env")) || (pl >= 14 && !strcmp(path + pl - 14, "/wp-config.php"));
     if (!write_file(path, text, secret)) { snprintf(err, en, "cannot write %s", path); return false; }
     if (u->nfiles < 4) snprintf(u->files[u->nfiles++], sizeof(u->files[0]), "%s", path);
     return true;
@@ -305,16 +477,86 @@ static bool name_taken(const SiteRequest* rq) {
     return t;
 }
 
+// WordPress nella cartella del sito (già creata, vuota): archivio scaricato o dato, SHA-1 controllato, estratto
+static bool wordpress_files(const SiteRequest* rq, const char* folder, char* err, size_t en) {
+    char arc[1200], shaf[1300], want[64] = "", got[41];
+    bool dl = !rq->archive || !rq->archive[0];
+    snprintf(arc, sizeof(arc), "%s/.%s-wordpress.tar.gz", rq->web_dir, rq->name);
+    snprintf(shaf, sizeof(shaf), "%s.sha1", arc);
+    if (dl) {
+        if (!download("https://wordpress.org/latest.tar.gz.sha1", shaf, err, en)) return false;
+        char* t = read_all(shaf);
+        if (t) { snprintf(want, sizeof(want), "%.40s", t); free(t); }
+        remove(shaf);
+        if (!download("https://wordpress.org/latest.tar.gz", arc, err, en)) { remove(arc); return false; }
+    } else {
+        snprintf(arc, sizeof(arc), "%s", rq->archive);
+        snprintf(want, sizeof(want), "%.40s", rq->archive_sha1 ? rq->archive_sha1 : "");
+    }
+    bool ok = strlen(want) == 40 && file_sha1(arc, got) && !strcasecmp(got, want);
+    if (!ok) snprintf(err, en, "The WordPress archive does not match its SHA-1: not used");
+    else {
+        const char* argv[] = { "tar", "-xzf", arc, "--strip-components=1", "-C", folder, NULL };
+        int r = run_wait(argv, NULL, NULL, 300);
+        char sample[1200];
+        snprintf(sample, sizeof(sample), "%s/wp-config-sample.php", folder);
+        ok = r == 0 && is_file(sample);
+        if (!ok) snprintf(err, en, r != 0 ? "tar could not extract the WordPress archive" : "The archive does not look like WordPress");
+    }
+    if (dl) remove(arc);
+    return ok;
+}
+
+// wp-config.php dal campione: database, utente, password, host con la porta, otto chiavi casuali
+static bool wordpress_config(Undo* u, const SiteRequest* rq, const char* folder, const char* db, char* err, size_t en) {
+    char sample[1200], conf[1200], host[64];
+    snprintf(sample, sizeof(sample), "%s/wp-config-sample.php", folder);
+    snprintf(conf, sizeof(conf), "%s/wp-config.php", folder);
+    snprintf(host, sizeof(host), "127.0.0.1:%d", rq->mysql_port > 0 ? rq->mysql_port : 3306);
+    char* t = read_all(sample);
+    if (!t) { snprintf(err, en, "cannot read %s", sample); return false; }
+    const char* from[4] = { "database_name_here", "username_here", "password_here", "'localhost'" };
+    char qhost[80];
+    snprintf(qhost, sizeof(qhost), "'%s'", host);
+    const char* to[4] = { db, db, rq->db_password, qhost };
+    for (int i = 0; i < 5 && t; i++) {
+        char* n = i < 4 ? replace_all(t, from[i], to[i], NULL) : replace_all(t, "put your unique phrase here", NULL, rq->salts);
+        free(t);
+        t = n;
+    }
+    if (!t) { snprintf(err, en, "out of memory"); return false; }
+    bool ok = undo_file(u, conf, t, err, en);
+    free(t);
+    return ok;
+}
+
+// Laravel con composer create-project (nella cartella web, che crea la cartella del sito); uscita in un registro
+static bool laravel_project(const SiteRequest* rq, char* err, size_t en) {
+    char log[1200];
+    snprintf(log, sizeof(log), "%s/.%s-composer.log", rq->web_dir, rq->name);
+    const char* argv[] = { "composer", "create-project", "--no-interaction", "--prefer-dist", "laravel/laravel", rq->name, NULL };
+    int r = run_wait(argv, rq->web_dir, log, 900);
+    if (r != 0) { snprintf(err, en, "composer create-project failed (%d): see %.900s", r, log); return false; }
+    remove(log);
+    return true;
+}
+
 bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
     memset(res, 0, sizeof(*res));
     if (!site_name_ok(rq->name)) { snprintf(err, en, "Site name: lowercase letters, digits and '-' (up to 63)"); return false; }
     if (name_taken(rq)) { snprintf(err, en, "A site called %s already exists", rq->name); return false; }
     bool folder_tpl = rq->tpl == TPL_STATIC || rq->tpl == TPL_PHP;
-    if (folder_tpl && (!rq->web_dir || !rq->web_dir[0])) { snprintf(err, en, "Choose the web folder first"); return false; }
+    bool app_tpl = rq->tpl == TPL_WORDPRESS || rq->tpl == TPL_LARAVEL;      // scaricati: cartella del sito riempita qui
+    bool web_tpl = folder_tpl || app_tpl;
+    if (web_tpl && (!rq->web_dir || !rq->web_dir[0])) { snprintf(err, en, "Choose the web folder first"); return false; }
+    if (rq->tpl == TPL_LARAVEL && !sites_composer_available()) {
+        snprintf(err, en, "Composer is not installed (getcomposer.org): Laravel projects are created with it"); return false;
+    }
+    if (rq->tpl == TPL_WORDPRESS && (!rq->salts || strlen(rq->salts) < 8 * 64)) { snprintf(err, en, "Random keys missing"); return false; }
     if (rq->tpl == TPL_EXISTING && (!rq->folder || !is_dir(rq->folder))) { snprintf(err, en, "The folder does not exist"); return false; }
     if (rq->tpl == TPL_DEVSERVER && (rq->port <= 0 || rq->port > 65535)) { snprintf(err, en, "Port: 1-65535"); return false; }
     if (rq->command && strchr(rq->command, '\n')) { snprintf(err, en, "The command must be one line"); return false; }
-    bool want_db = rq->make_db && rq->tpl != TPL_DEVSERVER;
+    bool want_db = (rq->make_db || rq->tpl == TPL_WORDPRESS) && rq->tpl != TPL_DEVSERVER;   // WordPress vuole il database
     char dbname[64];
     snprintf(dbname, sizeof(dbname), "%s", rq->name);
     for (char* q = dbname; *q; q++) if (*q == '-') *q = '_';
@@ -347,18 +589,26 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
             snprintf(text, sizeof(text), PHP_PAGE, rq->name, rq->name, rq->name);
         }
         if (!undo_file(&u, p, text, err, en)) { undo_all(&u); return false; }
+    } else if (app_tpl) {
+        if (!make_dirs(rq->web_dir, NULL, 0)) { snprintf(err, en, "Cannot create the web folder %s", rq->web_dir); return false; }
+        snprintf(res->folder, sizeof(res->folder), "%s/%s", rq->web_dir, rq->name);
+        if (is_dir(res->folder)) { snprintf(err, en, "%s already exists", res->folder); return false; }
+        if (rq->tpl == TPL_WORDPRESS && !make_dir(res->folder)) { snprintf(err, en, "Cannot create %s", res->folder); return false; }
+        snprintf(u.tree, sizeof(u.tree), "%s", res->folder);             // da qui in poi un errore toglie la cartella intera
+        bool ok = rq->tpl == TPL_WORDPRESS ? wordpress_files(rq, res->folder, err, en) : laravel_project(rq, err, en);
+        if (!ok) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
     } else if (rq->tpl == TPL_EXISTING) {
         snprintf(res->folder, sizeof(res->folder), "%s", rq->folder);
     }
     // 2. versione di PHP
-    if (rq->php && rq->php[0] && res->folder[0] && folder_tpl) {
+    if (rq->php && rq->php[0] && res->folder[0] && web_tpl) {
         char p[1200];
         snprintf(p, sizeof(p), "%s/.php-version", res->folder);
         snprintf(text, sizeof(text), "%s\n", rq->php);
         if (!undo_file(&u, p, text, err, en)) { undo_all(&u); return false; }
     }
     // 3. righe di server.ini
-    if (!folder_tpl) {
+    if (!web_tpl) {
         const char* k[3]; const char* val[3];
         char tv[1100];
         int nk = 0;
@@ -389,7 +639,16 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
         snprintf(res->db_user, sizeof(res->db_user), "%s", dbname);
         char p[1200];
         snprintf(p, sizeof(p), "%s/.env", res->folder);
-        if (!is_file(p)) {
+        char port[16];
+        snprintf(port, sizeof(port), "%d", rq->mysql_port > 0 ? rq->mysql_port : 3306);
+        if (rq->tpl == TPL_WORDPRESS) {
+            if (!wordpress_config(&u, rq, res->folder, dbname, err, en)) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
+        } else if (rq->tpl == TPL_LARAVEL) {               // il .env di Laravel c'è già: si cambiano le righe DB_*
+            const char* k[6] = { "DB_CONNECTION", "DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD" };
+            const char* v[6] = { "mysql", "127.0.0.1", port, dbname, dbname, rq->db_password };
+            if (!env_merge(p, k, v, 6, err, en)) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
+            res->env_written = true;
+        } else if (!is_file(p)) {
             snprintf(text, sizeof(text), "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=%d\nDB_DATABASE=%s\nDB_USERNAME=%s\nDB_PASSWORD=%s\n",
                      rq->mysql_port > 0 ? rq->mysql_port : 3306, dbname, dbname, rq->db_password);
             if (!undo_file(&u, p, text, err, en)) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }

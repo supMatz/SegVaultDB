@@ -535,10 +535,13 @@ delle richieste al posto dei risultati.
   the list* (solo per i siti di `server.ini`; nessuna cartella viene mai cancellata).
 - **New site** crea un sito in tre passi: *Static site* (`index.html`), *PHP app* (`index.php` che prova la
   connessione), *Existing folder* (un progetto ovunque sia, anche Laravel con `public/`) o *Dev server* (Vite,
-  Next.js… su una porta, con il comando da tenere acceso); poi nome e versione di PHP; poi, se serve, un database con
+  Next.js… su una porta, con il comando da tenere acceso), **WordPress** (l'ultima versione da wordpress.org, SHA-1
+  controllato, `wp-config.php` con database, utente e chiavi casuali) o **Laravel** (`composer create-project`, se
+  Composer è installato; righe `DB_*` del suo `.env`); poi nome e versione di PHP; poi, se serve, un database con
   il suo utente e una password casuale scritti nel `.env` della cartella (`DB_HOST`, `DB_PORT`, `DB_DATABASE`,
   `DB_USERNAME`, `DB_PASSWORD`). Accende da sola PHP e il protocollo MySQL se servono, propone `~/SegVault/www` come
-  Web folder se non ce n'è una e, se un passo fallisce, non lascia niente a metà. Tutto offline: niente download.
+  Web folder se non ce n'è una e, se un passo fallisce, non lascia niente a metà. Solo WordPress e Laravel scaricano
+  dalla rete, e solo quando li scegli.
 - **Indirizzi** da copiare: locale e, con *Local network*, quello raggiungibile dagli altri computer.
 - **Opzioni:** porta, *This computer* / *Local network*, *User login* (utente e password per ogni richiesta, con i permessi definiti in *Settings › Users & permissions*), token (obbligatorio in rete o con CORS; *Copy* e *New*, salvato in `<data>/server.token`), *Same origin* / *Any origin* per le web app, limite di tempo. Una modifica riavvia il server.
 - **Registro** in tempo reale delle ultime 200 richieste, con l'SQL così come è stato inviato (con i `?`: i valori dei parametri, come password o dati personali, non compaiono a schermo).

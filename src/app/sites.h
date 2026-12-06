@@ -33,7 +33,7 @@ void sites_free(SiteInfo* v);
 // nome per un sito nuovo: [a-z0-9-], da 1 a 63, senza '-' all'inizio o alla fine
 bool site_name_ok(const char* name);
 
-typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER } SiteTemplate;
+typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER, TPL_WORDPRESS, TPL_LARAVEL } SiteTemplate;
 
 typedef struct {
     SiteTemplate tpl;
@@ -46,7 +46,12 @@ typedef struct {
     const char*  php;          // versione di PHP ("" / NULL = la predefinita)
     bool         make_db;      // database e utente con il nome del sito ('-' -> '_'), .env nella cartella
     const char*  db_password;
-    int          mysql_port;   // per DB_PORT del .env
+    int          mysql_port;   // per DB_PORT del .env (e DB_HOST di WordPress)
+    // TPL_WORDPRESS: archivio già scaricato e il suo SHA-1 (NULL = scaricati da wordpress.org con curl) e almeno
+    // 8 x 64 caratteri casuali per le chiavi di wp-config.php. TPL_LARAVEL: composer create-project (serve composer)
+    const char*  archive;
+    const char*  archive_sha1;
+    const char*  salts;
 } SiteRequest;
 
 typedef struct {
@@ -62,6 +67,8 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en);
 bool site_set_php(const char* ini_path, const SiteInfo* s, const char* version, char* err, size_t en);
 // toglie dall'elenco un sito di server.ini (site., site_php., site_proc.); i siti cartella non si tolgono da qui
 bool site_remove(const char* ini_path, const char* name, char* err, size_t en);
+// composer è nel PATH? (modello Laravel)
+bool sites_composer_available(void);
 // righe KEY=VALUE del file ini: values[i] NULL = togli la riga; le altre righe restano com'erano (anche CRLF)
 bool ini_set_keys(const char* path, const char* const* keys, const char* const* values, int n, char* err, size_t en);
 

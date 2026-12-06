@@ -146,3 +146,16 @@ larghezza, scorrimento con la rotella, una scheda "+ New site" sempre prima.
   lei (sono comandi scritti dall'utente sullo stesso computer).
 - Indirizzo nelle schede: `http://NOME.localhost:PORTA/` con la porta del pannello; i siti si vedono anche a server
   fermo, Open lo avvia.
+
+## Aggiunta (2026-12-06, chiesta dall'utente): WordPress e Laravel
+
+- **WordPress:** `https://wordpress.org/latest.tar.gz` scaricato con il `curl` di sistema (anche Windows 10+), SHA-1 confrontato
+  con `latest.tar.gz.sha1` (stesso sito, HTTPS), estratto con `tar` nella cartella del sito; database sempre creato;
+  `wp-config.php` dal campione con nome, utente, password, `DB_HOST` = `127.0.0.1:PORTA` e le otto chiavi casuali. Niente `.env`.
+- **Laravel:** solo se `composer` è nel `PATH` (altrimenti il riquadro lo dice ed è spento): `composer create-project
+  --no-interaction --prefer-dist laravel/laravel NOME` nella cartella web; con il database, le righe `DB_*` del `.env`
+  di Laravel riscritte (file privato). Il server serve già `public/`.
+- In entrambi: se qualcosa fallisce la cartella del sito, creata in questa operazione, viene tolta per intero; il
+  riepilogo dice che il modello scarica dalla rete. I test usano un archivio locale e un `composer` finto (niente rete).
+- Difetti minori corretti: un clic fuori dalla procedura non la chiude; Open con il server che non parte mostra
+  l'errore invece di aprire il browser.
