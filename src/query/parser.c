@@ -1960,6 +1960,534 @@ static ASTNode* parse_create_trigger(ParserState* ps, ASTNode* n) {
 //    azioni   := { ON DELETE | ON UPDATE  CASCADE | SET NULL | SET DEFAULT | RESTRICT | NO ACTION }
 // ═════════════════════════════════════════════════════════════════
 
+// TOK_CREATE di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
+static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
+    do {
+        consume(ps);
+        Token sub = consume(ps);
+        bool temporary = false;                             // CREATE TEMPORARY TABLE
+        if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "TEMPORARY") && peek(ps).type == TOK_TABLE) {
+            temporary = true;
+            sub = consume(ps);
+        }
+        bool or_replace = false;                            // CREATE OR REPLACE VIEW
+        if (sub.type == TOK_OR && ident_is(ps, "REPLACE")) { consume(ps); or_replace = true; sub = consume(ps); }
+        // opzioni MySQL delle viste (nei dump): ALGORITHM = x, DEFINER = `u`@`h`, SQL SECURITY x
+        for (int g = 0; g < 4 && view_option(sub); g++) {
+            while (peek(ps).type != TOK_VIEW && peek(ps).type != TOK_TRIGGER && peek(ps).type != TOK_EOF &&
+                   peek(ps).type != TOK_SEMICOLON && !ident_is(ps, "PROCEDURE") && !ident_is(ps, "FUNCTION") &&
+                   !ident_is(ps, "EVENT") && !view_option(peek(ps))) consume(ps);
+            sub = consume(ps);
+        }
+        if (or_replace && sub.type != TOK_VIEW) { parse_fail(ps, "OR REPLACE is only supported for views", sub); break; }
+        bool unique_index = false;                          // CREATE UNIQUE INDEX
+        if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "UNIQUE") && peek(ps).type == TOK_INDEX) {
+            unique_index = true;
+            sub = consume(ps);
+        }
+        if (ident_is(ps, "IF")) {                            // CREATE ... IF NOT EXISTS
+            consume(ps);
+            if (!match(ps, TOK_NOT) || !match(ps, TOK_EXISTS)) { parse_fail(ps, "Expected IF NOT EXISTS", peek(ps)); break; }
+            n->if_exists = true;
+        }
+        if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SEQUENCE")) { parse_sequence(ps, n, 0); { *ret = n; return true; } }
+        if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "EVENT")) { parse_event(ps, n, 0); { *ret = n; return true; } }
+        if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
+            { *ret = parse_create_procedure(ps, n, !strcasecmp(sub.text, "FUNCTION")); return true; }
+        } else if (sub.type == TOK_DATABASE || (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SCHEMA"))) {
+            n->type = NODE_CREATE_DB;                        // CREATE SCHEMA è un sinonimo (MySQL)
+            Token dn = consume(ps);
+            copy_text(ps, n->create_db.db_name, sizeof(n->create_db.db_name), dn.text);
+            // opzioni di MySQL: [DEFAULT] CHARACTER SET / CHARSET / COLLATE [=] x, ENCRYPTION = 'N' (ignorate)
+            while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON) consume(ps);
+        } else if (sub.type == TOK_TRIGGER) {
+            { *ret = parse_create_trigger(ps, n); return true; }
+        } else if (sub.type == TOK_TABLE) {
+            parse_create_table(ps, n);
+            if (n->type == NODE_CREATE_TABLE) n->create_table.temporary = temporary;
+        } else if (sub.type == TOK_INDEX) {
+            // CREATE [UNIQUE] INDEX nome ON t (c1 [ASC|DESC] [, c2 ...]) [USING BTREE|HASH]
+            n->type = NODE_CREATE_INDEX;
+            Token in = consume(ps);
+            copy_text(ps, n->create_index.index_name, sizeof(n->create_index.index_name), in.text);
+            expect(ps, TOK_ON);
+            Token tn = table_tok(ps);
+            copy_text(ps, n->create_index.table_name, sizeof(n->create_index.table_name), tn.text);
+            expect(ps, TOK_LPAREN);
+            char cols[SV_MAX_KEY_COLS][64];
+            int ncols = 0;
+            while (ps->result->success) {
+                Token cn = consume(ps);
+                if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", cn); break; }
+                // oltre il limite un errore (AUD-5: prima le colonne dopo l'ottava sparivano in silenzio, e un
+                // UNIQUE su 10 colonne rifiutava righe valide che differivano nelle ultime)
+                if (ncols >= SV_MAX_KEY_COLS) { parse_fail(ps, "Too many columns in the index (max 16)", cn); break; }
+                copy_text(ps, cols[ncols++], sizeof(cols[0]), cn.text);
+                if (peek(ps).type == TOK_LPAREN) { consume(ps); consume(ps); expect(ps, TOK_RPAREN); }   // prefisso: col(10)
+                if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
+                if (match(ps, TOK_COMMA)) continue;
+                expect(ps, TOK_RPAREN);
+                break;
+            }
+            if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
+            if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
+            for (int k = 0; k < ncols; k++) snprintf(n->create_index.cols[k], sizeof(n->create_index.cols[k]), "%.63s", cols[k]);
+            n->create_index.ncols = ncols;
+            if (unique_index && ps->result->success) {
+                // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
+                char table[64], name[64];
+                sv_strlcpy(table, sizeof(table), n->create_index.table_name);
+                sv_strlcpy(name, sizeof(name), n->create_index.index_name);
+                memset(&n->alter_table, 0, sizeof(n->alter_table));
+                n->type = NODE_ALTER_TABLE;
+                sv_strlcpy(n->alter_table.table_name, sizeof(n->alter_table.table_name), table);
+                sv_strlcpy(n->alter_table.add.name, sizeof(n->alter_table.add.name), name);
+                n->alter_table.add.kind = CONS_UNIQUE;
+                n->alter_table.add.ncols = ncols;
+                for (int k = 0; k < ncols; k++) snprintf(n->alter_table.add.cols[k], sizeof(n->alter_table.add.cols[k]), "%.63s", cols[k]);
+                n->alter_table.has_add = true;
+            }
+            // più colonne: l'indice accelera tramite la prima (come il prefisso di un indice composto)
+        } else if (sub.type == TOK_VIEW) {
+            n->create_view.replace = or_replace;
+            parse_view_def(ps, n);
+        }
+        break;
+    } while (0);
+    return false;
+}
+
+// TOK_ALTER di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
+static bool pst_alter(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
+    do {
+        consume(ps);
+        if (ident_is(ps, "SEQUENCE")) { consume(ps); parse_sequence(ps, n, 2); break; }
+        if (ident_is(ps, "DEFINER")) {                        // ALTER DEFINER = u@h EVENT (il definer resta chi l'ha creato)
+            while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON && !ident_is(ps, "EVENT") && peek(ps).type != TOK_VIEW) consume(ps);
+        }
+        if (ident_is(ps, "EVENT")) { consume(ps); parse_event(ps, n, 1); break; }
+        if (match(ps, TOK_VIEW)) {                            // ALTER VIEW v [(colonne)] AS SELECT ...
+            n->create_view.alter = true;
+            parse_view_def(ps, n);
+            break;
+        }
+        expect(ps, TOK_TABLE);
+        n->type = NODE_ALTER_TABLE;
+        Token tn = table_tok(ps);
+        copy_text(ps, n->alter_table.table_name, sizeof(n->alter_table.table_name), tn.text);
+        // ALTER TABLE t op1, op2, ...: una catena di nodi (eseguiti in ordine)
+        ASTNode* cur = n;
+        for (;;) {
+            parse_alter_op(ps, cur);
+            while (cur->chain && cur->chain->type == NODE_ALTER_TABLE) cur = cur->chain;   // (CHANGE ne aggiunge uno)
+            if (cur->chain) {                       // ADD / DROP INDEX: nodo dell'indice, poi un ALTER vuoto per le altre
+                ASTNode* hold = sv_calloc(1, sizeof(ASTNode));
+                if (!hold) { parse_fail(ps, "Out of memory", peek(ps)); break; }
+                hold->type = NODE_ALTER_TABLE;
+                hold->alter_table.noop = true;
+                sv_strlcpy(hold->alter_table.table_name, sizeof(hold->alter_table.table_name), n->alter_table.table_name);
+                cur->chain->chain = hold;
+                cur = hold;
+            }
+            if (!ps->result->success || !match(ps, TOK_COMMA)) break;
+            ASTNode* nx = sv_calloc(1, sizeof(ASTNode));
+            if (!nx) { parse_fail(ps, "Out of memory", peek(ps)); break; }
+            nx->type = NODE_ALTER_TABLE;
+            sv_strlcpy(nx->alter_table.table_name, sizeof(nx->alter_table.table_name), n->alter_table.table_name);
+            cur->chain = nx;
+            cur = nx;
+        }
+        break;
+    } while (0);
+    return false;
+}
+
+// TOK_DROP di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
+static bool pst_drop(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
+    do {
+        consume(ps);
+        if (ident_is(ps, "SEQUENCE")) { consume(ps); parse_sequence(ps, n, 1); break; }
+        Token sub = consume(ps);
+        bool temporary = false;
+        if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "TEMPORARY") && peek(ps).type == TOK_TABLE) {
+            temporary = true;
+            sub = consume(ps);
+        }
+        if (ident_is(ps, "IF")) {                            // DROP ... IF EXISTS
+            consume(ps);
+            if (!match(ps, TOK_EXISTS)) { parse_fail(ps, "Expected IF EXISTS", peek(ps)); break; }
+            n->if_exists = true;
+        }
+        if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "EVENT")) { parse_event(ps, n, 2); break; }
+        if (sub.type == TOK_DATABASE || (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SCHEMA"))) {
+            n->type = NODE_DROP_DB;
+            Token dn = consume(ps);
+            copy_text(ps, n->drop_db.db_name, sizeof(n->drop_db.db_name), dn.text);
+        } else if (sub.type == TOK_TABLE) {
+            n->type = NODE_DROP_TABLE;
+            n->drop_table.temporary = temporary;
+            Token tn = table_tok(ps);
+            copy_text(ps, n->drop_table.table_name, sizeof(n->drop_table.table_name), tn.text);
+            while (match(ps, TOK_COMMA)) {                    // DROP TABLE a, b, c
+                Token t2 = table_tok(ps);
+                if (t2.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", t2); break; }
+                if (!names_push(ps, &n->drop_table.more, &n->drop_table.nmore, &n->drop_table.cap_more, t2.text)) {
+                    parse_fail(ps, "Too many tables (max 65535)", t2);
+                    break;
+                }
+            }
+            if (ident_is(ps, "CASCADE") || ident_is(ps, "RESTRICT")) consume(ps);
+        } else if (sub.type == TOK_VIEW) {
+            n->type = NODE_DROP_VIEW;
+            Token vn = consume(ps);
+            copy_text(ps, n->drop_view.view_name, sizeof(n->drop_view.view_name), vn.text);
+        } else if (sub.type == TOK_INDEX) {
+            n->type = NODE_DROP_INDEX;
+            Token in = consume(ps);
+            copy_text(ps, n->drop_index.index_name, sizeof(n->drop_index.index_name), in.text);
+            expect(ps, TOK_ON);
+            Token tn = table_tok(ps);
+            copy_text(ps, n->drop_index.table_name, sizeof(n->drop_index.table_name), tn.text);
+        } else if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
+            n->type = NODE_DROP_PROCEDURE;
+            n->drop_trigger.is_function = !strcasecmp(sub.text, "FUNCTION");
+            Token pn = consume(ps);
+            if (pn.type == TOK_IDENTIFIER && peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); pn = consume(ps); }
+            if (pn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the routine name", pn); break; }
+            copy_text(ps, n->drop_trigger.name, sizeof(n->drop_trigger.name), pn.text);
+        } else if (sub.type == TOK_TRIGGER) {
+            n->type = NODE_DROP_TRIGGER;
+            Token tg = consume(ps);
+            copy_text(ps, n->drop_trigger.name, sizeof(n->drop_trigger.name), tg.text);
+        }
+        break;
+    } while (0);
+    return false;
+}
+
+// TOK_SET di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
+static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
+    do {
+        // SET @a = 1, @@session.x = y, NAMES utf8mb4, sql_mode = '...', FOREIGN_KEY_CHECKS = 0, TIME_ZONE = ...:
+        // le variabili di sessione di MySQL. Si accettano tutte; FOREIGN_KEY_CHECKS cambia davvero i controlli
+        consume(ps);
+        n->type = NODE_SET;
+        n->set_fk_checks = -1;
+        n->set_sync = -1; n->set_evsched = -1;
+        n->set_cache_mb = -1;
+        n->set_iso = -1;
+        int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
+        while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON) {
+            if (word_is(ps, "GLOBAL") || word_is(ps, "SESSION") || word_is(ps, "LOCAL")) {
+                scope = word_is(ps, "GLOBAL") ? 2 : 1;
+                consume(ps);
+                continue;
+            }
+            // SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x [, READ WRITE | READ ONLY]: senza GLOBAL / SESSION
+            // vale solo per la prossima transazione, come MySQL
+            if (peek(ps).type == TOK_TRANSACTION) {
+                consume(ps);
+                for (;;) {
+                    if (word_is(ps, "ISOLATION") && peek2_ident(ps, "LEVEL")) {
+                        consume(ps); consume(ps);
+                        int lv = -2;
+                        if (word_is(ps, "SERIALIZABLE")) { consume(ps); lv = 3; }
+                        else if (word_is(ps, "REPEATABLE") && peek2_ident(ps, "READ")) { consume(ps); consume(ps); lv = 2; }
+                        else if (word_is(ps, "READ")) {
+                            consume(ps);
+                            if (word_is(ps, "COMMITTED")) { consume(ps); lv = 1; }
+                            else if (word_is(ps, "UNCOMMITTED")) { consume(ps); lv = 0; }
+                        }
+                        if (lv == -2) { parse_fail(ps, "Expected READ UNCOMMITTED, READ COMMITTED, REPEATABLE READ or SERIALIZABLE", peek(ps)); break; }
+                        n->set_iso = lv;
+                        n->set_iso_scope = scope < 0 ? 0 : scope;
+                    } else if (word_is(ps, "READ") && (peek2_ident(ps, "WRITE") || peek2_ident(ps, "ONLY"))) {
+                        consume(ps); consume(ps);             // READ WRITE / READ ONLY: accettati
+                    } else {
+                        parse_fail(ps, "Expected ISOLATION LEVEL, READ WRITE or READ ONLY after SET TRANSACTION", peek(ps));
+                        break;
+                    }
+                    if (!match(ps, TOK_COMMA)) break;
+                }
+                scope = -1;
+                continue;
+            }
+            {   // transaction_isolation = 'READ-COMMITTED' (anche tx_isolation, @@[global. | session.]...)
+                Token iv = peek(ps);
+                const char* nm = iv.type == TOK_IDENTIFIER && iv.text ? iv.text : "";
+                int sc = scope < 0 ? 1 : scope;
+                if (nm[0] == '@' && nm[1] == '@') nm += 2;
+                if (!strncasecmp(nm, "global.", 7)) { nm += 7; sc = 2; }
+                else if (!strncasecmp(nm, "session.", 8)) { nm += 8; sc = 1; }
+                else if (!strncasecmp(nm, "local.", 6)) { nm += 6; sc = 1; }
+                if ((!strcasecmp(nm, "transaction_isolation") || !strcasecmp(nm, "tx_isolation")) && next_is(ps, 1, TOK_EQ)) {
+                    consume(ps); consume(ps);
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    char norm[64];
+                    size_t k = 0;
+                    for (; vt[k] && k < sizeof(norm) - 1; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
+                    norm[k] = 0;
+                    int lv = !strcasecmp(norm, "READ-UNCOMMITTED") ? 0 : !strcasecmp(norm, "READ-COMMITTED") ? 1 :
+                             !strcasecmp(norm, "REPEATABLE-READ") ? 2 : !strcasecmp(norm, "SERIALIZABLE") ? 3 :
+                             v.type == TOK_INTEGER && atoi(vt) >= 0 && atoi(vt) <= 3 ? atoi(vt) : -2;
+                    n->set_iso = lv;
+                    n->set_iso_scope = sc;
+                    if (lv == -2) sv_strlcpy(n->set_iso_bad, sizeof(n->set_iso_bad), vt);
+                    scope = -1;
+                    if (!match(ps, TOK_COMMA)) break;
+                    continue;
+                }
+            }
+            // @x = espr / @x := espr: variabile di sessione (l'espressione può contenere virgole fra parentesi)
+            if (peek(ps).type == TOK_IDENTIFIER && peek(ps).text[0] == '@' && peek(ps).text[1] != '@' &&
+                (next_is(ps, 1, TOK_EQ) || next_is(ps, 1, TOK_ASSIGN))) {
+                Token v = consume(ps);
+                consume(ps);
+                ASTExpr* x = parse_expr(ps);
+                if (!x) break;
+                char (*nn)[64] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
+                ASTExpr** ne = nn ? sv_realloc(n->set_exprs, sizeof(ASTExpr*) * (size_t)(n->set_n + 1)) : NULL;
+                if (nn) n->set_names = nn;
+                if (ne) n->set_exprs = ne;
+                if (!nn || !ne) { ast_expr_free(x); parse_fail(ps, "Out of memory", v); break; }
+                sv_strlcpy(n->set_names[n->set_n], 64, v.text + 1);
+                n->set_exprs[n->set_n++] = x;
+                if (!match(ps, TOK_COMMA)) break;
+                continue;
+            }
+            Token tk2 = consume(ps);
+            // synchronous = OFF | NORMAL | FULL (anche @@[global.]synchronous): quando le conferme vanno su disco
+            if (tk2.type == TOK_IDENTIFIER && tk2.text) {
+                const char* nm = tk2.text;
+                while (*nm == '@') nm++;
+                if (!strncasecmp(nm, "global.", 7)) nm += 7;
+                else if (!strncasecmp(nm, "session.", 8)) nm += 8;
+                if (!strcasecmp(nm, "cache_size") && match(ps, TOK_EQ)) {   // MB della cache delle pagine
+                    Token v = consume(ps);
+                    long mb = v.type == TOK_INTEGER ? atol(v.text) : -2;
+                    n->set_cache_mb = mb >= 1 ? mb : -2;
+                    continue;
+                }
+                if (!strcasecmp(nm, "event_scheduler") && match(ps, TOK_EQ)) {   // P4.1
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    n->set_evsched = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
+                                     !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") || !strcasecmp(vt, "DISABLED") ? 0 : -2;
+                    continue;
+                }
+                if (!strcasecmp(nm, "synchronous") && match(ps, TOK_EQ)) {
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    n->set_sync = !strcasecmp(vt, "OFF") || !strcmp(vt, "0") ? 0 : !strcasecmp(vt, "NORMAL") || !strcmp(vt, "1") ? 1 :
+                                  !strcasecmp(vt, "FULL") || !strcmp(vt, "2") ? 2 : -2;
+                    continue;
+                }
+            }
+            if (tk2.type != TOK_IDENTIFIER || !tk2.text || strcasecmp(tk2.text, "FOREIGN_KEY_CHECKS")) continue;
+            // il valore dopo '=' (anche @VAR: il ripristino a fine dump, che riaccende i controlli)
+            if (match(ps, TOK_EQ)) {
+                Token v = consume(ps);
+                if (v.type == TOK_INTEGER) n->set_fk_checks = atoi(v.text) != 0;
+                else if (v.text && (!strcasecmp(v.text, "ON") || !strcasecmp(v.text, "TRUE"))) n->set_fk_checks = 1;
+                else if (v.text && (!strcasecmp(v.text, "OFF") || !strcasecmp(v.text, "FALSE"))) n->set_fk_checks = 0;
+                else n->set_fk_checks = 1;
+            }
+        }
+        break;
+    } while (0);
+    return false;
+}
+
+// TOK_SHOW di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
+static bool pst_show(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
+    do {
+        consume(ps);
+        ASTNode* mysql_show = parse_show_mysql(ps);
+        if (mysql_show || !ps->result->success) { free_node(n); { *ret = mysql_show; return true; } }
+        n->type = NODE_SHOW;
+        // SHOW DATABASES | TABLES | STATUS | CREATE TABLE t | CONSTRAINTS FROM t | INDEXES FROM t
+        // (il tipo va in table_name, la tabella in table_alias)
+        Token what = consume(ps);
+        const char* kind = NULL;
+        bool needs_table = false;
+        if (!strcasecmp(what.text, "DATABASES")) kind = "DATABASES";
+        else if (!strcasecmp(what.text, "TABLES")) kind = "TABLES";
+        else if (!strcasecmp(what.text, "STATUS")) kind = "STATUS";
+        else if (what.type == TOK_CREATE && match(ps, TOK_VIEW)) { kind = "CREATE VIEW"; needs_table = true; }
+        else if (what.type == TOK_CREATE) { expect(ps, TOK_TABLE); kind = "CREATE"; needs_table = true; }
+        else if (!strcasecmp(what.text, "FULL") && ident_is(ps, "TABLES")) { consume(ps); kind = "FULL TABLES"; }
+        else if (!strcasecmp(what.text, "CONSTRAINTS")) { kind = "CONSTRAINTS"; needs_table = true; }
+        else if (what.type == TOK_INDEX || !strcasecmp(what.text, "INDEXES") || !strcasecmp(what.text, "KEYS")) { kind = "INDEXES"; needs_table = true; }
+        if (!kind) { parse_fail(ps, "Expected DATABASES, TABLES, FULL TABLES, STATUS, TRIGGERS, CREATE TABLE / VIEW, CONSTRAINTS or INDEXES after SHOW", what); break; }
+        if ((!strcmp(kind, "TABLES") || !strcmp(kind, "FULL TABLES") || !strcmp(kind, "DATABASES")) && ps->result->success) {
+            if (strcmp(kind, "DATABASES") && (match(ps, TOK_FROM) || match(ps, TOK_IN))) {   // SHOW TABLES FROM db
+                Token d = consume(ps);
+                if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a database name", d); break; }
+                copy_text(ps, ps->qual_db, sizeof(ps->qual_db), d.text);
+            }
+            if (ident_is(ps, "LIKE") || peek(ps).type == TOK_LIKE) {                     // ... LIKE 'wp\_%'
+                consume(ps);
+                Token p = consume(ps);
+                if (p.type != TOK_STRING) { parse_fail(ps, "Expected a quoted pattern after LIKE", p); break; }
+                copy_text(ps, n->select_stmt.show_like, sizeof(n->select_stmt.show_like), p.text);
+                n->select_stmt.has_show_like = true;
+            }
+        }
+        sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), kind);
+        if (needs_table) {
+            if (strncmp(kind, "CREATE", 6) && !match(ps, TOK_FROM) && !match(ps, TOK_IN)) { parse_fail(ps, "Expected FROM table", peek(ps)); break; }
+            Token tn = table_tok(ps);
+            if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); break; }
+            copy_text(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), tn.text);
+        }
+        break;
+    } while (0);
+    return false;
+}
+
+// TABLE t (standard) = SELECT * FROM t
+static ASTNode* ps_table(ParserState* ps, ASTNode* n, Token t) {
+    consume(ps);
+    n->type = NODE_SELECT;
+    ASTExpr* star = new_expr(EXPR_STAR);
+    if (!star) { parse_fail(ps, "Out of memory", t); return n; }
+    if (!ast_select_push(n, star)) { ast_expr_free(star); parse_fail(ps, "Out of memory", t); return n; }
+    Token tn = table_tok(ps);
+    copy_text(ps, n->select_stmt.table_name, sizeof(n->select_stmt.table_name), tn.text);
+    parse_order_limit(ps, n);
+    return n;
+}
+
+// FLUSH PRIVILEGES / TABLES / LOGS / STATUS ... (script d'installazione, mysqldump): accettati, non c'è niente da
+// svuotare (i permessi valgono subito, nessuna cache di tabelle). Non FLUSH ... WITH READ LOCK: un backup che conta su
+// quel lock per la consistenza non deve credere di averlo (START TRANSACTION WITH CONSISTENT SNAPSHOT invece)
+static ASTNode* ps_flush(ParserState* ps, ASTNode* n, Token t) {
+    n->type = NODE_SET;
+    n->set_fk_checks = -1;
+    n->set_sync = -1; n->set_evsched = -1;
+    n->set_cache_mb = -1;
+    n->set_iso = -1;
+    while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
+        Token k = consume(ps);
+        if (k.text && !strcasecmp(k.text, "READ") && ident_is(ps, "LOCK")) {
+            parse_fail(ps, "FLUSH TABLES WITH READ LOCK is not supported: use START TRANSACTION WITH CONSISTENT SNAPSHOT for a consistent copy", k);
+            return n;
+        }
+    }
+    return n;
+}
+
+// RENAME TABLE a TO b (MySQL) = ALTER TABLE a RENAME TO b
+static ASTNode* ps_rename(ParserState* ps, ASTNode* n, Token t) {
+    consume(ps); consume(ps);
+    n->type = NODE_ALTER_TABLE;
+    Token a = table_tok(ps);
+    if (a.type != TOK_IDENTIFIER || !expect(ps, TOK_TO)) { if (ps->result->success) parse_fail(ps, "Expected RENAME TABLE a TO b", a); return n; }
+    Token b = consume(ps);
+    if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new table name", b); return n; }
+    copy_text(ps, n->alter_table.table_name, sizeof(n->alter_table.table_name), a.text);
+    copy_text(ps, n->alter_table.new_name, sizeof(n->alter_table.new_name), b.text);
+    if (peek(ps).type == TOK_COMMA) parse_fail(ps, "Rename one table per statement", peek(ps));
+    return n;
+}
+
+// CHECK | ANALYZE | OPTIMIZE | REPAIR  TABLE t [, t2 ...]   (manutenzione, come MySQL)
+static ASTNode* ps_maint(ParserState* ps, ASTNode* n) {
+    Token op = consume(ps);
+    consume(ps);
+    n->type = NODE_TABLE_MAINT;
+    sv_strlcpy(n->maint.op, sizeof(n->maint.op), op.text);
+    for (char* c = n->maint.op; *c; c++) *c = (char)toupper((unsigned char)*c);
+    do {
+        Token tn = table_tok(ps);
+        if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); return n; }
+        if (!names_push(ps, &n->maint.tables, &n->maint.ntables, &n->maint.cap_tables, tn.text)) {
+            parse_fail(ps, "Too many tables (max 65535)", tn);
+            return n;
+        }
+    } while (match(ps, TOK_COMMA));
+    while (ident_is(ps, "QUICK") || ident_is(ps, "FAST") || ident_is(ps, "MEDIUM") || ident_is(ps, "EXTENDED") ||
+           ident_is(ps, "CHANGED") || word_is(ps, "FOR") || ident_is(ps, "UPGRADE")) consume(ps);   // opzioni di MySQL
+    return n;
+}
+
+// RETURNING espr [[AS] nome], ... | * dopo INSERT / UPDATE / DELETE
+static void parse_returning(ParserState* ps, ASTNode* n) {
+    if (ps->result->success && (n->type == NODE_INSERT || n->type == NODE_UPDATE || n->type == NODE_DELETE) && ident_is(ps, "RETURNING")) {
+        consume(ps);
+        int rcap = MAX_FUNC_ARGS;
+        n->returning = sv_calloc((size_t)rcap, sizeof(ASTExpr*));
+        if (!n->returning) { parse_fail(ps, "Out of memory", peek(ps)); return; }
+        do {
+            if (n->nret >= SV_MAX_COLUMNS) {                  // (P3.12: erano 64)
+                char m[64]; snprintf(m, sizeof(m), "Too many RETURNING expressions (max %d)", SV_MAX_COLUMNS);
+                parse_fail(ps, m, peek(ps)); break;
+            }
+            if (!args_room(&n->returning, n->nret, &rcap)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
+            ASTExpr* e;
+            if (peek(ps).type == TOK_STAR) { consume(ps); e = new_expr(EXPR_STAR); }
+            else {
+                e = parse_expr(ps);
+                if (e && (match(ps, TOK_AS) || (peek(ps).type == TOK_IDENTIFIER))) {
+                    Token al = consume(ps);
+                    if (al.type != TOK_IDENTIFIER && al.type != TOK_STRING) parse_fail(ps, "Expected a name after AS", al);
+                    else copy_text(ps, e->alias, sizeof(e->alias), al.text);
+                }
+            }
+            if (!e) break;
+            n->returning[n->nret++] = e;
+        } while (ps->result->success && match(ps, TOK_COMMA));
+    }
+}
+
+// default di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
+static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
+    do {
+        if (query_starts(ps, 0)) { free(n); { *ret = parse_query(ps); return true; } }   // WITH ...
+        if (ident_is(ps, "CHECKPOINT")) { consume(ps); n->type = NODE_CHECKPOINT; break; }
+        if (ident_is(ps, "VACUUM")) {
+            consume(ps);
+            n->type = NODE_VACUUM;
+            if (ident_is(ps, "FULL")) { consume(ps); n->delete_stmt.num_targets = 1; }   // VACUUM FULL: compatta e accorcia
+            break;
+        }
+        if (ident_is(ps, "REPLACE") && !next_is(ps, 1, TOK_LPAREN)) {   // MySQL: REPLACE [INTO] t ...
+            consume(ps);
+            parse_insert(ps, n);
+            n->insert_stmt.mode = INS_REPLACE;
+            break;
+        }
+        snprintf(ps->result->error, sizeof(ps->result->error),
+                 "Unexpected token: %.200s at line %d", t.text, t.line);
+        ps->result->success = false;
+        free(n);
+        { *ret = NULL; return true; }
+    } while (0);
+    return false;
+}
+
+// START TRANSACTION [READ WRITE | READ ONLY | WITH CONSISTENT SNAPSHOT] = BEGIN (MySQL)
+static ASTNode* ps_start(ParserState* ps, ASTNode* n, Token t) {
+    consume(ps);
+    consume(ps);
+    n->type = NODE_BEGIN;
+    while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+    return n;
+}
+
+// BACKUP [DATABASE] TO 'cartella'
+static ASTNode* ps_backup(ParserState* ps, ASTNode* n) {
+    consume(ps);
+    n->type = NODE_BACKUP;
+    if (peek(ps).type == TOK_DATABASE) consume(ps);
+    if (!expect(ps, TOK_TO)) return n;
+    Token p = consume(ps);
+    if (p.type != TOK_STRING || !p.text[0]) { parse_fail(ps, "Expected the backup folder as a string: BACKUP TO 'folder'", p); return n; }
+    copy_text(ps, n->backup.path, sizeof(n->backup.path), p.text);
+    return n;
+}
+
 // ── statement ──
 ASTNode* parse_statement(ParserState* ps) {
     ASTNode* n = sv_calloc(1, sizeof(ASTNode));
@@ -1969,17 +2497,7 @@ ASTNode* parse_statement(ParserState* ps) {
     // MERGE INTO t [AS a] USING s [AS b] ON cond {WHEN [NOT] MATCHED [AND cond] THEN UPDATE SET ... | DELETE | INSERT ...}
     if (ident_is(ps, "MERGE") && next_is(ps, 1, TOK_INTO)) { consume(ps); consume(ps); parse_merge(ps, n); return n; }
     // TABLE t (standard) = SELECT * FROM t
-    if (t.type == TOK_TABLE && next_is(ps, 1, TOK_IDENTIFIER)) {
-        consume(ps);
-        n->type = NODE_SELECT;
-        ASTExpr* star = new_expr(EXPR_STAR);
-        if (!star) { parse_fail(ps, "Out of memory", t); return n; }
-        if (!ast_select_push(n, star)) { ast_expr_free(star); parse_fail(ps, "Out of memory", t); return n; }
-        Token tn = table_tok(ps);
-        copy_text(ps, n->select_stmt.table_name, sizeof(n->select_stmt.table_name), tn.text);
-        parse_order_limit(ps, n);
-        return n;
-    }
+    if (t.type == TOK_TABLE && next_is(ps, 1, TOK_IDENTIFIER)) return ps_table(ps, n, t);
     // VALUES (1, 2), (3, 4) come istruzione (standard): righe di costanti
     if (t.type == TOK_VALUES && next_is(ps, 1, TOK_LPAREN)) { free(n); ASTNode* q = parse_values_rows(ps); if (q) parse_order_limit(ps, q); return q; }
     // RELEASE SAVEPOINT x, LOCK TABLES ..., UNLOCK TABLES: accettati (i lock li prendono già le transazioni)
@@ -1996,72 +2514,15 @@ ASTNode* parse_statement(ParserState* ps) {
     // FLUSH PRIVILEGES / TABLES / LOGS / STATUS ... (script d'installazione, mysqldump): accettati, non c'è niente da
     // svuotare (i permessi valgono subito, nessuna cache di tabelle). Non FLUSH ... WITH READ LOCK: un backup che conta su
     // quel lock per la consistenza non deve credere di averlo (START TRANSACTION WITH CONSISTENT SNAPSHOT invece)
-    if (ident_is(ps, "FLUSH") && (next_is(ps, 1, TOK_IDENTIFIER) || next_is(ps, 1, TOK_TABLE))) {
-        n->type = NODE_SET;
-        n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1;
-        n->set_cache_mb = -1;
-        n->set_iso = -1;
-        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
-            Token k = consume(ps);
-            if (k.text && !strcasecmp(k.text, "READ") && ident_is(ps, "LOCK")) {
-                parse_fail(ps, "FLUSH TABLES WITH READ LOCK is not supported: use START TRANSACTION WITH CONSISTENT SNAPSHOT for a consistent copy", k);
-                return n;
-            }
-        }
-        return n;
-    }
+    if (ident_is(ps, "FLUSH") && (next_is(ps, 1, TOK_IDENTIFIER) || next_is(ps, 1, TOK_TABLE))) return ps_flush(ps, n, t);
     // RENAME TABLE a TO b (MySQL) = ALTER TABLE a RENAME TO b
-    if (t.type == TOK_RENAME && next_is(ps, 1, TOK_TABLE)) {
-        consume(ps); consume(ps);
-        n->type = NODE_ALTER_TABLE;
-        Token a = table_tok(ps);
-        if (a.type != TOK_IDENTIFIER || !expect(ps, TOK_TO)) { if (ps->result->success) parse_fail(ps, "Expected RENAME TABLE a TO b", a); return n; }
-        Token b = consume(ps);
-        if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new table name", b); return n; }
-        copy_text(ps, n->alter_table.table_name, sizeof(n->alter_table.table_name), a.text);
-        copy_text(ps, n->alter_table.new_name, sizeof(n->alter_table.new_name), b.text);
-        if (peek(ps).type == TOK_COMMA) parse_fail(ps, "Rename one table per statement", peek(ps));
-        return n;
-    }
+    if (t.type == TOK_RENAME && next_is(ps, 1, TOK_TABLE)) return ps_rename(ps, n, t);
     // START TRANSACTION [READ WRITE | READ ONLY | WITH CONSISTENT SNAPSHOT] = BEGIN (MySQL)
-    if (ident_is(ps, "START") && next_is(ps, 1, TOK_TRANSACTION)) {
-        consume(ps);
-        consume(ps);
-        n->type = NODE_BEGIN;
-        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
-        return n;
-    }
+    if (ident_is(ps, "START") && next_is(ps, 1, TOK_TRANSACTION)) return ps_start(ps, n, t);
     // CHECK | ANALYZE | OPTIMIZE | REPAIR  TABLE t [, t2 ...]   (manutenzione, come MySQL)
     if ((ident_is(ps, "ANALYZE") || ident_is(ps, "OPTIMIZE") || ident_is(ps, "REPAIR") || ident_is(ps, "CHECK")) &&
-        next_is(ps, 1, TOK_TABLE)) {
-        Token op = consume(ps);
-        consume(ps);
-        n->type = NODE_TABLE_MAINT;
-        sv_strlcpy(n->maint.op, sizeof(n->maint.op), op.text);
-        for (char* c = n->maint.op; *c; c++) *c = (char)toupper((unsigned char)*c);
-        do {
-            Token tn = table_tok(ps);
-            if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); return n; }
-            if (!names_push(ps, &n->maint.tables, &n->maint.ntables, &n->maint.cap_tables, tn.text)) {
-                parse_fail(ps, "Too many tables (max 65535)", tn);
-                return n;
-            }
-        } while (match(ps, TOK_COMMA));
-        while (ident_is(ps, "QUICK") || ident_is(ps, "FAST") || ident_is(ps, "MEDIUM") || ident_is(ps, "EXTENDED") ||
-               ident_is(ps, "CHANGED") || word_is(ps, "FOR") || ident_is(ps, "UPGRADE")) consume(ps);   // opzioni di MySQL
-        return n;
-    }
-    if (ident_is(ps, "BACKUP")) {                         // BACKUP [DATABASE] TO 'cartella'
-        consume(ps);
-        n->type = NODE_BACKUP;
-        if (peek(ps).type == TOK_DATABASE) consume(ps);
-        if (!expect(ps, TOK_TO)) return n;
-        Token p = consume(ps);
-        if (p.type != TOK_STRING || !p.text[0]) { parse_fail(ps, "Expected the backup folder as a string: BACKUP TO 'folder'", p); return n; }
-        copy_text(ps, n->backup.path, sizeof(n->backup.path), p.text);
-        return n;
-    }
+        next_is(ps, 1, TOK_TABLE)) return ps_maint(ps, n);
+    if (ident_is(ps, "BACKUP")) return ps_backup(ps, n);   // BACKUP [DATABASE] TO 'cartella'
 
     switch (t.type) {
         case TOK_SELECT:
@@ -2080,325 +2541,10 @@ ASTNode* parse_statement(ParserState* ps) {
             parse_delete(ps, n);
             break;
         }
-        case TOK_CREATE: {
-            consume(ps);
-            Token sub = consume(ps);
-            bool temporary = false;                             // CREATE TEMPORARY TABLE
-            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "TEMPORARY") && peek(ps).type == TOK_TABLE) {
-                temporary = true;
-                sub = consume(ps);
-            }
-            bool or_replace = false;                            // CREATE OR REPLACE VIEW
-            if (sub.type == TOK_OR && ident_is(ps, "REPLACE")) { consume(ps); or_replace = true; sub = consume(ps); }
-            // opzioni MySQL delle viste (nei dump): ALGORITHM = x, DEFINER = `u`@`h`, SQL SECURITY x
-            for (int g = 0; g < 4 && view_option(sub); g++) {
-                while (peek(ps).type != TOK_VIEW && peek(ps).type != TOK_TRIGGER && peek(ps).type != TOK_EOF &&
-                       peek(ps).type != TOK_SEMICOLON && !ident_is(ps, "PROCEDURE") && !ident_is(ps, "FUNCTION") &&
-                       !ident_is(ps, "EVENT") && !view_option(peek(ps))) consume(ps);
-                sub = consume(ps);
-            }
-            if (or_replace && sub.type != TOK_VIEW) { parse_fail(ps, "OR REPLACE is only supported for views", sub); break; }
-            bool unique_index = false;                          // CREATE UNIQUE INDEX
-            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "UNIQUE") && peek(ps).type == TOK_INDEX) {
-                unique_index = true;
-                sub = consume(ps);
-            }
-            if (ident_is(ps, "IF")) {                            // CREATE ... IF NOT EXISTS
-                consume(ps);
-                if (!match(ps, TOK_NOT) || !match(ps, TOK_EXISTS)) { parse_fail(ps, "Expected IF NOT EXISTS", peek(ps)); break; }
-                n->if_exists = true;
-            }
-            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SEQUENCE")) { parse_sequence(ps, n, 0); return n; }
-            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "EVENT")) { parse_event(ps, n, 0); return n; }
-            if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
-                return parse_create_procedure(ps, n, !strcasecmp(sub.text, "FUNCTION"));
-            } else if (sub.type == TOK_DATABASE || (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SCHEMA"))) {
-                n->type = NODE_CREATE_DB;                        // CREATE SCHEMA è un sinonimo (MySQL)
-                Token dn = consume(ps);
-                copy_text(ps, n->create_db.db_name, sizeof(n->create_db.db_name), dn.text);
-                // opzioni di MySQL: [DEFAULT] CHARACTER SET / CHARSET / COLLATE [=] x, ENCRYPTION = 'N' (ignorate)
-                while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON) consume(ps);
-            } else if (sub.type == TOK_TRIGGER) {
-                return parse_create_trigger(ps, n);
-            } else if (sub.type == TOK_TABLE) {
-                parse_create_table(ps, n);
-                if (n->type == NODE_CREATE_TABLE) n->create_table.temporary = temporary;
-            } else if (sub.type == TOK_INDEX) {
-                // CREATE [UNIQUE] INDEX nome ON t (c1 [ASC|DESC] [, c2 ...]) [USING BTREE|HASH]
-                n->type = NODE_CREATE_INDEX;
-                Token in = consume(ps);
-                copy_text(ps, n->create_index.index_name, sizeof(n->create_index.index_name), in.text);
-                expect(ps, TOK_ON);
-                Token tn = table_tok(ps);
-                copy_text(ps, n->create_index.table_name, sizeof(n->create_index.table_name), tn.text);
-                expect(ps, TOK_LPAREN);
-                char cols[SV_MAX_KEY_COLS][64];
-                int ncols = 0;
-                while (ps->result->success) {
-                    Token cn = consume(ps);
-                    if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", cn); break; }
-                    // oltre il limite un errore (AUD-5: prima le colonne dopo l'ottava sparivano in silenzio, e un
-                    // UNIQUE su 10 colonne rifiutava righe valide che differivano nelle ultime)
-                    if (ncols >= SV_MAX_KEY_COLS) { parse_fail(ps, "Too many columns in the index (max 16)", cn); break; }
-                    copy_text(ps, cols[ncols++], sizeof(cols[0]), cn.text);
-                    if (peek(ps).type == TOK_LPAREN) { consume(ps); consume(ps); expect(ps, TOK_RPAREN); }   // prefisso: col(10)
-                    if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
-                    if (match(ps, TOK_COMMA)) continue;
-                    expect(ps, TOK_RPAREN);
-                    break;
-                }
-                if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
-                if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
-                for (int k = 0; k < ncols; k++) snprintf(n->create_index.cols[k], sizeof(n->create_index.cols[k]), "%.63s", cols[k]);
-                n->create_index.ncols = ncols;
-                if (unique_index && ps->result->success) {
-                    // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
-                    char table[64], name[64];
-                    sv_strlcpy(table, sizeof(table), n->create_index.table_name);
-                    sv_strlcpy(name, sizeof(name), n->create_index.index_name);
-                    memset(&n->alter_table, 0, sizeof(n->alter_table));
-                    n->type = NODE_ALTER_TABLE;
-                    sv_strlcpy(n->alter_table.table_name, sizeof(n->alter_table.table_name), table);
-                    sv_strlcpy(n->alter_table.add.name, sizeof(n->alter_table.add.name), name);
-                    n->alter_table.add.kind = CONS_UNIQUE;
-                    n->alter_table.add.ncols = ncols;
-                    for (int k = 0; k < ncols; k++) snprintf(n->alter_table.add.cols[k], sizeof(n->alter_table.add.cols[k]), "%.63s", cols[k]);
-                    n->alter_table.has_add = true;
-                }
-                // più colonne: l'indice accelera tramite la prima (come il prefisso di un indice composto)
-            } else if (sub.type == TOK_VIEW) {
-                n->create_view.replace = or_replace;
-                parse_view_def(ps, n);
-            }
-            break;
-        }
-        case TOK_ALTER: {
-            consume(ps);
-            if (ident_is(ps, "SEQUENCE")) { consume(ps); parse_sequence(ps, n, 2); break; }
-            if (ident_is(ps, "DEFINER")) {                        // ALTER DEFINER = u@h EVENT (il definer resta chi l'ha creato)
-                while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON && !ident_is(ps, "EVENT") && peek(ps).type != TOK_VIEW) consume(ps);
-            }
-            if (ident_is(ps, "EVENT")) { consume(ps); parse_event(ps, n, 1); break; }
-            if (match(ps, TOK_VIEW)) {                            // ALTER VIEW v [(colonne)] AS SELECT ...
-                n->create_view.alter = true;
-                parse_view_def(ps, n);
-                break;
-            }
-            expect(ps, TOK_TABLE);
-            n->type = NODE_ALTER_TABLE;
-            Token tn = table_tok(ps);
-            copy_text(ps, n->alter_table.table_name, sizeof(n->alter_table.table_name), tn.text);
-            // ALTER TABLE t op1, op2, ...: una catena di nodi (eseguiti in ordine)
-            ASTNode* cur = n;
-            for (;;) {
-                parse_alter_op(ps, cur);
-                while (cur->chain && cur->chain->type == NODE_ALTER_TABLE) cur = cur->chain;   // (CHANGE ne aggiunge uno)
-                if (cur->chain) {                       // ADD / DROP INDEX: nodo dell'indice, poi un ALTER vuoto per le altre
-                    ASTNode* hold = sv_calloc(1, sizeof(ASTNode));
-                    if (!hold) { parse_fail(ps, "Out of memory", peek(ps)); break; }
-                    hold->type = NODE_ALTER_TABLE;
-                    hold->alter_table.noop = true;
-                    sv_strlcpy(hold->alter_table.table_name, sizeof(hold->alter_table.table_name), n->alter_table.table_name);
-                    cur->chain->chain = hold;
-                    cur = hold;
-                }
-                if (!ps->result->success || !match(ps, TOK_COMMA)) break;
-                ASTNode* nx = sv_calloc(1, sizeof(ASTNode));
-                if (!nx) { parse_fail(ps, "Out of memory", peek(ps)); break; }
-                nx->type = NODE_ALTER_TABLE;
-                sv_strlcpy(nx->alter_table.table_name, sizeof(nx->alter_table.table_name), n->alter_table.table_name);
-                cur->chain = nx;
-                cur = nx;
-            }
-            break;
-        }
-        case TOK_DROP: {
-            consume(ps);
-            if (ident_is(ps, "SEQUENCE")) { consume(ps); parse_sequence(ps, n, 1); break; }
-            Token sub = consume(ps);
-            bool temporary = false;
-            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "TEMPORARY") && peek(ps).type == TOK_TABLE) {
-                temporary = true;
-                sub = consume(ps);
-            }
-            if (ident_is(ps, "IF")) {                            // DROP ... IF EXISTS
-                consume(ps);
-                if (!match(ps, TOK_EXISTS)) { parse_fail(ps, "Expected IF EXISTS", peek(ps)); break; }
-                n->if_exists = true;
-            }
-            if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "EVENT")) { parse_event(ps, n, 2); break; }
-            if (sub.type == TOK_DATABASE || (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "SCHEMA"))) {
-                n->type = NODE_DROP_DB;
-                Token dn = consume(ps);
-                copy_text(ps, n->drop_db.db_name, sizeof(n->drop_db.db_name), dn.text);
-            } else if (sub.type == TOK_TABLE) {
-                n->type = NODE_DROP_TABLE;
-                n->drop_table.temporary = temporary;
-                Token tn = table_tok(ps);
-                copy_text(ps, n->drop_table.table_name, sizeof(n->drop_table.table_name), tn.text);
-                while (match(ps, TOK_COMMA)) {                    // DROP TABLE a, b, c
-                    Token t2 = table_tok(ps);
-                    if (t2.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", t2); break; }
-                    if (!names_push(ps, &n->drop_table.more, &n->drop_table.nmore, &n->drop_table.cap_more, t2.text)) {
-                        parse_fail(ps, "Too many tables (max 65535)", t2);
-                        break;
-                    }
-                }
-                if (ident_is(ps, "CASCADE") || ident_is(ps, "RESTRICT")) consume(ps);
-            } else if (sub.type == TOK_VIEW) {
-                n->type = NODE_DROP_VIEW;
-                Token vn = consume(ps);
-                copy_text(ps, n->drop_view.view_name, sizeof(n->drop_view.view_name), vn.text);
-            } else if (sub.type == TOK_INDEX) {
-                n->type = NODE_DROP_INDEX;
-                Token in = consume(ps);
-                copy_text(ps, n->drop_index.index_name, sizeof(n->drop_index.index_name), in.text);
-                expect(ps, TOK_ON);
-                Token tn = table_tok(ps);
-                copy_text(ps, n->drop_index.table_name, sizeof(n->drop_index.table_name), tn.text);
-            } else if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
-                n->type = NODE_DROP_PROCEDURE;
-                n->drop_trigger.is_function = !strcasecmp(sub.text, "FUNCTION");
-                Token pn = consume(ps);
-                if (pn.type == TOK_IDENTIFIER && peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); pn = consume(ps); }
-                if (pn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the routine name", pn); break; }
-                copy_text(ps, n->drop_trigger.name, sizeof(n->drop_trigger.name), pn.text);
-            } else if (sub.type == TOK_TRIGGER) {
-                n->type = NODE_DROP_TRIGGER;
-                Token tg = consume(ps);
-                copy_text(ps, n->drop_trigger.name, sizeof(n->drop_trigger.name), tg.text);
-            }
-            break;
-        }
-        case TOK_SET: {
-            // SET @a = 1, @@session.x = y, NAMES utf8mb4, sql_mode = '...', FOREIGN_KEY_CHECKS = 0, TIME_ZONE = ...:
-            // le variabili di sessione di MySQL. Si accettano tutte; FOREIGN_KEY_CHECKS cambia davvero i controlli
-            consume(ps);
-            n->type = NODE_SET;
-            n->set_fk_checks = -1;
-            n->set_sync = -1; n->set_evsched = -1;
-            n->set_cache_mb = -1;
-            n->set_iso = -1;
-            int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
-            while (peek(ps).type != TOK_EOF && peek(ps).type != TOK_SEMICOLON) {
-                if (word_is(ps, "GLOBAL") || word_is(ps, "SESSION") || word_is(ps, "LOCAL")) {
-                    scope = word_is(ps, "GLOBAL") ? 2 : 1;
-                    consume(ps);
-                    continue;
-                }
-                // SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x [, READ WRITE | READ ONLY]: senza GLOBAL / SESSION
-                // vale solo per la prossima transazione, come MySQL
-                if (peek(ps).type == TOK_TRANSACTION) {
-                    consume(ps);
-                    for (;;) {
-                        if (word_is(ps, "ISOLATION") && peek2_ident(ps, "LEVEL")) {
-                            consume(ps); consume(ps);
-                            int lv = -2;
-                            if (word_is(ps, "SERIALIZABLE")) { consume(ps); lv = 3; }
-                            else if (word_is(ps, "REPEATABLE") && peek2_ident(ps, "READ")) { consume(ps); consume(ps); lv = 2; }
-                            else if (word_is(ps, "READ")) {
-                                consume(ps);
-                                if (word_is(ps, "COMMITTED")) { consume(ps); lv = 1; }
-                                else if (word_is(ps, "UNCOMMITTED")) { consume(ps); lv = 0; }
-                            }
-                            if (lv == -2) { parse_fail(ps, "Expected READ UNCOMMITTED, READ COMMITTED, REPEATABLE READ or SERIALIZABLE", peek(ps)); break; }
-                            n->set_iso = lv;
-                            n->set_iso_scope = scope < 0 ? 0 : scope;
-                        } else if (word_is(ps, "READ") && (peek2_ident(ps, "WRITE") || peek2_ident(ps, "ONLY"))) {
-                            consume(ps); consume(ps);             // READ WRITE / READ ONLY: accettati
-                        } else {
-                            parse_fail(ps, "Expected ISOLATION LEVEL, READ WRITE or READ ONLY after SET TRANSACTION", peek(ps));
-                            break;
-                        }
-                        if (!match(ps, TOK_COMMA)) break;
-                    }
-                    scope = -1;
-                    continue;
-                }
-                {   // transaction_isolation = 'READ-COMMITTED' (anche tx_isolation, @@[global. | session.]...)
-                    Token iv = peek(ps);
-                    const char* nm = iv.type == TOK_IDENTIFIER && iv.text ? iv.text : "";
-                    int sc = scope < 0 ? 1 : scope;
-                    if (nm[0] == '@' && nm[1] == '@') nm += 2;
-                    if (!strncasecmp(nm, "global.", 7)) { nm += 7; sc = 2; }
-                    else if (!strncasecmp(nm, "session.", 8)) { nm += 8; sc = 1; }
-                    else if (!strncasecmp(nm, "local.", 6)) { nm += 6; sc = 1; }
-                    if ((!strcasecmp(nm, "transaction_isolation") || !strcasecmp(nm, "tx_isolation")) && next_is(ps, 1, TOK_EQ)) {
-                        consume(ps); consume(ps);
-                        Token v = consume(ps);
-                        const char* vt = v.text ? v.text : "";
-                        char norm[64];
-                        size_t k = 0;
-                        for (; vt[k] && k < sizeof(norm) - 1; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
-                        norm[k] = 0;
-                        int lv = !strcasecmp(norm, "READ-UNCOMMITTED") ? 0 : !strcasecmp(norm, "READ-COMMITTED") ? 1 :
-                                 !strcasecmp(norm, "REPEATABLE-READ") ? 2 : !strcasecmp(norm, "SERIALIZABLE") ? 3 :
-                                 v.type == TOK_INTEGER && atoi(vt) >= 0 && atoi(vt) <= 3 ? atoi(vt) : -2;
-                        n->set_iso = lv;
-                        n->set_iso_scope = sc;
-                        if (lv == -2) sv_strlcpy(n->set_iso_bad, sizeof(n->set_iso_bad), vt);
-                        scope = -1;
-                        if (!match(ps, TOK_COMMA)) break;
-                        continue;
-                    }
-                }
-                // @x = espr / @x := espr: variabile di sessione (l'espressione può contenere virgole fra parentesi)
-                if (peek(ps).type == TOK_IDENTIFIER && peek(ps).text[0] == '@' && peek(ps).text[1] != '@' &&
-                    (next_is(ps, 1, TOK_EQ) || next_is(ps, 1, TOK_ASSIGN))) {
-                    Token v = consume(ps);
-                    consume(ps);
-                    ASTExpr* x = parse_expr(ps);
-                    if (!x) break;
-                    char (*nn)[64] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
-                    ASTExpr** ne = nn ? sv_realloc(n->set_exprs, sizeof(ASTExpr*) * (size_t)(n->set_n + 1)) : NULL;
-                    if (nn) n->set_names = nn;
-                    if (ne) n->set_exprs = ne;
-                    if (!nn || !ne) { ast_expr_free(x); parse_fail(ps, "Out of memory", v); break; }
-                    sv_strlcpy(n->set_names[n->set_n], 64, v.text + 1);
-                    n->set_exprs[n->set_n++] = x;
-                    if (!match(ps, TOK_COMMA)) break;
-                    continue;
-                }
-                Token tk2 = consume(ps);
-                // synchronous = OFF | NORMAL | FULL (anche @@[global.]synchronous): quando le conferme vanno su disco
-                if (tk2.type == TOK_IDENTIFIER && tk2.text) {
-                    const char* nm = tk2.text;
-                    while (*nm == '@') nm++;
-                    if (!strncasecmp(nm, "global.", 7)) nm += 7;
-                    else if (!strncasecmp(nm, "session.", 8)) nm += 8;
-                    if (!strcasecmp(nm, "cache_size") && match(ps, TOK_EQ)) {   // MB della cache delle pagine
-                        Token v = consume(ps);
-                        long mb = v.type == TOK_INTEGER ? atol(v.text) : -2;
-                        n->set_cache_mb = mb >= 1 ? mb : -2;
-                        continue;
-                    }
-                    if (!strcasecmp(nm, "event_scheduler") && match(ps, TOK_EQ)) {   // P4.1
-                        Token v = consume(ps);
-                        const char* vt = v.text ? v.text : "";
-                        n->set_evsched = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
-                                         !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") || !strcasecmp(vt, "DISABLED") ? 0 : -2;
-                        continue;
-                    }
-                    if (!strcasecmp(nm, "synchronous") && match(ps, TOK_EQ)) {
-                        Token v = consume(ps);
-                        const char* vt = v.text ? v.text : "";
-                        n->set_sync = !strcasecmp(vt, "OFF") || !strcmp(vt, "0") ? 0 : !strcasecmp(vt, "NORMAL") || !strcmp(vt, "1") ? 1 :
-                                      !strcasecmp(vt, "FULL") || !strcmp(vt, "2") ? 2 : -2;
-                        continue;
-                    }
-                }
-                if (tk2.type != TOK_IDENTIFIER || !tk2.text || strcasecmp(tk2.text, "FOREIGN_KEY_CHECKS")) continue;
-                // il valore dopo '=' (anche @VAR: il ripristino a fine dump, che riaccende i controlli)
-                if (match(ps, TOK_EQ)) {
-                    Token v = consume(ps);
-                    if (v.type == TOK_INTEGER) n->set_fk_checks = atoi(v.text) != 0;
-                    else if (v.text && (!strcasecmp(v.text, "ON") || !strcasecmp(v.text, "TRUE"))) n->set_fk_checks = 1;
-                    else if (v.text && (!strcasecmp(v.text, "OFF") || !strcasecmp(v.text, "FALSE"))) n->set_fk_checks = 0;
-                    else n->set_fk_checks = 1;
-                }
-            }
-            break;
-        }
+        case TOK_CREATE: { ASTNode* r_; if (pst_create(ps, n, t, &r_)) return r_; break; }
+        case TOK_ALTER: { ASTNode* r_; if (pst_alter(ps, n, t, &r_)) return r_; break; }
+        case TOK_DROP: { ASTNode* r_; if (pst_drop(ps, n, t, &r_)) return r_; break; }
+        case TOK_SET: { ASTNode* r_; if (pst_set(ps, n, t, &r_)) return r_; break; }
         case TOK_USE: {
             consume(ps);
             n->type = NODE_USE;
@@ -2406,48 +2552,7 @@ ASTNode* parse_statement(ParserState* ps) {
             copy_text(ps, n->use_stmt.db_name, sizeof(n->use_stmt.db_name), dn.text);
             break;
         }
-        case TOK_SHOW: {
-            consume(ps);
-            ASTNode* mysql_show = parse_show_mysql(ps);
-            if (mysql_show || !ps->result->success) { free_node(n); return mysql_show; }
-            n->type = NODE_SHOW;
-            // SHOW DATABASES | TABLES | STATUS | CREATE TABLE t | CONSTRAINTS FROM t | INDEXES FROM t
-            // (il tipo va in table_name, la tabella in table_alias)
-            Token what = consume(ps);
-            const char* kind = NULL;
-            bool needs_table = false;
-            if (!strcasecmp(what.text, "DATABASES")) kind = "DATABASES";
-            else if (!strcasecmp(what.text, "TABLES")) kind = "TABLES";
-            else if (!strcasecmp(what.text, "STATUS")) kind = "STATUS";
-            else if (what.type == TOK_CREATE && match(ps, TOK_VIEW)) { kind = "CREATE VIEW"; needs_table = true; }
-            else if (what.type == TOK_CREATE) { expect(ps, TOK_TABLE); kind = "CREATE"; needs_table = true; }
-            else if (!strcasecmp(what.text, "FULL") && ident_is(ps, "TABLES")) { consume(ps); kind = "FULL TABLES"; }
-            else if (!strcasecmp(what.text, "CONSTRAINTS")) { kind = "CONSTRAINTS"; needs_table = true; }
-            else if (what.type == TOK_INDEX || !strcasecmp(what.text, "INDEXES") || !strcasecmp(what.text, "KEYS")) { kind = "INDEXES"; needs_table = true; }
-            if (!kind) { parse_fail(ps, "Expected DATABASES, TABLES, FULL TABLES, STATUS, TRIGGERS, CREATE TABLE / VIEW, CONSTRAINTS or INDEXES after SHOW", what); break; }
-            if ((!strcmp(kind, "TABLES") || !strcmp(kind, "FULL TABLES") || !strcmp(kind, "DATABASES")) && ps->result->success) {
-                if (strcmp(kind, "DATABASES") && (match(ps, TOK_FROM) || match(ps, TOK_IN))) {   // SHOW TABLES FROM db
-                    Token d = consume(ps);
-                    if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a database name", d); break; }
-                    copy_text(ps, ps->qual_db, sizeof(ps->qual_db), d.text);
-                }
-                if (ident_is(ps, "LIKE") || peek(ps).type == TOK_LIKE) {                     // ... LIKE 'wp\_%'
-                    consume(ps);
-                    Token p = consume(ps);
-                    if (p.type != TOK_STRING) { parse_fail(ps, "Expected a quoted pattern after LIKE", p); break; }
-                    copy_text(ps, n->select_stmt.show_like, sizeof(n->select_stmt.show_like), p.text);
-                    n->select_stmt.has_show_like = true;
-                }
-            }
-            sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), kind);
-            if (needs_table) {
-                if (strncmp(kind, "CREATE", 6) && !match(ps, TOK_FROM) && !match(ps, TOK_IN)) { parse_fail(ps, "Expected FROM table", peek(ps)); break; }
-                Token tn = table_tok(ps);
-                if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", tn); break; }
-                copy_text(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), tn.text);
-            }
-            break;
-        }
+        case TOK_SHOW: { ASTNode* r_; if (pst_show(ps, n, t, &r_)) return r_; break; }
         case TOK_DESCRIBE: {
             consume(ps);
             n->type = NODE_DESCRIBE;
@@ -2523,53 +2628,9 @@ ASTNode* parse_statement(ParserState* ps) {
             copy_text(ps, n->delete_stmt.table_name, sizeof(n->delete_stmt.table_name), tn.text);
             break;
         }
-        default:
-            if (query_starts(ps, 0)) { free(n); return parse_query(ps); }   // WITH ...
-            if (ident_is(ps, "CHECKPOINT")) { consume(ps); n->type = NODE_CHECKPOINT; break; }
-            if (ident_is(ps, "VACUUM")) {
-                consume(ps);
-                n->type = NODE_VACUUM;
-                if (ident_is(ps, "FULL")) { consume(ps); n->delete_stmt.num_targets = 1; }   // VACUUM FULL: compatta e accorcia
-                break;
-            }
-            if (ident_is(ps, "REPLACE") && !next_is(ps, 1, TOK_LPAREN)) {   // MySQL: REPLACE [INTO] t ...
-                consume(ps);
-                parse_insert(ps, n);
-                n->insert_stmt.mode = INS_REPLACE;
-                break;
-            }
-            snprintf(ps->result->error, sizeof(ps->result->error),
-                     "Unexpected token: %.200s at line %d", t.text, t.line);
-            ps->result->success = false;
-            free(n);
-            return NULL;
+        default: { ASTNode* r_; if (pst_default(ps, n, t, &r_)) return r_; break; }
     }
-    // RETURNING espr [[AS] nome], ... | *
-    if (ps->result->success && (n->type == NODE_INSERT || n->type == NODE_UPDATE || n->type == NODE_DELETE) && ident_is(ps, "RETURNING")) {
-        consume(ps);
-        int rcap = MAX_FUNC_ARGS;
-        n->returning = sv_calloc((size_t)rcap, sizeof(ASTExpr*));
-        if (!n->returning) { parse_fail(ps, "Out of memory", peek(ps)); return n; }
-        do {
-            if (n->nret >= SV_MAX_COLUMNS) {                  // (P3.12: erano 64)
-                char m[64]; snprintf(m, sizeof(m), "Too many RETURNING expressions (max %d)", SV_MAX_COLUMNS);
-                parse_fail(ps, m, peek(ps)); break;
-            }
-            if (!args_room(&n->returning, n->nret, &rcap)) { parse_fail(ps, "Out of memory", peek(ps)); break; }
-            ASTExpr* e;
-            if (peek(ps).type == TOK_STAR) { consume(ps); e = new_expr(EXPR_STAR); }
-            else {
-                e = parse_expr(ps);
-                if (e && (match(ps, TOK_AS) || (peek(ps).type == TOK_IDENTIFIER))) {
-                    Token al = consume(ps);
-                    if (al.type != TOK_IDENTIFIER && al.type != TOK_STRING) parse_fail(ps, "Expected a name after AS", al);
-                    else copy_text(ps, e->alias, sizeof(e->alias), al.text);
-                }
-            }
-            if (!e) break;
-            n->returning[n->nret++] = e;
-        } while (ps->result->success && match(ps, TOK_COMMA));
-    }
+    parse_returning(ps, n);
     return n;
 }
 
