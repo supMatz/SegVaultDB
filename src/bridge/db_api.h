@@ -75,6 +75,10 @@ typedef struct {
     // DISTINCT, UNION, viste), altrimenti col_tables == NULL
     char** col_tables;
     char** col_columns;
+    // col_qualified[i]: col_names[i] è "alias.colonna", scritto da SegVault per colonne omonime di più tabelle (il
+    // protocollo MySQL manda colonna e alias a parte); NULL = nessuna. Un nome con il punto ma non qualificato (2.50,
+    // 'example.com') resta intero
+    bool*  col_qualified;
     char   source_db[64];   // database delle tabelle di origine
     char*  sql;             // statement che ha prodotto il risultato (impostato da chi esegue; liberato con il risultato)
 

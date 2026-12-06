@@ -109,6 +109,8 @@ typedef struct ASTExpr {
                               // eval_mysql): prima 115 strcmp per riga per ogni funzione fuori elenco (CR-M2)
     char     func[32];        // EXPR_AGG / EXPR_FUNC: nome della funzione (maiuscolo)
     char     alias[64];       // SELECT ... AS alias
+    bool     alias_auto;      // alias = nome della colonna come MySQL (testo scritto), non scritto con AS: ORDER BY /
+                              // GROUP BY / HAVING non lo usano per risolvere i nomi
     // risoluzione fatta dall'executor prima di eseguire (EXPR_COLUMN):
     //   > 0  BOUND_MAKE(sorgente, colonna)      < 0  alias della SELECT numero -(bound + 1)
     int      bound;

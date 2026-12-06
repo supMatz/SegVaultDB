@@ -841,7 +841,7 @@ static ASTExpr* gs_rewrite(ASTExpr* e, ASTExpr** removed, int nr, ASTExpr** kept
         ASTExpr* lit = new_expr(EXPR_INT);
         if (!lit) return e;
         lit->int_val = v;
-        if (e->alias[0]) sv_strlcpy(lit->alias, sizeof(lit->alias), e->alias);
+        if (e->alias[0]) { sv_strlcpy(lit->alias, sizeof(lit->alias), e->alias); lit->alias_auto = e->alias_auto; }
         else ast_expr_format(e, lit->alias, sizeof(lit->alias));
         ast_expr_free(e);
         return lit;
@@ -854,7 +854,7 @@ static ASTExpr* gs_rewrite(ASTExpr* e, ASTExpr** removed, int nr, ASTExpr** kept
                 if (expr_same(e, removed[i])) {
                     ASTExpr* nl = new_expr(EXPR_NULL);
                     if (!nl) return e;
-                    if (e->alias[0]) sv_strlcpy(nl->alias, sizeof(nl->alias), e->alias);
+                    if (e->alias[0]) { sv_strlcpy(nl->alias, sizeof(nl->alias), e->alias); nl->alias_auto = e->alias_auto; }
                     else if (e->type == EXPR_COLUMN) sv_strlcpy(nl->alias, sizeof(nl->alias), e->col_name);
                     ast_expr_free(e);
                     return nl;
@@ -1017,6 +1017,24 @@ too_wide:
     return true;
 }
 
+// nome di una colonna del risultato senza AS, come in MySQL: il testo scritto dell'espressione (maiuscole e spazi come
+// sono), il valore di un letterale stringa. Le colonne restano col loro nome; oltre 63 byte il testo ricostruito
+static void select_auto_name(ParserState* ps, ASTExpr* e, int st, int en) {
+    if (e->type == EXPR_COLUMN || e->type == EXPR_STAR || en <= st) return;
+    if (e->type == EXPR_STRING) {
+        if (e->str_val && strlen(e->str_val) < sizeof(e->alias)) { sv_strlcpy(e->alias, sizeof(e->alias), e->str_val); e->alias_auto = true; }
+        return;
+    }
+    const TokenList* tl = ps->tokens;
+    if (!tl->src || st < 0 || en > tl->count) return;
+    int a = tl->tokens[st].off, b = tl->tokens[en - 1].end;
+    while (b > a && isspace((unsigned char)tl->src[b - 1])) b--;
+    if (b <= a || (size_t)(b - a) >= sizeof(e->alias)) return;
+    memcpy(e->alias, tl->src + a, (size_t)(b - a));
+    e->alias[b - a] = '\0';
+    e->alias_auto = true;
+}
+
 static ASTNode* parse_select_core(ParserState* ps) {
     int core_start = ps->pos;
     ASTNode* n = sv_calloc(1, sizeof(ASTNode));
@@ -1047,12 +1065,14 @@ static ASTNode* parse_select_core(ParserState* ps) {
             e = new_expr(EXPR_STAR);
             if (e) copy_text(ps, e->table_name, sizeof(e->table_name), t.text);
         } else {
+            int st = ps->pos;
             e = parse_expr(ps);
+            int en = ps->pos;
             if (e && (match(ps, TOK_AS) || (peek(ps).type == TOK_IDENTIFIER && !alias_forbidden(ps)))) {
                 Token al = consume(ps);
                 if (al.type != TOK_IDENTIFIER && al.type != TOK_STRING) parse_fail(ps, "Expected an alias after AS", al);
                 copy_text(ps, e->alias, sizeof(e->alias), al.text);
-            }
+            } else if (e) select_auto_name(ps, e, st, en);
         }
         if (!e) { if (ps->result->success) parse_fail(ps, "Out of memory", peek(ps)); break; }
         if (!ast_select_push(n, e)) { ast_expr_free(e); parse_fail(ps, "Too many columns in SELECT (max 1024)", peek(ps)); break; }

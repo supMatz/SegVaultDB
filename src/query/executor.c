@@ -964,7 +964,7 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
             // alias della SELECT (HAVING, ORDER BY, GROUP BY)
             if (!e->table_name[0])
                 for (int k = 0; k < b->nsel; k++)
-                    if (b->sel[k]->alias[0] && !strcasecmp(b->sel[k]->alias, e->col_name)) { e->bound = -(k + 1); return; }
+                    if (b->sel[k]->alias[0] && !b->sel[k]->alias_auto && !strcasecmp(b->sel[k]->alias, e->col_name)) { e->bound = -(k + 1); return; }
             if (e->table_name[0] && !qualifier_exists(b, e->table_name))
                 snprintf(msg, sizeof(msg), "Unknown table '%.64s' in %s", e->table_name, b->clause);
             else

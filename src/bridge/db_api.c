@@ -923,6 +923,7 @@ void db_result_free(QueryResult* r) {
     free(r->col_types);
     for (int i = 0; r->col_tables && i < r->num_cols; i++) { free(r->col_tables[i]); free(r->col_columns[i]); }
     free(r->col_tables);
+    free(r->col_qualified);
     free(r->col_columns);
     free(r->sql);
     if (r->block_cells) { free(r->block_cells); free(r->block_text); }
