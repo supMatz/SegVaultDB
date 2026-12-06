@@ -460,6 +460,1103 @@ static bool mem_ok(RespStore* r) { return r->bytes <= r->max; }
 
 static void pub_send(RespStore* r, const char* ch, size_t chl, const char* msg, size_t ml);
 
+// ── un comando, una funzione (CR-M6: prima tutti dentro run, 834 righe) ──
+
+#define NAME(w) (nl == sizeof(w) - 1 && !strncasecmp(name, w, sizeof(w) - 1))
+#define ARGC(min) if (argc < (min)) { o_fmt(o, "-ERR wrong number of arguments for '%.*s' command\r\n", (int)(nl < 40 ? nl : 40), name); return; }
+
+static void rc_ping(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    int argc = cmd->n;
+    Conn* o = conn;
+    if (argc > 1) o_bulk(o, A(1)); else o_raw(o, "+PONG\r\n", 7); return;
+}
+
+static void rc_echo(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2); o_bulk(o, A(1)); return;
+}
+
+static void rc_auth(Conn* conn, const Cmd* cmd) {
+    Conn* o = conn;
+    o_ok(o); return; // (solo 127.0.0.1: qualsiasi password)
+}
+
+// solo RESP2: a HELLO 3 la risposta standard di chi non ha RESP3
+static void rc_hello(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    int argc = cmd->n;
+    Conn* o = conn;
+    long long pv = 2;
+    if (argc > 1 && (!num_ll(A(1), &pv) || pv != 2)) { o_err(o, "NOPROTO unsupported protocol version"); return; }
+    o_arr(o, 14);
+    o_str(o, "server"); o_str(o, "redis"); o_str(o, "version"); o_str(o, "7.2.0"); o_str(o, "proto"); o_int(o, 2);
+    o_str(o, "id"); o_int(o, (long long)(intptr_t)o & 0x7fffffff); o_str(o, "mode"); o_str(o, "standalone");
+    o_str(o, "role"); o_str(o, "master"); o_str(o, "modules"); o_arr(o, 0);
+    return;
+}
+
+static void rc_quit(Conn* conn, const Cmd* cmd) {
+    Conn* o = conn;
+    o_ok(o); o->quit = true; return;
+}
+
+static void rc_client(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    if (IS(1, "GETNAME")) o_nil(o);
+    else if (IS(1, "ID")) o_int(o, (long long)(intptr_t)o & 0x7fffffff);
+    else if (IS(1, "LIST") || IS(1, "INFO")) o_str(o, "id=1 addr=127.0.0.1 db=0 name= cmd=client\n");
+    else o_ok(o);                                  // SETNAME, SETINFO, NO-EVICT, ...
+    return;
+}
+
+static void rc_info(Conn* conn, const Cmd* cmd) {
+    RespStore* r = conn->r;
+    Conn* o = conn;
+    char b[1400];
+    long long keys = 0;
+    for (int i = 0; i < NDB; i++) keys += (long long)r->db[i].n;
+    int n = snprintf(b, sizeof(b),
+                     "# Server\r\nredis_version:7.2.0\r\nredis_mode:standalone\r\nos:SegVault\r\nsegvault:1\r\nuptime_in_seconds:%lld\r\n"
+                     "# Clients\r\nconnected_clients:%lld\r\n# Memory\r\nused_memory:%lld\r\nmaxmemory:%lld\r\nmaxmemory_policy:noeviction\r\n"
+                     "# Persistence\r\nloading:0\r\nrdb_bgsave_in_progress:0\r\n# Stats\r\ntotal_commands_processed:%lld\r\nkeyspace_hits:%lld\r\n"
+                     "keyspace_misses:%lld\r\n# Replication\r\nrole:master\r\nconnected_slaves:0\r\n# Keyspace\r\n",
+                     (rs_now() - r->started) / 1000, r->conns, r->bytes, r->max, r->cmds, r->hits, r->misses);
+    for (int i = 0; i < NDB && n > 0 && (size_t)n < sizeof(b); i++)
+        if (r->db[i].n) n += snprintf(b + n, sizeof(b) - (size_t)n, "db%d:keys=%llu,expires=0,avg_ttl=0\r\n", i, (unsigned long long)r->db[i].n);
+    (void)keys;
+    o_bulk(o, b, n > 0 && (size_t)n < sizeof(b) ? (size_t)n : 0);
+    return;
+}
+
+static void rc_dbsize(Conn* conn, const Cmd* cmd) {
+    RespStore* r = conn->r;
+    Conn* o = conn;
+    o_int(o, (long long)r->db[o->db].n); return;
+}
+
+static void rc_time(Conn* conn, const Cmd* cmd) {
+    Conn* o = conn;
+    long long t = rs_now(); char a[24], b2[24]; snprintf(a, sizeof(a), "%lld", t / 1000); snprintf(b2, sizeof(b2), "%lld", (t % 1000) * 1000); o_arr(o, 2); o_str(o, a); o_str(o, b2); return;
+}
+
+static void rc_command(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    int argc = cmd->n;
+    Conn* o = conn;
+    if (argc > 1 && IS(1, "COUNT")) o_int(o, 0); else o_arr(o, 0); return;
+}
+
+static void rc_config(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    if (argc >= 3 && IS(1, "GET")) {
+        if (glob(A(2), "maxmemory", 9, true)) { char b[24]; snprintf(b, sizeof(b), "%lld", r->max); o_arr(o, 2); o_str(o, "maxmemory"); o_str(o, b); }
+        else if (glob(A(2), "databases", 9, true)) { o_arr(o, 2); o_str(o, "databases"); o_str(o, "16"); }
+        else o_arr(o, 0);
+    } else o_ok(o);
+    return;
+}
+
+static void rc_flushdb(Conn* conn, const Cmd* cmd) {
+    RespStore* r = conn->r;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    for (int i = 0; i < NDB; i++) {
+        if (NAME("FLUSHDB") && i != o->db) continue;
+        Dict* d = &r->db[i];
+        for (size_t b = 0; b < d->nb; b++)
+            for (DNode* x = d->b[b]; x; ) { DNode* nx = x->next; r->bytes -= obj_size(x->v) + (long long)x->kl; obj_free(x->v); free(x); x = nx; }
+        free(d->b);
+        memset(d, 0, sizeof(*d));
+    }
+    r->ver++;
+    o_ok(o);
+    return;
+}
+
+static void rc_eval(Conn* conn, const Cmd* cmd) {
+    Conn* o = conn;
+    o_err(o, "ERR Lua scripting is not available in SegVault's Redis (for Laravel queues use QUEUE_CONNECTION=database)");
+    return;
+}
+
+// ── pub/sub ──
+static void rc_publish(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(3);
+    int n = 0;
+    for (int i = 0; i < r->nsubs; i++)
+        if (r->subs[i].pattern ? glob(r->subs[i].ch, r->subs[i].chl, A(1), false)
+                               : (r->subs[i].chl == cmd->l[1] && !memcmp(r->subs[i].ch, cmd->a[1], cmd->l[1]))) n++;
+    pub_send(r, A(1), A(2));
+    o_int(o, n);
+    return;
+}
+
+static void rc_subscribe(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    bool pat = NAME("PSUBSCRIBE");
+    for (int i = 1; i < argc; i++) {
+        if (r->nsubs == r->csubs) {
+            int nc = r->csubs ? r->csubs * 2 : 16;
+            Sub* ns = realloc(r->subs, sizeof(Sub) * (size_t)nc);
+            if (!ns) break;
+            r->subs = ns;
+            r->csubs = nc;
+        }
+        Sub* sb = &r->subs[r->nsubs];
+        sb->ch = malloc(cmd->l[i] + 1);
+        if (!sb->ch) break;
+        memcpy(sb->ch, cmd->a[i], cmd->l[i]);
+        sb->chl = cmd->l[i];
+        sb->c = o;
+        sb->pattern = pat;
+        r->nsubs++;
+        o->nsub++;
+        o->subscribed = true;
+        o_arr(o, 3); o_str(o, pat ? "psubscribe" : "subscribe"); o_bulk(o, A(i)); o_int(o, o->nsub);
+    }
+    return;
+}
+
+static void rc_unsubscribe(Conn* conn, const Cmd* cmd) {
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    bool pat = NAME("PUNSUBSCRIBE");
+    int sent = 0;
+    for (int i = 0; i < r->nsubs; ) {
+        Sub* sb = &r->subs[i];
+        bool hit = sb->c == o && sb->pattern == pat;
+        if (hit && argc > 1) { hit = false; for (int k = 1; k < argc; k++) if (sb->chl == cmd->l[k] && !memcmp(sb->ch, cmd->a[k], sb->chl)) hit = true; }
+        if (!hit) { i++; continue; }
+        o->nsub--;
+        o_arr(o, 3); o_str(o, pat ? "punsubscribe" : "unsubscribe"); o_bulk(o, sb->ch, sb->chl); o_int(o, o->nsub);
+        free(sb->ch);
+        r->subs[i] = r->subs[--r->nsubs];
+        sent++;
+    }
+    if (!sent) { o_arr(o, 3); o_str(o, pat ? "punsubscribe" : "unsubscribe"); o_nil(o); o_int(o, o->nsub); }
+    if (!o->nsub) o->subscribed = false;
+    return;
+}
+
+// ── chiavi ──
+static void rc_del(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    long long n = 0;
+    for (int i = 1; i < argc; i++) { DNode* x = key_get(r, o->db, A(i)); if (x) { key_drop(r, o->db, x); n++; } }
+    if (n) r->ver++;
+    o_int(o, n);
+    return;
+}
+
+static void rc_exists(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2); long long n = 0; for (int i = 1; i < argc; i++) if (key_get(r, o->db, A(i))) n++; o_int(o, n); return;
+}
+
+static void rc_type(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2); DNode* x = key_get(r, o->db, A(1)); o_fmt(o, "+%s\r\n", x ? TNAME[((Obj*)x->v)->type] : "none"); return;
+}
+
+static void rc_expire(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(3);
+    long long v;
+    if (!num_ll(A(2), &v)) { o_err(o, E_INT); return; }
+    DNode* x = key_get(r, o->db, A(1));
+    if (!x) { o_int(o, 0); return; }
+    long long at = NAME("EXPIRE") ? rs_now() + v * 1000 : NAME("PEXPIRE") ? rs_now() + v : NAME("EXPIREAT") ? v * 1000 : v;
+    Obj* ob = x->v;
+    if (argc > 3 && ((IS(3, "NX") && ob->exp) || (IS(3, "XX") && !ob->exp) || (IS(3, "GT") && (!ob->exp || at <= ob->exp)) ||
+                     (IS(3, "LT") && ob->exp && at >= ob->exp))) { o_int(o, 0); return; }
+    if (at <= rs_now()) { key_drop(r, o->db, x); r->ver++; o_int(o, 1); return; }
+    ob->exp = at;
+    touched(r, ob);
+    o_int(o, 1);
+    return;
+}
+
+static void rc_ttl(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    DNode* x = key_get(r, o->db, A(1));
+    if (!x) { o_int(o, -2); return; }
+    long long e = ((Obj*)x->v)->exp;
+    if (!e) { o_int(o, -1); return; }
+    long long left = e - rs_now();
+    o_int(o, NAME("TTL") ? (left + 999) / 1000 : left);
+    return;
+}
+
+static void rc_persist(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2); DNode* x = key_get(r, o->db, A(1)); Obj* ob = x ? x->v : NULL; o_int(o, ob && ob->exp ? (ob->exp = 0, touched(r, ob), 1) : 0); return;
+}
+
+static void rc_rename(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(3);
+    DNode* x = key_get(r, o->db, A(1));
+    if (!x) { o_err(o, "ERR no such key"); return; }
+    DNode* y = key_get(r, o->db, A(2));
+    if (y && NAME("RENAMENX")) { o_int(o, 0); return; }
+    if (x == y) { if (NAME("RENAME")) o_ok(o); else o_int(o, 0); return; }
+    if (y) key_drop(r, o->db, y);
+    x = key_get(r, o->db, A(1));
+    bool f;
+    Obj* ob = d_del(&r->db[o->db], A(1), &f);
+    r->bytes -= (long long)cmd->l[1];
+    if (!d_add(&r->db[o->db], A(2), ob)) { obj_free(ob); o_err(o, E_OOM); return; }
+    r->bytes += (long long)cmd->l[2];
+    touched(r, ob);
+    if (NAME("RENAME")) o_ok(o); else o_int(o, 1);
+    return;
+}
+
+static void rc_keys(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    Dict* d = &r->db[o->db];
+    long long now = rs_now(), n = 0;
+    for (size_t i = 0; i < d->nb; i++) for (DNode* x = d->b[i]; x; x = x->next) if ((!((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(A(1), x->k, x->kl, false)) n++;
+    o_arr(o, n);
+    for (size_t i = 0; i < d->nb; i++) for (DNode* x = d->b[i]; x; x = x->next) if ((!((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(A(1), x->k, x->kl, false)) o_bulk(o, x->k, x->kl);
+    return;
+}
+
+static void rc_scan(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    bool keyscan = NAME("SCAN");
+    ARGC(keyscan ? 2 : 3);
+    int at = keyscan ? 1 : 2;
+    long long cur;
+    if (!num_ll(A(at), &cur) || cur < 0) { o_err(o, "ERR invalid cursor"); return; }
+    const char* pat = "*"; size_t pl = 1;
+    long long count = 10;
+    for (int i = at + 1; i + 1 < argc; i += 2) {
+        if (IS(i, "MATCH")) { pat = cmd->a[i + 1]; pl = cmd->l[i + 1]; }
+        else if (IS(i, "COUNT") && (!num_ll(A(i + 1), &count) || count < 1)) { o_err(o, E_SYNTAX); return; }
+    }
+    Dict* d;
+    Obj* ob = NULL;
+    if (keyscan) d = &r->db[o->db];
+    else {
+        DNode* x = key_get(r, o->db, A(1));
+        if (!x) { o_arr(o, 2); o_str(o, "0"); o_arr(o, 0); return; }
+        ob = x->v;
+        int want = NAME("HSCAN") ? T_HASH : NAME("SSCAN") ? T_SET : T_ZSET;
+        if (ob->type != want) { o_err(o, E_TYPE); return; }
+        d = &ob->d;
+    }
+    // cursore = secchio da cui ripartire (con il dizionario che non cambia, ogni elemento esce una volta)
+    size_t b = (size_t)cur;
+    long long now = rs_now();
+    DNode* hits[1024];
+    int nh = 0;
+    while (b < d->nb && nh < count && nh < 1000) {
+        for (DNode* x = d->b[b]; x && nh < 1024; x = x->next)
+            if ((!keyscan || !((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(pat, pl, x->k, x->kl, false)) hits[nh++] = x;
+        b++;
+    }
+    char nc[24];
+    snprintf(nc, sizeof(nc), "%llu", (unsigned long long)(b >= d->nb ? (size_t)0 : b));
+    o_arr(o, 2);
+    o_str(o, nc);
+    o_arr(o, keyscan || ob->type == T_SET ? nh : nh * 2);
+    for (int i = 0; i < nh; i++) {
+        o_bulk(o, hits[i]->k, hits[i]->kl);
+        if (!keyscan && ob->type == T_HASH) o_bulk(o, ((Bstr*)hits[i]->v)->p, ((Bstr*)hits[i]->v)->n);
+        if (!keyscan && ob->type == T_ZSET) o_dbl(o, *(double*)hits[i]->v);
+    }
+    return;
+}
+
+// ── stringhe ──
+static void rc_get(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    DNode* x = key_get(r, o->db, A(1));
+    if (!x) { r->misses++; if (NAME("STRLEN")) o_int(o, 0); else o_nil(o); return; }
+    Obj* ob = x->v;
+    if (ob->type != T_STR) { o_err(o, E_TYPE); return; }
+    r->hits++;
+    if (NAME("STRLEN")) { o_int(o, (long long)ob->s.n); return; }
+    o_bulk(o, ob->s.p, ob->s.n);
+    if (NAME("GETDEL")) { key_drop(r, o->db, x); r->ver++; }
+    return;
+}
+
+static void rc_set(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    bool ex = NAME("SETEX") || NAME("PSETEX");
+    ARGC(ex ? 4 : 3);
+    int vi = ex ? 3 : 2;
+    bool nx = NAME("SETNX"), xx = false, keepttl = false, get = NAME("GETSET");
+    long long exp = 0;
+    if (ex) {
+        long long v;
+        if (!num_ll(A(2), &v) || v <= 0) { o_err(o, "ERR invalid expire time in 'setex' command"); return; }
+        exp = rs_now() + (NAME("SETEX") ? v * 1000 : v);
+    }
+    for (int i = 3; NAME("SET") && i < argc; i++) {
+        long long v;
+        if (IS(i, "NX")) nx = true;
+        else if (IS(i, "XX")) xx = true;
+        else if (IS(i, "KEEPTTL")) keepttl = true;
+        else if (IS(i, "GET")) get = true;
+        else if ((IS(i, "EX") || IS(i, "PX") || IS(i, "EXAT") || IS(i, "PXAT")) && i + 1 < argc) {
+            if (!num_ll(A(i + 1), &v) || v <= 0) { o_err(o, "ERR invalid expire time in 'set' command"); return; }
+            exp = IS(i, "EX") ? rs_now() + v * 1000 : IS(i, "PX") ? rs_now() + v : IS(i, "EXAT") ? v * 1000 : v;
+            i++;
+        } else { o_err(o, E_SYNTAX); return; }
+    }
+    if (nx && xx) { o_err(o, E_SYNTAX); return; }
+    DNode* x = key_get(r, o->db, A(1));
+    Obj* ob = x ? x->v : NULL;
+    if (get && ob && ob->type != T_STR) { o_err(o, E_TYPE); return; }
+    if ((nx && ob) || (xx && !ob)) {
+        if (get) { if (ob) o_bulk(o, ob->s.p, ob->s.n); else o_nil(o); }
+        else if (NAME("SETNX")) o_int(o, 0);
+        else o_nil(o);
+        return;
+    }
+    if (!mem_ok(r)) { o_err(o, E_OOM); return; }
+    char* nv = malloc(cmd->l[vi] + 1);
+    if (!nv) { o_err(o, E_OOM); return; }
+    memcpy(nv, cmd->a[vi], cmd->l[vi]);
+    nv[cmd->l[vi]] = '\0';
+    if (get) { if (ob) o_bulk(o, ob->s.p, ob->s.n); else o_nil(o); }
+    if (ob && ob->type != T_STR) { key_drop(r, o->db, x); ob = NULL; }
+    long long oldexp = ob ? ob->exp : 0;
+    if (!ob && !(ob = key_new(r, o->db, A(1), T_STR))) { free(nv); if (!get) o_err(o, E_OOM); return; }
+    r->bytes -= (long long)ob->s.n;
+    free(ob->s.p);
+    ob->s.p = nv;
+    ob->s.n = cmd->l[vi];
+    r->bytes += (long long)ob->s.n;
+    ob->exp = exp ? exp : keepttl ? oldexp : 0;
+    touched(r, ob);
+    if (!get) { if (NAME("SETNX")) o_int(o, 1); else o_ok(o); }
+    return;
+}
+
+static void rc_mget(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(2);
+    o_arr(o, argc - 1);
+    for (int i = 1; i < argc; i++) {
+        DNode* x = key_get(r, o->db, A(i));
+        Obj* ob = x ? x->v : NULL;
+        if (ob && ob->type == T_STR) { r->hits++; o_bulk(o, ob->s.p, ob->s.n); } else { r->misses++; o_nil(o); }
+    }
+    return;
+}
+
+static void rc_mset(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    if (argc < 3 || argc % 2 == 0) { ARGC(1000000); }
+    if (NAME("MSETNX")) for (int i = 1; i < argc; i += 2) if (key_get(r, o->db, A(i))) { o_int(o, 0); return; }
+    if (!mem_ok(r)) { o_err(o, E_OOM); return; }
+    for (int i = 1; i + 1 < argc; i += 2) {
+        DNode* x = key_get(r, o->db, A(i));
+        if (x) key_drop(r, o->db, x);
+        Obj* ob = key_new(r, o->db, A(i), T_STR);
+        if (!ob || !(ob->s.p = malloc(cmd->l[i + 1] + 1))) { o_err(o, E_OOM); return; }
+        memcpy(ob->s.p, cmd->a[i + 1], cmd->l[i + 1]);
+        ob->s.p[cmd->l[i + 1]] = '\0';
+        ob->s.n = cmd->l[i + 1];
+        r->bytes += (long long)ob->s.n;
+    }
+    if (NAME("MSETNX")) o_int(o, 1); else o_ok(o);
+    return;
+}
+
+static void rc_incr(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    bool by = NAME("INCRBY") || NAME("DECRBY") || NAME("INCRBYFLOAT");
+    ARGC(by ? 3 : 2);
+    DNode* x = key_get(r, o->db, A(1));
+    Obj* ob = x ? x->v : NULL;
+    if (ob && ob->type != T_STR) { o_err(o, E_TYPE); return; }
+    char buf[64];
+    if (NAME("INCRBYFLOAT")) {
+        double cur = 0, d;
+        if ((ob && !num_dbl(ob->s.p, ob->s.n, &cur)) ) { o_err(o, "ERR value is not a valid float"); return; }
+        if (!num_dbl(A(2), &d)) { o_err(o, "ERR value is not a valid float"); return; }
+        cur += d;
+        if (isinf(cur)) { o_err(o, "ERR increment would produce NaN or Infinity"); return; }
+        snprintf(buf, sizeof(buf), "%.17g", cur);
+    } else {
+        long long cur = 0, d = NAME("INCR") ? 1 : NAME("DECR") ? -1 : 0;
+        if (ob && !num_ll(ob->s.p, ob->s.n, &cur)) { o_err(o, E_INT); return; }
+        if (by) { if (!num_ll(A(2), &d)) { o_err(o, E_INT); return; } if (NAME("DECRBY")) d = -d; }
+        if ((d > 0 && cur > LLONG_MAX - d) || (d < 0 && cur < LLONG_MIN - d)) { o_err(o, "ERR increment or decrement would overflow"); return; }
+        cur += d;
+        snprintf(buf, sizeof(buf), "%lld", cur);
+    }
+    if (!ob && !(ob = key_new(r, o->db, A(1), T_STR))) { o_err(o, E_OOM); return; }
+    char* nv = strdup(buf);
+    if (!nv) { o_err(o, E_OOM); return; }
+    r->bytes += (long long)strlen(buf) - (long long)ob->s.n;
+    free(ob->s.p);
+    ob->s.p = nv;
+    ob->s.n = strlen(buf);
+    touched(r, ob);
+    if (NAME("INCRBYFLOAT")) o_str(o, buf); else o_fmt(o, ":%s\r\n", buf);
+    return;
+}
+
+static void rc_append(Conn* conn, const Cmd* cmd) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    ARGC(3);
+    DNode* x = key_get(r, o->db, A(1));
+    Obj* ob = x ? x->v : NULL;
+    if (ob && ob->type != T_STR) { o_err(o, E_TYPE); return; }
+    if (!mem_ok(r)) { o_err(o, E_OOM); return; }
+    if (!ob && !(ob = key_new(r, o->db, A(1), T_STR))) { o_err(o, E_OOM); return; }
+    char* nv = realloc(ob->s.p, ob->s.n + cmd->l[2] + 1);
+    if (!nv) { o_err(o, E_OOM); return; }
+    memcpy(nv + ob->s.n, cmd->a[2], cmd->l[2]);
+    ob->s.p = nv;
+    ob->s.n += cmd->l[2];
+    ob->s.p[ob->s.n] = '\0';
+    r->bytes += (long long)cmd->l[2];
+    touched(r, ob);
+    o_int(o, (long long)ob->s.n);
+    return;
+}
+
+// comandi -> funzione, in ordine alfabetico (ricerca binaria senza distinguere maiuscole: run)
+typedef struct { const char* name; void (*fn)(Conn* conn, const Cmd* cmd); } RespCmdDef;
+static const RespCmdDef RESP_CMDS[] = {
+    { "APPEND", rc_append },
+    { "AUTH", rc_auth },
+    { "CLIENT", rc_client },
+    { "COMMAND", rc_command },
+    { "CONFIG", rc_config },
+    { "DBSIZE", rc_dbsize },
+    { "DECR", rc_incr },
+    { "DECRBY", rc_incr },
+    { "DEL", rc_del },
+    { "ECHO", rc_echo },
+    { "EVAL", rc_eval },
+    { "EVALSHA", rc_eval },
+    { "EXISTS", rc_exists },
+    { "EXPIRE", rc_expire },
+    { "EXPIREAT", rc_expire },
+    { "FCALL", rc_eval },
+    { "FLUSHALL", rc_flushdb },
+    { "FLUSHDB", rc_flushdb },
+    { "FUNCTION", rc_eval },
+    { "GET", rc_get },
+    { "GETDEL", rc_get },
+    { "GETSET", rc_set },
+    { "HELLO", rc_hello },
+    { "HSCAN", rc_scan },
+    { "INCR", rc_incr },
+    { "INCRBY", rc_incr },
+    { "INCRBYFLOAT", rc_incr },
+    { "INFO", rc_info },
+    { "KEYS", rc_keys },
+    { "MGET", rc_mget },
+    { "MSET", rc_mset },
+    { "MSETNX", rc_mset },
+    { "PERSIST", rc_persist },
+    { "PEXPIRE", rc_expire },
+    { "PEXPIREAT", rc_expire },
+    { "PING", rc_ping },
+    { "PSETEX", rc_set },
+    { "PSUBSCRIBE", rc_subscribe },
+    { "PTTL", rc_ttl },
+    { "PUBLISH", rc_publish },
+    { "PUNSUBSCRIBE", rc_unsubscribe },
+    { "QUIT", rc_quit },
+    { "RENAME", rc_rename },
+    { "RENAMENX", rc_rename },
+    { "SCAN", rc_scan },
+    { "SCRIPT", rc_eval },
+    { "SET", rc_set },
+    { "SETEX", rc_set },
+    { "SETNX", rc_set },
+    { "SSCAN", rc_scan },
+    { "STRLEN", rc_get },
+    { "SUBSCRIBE", rc_subscribe },
+    { "TIME", rc_time },
+    { "TTL", rc_ttl },
+    { "TYPE", rc_type },
+    { "UNLINK", rc_del },
+    { "UNSUBSCRIBE", rc_unsubscribe },
+    { "ZSCAN", rc_scan },
+};
+
+// ── hash ──
+// comandi di tipo HASH: x / ob = la chiave e il suo oggetto (NULL se non c'è), già del tipo giusto
+static void rt_hash(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    if (NAME("HSET") || NAME("HMSET") || NAME("HSETNX")) {
+        if (argc < 4 || argc % 2) { o_fmt(o, "-ERR wrong number of arguments for '%.*s' command\r\n", (int)nl, name); return; }
+        if (!ob && !(ob = key_new(r, o->db, A(1), T_HASH))) { o_err(o, E_OOM); return; }
+        long long added = 0;
+        for (int i = 2; i + 1 < argc; i += 2) {
+            DNode* f = d_find(&ob->d, A(i));
+            if (f && NAME("HSETNX")) { o_int(o, 0); return; }
+            Bstr* v = bs_new(A(i + 1));
+            if (!v) { o_err(o, E_OOM); return; }
+            if (f) { r->bytes += (long long)v->n - (long long)((Bstr*)f->v)->n; bs_free(f->v); free(f->v); f->v = v; }
+            else if (d_add(&ob->d, A(i), v)) { added++; r->bytes += 64 + (long long)cmd->l[i] + (long long)v->n; }
+            else { bs_free(v); free(v); o_err(o, E_OOM); return; }
+        }
+        touched(r, ob);
+        if (NAME("HMSET")) o_ok(o); else o_int(o, NAME("HSETNX") ? 1 : added);
+        return;
+    }
+    if (NAME("HGET")) { ARGC(3); DNode* f = ob ? d_find(&ob->d, A(2)) : NULL; if (f) o_bulk(o, ((Bstr*)f->v)->p, ((Bstr*)f->v)->n); else o_nil(o); return; }
+    if (NAME("HMGET")) {
+        ARGC(3);
+        o_arr(o, argc - 2);
+        for (int i = 2; i < argc; i++) { DNode* f = ob ? d_find(&ob->d, A(i)) : NULL; if (f) o_bulk(o, ((Bstr*)f->v)->p, ((Bstr*)f->v)->n); else o_nil(o); }
+        return;
+    }
+    if (NAME("HGETALL") || NAME("HKEYS") || NAME("HVALS")) {
+        bool all = NAME("HGETALL");
+        o_arr(o, ob ? (long long)ob->d.n * (all ? 2 : 1) : 0);
+        for (size_t i = 0; ob && i < ob->d.nb; i++)
+            for (DNode* f = ob->d.b[i]; f; f = f->next) {
+                if (!NAME("HVALS")) o_bulk(o, f->k, f->kl);
+                if (!NAME("HKEYS")) o_bulk(o, ((Bstr*)f->v)->p, ((Bstr*)f->v)->n);
+            }
+        return;
+    }
+    if (NAME("HDEL")) {
+        ARGC(3);
+        long long n = 0;
+        for (int i = 2; ob && i < argc; i++) {
+            bool f;
+            Bstr* v = d_del(&ob->d, A(i), &f);
+            if (f) { n++; r->bytes -= 64 + (long long)cmd->l[i] + (v ? (long long)v->n : 0); bs_free(v); free(v); }
+        }
+        if (n) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
+        o_int(o, n);
+        return;
+    }
+    if (NAME("HEXISTS")) { ARGC(3); o_int(o, ob && d_find(&ob->d, A(2)) ? 1 : 0); return; }
+    if (NAME("HLEN")) { o_int(o, ob ? (long long)ob->d.n : 0); return; }
+    if (NAME("HSTRLEN")) { ARGC(3); DNode* f = ob ? d_find(&ob->d, A(2)) : NULL; o_int(o, f ? (long long)((Bstr*)f->v)->n : 0); return; }
+    if (NAME("HINCRBY") || NAME("HINCRBYFLOAT")) {
+        ARGC(4);
+        if (!ob && !(ob = key_new(r, o->db, A(1), T_HASH))) { o_err(o, E_OOM); return; }
+        DNode* f = d_find(&ob->d, A(2));
+        char buf[64];
+        if (NAME("HINCRBY")) {
+            long long cur = 0, d;
+            if ((f && !num_ll(((Bstr*)f->v)->p, ((Bstr*)f->v)->n, &cur)) || !num_ll(A(3), &d)) { o_err(o, E_INT); return; }
+            if ((d > 0 && cur > LLONG_MAX - d) || (d < 0 && cur < LLONG_MIN - d)) { o_err(o, "ERR increment or decrement would overflow"); return; }
+            snprintf(buf, sizeof(buf), "%lld", cur + d);
+        } else {
+            double cur = 0, d;
+            if ((f && !num_dbl(((Bstr*)f->v)->p, ((Bstr*)f->v)->n, &cur)) || !num_dbl(A(3), &d)) { o_err(o, "ERR value is not a valid float"); return; }
+            snprintf(buf, sizeof(buf), "%.17g", cur + d);
+        }
+        Bstr* v = bs_new(buf, strlen(buf));
+        if (!v) { o_err(o, E_OOM); return; }
+        if (f) { bs_free(f->v); free(f->v); f->v = v; }
+        else if (!d_add(&ob->d, A(2), v)) { bs_free(v); free(v); o_err(o, E_OOM); return; }
+        else r->bytes += 64 + (long long)cmd->l[2] + (long long)v->n;
+        touched(r, ob);
+        if (NAME("HINCRBY")) o_fmt(o, ":%s\r\n", buf); else o_str(o, buf);
+        return;
+    }
+    o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
+}
+
+// ── insiemi ──
+// comandi di tipo SET: x / ob = la chiave e il suo oggetto (NULL se non c'è), già del tipo giusto
+static void rt_set(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    if (NAME("SADD")) {
+        ARGC(3);
+        if (!ob && !(ob = key_new(r, o->db, A(1), T_SET))) { o_err(o, E_OOM); return; }
+        long long n = 0;
+        for (int i = 2; i < argc; i++)
+            if (!d_find(&ob->d, A(i))) { if (!d_add(&ob->d, A(i), NULL)) { o_err(o, E_OOM); return; } n++; r->bytes += 48 + (long long)cmd->l[i]; }
+        touched(r, ob);
+        o_int(o, n);
+        return;
+    }
+    if (NAME("SREM")) {
+        ARGC(3);
+        long long n = 0;
+        for (int i = 2; ob && i < argc; i++) { bool f; d_del(&ob->d, A(i), &f); if (f) { n++; r->bytes -= 48 + (long long)cmd->l[i]; } }
+        if (n) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
+        o_int(o, n);
+        return;
+    }
+    if (NAME("SMEMBERS")) { o_arr(o, ob ? (long long)ob->d.n : 0); for (size_t i = 0; ob && i < ob->d.nb; i++) for (DNode* m = ob->d.b[i]; m; m = m->next) o_bulk(o, m->k, m->kl); return; }
+    if (NAME("SISMEMBER")) { ARGC(3); o_int(o, ob && d_find(&ob->d, A(2)) ? 1 : 0); return; }
+    if (NAME("SMISMEMBER")) { ARGC(3); o_arr(o, argc - 2); for (int i = 2; i < argc; i++) o_int(o, ob && d_find(&ob->d, A(i)) ? 1 : 0); return; }
+    if (NAME("SCARD")) { o_int(o, ob ? (long long)ob->d.n : 0); return; }
+    if (NAME("SPOP")) {
+        if (!ob || !ob->d.n) { o_nil(o); return; }
+        for (size_t i = 0; i < ob->d.nb; i++)
+            if (ob->d.b[i]) {
+                DNode* m = ob->d.b[i];
+                o_bulk(o, m->k, m->kl);
+                r->bytes -= 48 + (long long)m->kl;
+                bool f;
+                char* kc = malloc(m->kl + 1);
+                size_t kl = m->kl;
+                if (kc) { memcpy(kc, m->k, kl); d_del(&ob->d, kc, kl, &f); free(kc); }
+                break;
+            }
+        touched(r, ob);
+        if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
+        return;
+    }
+    if (NAME("SINTER") || NAME("SUNION") || NAME("SDIFF")) {
+        // il risultato si costruisce in un dizionario temporaneo
+        Dict res = {0};
+        for (int k = 1; k < argc; k++) {
+            DNode* kx = key_get(r, o->db, A(k));
+            Obj* s2 = kx ? kx->v : NULL;
+            if (s2 && s2->type != T_SET) { o_err(o, E_TYPE); goto set_done; }
+            if (k == 1 || NAME("SUNION")) {
+                for (size_t i = 0; s2 && i < s2->d.nb; i++) for (DNode* m = s2->d.b[i]; m; m = m->next) if (!d_find(&res, m->k, m->kl)) d_add(&res, m->k, m->kl, NULL);
+                if (NAME("SINTER") && !s2) { for (size_t i = 0; i < res.nb; i++) for (DNode* m = res.b[i]; m; ) { DNode* nx = m->next; free(m); m = nx; } free(res.b); memset(&res, 0, sizeof(res)); }
+            } else {
+                for (size_t i = 0; i < res.nb; i++)
+                    for (DNode** pp = &res.b[i]; *pp; ) {
+                        bool in = s2 && d_find(&s2->d, (*pp)->k, (*pp)->kl);
+                        if ((NAME("SINTER") && !in) || (NAME("SDIFF") && in)) { DNode* dn = *pp; *pp = dn->next; free(dn); res.n--; }
+                        else pp = &(*pp)->next;
+                    }
+            }
+        }
+        o_arr(o, (long long)res.n);
+        for (size_t i = 0; i < res.nb; i++) for (DNode* m = res.b[i]; m; m = m->next) o_bulk(o, m->k, m->kl);
+    set_done:
+        for (size_t i = 0; i < res.nb; i++) for (DNode* m = res.b[i]; m; ) { DNode* nx = m->next; free(m); m = nx; }
+        free(res.b);
+        return;
+    }
+    o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
+}
+
+// ── insiemi ordinati ──
+// comandi di tipo ZSET: x / ob = la chiave e il suo oggetto (NULL se non c'è), già del tipo giusto
+static void rt_zset(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    if (NAME("ZADD") || NAME("ZINCRBY")) {
+        bool incr = NAME("ZINCRBY"), nx = false, xx = false, ch = false, gt = false, lt = false;
+        int i = 2;
+        while (!incr && i < argc) {
+            if (IS(i, "NX")) nx = true; else if (IS(i, "XX")) xx = true; else if (IS(i, "CH")) ch = true;
+            else if (IS(i, "GT")) gt = true; else if (IS(i, "LT")) lt = true; else if (IS(i, "INCR")) incr = true; else break;
+            i++;
+        }
+        if (i >= argc || (argc - i) % 2) { o_err(o, E_SYNTAX); return; }
+        if (!ob && !(ob = key_new(r, o->db, A(1), T_ZSET))) { o_err(o, E_OOM); return; }
+        long long n = 0;
+        double last = 0;
+        bool have_last = false;
+        for (; i + 1 < argc; i += 2) {
+            double sc;
+            if (!num_dbl(A(i), &sc)) { o_err(o, "ERR value is not a valid float"); return; }
+            DNode* m = d_find(&ob->d, A(i + 1));
+            if ((nx && m) || (xx && !m)) continue;
+            double nv = m && incr ? *(double*)m->v + sc : sc;
+            if (m && ((gt && nv <= *(double*)m->v) || (lt && nv >= *(double*)m->v))) continue;
+            if (m) { if (*(double*)m->v != nv) { if (ch) n++; *(double*)m->v = nv; } }
+            else {
+                double* pv = malloc(sizeof(double));
+                if (!pv) { o_err(o, E_OOM); return; }
+                *pv = nv;
+                if (!d_add(&ob->d, A(i + 1), pv)) { free(pv); o_err(o, E_OOM); return; }
+                r->bytes += 56 + (long long)cmd->l[i + 1];
+                n++;
+            }
+            last = nv;
+            have_last = true;
+        }
+        if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
+        else touched(r, ob);
+        if (incr) { if (have_last) o_dbl(o, last); else o_nil(o); } else o_int(o, n);
+        return;
+    }
+    if (NAME("ZSCORE")) { ARGC(3); DNode* m = ob ? d_find(&ob->d, A(2)) : NULL; if (m) o_dbl(o, *(double*)m->v); else o_nil(o); return; }
+    if (NAME("ZCARD")) { o_int(o, ob ? (long long)ob->d.n : 0); return; }
+    if (NAME("ZREM")) {
+        ARGC(3);
+        long long n = 0;
+        for (int i = 2; ob && i < argc; i++) { bool f; double* v = d_del(&ob->d, A(i), &f); if (f) { n++; free(v); r->bytes -= 56 + (long long)cmd->l[i]; } }
+        if (n) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
+        o_int(o, n);
+        return;
+    }
+    if (NAME("ZRANGE") || NAME("ZREVRANGE") || NAME("ZRANGEBYSCORE") || NAME("ZREVRANGEBYSCORE") || NAME("ZCOUNT") ||
+        NAME("ZREMRANGEBYSCORE") || NAME("ZREMRANGEBYRANK") || NAME("ZRANK") || NAME("ZREVRANK") || NAME("ZPOPMIN") || NAME("ZPOPMAX")) {
+        size_t n = 0;
+        ZItem* v = ob ? z_sorted(ob, &n) : NULL;
+        bool rev = NAME("ZREVRANGE") || NAME("ZREVRANGEBYSCORE") || NAME("ZREVRANK") || NAME("ZPOPMAX");
+        bool byscore = NAME("ZRANGEBYSCORE") || NAME("ZREVRANGEBYSCORE") || NAME("ZCOUNT") || NAME("ZREMRANGEBYSCORE");
+        bool withscores = false;
+        long long off = 0, lim = -1;
+        for (int i = 4; i < argc; i++) {
+            if (IS(i, "WITHSCORES")) withscores = true;
+            else if (IS(i, "BYSCORE")) byscore = true;
+            else if (IS(i, "REV")) rev = !rev;
+            else if (IS(i, "LIMIT") && i + 2 < argc) { if (!num_ll(A(i + 1), &off) || !num_ll(A(i + 2), &lim)) { free(v); o_err(o, E_INT); return; } i += 2; }
+        }
+        if (NAME("ZRANK") || NAME("ZREVRANK")) {
+            ARGC(3);
+            long long rk = -1;
+            for (size_t i = 0; i < n; i++) if (v[i].ml == cmd->l[2] && !memcmp(v[i].m, cmd->a[2], v[i].ml)) rk = (long long)i;
+            if (rk < 0) o_nil(o); else o_int(o, rev ? (long long)n - 1 - rk : rk);
+            free(v);
+            return;
+        }
+        if (NAME("ZPOPMIN") || NAME("ZPOPMAX")) {
+            long long cnt = 1;
+            if (argc > 2 && (!num_ll(A(2), &cnt) || cnt < 0)) { free(v); o_err(o, E_INT); return; }
+            if ((size_t)cnt > n) cnt = (long long)n;
+            o_arr(o, cnt * 2);
+            for (long long i = 0; i < cnt; i++) {
+                ZItem* it = &v[rev ? n - 1 - (size_t)i : (size_t)i];
+                o_bulk(o, it->m, it->ml);
+                o_dbl(o, it->sc);
+            }
+            for (long long i = 0; i < cnt; i++) {
+                ZItem* it = &v[rev ? n - 1 - (size_t)i : (size_t)i];
+                char* mc = malloc(it->ml + 1);
+                size_t ml = it->ml;
+                if (mc) { memcpy(mc, it->m, ml); bool f; double* pv = d_del(&ob->d, mc, ml, &f); free(pv); free(mc); r->bytes -= 56 + (long long)ml; }
+            }
+            free(v);
+            if (ob && cnt) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
+            return;
+        }
+        ARGC(4);
+        // indici [from, to] nell'ordine scelto
+        long long from = 0, to = -1;
+        if (byscore) {
+            double lo, hi;
+            bool elo, ehi;
+            const char* a1 = cmd->a[2]; size_t l1 = cmd->l[2];
+            const char* a2 = cmd->a[3]; size_t l2 = cmd->l[3];
+            if (rev && !NAME("ZCOUNT") && !NAME("ZREMRANGEBYSCORE")) { const char* t = a1; a1 = a2; a2 = t; size_t tl = l1; l1 = l2; l2 = tl; }
+            if (!z_bound(a1, l1, &lo, &elo) || !z_bound(a2, l2, &hi, &ehi)) { free(v); o_err(o, "ERR min or max is not a float"); return; }
+            long long a = -1, b = -1;
+            for (size_t i = 0; i < n; i++) {
+                bool in = (elo ? v[i].sc > lo : v[i].sc >= lo) && (ehi ? v[i].sc < hi : v[i].sc <= hi);
+                if (in) { if (a < 0) a = (long long)i; b = (long long)i; }
+            }
+            if (a < 0) { from = 1; to = 0; } else { from = a; to = b; }
+            if (rev) { long long t = (long long)n - 1 - to; to = (long long)n - 1 - from; from = t; }
+        } else {
+            if (!num_ll(A(2), &from) || !num_ll(A(3), &to)) { free(v); o_err(o, E_INT); return; }
+            if (from < 0) from += (long long)n;
+            if (to < 0) to += (long long)n;
+            if (from < 0) from = 0;
+            if (to >= (long long)n) to = (long long)n - 1;
+        }
+        if (byscore && lim >= 0 && !NAME("ZCOUNT")) { from += off; if (lim >= 0 && from + lim - 1 < to) to = from + lim - 1; }
+        else if (byscore && off) from += off;
+        long long cnt = to >= from ? to - from + 1 : 0;
+        if (NAME("ZCOUNT")) { o_int(o, cnt); free(v); return; }
+        if (NAME("ZREMRANGEBYSCORE") || NAME("ZREMRANGEBYRANK")) {
+            for (long long i = from; i <= to; i++) {
+                ZItem* it = &v[(size_t)i];
+                char* mc = malloc(it->ml + 1);
+                size_t ml = it->ml;
+                if (mc) { memcpy(mc, it->m, ml); bool f; double* pv = d_del(&ob->d, mc, ml, &f); free(pv); free(mc); r->bytes -= 56 + (long long)ml; }
+            }
+            free(v);
+            if (ob && cnt) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
+            o_int(o, cnt);
+            return;
+        }
+        o_arr(o, withscores ? cnt * 2 : cnt);
+        for (long long i = from; i <= to; i++) {
+            ZItem* it = &v[rev ? n - 1 - (size_t)i : (size_t)i];
+            o_bulk(o, it->m, it->ml);
+            if (withscores) o_dbl(o, it->sc);
+        }
+        free(v);
+        return;
+    }
+    o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
+    return;
+    o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
+}
+
+// ── liste ──
+// comandi di tipo LIST: x / ob = la chiave e il suo oggetto (NULL se non c'è), già del tipo giusto
+static void rt_list(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
+    struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
+    RespStore* r = conn->r;
+    int argc = cmd->n;
+    Conn* o = conn;
+    const char* name = cmd->a[0];
+    size_t nl = cmd->l[0];
+    if (NAME("LPUSH") || NAME("RPUSH") || NAME("LPUSHX") || NAME("RPUSHX")) {
+        ARGC(3);
+        bool left = name[0] == 'L' || name[0] == 'l', onlyx = name[nl - 1] == 'X' || name[nl - 1] == 'x';
+        if (!ob && onlyx) { o_int(o, 0); return; }
+        if (!ob && !(ob = key_new(r, o->db, A(1), T_LIST))) { o_err(o, E_OOM); return; }
+        for (int i = 2; i < argc; i++) { if (!l_push(ob, A(i), left)) { o_err(o, E_OOM); return; } r->bytes += 24 + (long long)cmd->l[i]; }
+        touched(r, ob);
+        rc_broadcast(&r->cv);                      // (chi aspetta in BLPOP)
+        o_int(o, (long long)ob->ln);
+        return;
+    }
+    if (NAME("LPOP") || NAME("RPOP")) {
+        bool left = name[0] == 'L' || name[0] == 'l';
+        long long cnt = -1;
+        if (argc > 2 && (!num_ll(A(2), &cnt) || cnt < 0)) { o_err(o, E_INT); return; }
+        if (!ob) { if (cnt >= 0) o_raw(o, "*-1\r\n", 5); else o_nil(o); return; }
+        long long k = cnt < 0 ? 1 : cnt;
+        if (k > (long long)ob->ln) k = (long long)ob->ln;
+        if (cnt >= 0) o_arr(o, k);
+        for (long long i = 0; i < k; i++) { Bstr b = l_pop(ob, left); o_bulk(o, b.p, b.n); r->bytes -= 24 + (long long)b.n; free(b.p); }
+        touched(r, ob);
+        if (!ob->ln) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
+        return;
+    }
+    if (NAME("LLEN")) { o_int(o, ob ? (long long)ob->ln : 0); return; }
+    if (NAME("LINDEX")) {
+        ARGC(3);
+        long long i;
+        if (!num_ll(A(2), &i)) { o_err(o, E_INT); return; }
+        if (!ob) { o_nil(o); return; }
+        if (i < 0) i += (long long)ob->ln;
+        if (i < 0 || i >= (long long)ob->ln) { o_nil(o); return; }
+        Bstr* b = l_at(ob, i);
+        o_bulk(o, b->p, b->n);
+        return;
+    }
+    if (NAME("LRANGE") || NAME("LTRIM")) {
+        ARGC(4);
+        long long a, b;
+        if (!num_ll(A(2), &a) || !num_ll(A(3), &b)) { o_err(o, E_INT); return; }
+        long long n = ob ? (long long)ob->ln : 0;
+        if (a < 0) a += n;
+        if (b < 0) b += n;
+        if (a < 0) a = 0;
+        if (b >= n) b = n - 1;
+        if (NAME("LRANGE")) {
+            o_arr(o, b >= a ? b - a + 1 : 0);
+            for (long long i = a; i <= b; i++) { Bstr* e = l_at(ob, i); o_bulk(o, e->p, e->n); }
+            return;
+        }
+        if (ob) {                                   // LTRIM: tiene [a, b]
+            long long keep_from = a, keep_to = b;
+            if (keep_from > keep_to) { keep_from = 0; keep_to = -1; }
+            for (long long i = 0; i < keep_from; i++) { Bstr e = l_pop(ob, true); r->bytes -= 24 + (long long)e.n; free(e.p); }
+            long long after = (long long)ob->ln - (keep_to - keep_from + 1);
+            for (long long i = 0; i < after; i++) { Bstr e = l_pop(ob, false); r->bytes -= 24 + (long long)e.n; free(e.p); }
+            touched(r, ob);
+            if (!ob->ln) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
+        }
+        o_ok(o);
+        return;
+    }
+    if (NAME("LSET")) {
+        ARGC(4);
+        long long i;
+        if (!num_ll(A(2), &i)) { o_err(o, E_INT); return; }
+        if (!ob) { o_err(o, "ERR no such key"); return; }
+        if (i < 0) i += (long long)ob->ln;
+        if (i < 0 || i >= (long long)ob->ln) { o_err(o, "ERR index out of range"); return; }
+        Bstr* e = l_at(ob, i);
+        char* nv = malloc(cmd->l[3] + 1);
+        if (!nv) { o_err(o, E_OOM); return; }
+        memcpy(nv, cmd->a[3], cmd->l[3]);
+        nv[cmd->l[3]] = '\0';
+        r->bytes += (long long)cmd->l[3] - (long long)e->n;
+        free(e->p);
+        e->p = nv;
+        e->n = cmd->l[3];
+        touched(r, ob);
+        o_ok(o);
+        return;
+    }
+    if (NAME("LREM")) {
+        ARGC(4);
+        long long cnt;
+        if (!num_ll(A(2), &cnt)) { o_err(o, E_INT); return; }
+        if (!ob) { o_int(o, 0); return; }
+        // si ricostruisce la lista senza gli elementi tolti
+        long long removed = 0, n = (long long)ob->ln;
+        Bstr* keep = malloc(sizeof(Bstr) * (size_t)(n ? n : 1));
+        if (!keep) { o_err(o, E_OOM); return; }
+        bool* drop = calloc((size_t)(n ? n : 1), 1);
+        if (!drop) { free(keep); o_err(o, E_OOM); return; }
+        long long lim = cnt < 0 ? -cnt : cnt;
+        for (long long k = 0; k < n; k++) {
+            long long i = cnt < 0 ? n - 1 - k : k;
+            Bstr* e = l_at(ob, i);
+            if (e->n == cmd->l[3] && !memcmp(e->p, cmd->a[3], e->n) && (!lim || removed < lim)) { drop[i] = true; removed++; }
+        }
+        long long kn = 0;
+        for (long long i = 0; i < n; i++) { Bstr* e = l_at(ob, i); if (drop[i]) { r->bytes -= 24 + (long long)e->n; free(e->p); } else keep[kn++] = *e; }
+        free(ob->l);
+        ob->l = keep;
+        ob->lc = (size_t)(n ? n : 1);
+        ob->lh = 0;
+        ob->ln = (size_t)kn;
+        free(drop);
+        if (removed) touched(r, ob);
+        if (!ob->ln) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
+        o_int(o, removed);
+        return;
+    }
+    if (NAME("RPOPLPUSH") || NAME("LMOVE")) {
+        ARGC(NAME("LMOVE") ? 5 : 3);
+        bool from_left = NAME("LMOVE") && IS(3, "LEFT"), to_left = !NAME("LMOVE") || IS(4, "LEFT");
+        if (!ob || !ob->ln) { o_nil(o); return; }
+        DNode* dx = key_get(r, o->db, A(2));
+        Obj* dst = dx ? dx->v : NULL;
+        if (dst && dst->type != T_LIST) { o_err(o, E_TYPE); return; }
+        Bstr e = l_pop(ob, from_left);
+        touched(r, ob);
+        if (!dst) {
+            if (!ob->ln && cmd->l[1] == cmd->l[2] && !memcmp(cmd->a[1], cmd->a[2], cmd->l[1])) dst = ob;   // stessa lista
+            else if (!(dst = key_new(r, o->db, A(2), T_LIST))) { free(e.p); o_err(o, E_OOM); return; }
+        }
+        bool ok = l_push(dst, e.p, e.n, to_left);
+        o_bulk(o, e.p, e.n);
+        free(e.p);
+        if (!ok) return;
+        touched(r, dst);
+        if (!ob->ln && dst != ob) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
+        rc_broadcast(&r->cv);
+        return;
+    }
+    o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
+}
+
+#undef NAME
+#undef ARGC
+
 // risposta di un comando (sotto r->mx). Torna false per BLPOP / BRPOP che deve aspettare (gestito dal chiamante)
 static void run(Conn* conn, const Cmd* cmd) {
     struct { Conn* c; const Cmd* cur; } X = { conn, cmd }, *c = (void*)&X;
@@ -472,384 +1569,24 @@ static void run(Conn* conn, const Cmd* cmd) {
 #define ARGC(min) if (argc < (min)) { o_fmt(o, "-ERR wrong number of arguments for '%.*s' command\r\n", (int)(nl < 40 ? nl : 40), name); return; }
     r->cmds++;
     sweep(r, o->db);
+    {                                                  // comandi con una funzione propria (RESP_CMDS)
+        size_t lo = 0, hi = sizeof(RESP_CMDS) / sizeof(RESP_CMDS[0]);
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            const char* k = RESP_CMDS[mid].name;
+            size_t kl = strlen(k);
+            int d = strncasecmp(name, k, nl < kl ? nl : kl);
+            if (!d) d = nl < kl ? -1 : nl > kl ? 1 : 0;
+            if (!d) { RESP_CMDS[mid].fn(conn, cmd); return; }
+            if (d < 0) hi = mid; else lo = mid + 1;
+        }
+    }
     // ── connessione e server ──
-    if (NAME("PING")) { if (argc > 1) o_bulk(o, A(1)); else o_raw(o, "+PONG\r\n", 7); return; }
-    if (NAME("ECHO")) { ARGC(2); o_bulk(o, A(1)); return; }
     if (NAME("SELECT")) {
         ARGC(2);
         long long d;
         if (!num_ll(A(1), &d) || d < 0 || d >= NDB) { o_err(o, "ERR DB index is out of range"); return; }
         o->db = (int)d; o_ok(o); return;
-    }
-    if (NAME("AUTH")) { o_ok(o); return; }             // (solo 127.0.0.1: qualsiasi password)
-    if (NAME("HELLO")) {                               // solo RESP2: a HELLO 3 la risposta standard di chi non ha RESP3
-        long long pv = 2;
-        if (argc > 1 && (!num_ll(A(1), &pv) || pv != 2)) { o_err(o, "NOPROTO unsupported protocol version"); return; }
-        o_arr(o, 14);
-        o_str(o, "server"); o_str(o, "redis"); o_str(o, "version"); o_str(o, "7.2.0"); o_str(o, "proto"); o_int(o, 2);
-        o_str(o, "id"); o_int(o, (long long)(intptr_t)o & 0x7fffffff); o_str(o, "mode"); o_str(o, "standalone");
-        o_str(o, "role"); o_str(o, "master"); o_str(o, "modules"); o_arr(o, 0);
-        return;
-    }
-    if (NAME("QUIT")) { o_ok(o); o->quit = true; return; }
-    if (NAME("CLIENT")) {
-        ARGC(2);
-        if (IS(1, "GETNAME")) o_nil(o);
-        else if (IS(1, "ID")) o_int(o, (long long)(intptr_t)o & 0x7fffffff);
-        else if (IS(1, "LIST") || IS(1, "INFO")) o_str(o, "id=1 addr=127.0.0.1 db=0 name= cmd=client\n");
-        else o_ok(o);                                  // SETNAME, SETINFO, NO-EVICT, ...
-        return;
-    }
-    if (NAME("INFO")) {
-        char b[1400];
-        long long keys = 0;
-        for (int i = 0; i < NDB; i++) keys += (long long)r->db[i].n;
-        int n = snprintf(b, sizeof(b),
-                         "# Server\r\nredis_version:7.2.0\r\nredis_mode:standalone\r\nos:SegVault\r\nsegvault:1\r\nuptime_in_seconds:%lld\r\n"
-                         "# Clients\r\nconnected_clients:%lld\r\n# Memory\r\nused_memory:%lld\r\nmaxmemory:%lld\r\nmaxmemory_policy:noeviction\r\n"
-                         "# Persistence\r\nloading:0\r\nrdb_bgsave_in_progress:0\r\n# Stats\r\ntotal_commands_processed:%lld\r\nkeyspace_hits:%lld\r\n"
-                         "keyspace_misses:%lld\r\n# Replication\r\nrole:master\r\nconnected_slaves:0\r\n# Keyspace\r\n",
-                         (rs_now() - r->started) / 1000, r->conns, r->bytes, r->max, r->cmds, r->hits, r->misses);
-        for (int i = 0; i < NDB && n > 0 && (size_t)n < sizeof(b); i++)
-            if (r->db[i].n) n += snprintf(b + n, sizeof(b) - (size_t)n, "db%d:keys=%llu,expires=0,avg_ttl=0\r\n", i, (unsigned long long)r->db[i].n);
-        (void)keys;
-        o_bulk(o, b, n > 0 && (size_t)n < sizeof(b) ? (size_t)n : 0);
-        return;
-    }
-    if (NAME("DBSIZE")) { o_int(o, (long long)r->db[o->db].n); return; }
-    if (NAME("TIME")) { long long t = rs_now(); char a[24], b2[24]; snprintf(a, sizeof(a), "%lld", t / 1000); snprintf(b2, sizeof(b2), "%lld", (t % 1000) * 1000); o_arr(o, 2); o_str(o, a); o_str(o, b2); return; }
-    if (NAME("COMMAND")) { if (argc > 1 && IS(1, "COUNT")) o_int(o, 0); else o_arr(o, 0); return; }
-    if (NAME("CONFIG")) {
-        if (argc >= 3 && IS(1, "GET")) {
-            if (glob(A(2), "maxmemory", 9, true)) { char b[24]; snprintf(b, sizeof(b), "%lld", r->max); o_arr(o, 2); o_str(o, "maxmemory"); o_str(o, b); }
-            else if (glob(A(2), "databases", 9, true)) { o_arr(o, 2); o_str(o, "databases"); o_str(o, "16"); }
-            else o_arr(o, 0);
-        } else o_ok(o);
-        return;
-    }
-    if (NAME("FLUSHDB") || NAME("FLUSHALL")) {
-        for (int i = 0; i < NDB; i++) {
-            if (NAME("FLUSHDB") && i != o->db) continue;
-            Dict* d = &r->db[i];
-            for (size_t b = 0; b < d->nb; b++)
-                for (DNode* x = d->b[b]; x; ) { DNode* nx = x->next; r->bytes -= obj_size(x->v) + (long long)x->kl; obj_free(x->v); free(x); x = nx; }
-            free(d->b);
-            memset(d, 0, sizeof(*d));
-        }
-        r->ver++;
-        o_ok(o);
-        return;
-    }
-    if (NAME("EVAL") || NAME("EVALSHA") || NAME("SCRIPT") || NAME("FUNCTION") || NAME("FCALL")) {
-        o_err(o, "ERR Lua scripting is not available in SegVault's Redis (for Laravel queues use QUEUE_CONNECTION=database)");
-        return;
-    }
-    // ── pub/sub ──
-    if (NAME("PUBLISH")) {
-        ARGC(3);
-        int n = 0;
-        for (int i = 0; i < r->nsubs; i++)
-            if (r->subs[i].pattern ? glob(r->subs[i].ch, r->subs[i].chl, A(1), false)
-                                   : (r->subs[i].chl == cmd->l[1] && !memcmp(r->subs[i].ch, cmd->a[1], cmd->l[1]))) n++;
-        pub_send(r, A(1), A(2));
-        o_int(o, n);
-        return;
-    }
-    if (NAME("SUBSCRIBE") || NAME("PSUBSCRIBE")) {
-        ARGC(2);
-        bool pat = NAME("PSUBSCRIBE");
-        for (int i = 1; i < argc; i++) {
-            if (r->nsubs == r->csubs) {
-                int nc = r->csubs ? r->csubs * 2 : 16;
-                Sub* ns = realloc(r->subs, sizeof(Sub) * (size_t)nc);
-                if (!ns) break;
-                r->subs = ns;
-                r->csubs = nc;
-            }
-            Sub* sb = &r->subs[r->nsubs];
-            sb->ch = malloc(cmd->l[i] + 1);
-            if (!sb->ch) break;
-            memcpy(sb->ch, cmd->a[i], cmd->l[i]);
-            sb->chl = cmd->l[i];
-            sb->c = o;
-            sb->pattern = pat;
-            r->nsubs++;
-            o->nsub++;
-            o->subscribed = true;
-            o_arr(o, 3); o_str(o, pat ? "psubscribe" : "subscribe"); o_bulk(o, A(i)); o_int(o, o->nsub);
-        }
-        return;
-    }
-    if (NAME("UNSUBSCRIBE") || NAME("PUNSUBSCRIBE")) {
-        bool pat = NAME("PUNSUBSCRIBE");
-        int sent = 0;
-        for (int i = 0; i < r->nsubs; ) {
-            Sub* sb = &r->subs[i];
-            bool hit = sb->c == o && sb->pattern == pat;
-            if (hit && argc > 1) { hit = false; for (int k = 1; k < argc; k++) if (sb->chl == cmd->l[k] && !memcmp(sb->ch, cmd->a[k], sb->chl)) hit = true; }
-            if (!hit) { i++; continue; }
-            o->nsub--;
-            o_arr(o, 3); o_str(o, pat ? "punsubscribe" : "unsubscribe"); o_bulk(o, sb->ch, sb->chl); o_int(o, o->nsub);
-            free(sb->ch);
-            r->subs[i] = r->subs[--r->nsubs];
-            sent++;
-        }
-        if (!sent) { o_arr(o, 3); o_str(o, pat ? "punsubscribe" : "unsubscribe"); o_nil(o); o_int(o, o->nsub); }
-        if (!o->nsub) o->subscribed = false;
-        return;
-    }
-    // ── chiavi ──
-    if (NAME("DEL") || NAME("UNLINK")) {
-        ARGC(2);
-        long long n = 0;
-        for (int i = 1; i < argc; i++) { DNode* x = key_get(r, o->db, A(i)); if (x) { key_drop(r, o->db, x); n++; } }
-        if (n) r->ver++;
-        o_int(o, n);
-        return;
-    }
-    if (NAME("EXISTS")) { ARGC(2); long long n = 0; for (int i = 1; i < argc; i++) if (key_get(r, o->db, A(i))) n++; o_int(o, n); return; }
-    if (NAME("TYPE")) { ARGC(2); DNode* x = key_get(r, o->db, A(1)); o_fmt(o, "+%s\r\n", x ? TNAME[((Obj*)x->v)->type] : "none"); return; }
-    if (NAME("EXPIRE") || NAME("PEXPIRE") || NAME("EXPIREAT") || NAME("PEXPIREAT")) {
-        ARGC(3);
-        long long v;
-        if (!num_ll(A(2), &v)) { o_err(o, E_INT); return; }
-        DNode* x = key_get(r, o->db, A(1));
-        if (!x) { o_int(o, 0); return; }
-        long long at = NAME("EXPIRE") ? rs_now() + v * 1000 : NAME("PEXPIRE") ? rs_now() + v : NAME("EXPIREAT") ? v * 1000 : v;
-        Obj* ob = x->v;
-        if (argc > 3 && ((IS(3, "NX") && ob->exp) || (IS(3, "XX") && !ob->exp) || (IS(3, "GT") && (!ob->exp || at <= ob->exp)) ||
-                         (IS(3, "LT") && ob->exp && at >= ob->exp))) { o_int(o, 0); return; }
-        if (at <= rs_now()) { key_drop(r, o->db, x); r->ver++; o_int(o, 1); return; }
-        ob->exp = at;
-        touched(r, ob);
-        o_int(o, 1);
-        return;
-    }
-    if (NAME("TTL") || NAME("PTTL")) {
-        ARGC(2);
-        DNode* x = key_get(r, o->db, A(1));
-        if (!x) { o_int(o, -2); return; }
-        long long e = ((Obj*)x->v)->exp;
-        if (!e) { o_int(o, -1); return; }
-        long long left = e - rs_now();
-        o_int(o, NAME("TTL") ? (left + 999) / 1000 : left);
-        return;
-    }
-    if (NAME("PERSIST")) { ARGC(2); DNode* x = key_get(r, o->db, A(1)); Obj* ob = x ? x->v : NULL; o_int(o, ob && ob->exp ? (ob->exp = 0, touched(r, ob), 1) : 0); return; }
-    if (NAME("RENAME") || NAME("RENAMENX")) {
-        ARGC(3);
-        DNode* x = key_get(r, o->db, A(1));
-        if (!x) { o_err(o, "ERR no such key"); return; }
-        DNode* y = key_get(r, o->db, A(2));
-        if (y && NAME("RENAMENX")) { o_int(o, 0); return; }
-        if (x == y) { if (NAME("RENAME")) o_ok(o); else o_int(o, 0); return; }
-        if (y) key_drop(r, o->db, y);
-        x = key_get(r, o->db, A(1));
-        bool f;
-        Obj* ob = d_del(&r->db[o->db], A(1), &f);
-        r->bytes -= (long long)cmd->l[1];
-        if (!d_add(&r->db[o->db], A(2), ob)) { obj_free(ob); o_err(o, E_OOM); return; }
-        r->bytes += (long long)cmd->l[2];
-        touched(r, ob);
-        if (NAME("RENAME")) o_ok(o); else o_int(o, 1);
-        return;
-    }
-    if (NAME("KEYS")) {
-        ARGC(2);
-        Dict* d = &r->db[o->db];
-        long long now = rs_now(), n = 0;
-        for (size_t i = 0; i < d->nb; i++) for (DNode* x = d->b[i]; x; x = x->next) if ((!((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(A(1), x->k, x->kl, false)) n++;
-        o_arr(o, n);
-        for (size_t i = 0; i < d->nb; i++) for (DNode* x = d->b[i]; x; x = x->next) if ((!((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(A(1), x->k, x->kl, false)) o_bulk(o, x->k, x->kl);
-        return;
-    }
-    if (NAME("SCAN") || NAME("HSCAN") || NAME("SSCAN") || NAME("ZSCAN")) {
-        bool keyscan = NAME("SCAN");
-        ARGC(keyscan ? 2 : 3);
-        int at = keyscan ? 1 : 2;
-        long long cur;
-        if (!num_ll(A(at), &cur) || cur < 0) { o_err(o, "ERR invalid cursor"); return; }
-        const char* pat = "*"; size_t pl = 1;
-        long long count = 10;
-        for (int i = at + 1; i + 1 < argc; i += 2) {
-            if (IS(i, "MATCH")) { pat = cmd->a[i + 1]; pl = cmd->l[i + 1]; }
-            else if (IS(i, "COUNT") && (!num_ll(A(i + 1), &count) || count < 1)) { o_err(o, E_SYNTAX); return; }
-        }
-        Dict* d;
-        Obj* ob = NULL;
-        if (keyscan) d = &r->db[o->db];
-        else {
-            DNode* x = key_get(r, o->db, A(1));
-            if (!x) { o_arr(o, 2); o_str(o, "0"); o_arr(o, 0); return; }
-            ob = x->v;
-            int want = NAME("HSCAN") ? T_HASH : NAME("SSCAN") ? T_SET : T_ZSET;
-            if (ob->type != want) { o_err(o, E_TYPE); return; }
-            d = &ob->d;
-        }
-        // cursore = secchio da cui ripartire (con il dizionario che non cambia, ogni elemento esce una volta)
-        size_t b = (size_t)cur;
-        long long now = rs_now();
-        DNode* hits[1024];
-        int nh = 0;
-        while (b < d->nb && nh < count && nh < 1000) {
-            for (DNode* x = d->b[b]; x && nh < 1024; x = x->next)
-                if ((!keyscan || !((Obj*)x->v)->exp || ((Obj*)x->v)->exp > now) && glob(pat, pl, x->k, x->kl, false)) hits[nh++] = x;
-            b++;
-        }
-        char nc[24];
-        snprintf(nc, sizeof(nc), "%llu", (unsigned long long)(b >= d->nb ? (size_t)0 : b));
-        o_arr(o, 2);
-        o_str(o, nc);
-        o_arr(o, keyscan || ob->type == T_SET ? nh : nh * 2);
-        for (int i = 0; i < nh; i++) {
-            o_bulk(o, hits[i]->k, hits[i]->kl);
-            if (!keyscan && ob->type == T_HASH) o_bulk(o, ((Bstr*)hits[i]->v)->p, ((Bstr*)hits[i]->v)->n);
-            if (!keyscan && ob->type == T_ZSET) o_dbl(o, *(double*)hits[i]->v);
-        }
-        return;
-    }
-    // ── stringhe ──
-    if (NAME("GET") || NAME("GETDEL") || NAME("STRLEN")) {
-        ARGC(2);
-        DNode* x = key_get(r, o->db, A(1));
-        if (!x) { r->misses++; if (NAME("STRLEN")) o_int(o, 0); else o_nil(o); return; }
-        Obj* ob = x->v;
-        if (ob->type != T_STR) { o_err(o, E_TYPE); return; }
-        r->hits++;
-        if (NAME("STRLEN")) { o_int(o, (long long)ob->s.n); return; }
-        o_bulk(o, ob->s.p, ob->s.n);
-        if (NAME("GETDEL")) { key_drop(r, o->db, x); r->ver++; }
-        return;
-    }
-    if (NAME("SET") || NAME("SETEX") || NAME("PSETEX") || NAME("SETNX") || NAME("GETSET")) {
-        bool ex = NAME("SETEX") || NAME("PSETEX");
-        ARGC(ex ? 4 : 3);
-        int vi = ex ? 3 : 2;
-        bool nx = NAME("SETNX"), xx = false, keepttl = false, get = NAME("GETSET");
-        long long exp = 0;
-        if (ex) {
-            long long v;
-            if (!num_ll(A(2), &v) || v <= 0) { o_err(o, "ERR invalid expire time in 'setex' command"); return; }
-            exp = rs_now() + (NAME("SETEX") ? v * 1000 : v);
-        }
-        for (int i = 3; NAME("SET") && i < argc; i++) {
-            long long v;
-            if (IS(i, "NX")) nx = true;
-            else if (IS(i, "XX")) xx = true;
-            else if (IS(i, "KEEPTTL")) keepttl = true;
-            else if (IS(i, "GET")) get = true;
-            else if ((IS(i, "EX") || IS(i, "PX") || IS(i, "EXAT") || IS(i, "PXAT")) && i + 1 < argc) {
-                if (!num_ll(A(i + 1), &v) || v <= 0) { o_err(o, "ERR invalid expire time in 'set' command"); return; }
-                exp = IS(i, "EX") ? rs_now() + v * 1000 : IS(i, "PX") ? rs_now() + v : IS(i, "EXAT") ? v * 1000 : v;
-                i++;
-            } else { o_err(o, E_SYNTAX); return; }
-        }
-        if (nx && xx) { o_err(o, E_SYNTAX); return; }
-        DNode* x = key_get(r, o->db, A(1));
-        Obj* ob = x ? x->v : NULL;
-        if (get && ob && ob->type != T_STR) { o_err(o, E_TYPE); return; }
-        if ((nx && ob) || (xx && !ob)) {
-            if (get) { if (ob) o_bulk(o, ob->s.p, ob->s.n); else o_nil(o); }
-            else if (NAME("SETNX")) o_int(o, 0);
-            else o_nil(o);
-            return;
-        }
-        if (!mem_ok(r)) { o_err(o, E_OOM); return; }
-        char* nv = malloc(cmd->l[vi] + 1);
-        if (!nv) { o_err(o, E_OOM); return; }
-        memcpy(nv, cmd->a[vi], cmd->l[vi]);
-        nv[cmd->l[vi]] = '\0';
-        if (get) { if (ob) o_bulk(o, ob->s.p, ob->s.n); else o_nil(o); }
-        if (ob && ob->type != T_STR) { key_drop(r, o->db, x); ob = NULL; }
-        long long oldexp = ob ? ob->exp : 0;
-        if (!ob && !(ob = key_new(r, o->db, A(1), T_STR))) { free(nv); if (!get) o_err(o, E_OOM); return; }
-        r->bytes -= (long long)ob->s.n;
-        free(ob->s.p);
-        ob->s.p = nv;
-        ob->s.n = cmd->l[vi];
-        r->bytes += (long long)ob->s.n;
-        ob->exp = exp ? exp : keepttl ? oldexp : 0;
-        touched(r, ob);
-        if (!get) { if (NAME("SETNX")) o_int(o, 1); else o_ok(o); }
-        return;
-    }
-    if (NAME("MGET")) {
-        ARGC(2);
-        o_arr(o, argc - 1);
-        for (int i = 1; i < argc; i++) {
-            DNode* x = key_get(r, o->db, A(i));
-            Obj* ob = x ? x->v : NULL;
-            if (ob && ob->type == T_STR) { r->hits++; o_bulk(o, ob->s.p, ob->s.n); } else { r->misses++; o_nil(o); }
-        }
-        return;
-    }
-    if (NAME("MSET") || NAME("MSETNX")) {
-        if (argc < 3 || argc % 2 == 0) { ARGC(1000000); }
-        if (NAME("MSETNX")) for (int i = 1; i < argc; i += 2) if (key_get(r, o->db, A(i))) { o_int(o, 0); return; }
-        if (!mem_ok(r)) { o_err(o, E_OOM); return; }
-        for (int i = 1; i + 1 < argc; i += 2) {
-            DNode* x = key_get(r, o->db, A(i));
-            if (x) key_drop(r, o->db, x);
-            Obj* ob = key_new(r, o->db, A(i), T_STR);
-            if (!ob || !(ob->s.p = malloc(cmd->l[i + 1] + 1))) { o_err(o, E_OOM); return; }
-            memcpy(ob->s.p, cmd->a[i + 1], cmd->l[i + 1]);
-            ob->s.p[cmd->l[i + 1]] = '\0';
-            ob->s.n = cmd->l[i + 1];
-            r->bytes += (long long)ob->s.n;
-        }
-        if (NAME("MSETNX")) o_int(o, 1); else o_ok(o);
-        return;
-    }
-    if (NAME("INCR") || NAME("DECR") || NAME("INCRBY") || NAME("DECRBY") || NAME("INCRBYFLOAT")) {
-        bool by = NAME("INCRBY") || NAME("DECRBY") || NAME("INCRBYFLOAT");
-        ARGC(by ? 3 : 2);
-        DNode* x = key_get(r, o->db, A(1));
-        Obj* ob = x ? x->v : NULL;
-        if (ob && ob->type != T_STR) { o_err(o, E_TYPE); return; }
-        char buf[64];
-        if (NAME("INCRBYFLOAT")) {
-            double cur = 0, d;
-            if ((ob && !num_dbl(ob->s.p, ob->s.n, &cur)) ) { o_err(o, "ERR value is not a valid float"); return; }
-            if (!num_dbl(A(2), &d)) { o_err(o, "ERR value is not a valid float"); return; }
-            cur += d;
-            if (isinf(cur)) { o_err(o, "ERR increment would produce NaN or Infinity"); return; }
-            snprintf(buf, sizeof(buf), "%.17g", cur);
-        } else {
-            long long cur = 0, d = NAME("INCR") ? 1 : NAME("DECR") ? -1 : 0;
-            if (ob && !num_ll(ob->s.p, ob->s.n, &cur)) { o_err(o, E_INT); return; }
-            if (by) { if (!num_ll(A(2), &d)) { o_err(o, E_INT); return; } if (NAME("DECRBY")) d = -d; }
-            if ((d > 0 && cur > LLONG_MAX - d) || (d < 0 && cur < LLONG_MIN - d)) { o_err(o, "ERR increment or decrement would overflow"); return; }
-            cur += d;
-            snprintf(buf, sizeof(buf), "%lld", cur);
-        }
-        if (!ob && !(ob = key_new(r, o->db, A(1), T_STR))) { o_err(o, E_OOM); return; }
-        char* nv = strdup(buf);
-        if (!nv) { o_err(o, E_OOM); return; }
-        r->bytes += (long long)strlen(buf) - (long long)ob->s.n;
-        free(ob->s.p);
-        ob->s.p = nv;
-        ob->s.n = strlen(buf);
-        touched(r, ob);
-        if (NAME("INCRBYFLOAT")) o_str(o, buf); else o_fmt(o, ":%s\r\n", buf);
-        return;
-    }
-    if (NAME("APPEND")) {
-        ARGC(3);
-        DNode* x = key_get(r, o->db, A(1));
-        Obj* ob = x ? x->v : NULL;
-        if (ob && ob->type != T_STR) { o_err(o, E_TYPE); return; }
-        if (!mem_ok(r)) { o_err(o, E_OOM); return; }
-        if (!ob && !(ob = key_new(r, o->db, A(1), T_STR))) { o_err(o, E_OOM); return; }
-        char* nv = realloc(ob->s.p, ob->s.n + cmd->l[2] + 1);
-        if (!nv) { o_err(o, E_OOM); return; }
-        memcpy(nv + ob->s.n, cmd->a[2], cmd->l[2]);
-        ob->s.p = nv;
-        ob->s.n += cmd->l[2];
-        ob->s.p[ob->s.n] = '\0';
-        r->bytes += (long long)cmd->l[2];
-        touched(r, ob);
-        o_int(o, (long long)ob->s.n);
-        return;
     }
     // ── hash, insiemi, insiemi ordinati, liste: la chiave del tipo giusto ──
     int want = -1;
@@ -867,430 +1604,10 @@ static void run(Conn* conn, const Cmd* cmd) {
     bool writes = NAME("HSET") || NAME("HMSET") || NAME("HSETNX") || NAME("HINCRBY") || NAME("HINCRBYFLOAT") || NAME("SADD") ||
                   NAME("ZADD") || NAME("ZINCRBY") || NAME("LPUSH") || NAME("RPUSH") || NAME("RPOPLPUSH") || NAME("LMOVE");
     if (writes && !mem_ok(r)) { o_err(o, E_OOM); return; }
-    // ── hash ──
-    if (want == T_HASH) {
-        if (NAME("HSET") || NAME("HMSET") || NAME("HSETNX")) {
-            if (argc < 4 || argc % 2) { o_fmt(o, "-ERR wrong number of arguments for '%.*s' command\r\n", (int)nl, name); return; }
-            if (!ob && !(ob = key_new(r, o->db, A(1), T_HASH))) { o_err(o, E_OOM); return; }
-            long long added = 0;
-            for (int i = 2; i + 1 < argc; i += 2) {
-                DNode* f = d_find(&ob->d, A(i));
-                if (f && NAME("HSETNX")) { o_int(o, 0); return; }
-                Bstr* v = bs_new(A(i + 1));
-                if (!v) { o_err(o, E_OOM); return; }
-                if (f) { r->bytes += (long long)v->n - (long long)((Bstr*)f->v)->n; bs_free(f->v); free(f->v); f->v = v; }
-                else if (d_add(&ob->d, A(i), v)) { added++; r->bytes += 64 + (long long)cmd->l[i] + (long long)v->n; }
-                else { bs_free(v); free(v); o_err(o, E_OOM); return; }
-            }
-            touched(r, ob);
-            if (NAME("HMSET")) o_ok(o); else o_int(o, NAME("HSETNX") ? 1 : added);
-            return;
-        }
-        if (NAME("HGET")) { ARGC(3); DNode* f = ob ? d_find(&ob->d, A(2)) : NULL; if (f) o_bulk(o, ((Bstr*)f->v)->p, ((Bstr*)f->v)->n); else o_nil(o); return; }
-        if (NAME("HMGET")) {
-            ARGC(3);
-            o_arr(o, argc - 2);
-            for (int i = 2; i < argc; i++) { DNode* f = ob ? d_find(&ob->d, A(i)) : NULL; if (f) o_bulk(o, ((Bstr*)f->v)->p, ((Bstr*)f->v)->n); else o_nil(o); }
-            return;
-        }
-        if (NAME("HGETALL") || NAME("HKEYS") || NAME("HVALS")) {
-            bool all = NAME("HGETALL");
-            o_arr(o, ob ? (long long)ob->d.n * (all ? 2 : 1) : 0);
-            for (size_t i = 0; ob && i < ob->d.nb; i++)
-                for (DNode* f = ob->d.b[i]; f; f = f->next) {
-                    if (!NAME("HVALS")) o_bulk(o, f->k, f->kl);
-                    if (!NAME("HKEYS")) o_bulk(o, ((Bstr*)f->v)->p, ((Bstr*)f->v)->n);
-                }
-            return;
-        }
-        if (NAME("HDEL")) {
-            ARGC(3);
-            long long n = 0;
-            for (int i = 2; ob && i < argc; i++) {
-                bool f;
-                Bstr* v = d_del(&ob->d, A(i), &f);
-                if (f) { n++; r->bytes -= 64 + (long long)cmd->l[i] + (v ? (long long)v->n : 0); bs_free(v); free(v); }
-            }
-            if (n) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
-            o_int(o, n);
-            return;
-        }
-        if (NAME("HEXISTS")) { ARGC(3); o_int(o, ob && d_find(&ob->d, A(2)) ? 1 : 0); return; }
-        if (NAME("HLEN")) { o_int(o, ob ? (long long)ob->d.n : 0); return; }
-        if (NAME("HSTRLEN")) { ARGC(3); DNode* f = ob ? d_find(&ob->d, A(2)) : NULL; o_int(o, f ? (long long)((Bstr*)f->v)->n : 0); return; }
-        if (NAME("HINCRBY") || NAME("HINCRBYFLOAT")) {
-            ARGC(4);
-            if (!ob && !(ob = key_new(r, o->db, A(1), T_HASH))) { o_err(o, E_OOM); return; }
-            DNode* f = d_find(&ob->d, A(2));
-            char buf[64];
-            if (NAME("HINCRBY")) {
-                long long cur = 0, d;
-                if ((f && !num_ll(((Bstr*)f->v)->p, ((Bstr*)f->v)->n, &cur)) || !num_ll(A(3), &d)) { o_err(o, E_INT); return; }
-                if ((d > 0 && cur > LLONG_MAX - d) || (d < 0 && cur < LLONG_MIN - d)) { o_err(o, "ERR increment or decrement would overflow"); return; }
-                snprintf(buf, sizeof(buf), "%lld", cur + d);
-            } else {
-                double cur = 0, d;
-                if ((f && !num_dbl(((Bstr*)f->v)->p, ((Bstr*)f->v)->n, &cur)) || !num_dbl(A(3), &d)) { o_err(o, "ERR value is not a valid float"); return; }
-                snprintf(buf, sizeof(buf), "%.17g", cur + d);
-            }
-            Bstr* v = bs_new(buf, strlen(buf));
-            if (!v) { o_err(o, E_OOM); return; }
-            if (f) { bs_free(f->v); free(f->v); f->v = v; }
-            else if (!d_add(&ob->d, A(2), v)) { bs_free(v); free(v); o_err(o, E_OOM); return; }
-            else r->bytes += 64 + (long long)cmd->l[2] + (long long)v->n;
-            touched(r, ob);
-            if (NAME("HINCRBY")) o_fmt(o, ":%s\r\n", buf); else o_str(o, buf);
-            return;
-        }
-    }
-    // ── insiemi ──
-    if (want == T_SET) {
-        if (NAME("SADD")) {
-            ARGC(3);
-            if (!ob && !(ob = key_new(r, o->db, A(1), T_SET))) { o_err(o, E_OOM); return; }
-            long long n = 0;
-            for (int i = 2; i < argc; i++)
-                if (!d_find(&ob->d, A(i))) { if (!d_add(&ob->d, A(i), NULL)) { o_err(o, E_OOM); return; } n++; r->bytes += 48 + (long long)cmd->l[i]; }
-            touched(r, ob);
-            o_int(o, n);
-            return;
-        }
-        if (NAME("SREM")) {
-            ARGC(3);
-            long long n = 0;
-            for (int i = 2; ob && i < argc; i++) { bool f; d_del(&ob->d, A(i), &f); if (f) { n++; r->bytes -= 48 + (long long)cmd->l[i]; } }
-            if (n) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
-            o_int(o, n);
-            return;
-        }
-        if (NAME("SMEMBERS")) { o_arr(o, ob ? (long long)ob->d.n : 0); for (size_t i = 0; ob && i < ob->d.nb; i++) for (DNode* m = ob->d.b[i]; m; m = m->next) o_bulk(o, m->k, m->kl); return; }
-        if (NAME("SISMEMBER")) { ARGC(3); o_int(o, ob && d_find(&ob->d, A(2)) ? 1 : 0); return; }
-        if (NAME("SMISMEMBER")) { ARGC(3); o_arr(o, argc - 2); for (int i = 2; i < argc; i++) o_int(o, ob && d_find(&ob->d, A(i)) ? 1 : 0); return; }
-        if (NAME("SCARD")) { o_int(o, ob ? (long long)ob->d.n : 0); return; }
-        if (NAME("SPOP")) {
-            if (!ob || !ob->d.n) { o_nil(o); return; }
-            for (size_t i = 0; i < ob->d.nb; i++)
-                if (ob->d.b[i]) {
-                    DNode* m = ob->d.b[i];
-                    o_bulk(o, m->k, m->kl);
-                    r->bytes -= 48 + (long long)m->kl;
-                    bool f;
-                    char* kc = malloc(m->kl + 1);
-                    size_t kl = m->kl;
-                    if (kc) { memcpy(kc, m->k, kl); d_del(&ob->d, kc, kl, &f); free(kc); }
-                    break;
-                }
-            touched(r, ob);
-            if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
-            return;
-        }
-        if (NAME("SINTER") || NAME("SUNION") || NAME("SDIFF")) {
-            // il risultato si costruisce in un dizionario temporaneo
-            Dict res = {0};
-            for (int k = 1; k < argc; k++) {
-                DNode* kx = key_get(r, o->db, A(k));
-                Obj* s2 = kx ? kx->v : NULL;
-                if (s2 && s2->type != T_SET) { o_err(o, E_TYPE); goto set_done; }
-                if (k == 1 || NAME("SUNION")) {
-                    for (size_t i = 0; s2 && i < s2->d.nb; i++) for (DNode* m = s2->d.b[i]; m; m = m->next) if (!d_find(&res, m->k, m->kl)) d_add(&res, m->k, m->kl, NULL);
-                    if (NAME("SINTER") && !s2) { for (size_t i = 0; i < res.nb; i++) for (DNode* m = res.b[i]; m; ) { DNode* nx = m->next; free(m); m = nx; } free(res.b); memset(&res, 0, sizeof(res)); }
-                } else {
-                    for (size_t i = 0; i < res.nb; i++)
-                        for (DNode** pp = &res.b[i]; *pp; ) {
-                            bool in = s2 && d_find(&s2->d, (*pp)->k, (*pp)->kl);
-                            if ((NAME("SINTER") && !in) || (NAME("SDIFF") && in)) { DNode* dn = *pp; *pp = dn->next; free(dn); res.n--; }
-                            else pp = &(*pp)->next;
-                        }
-                }
-            }
-            o_arr(o, (long long)res.n);
-            for (size_t i = 0; i < res.nb; i++) for (DNode* m = res.b[i]; m; m = m->next) o_bulk(o, m->k, m->kl);
-        set_done:
-            for (size_t i = 0; i < res.nb; i++) for (DNode* m = res.b[i]; m; ) { DNode* nx = m->next; free(m); m = nx; }
-            free(res.b);
-            return;
-        }
-    }
-    // ── insiemi ordinati ──
-    if (want == T_ZSET) {
-        if (NAME("ZADD") || NAME("ZINCRBY")) {
-            bool incr = NAME("ZINCRBY"), nx = false, xx = false, ch = false, gt = false, lt = false;
-            int i = 2;
-            while (!incr && i < argc) {
-                if (IS(i, "NX")) nx = true; else if (IS(i, "XX")) xx = true; else if (IS(i, "CH")) ch = true;
-                else if (IS(i, "GT")) gt = true; else if (IS(i, "LT")) lt = true; else if (IS(i, "INCR")) incr = true; else break;
-                i++;
-            }
-            if (i >= argc || (argc - i) % 2) { o_err(o, E_SYNTAX); return; }
-            if (!ob && !(ob = key_new(r, o->db, A(1), T_ZSET))) { o_err(o, E_OOM); return; }
-            long long n = 0;
-            double last = 0;
-            bool have_last = false;
-            for (; i + 1 < argc; i += 2) {
-                double sc;
-                if (!num_dbl(A(i), &sc)) { o_err(o, "ERR value is not a valid float"); return; }
-                DNode* m = d_find(&ob->d, A(i + 1));
-                if ((nx && m) || (xx && !m)) continue;
-                double nv = m && incr ? *(double*)m->v + sc : sc;
-                if (m && ((gt && nv <= *(double*)m->v) || (lt && nv >= *(double*)m->v))) continue;
-                if (m) { if (*(double*)m->v != nv) { if (ch) n++; *(double*)m->v = nv; } }
-                else {
-                    double* pv = malloc(sizeof(double));
-                    if (!pv) { o_err(o, E_OOM); return; }
-                    *pv = nv;
-                    if (!d_add(&ob->d, A(i + 1), pv)) { free(pv); o_err(o, E_OOM); return; }
-                    r->bytes += 56 + (long long)cmd->l[i + 1];
-                    n++;
-                }
-                last = nv;
-                have_last = true;
-            }
-            if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
-            else touched(r, ob);
-            if (incr) { if (have_last) o_dbl(o, last); else o_nil(o); } else o_int(o, n);
-            return;
-        }
-        if (NAME("ZSCORE")) { ARGC(3); DNode* m = ob ? d_find(&ob->d, A(2)) : NULL; if (m) o_dbl(o, *(double*)m->v); else o_nil(o); return; }
-        if (NAME("ZCARD")) { o_int(o, ob ? (long long)ob->d.n : 0); return; }
-        if (NAME("ZREM")) {
-            ARGC(3);
-            long long n = 0;
-            for (int i = 2; ob && i < argc; i++) { bool f; double* v = d_del(&ob->d, A(i), &f); if (f) { n++; free(v); r->bytes -= 56 + (long long)cmd->l[i]; } }
-            if (n) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
-            o_int(o, n);
-            return;
-        }
-        if (NAME("ZRANGE") || NAME("ZREVRANGE") || NAME("ZRANGEBYSCORE") || NAME("ZREVRANGEBYSCORE") || NAME("ZCOUNT") ||
-            NAME("ZREMRANGEBYSCORE") || NAME("ZREMRANGEBYRANK") || NAME("ZRANK") || NAME("ZREVRANK") || NAME("ZPOPMIN") || NAME("ZPOPMAX")) {
-            size_t n = 0;
-            ZItem* v = ob ? z_sorted(ob, &n) : NULL;
-            bool rev = NAME("ZREVRANGE") || NAME("ZREVRANGEBYSCORE") || NAME("ZREVRANK") || NAME("ZPOPMAX");
-            bool byscore = NAME("ZRANGEBYSCORE") || NAME("ZREVRANGEBYSCORE") || NAME("ZCOUNT") || NAME("ZREMRANGEBYSCORE");
-            bool withscores = false;
-            long long off = 0, lim = -1;
-            for (int i = 4; i < argc; i++) {
-                if (IS(i, "WITHSCORES")) withscores = true;
-                else if (IS(i, "BYSCORE")) byscore = true;
-                else if (IS(i, "REV")) rev = !rev;
-                else if (IS(i, "LIMIT") && i + 2 < argc) { if (!num_ll(A(i + 1), &off) || !num_ll(A(i + 2), &lim)) { free(v); o_err(o, E_INT); return; } i += 2; }
-            }
-            if (NAME("ZRANK") || NAME("ZREVRANK")) {
-                ARGC(3);
-                long long rk = -1;
-                for (size_t i = 0; i < n; i++) if (v[i].ml == cmd->l[2] && !memcmp(v[i].m, cmd->a[2], v[i].ml)) rk = (long long)i;
-                if (rk < 0) o_nil(o); else o_int(o, rev ? (long long)n - 1 - rk : rk);
-                free(v);
-                return;
-            }
-            if (NAME("ZPOPMIN") || NAME("ZPOPMAX")) {
-                long long cnt = 1;
-                if (argc > 2 && (!num_ll(A(2), &cnt) || cnt < 0)) { free(v); o_err(o, E_INT); return; }
-                if ((size_t)cnt > n) cnt = (long long)n;
-                o_arr(o, cnt * 2);
-                for (long long i = 0; i < cnt; i++) {
-                    ZItem* it = &v[rev ? n - 1 - (size_t)i : (size_t)i];
-                    o_bulk(o, it->m, it->ml);
-                    o_dbl(o, it->sc);
-                }
-                for (long long i = 0; i < cnt; i++) {
-                    ZItem* it = &v[rev ? n - 1 - (size_t)i : (size_t)i];
-                    char* mc = malloc(it->ml + 1);
-                    size_t ml = it->ml;
-                    if (mc) { memcpy(mc, it->m, ml); bool f; double* pv = d_del(&ob->d, mc, ml, &f); free(pv); free(mc); r->bytes -= 56 + (long long)ml; }
-                }
-                free(v);
-                if (ob && cnt) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
-                return;
-            }
-            ARGC(4);
-            // indici [from, to] nell'ordine scelto
-            long long from = 0, to = -1;
-            if (byscore) {
-                double lo, hi;
-                bool elo, ehi;
-                const char* a1 = cmd->a[2]; size_t l1 = cmd->l[2];
-                const char* a2 = cmd->a[3]; size_t l2 = cmd->l[3];
-                if (rev && !NAME("ZCOUNT") && !NAME("ZREMRANGEBYSCORE")) { const char* t = a1; a1 = a2; a2 = t; size_t tl = l1; l1 = l2; l2 = tl; }
-                if (!z_bound(a1, l1, &lo, &elo) || !z_bound(a2, l2, &hi, &ehi)) { free(v); o_err(o, "ERR min or max is not a float"); return; }
-                long long a = -1, b = -1;
-                for (size_t i = 0; i < n; i++) {
-                    bool in = (elo ? v[i].sc > lo : v[i].sc >= lo) && (ehi ? v[i].sc < hi : v[i].sc <= hi);
-                    if (in) { if (a < 0) a = (long long)i; b = (long long)i; }
-                }
-                if (a < 0) { from = 1; to = 0; } else { from = a; to = b; }
-                if (rev) { long long t = (long long)n - 1 - to; to = (long long)n - 1 - from; from = t; }
-            } else {
-                if (!num_ll(A(2), &from) || !num_ll(A(3), &to)) { free(v); o_err(o, E_INT); return; }
-                if (from < 0) from += (long long)n;
-                if (to < 0) to += (long long)n;
-                if (from < 0) from = 0;
-                if (to >= (long long)n) to = (long long)n - 1;
-            }
-            if (byscore && lim >= 0 && !NAME("ZCOUNT")) { from += off; if (lim >= 0 && from + lim - 1 < to) to = from + lim - 1; }
-            else if (byscore && off) from += off;
-            long long cnt = to >= from ? to - from + 1 : 0;
-            if (NAME("ZCOUNT")) { o_int(o, cnt); free(v); return; }
-            if (NAME("ZREMRANGEBYSCORE") || NAME("ZREMRANGEBYRANK")) {
-                for (long long i = from; i <= to; i++) {
-                    ZItem* it = &v[(size_t)i];
-                    char* mc = malloc(it->ml + 1);
-                    size_t ml = it->ml;
-                    if (mc) { memcpy(mc, it->m, ml); bool f; double* pv = d_del(&ob->d, mc, ml, &f); free(pv); free(mc); r->bytes -= 56 + (long long)ml; }
-                }
-                free(v);
-                if (ob && cnt) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
-                o_int(o, cnt);
-                return;
-            }
-            o_arr(o, withscores ? cnt * 2 : cnt);
-            for (long long i = from; i <= to; i++) {
-                ZItem* it = &v[rev ? n - 1 - (size_t)i : (size_t)i];
-                o_bulk(o, it->m, it->ml);
-                if (withscores) o_dbl(o, it->sc);
-            }
-            free(v);
-            return;
-        }
-        o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
-        return;
-    }
-    // ── liste ──
-    if (want == T_LIST) {
-        if (NAME("LPUSH") || NAME("RPUSH") || NAME("LPUSHX") || NAME("RPUSHX")) {
-            ARGC(3);
-            bool left = name[0] == 'L' || name[0] == 'l', onlyx = name[nl - 1] == 'X' || name[nl - 1] == 'x';
-            if (!ob && onlyx) { o_int(o, 0); return; }
-            if (!ob && !(ob = key_new(r, o->db, A(1), T_LIST))) { o_err(o, E_OOM); return; }
-            for (int i = 2; i < argc; i++) { if (!l_push(ob, A(i), left)) { o_err(o, E_OOM); return; } r->bytes += 24 + (long long)cmd->l[i]; }
-            touched(r, ob);
-            rc_broadcast(&r->cv);                      // (chi aspetta in BLPOP)
-            o_int(o, (long long)ob->ln);
-            return;
-        }
-        if (NAME("LPOP") || NAME("RPOP")) {
-            bool left = name[0] == 'L' || name[0] == 'l';
-            long long cnt = -1;
-            if (argc > 2 && (!num_ll(A(2), &cnt) || cnt < 0)) { o_err(o, E_INT); return; }
-            if (!ob) { if (cnt >= 0) o_raw(o, "*-1\r\n", 5); else o_nil(o); return; }
-            long long k = cnt < 0 ? 1 : cnt;
-            if (k > (long long)ob->ln) k = (long long)ob->ln;
-            if (cnt >= 0) o_arr(o, k);
-            for (long long i = 0; i < k; i++) { Bstr b = l_pop(ob, left); o_bulk(o, b.p, b.n); r->bytes -= 24 + (long long)b.n; free(b.p); }
-            touched(r, ob);
-            if (!ob->ln) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
-            return;
-        }
-        if (NAME("LLEN")) { o_int(o, ob ? (long long)ob->ln : 0); return; }
-        if (NAME("LINDEX")) {
-            ARGC(3);
-            long long i;
-            if (!num_ll(A(2), &i)) { o_err(o, E_INT); return; }
-            if (!ob) { o_nil(o); return; }
-            if (i < 0) i += (long long)ob->ln;
-            if (i < 0 || i >= (long long)ob->ln) { o_nil(o); return; }
-            Bstr* b = l_at(ob, i);
-            o_bulk(o, b->p, b->n);
-            return;
-        }
-        if (NAME("LRANGE") || NAME("LTRIM")) {
-            ARGC(4);
-            long long a, b;
-            if (!num_ll(A(2), &a) || !num_ll(A(3), &b)) { o_err(o, E_INT); return; }
-            long long n = ob ? (long long)ob->ln : 0;
-            if (a < 0) a += n;
-            if (b < 0) b += n;
-            if (a < 0) a = 0;
-            if (b >= n) b = n - 1;
-            if (NAME("LRANGE")) {
-                o_arr(o, b >= a ? b - a + 1 : 0);
-                for (long long i = a; i <= b; i++) { Bstr* e = l_at(ob, i); o_bulk(o, e->p, e->n); }
-                return;
-            }
-            if (ob) {                                   // LTRIM: tiene [a, b]
-                long long keep_from = a, keep_to = b;
-                if (keep_from > keep_to) { keep_from = 0; keep_to = -1; }
-                for (long long i = 0; i < keep_from; i++) { Bstr e = l_pop(ob, true); r->bytes -= 24 + (long long)e.n; free(e.p); }
-                long long after = (long long)ob->ln - (keep_to - keep_from + 1);
-                for (long long i = 0; i < after; i++) { Bstr e = l_pop(ob, false); r->bytes -= 24 + (long long)e.n; free(e.p); }
-                touched(r, ob);
-                if (!ob->ln) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
-            }
-            o_ok(o);
-            return;
-        }
-        if (NAME("LSET")) {
-            ARGC(4);
-            long long i;
-            if (!num_ll(A(2), &i)) { o_err(o, E_INT); return; }
-            if (!ob) { o_err(o, "ERR no such key"); return; }
-            if (i < 0) i += (long long)ob->ln;
-            if (i < 0 || i >= (long long)ob->ln) { o_err(o, "ERR index out of range"); return; }
-            Bstr* e = l_at(ob, i);
-            char* nv = malloc(cmd->l[3] + 1);
-            if (!nv) { o_err(o, E_OOM); return; }
-            memcpy(nv, cmd->a[3], cmd->l[3]);
-            nv[cmd->l[3]] = '\0';
-            r->bytes += (long long)cmd->l[3] - (long long)e->n;
-            free(e->p);
-            e->p = nv;
-            e->n = cmd->l[3];
-            touched(r, ob);
-            o_ok(o);
-            return;
-        }
-        if (NAME("LREM")) {
-            ARGC(4);
-            long long cnt;
-            if (!num_ll(A(2), &cnt)) { o_err(o, E_INT); return; }
-            if (!ob) { o_int(o, 0); return; }
-            // si ricostruisce la lista senza gli elementi tolti
-            long long removed = 0, n = (long long)ob->ln;
-            Bstr* keep = malloc(sizeof(Bstr) * (size_t)(n ? n : 1));
-            if (!keep) { o_err(o, E_OOM); return; }
-            bool* drop = calloc((size_t)(n ? n : 1), 1);
-            if (!drop) { free(keep); o_err(o, E_OOM); return; }
-            long long lim = cnt < 0 ? -cnt : cnt;
-            for (long long k = 0; k < n; k++) {
-                long long i = cnt < 0 ? n - 1 - k : k;
-                Bstr* e = l_at(ob, i);
-                if (e->n == cmd->l[3] && !memcmp(e->p, cmd->a[3], e->n) && (!lim || removed < lim)) { drop[i] = true; removed++; }
-            }
-            long long kn = 0;
-            for (long long i = 0; i < n; i++) { Bstr* e = l_at(ob, i); if (drop[i]) { r->bytes -= 24 + (long long)e->n; free(e->p); } else keep[kn++] = *e; }
-            free(ob->l);
-            ob->l = keep;
-            ob->lc = (size_t)(n ? n : 1);
-            ob->lh = 0;
-            ob->ln = (size_t)kn;
-            free(drop);
-            if (removed) touched(r, ob);
-            if (!ob->ln) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
-            o_int(o, removed);
-            return;
-        }
-        if (NAME("RPOPLPUSH") || NAME("LMOVE")) {
-            ARGC(NAME("LMOVE") ? 5 : 3);
-            bool from_left = NAME("LMOVE") && IS(3, "LEFT"), to_left = !NAME("LMOVE") || IS(4, "LEFT");
-            if (!ob || !ob->ln) { o_nil(o); return; }
-            DNode* dx = key_get(r, o->db, A(2));
-            Obj* dst = dx ? dx->v : NULL;
-            if (dst && dst->type != T_LIST) { o_err(o, E_TYPE); return; }
-            Bstr e = l_pop(ob, from_left);
-            touched(r, ob);
-            if (!dst) {
-                if (!ob->ln && cmd->l[1] == cmd->l[2] && !memcmp(cmd->a[1], cmd->a[2], cmd->l[1])) dst = ob;   // stessa lista
-                else if (!(dst = key_new(r, o->db, A(2), T_LIST))) { free(e.p); o_err(o, E_OOM); return; }
-            }
-            bool ok = l_push(dst, e.p, e.n, to_left);
-            o_bulk(o, e.p, e.n);
-            free(e.p);
-            if (!ok) return;
-            touched(r, dst);
-            if (!ob->ln && dst != ob) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); }
-            rc_broadcast(&r->cv);
-            return;
-        }
-    }
+    if (want == T_HASH) { rt_hash(conn, cmd, x, ob); return; }
+    if (want == T_SET) { rt_set(conn, cmd, x, ob); return; }
+    if (want == T_ZSET) { rt_zset(conn, cmd, x, ob); return; }
+    if (want == T_LIST) { rt_list(conn, cmd, x, ob); return; }
     o_fmt(o, "-ERR unknown command '%.*s'\r\n", (int)(nl < 40 ? nl : 40), name);
 #undef NAME
 #undef ARGC
