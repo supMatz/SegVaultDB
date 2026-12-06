@@ -1027,129 +1027,316 @@ static char* json_of(const EvalVal* v) {
     return sj_quote(s);
 }
 
+static bool em_json_modify(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen) {
+    EvalVal d;
+    eval_expr(e->args[0], c, &d);
+    if (d.null) { ev_null(out); return true; }
+    char* doc = sv_strdup(ev_s(&d));
+    int op = FIS("JSON_SET") ? 0 : FIS("JSON_INSERT") ? 1 : FIS("JSON_REPLACE") ? 2 : FIS("JSON_REMOVE") ? 3 :
+             FIS("JSON_ARRAY_APPEND") ? 4 : 5;
+    int step = op == 3 ? 1 : 2;
+    if (op != 3 && e->nargs % 2 == 0) { free(doc); ctx_error(c, "Wrong number of arguments for %s", f); ev_null(out); return true; }
+    for (int i = 1; doc && i < e->nargs; i += step) {
+        EvalVal pv, vv;
+        eval_expr(e->args[i], c, &pv);
+        if (pv.null) { free(doc); doc = NULL; break; }
+        char* val = NULL;
+        if (op != 3) { eval_expr(e->args[i + 1], c, &vv); val = json_of(&vv); }
+        char* nd = sj_modify(doc, ev_s(&pv), val ? val : "", op);
+        free(val);
+        free(doc);
+        doc = nd;
+        if (!doc) { ctx_error(c, "Invalid JSON document or path in %s", f); ev_null(out); return true; }
+    }
+    if (!doc) { ev_null(out); return true; }
+    char* nd = sj_normalize(doc, strlen(doc));
+    free(doc);
+    if (!nd) { ctx_error(c, "%s", "Out of memory"); ev_null(out); return true; }
+    ev_set_text(c, out, nd, strlen(nd));
+    free(nd);
+    return true;
+}
+
+static bool em_json(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen) {
+    bool known = FIS("JSON_KEYS") || FIS("JSON_CONTAINS") || FIS("JSON_CONTAINS_PATH") || FIS("JSON_SEARCH") ||
+                 FIS("JSON_PRETTY") || FIS("JSON_DEPTH") || FIS("JSON_MERGE_PATCH") || FIS("JSON_QUOTE") ||
+                 FIS("JSON_STORAGE_SIZE") || FIS("JSON_MERGE_PRESERVE") || FIS("JSON_MERGE");
+    if (!known) return false;
+    EvalVal d;
+    eval_expr(e->args[0], c, &d);
+    if (FIS("JSON_QUOTE")) {
+        if (d.null) { ev_null(out); return true; }
+        char* q = sj_quote(ev_s(&d));
+        if (q) { ev_set_text(c, out, q, strlen(q)); free(q); } else ev_null(out);
+        return true;
+    }
+    if (d.null) { ev_null(out); return true; }
+    const char* doc = ev_s(&d);
+    if (FIS("JSON_STORAGE_SIZE")) { ev_int(out, (int64_t)strlen(doc)); return true; }
+    if (!sj_valid(doc)) { ctx_error(c, "Invalid JSON text in argument 1 to function %s", f); ev_null(out); return true; }
+    char* docc = sv_strdup(doc);                         // il testo può puntare a un buffer che le prossime valutazioni cambiano
+    if (!docc) { ev_null(out); return true; }
+    char* r = NULL;
+    if (FIS("JSON_KEYS") || FIS("JSON_DEPTH") || FIS("JSON_PRETTY")) {
+        const char* v = docc; size_t vl = strlen(docc);
+        if (e->nargs > 1) {
+            EvalVal pv; eval_expr(e->args[1], c, &pv);
+            if (pv.null || !sj_extract(docc, ev_s(&pv), &v, &vl)) { free(docc); ev_null(out); return true; }
+        }
+        if (FIS("JSON_DEPTH")) { ev_int(out, sj_depth(v)); free(docc); return true; }
+        if (FIS("JSON_PRETTY")) r = sj_pretty(docc);
+        else {
+            char* tmp = sv_malloc(vl + 1);                       // (strndup non c'è su MinGW)
+            if (tmp) { memcpy(tmp, v, vl); tmp[vl] = '\0'; }
+            r = tmp ? sj_keys(tmp, vl) : NULL;
+            free(tmp);
+        }
+    } else if (FIS("JSON_CONTAINS")) {
+        EvalVal cv; eval_expr(e->args[1], c, &cv);
+        if (cv.null) { free(docc); ev_null(out); return true; }
+        char* cand = sv_strdup(ev_s(&cv));
+        const char* v = docc; size_t vl = strlen(docc);
+        bool ok = cand && sj_valid(cand);
+        if (ok && e->nargs > 2) {
+            EvalVal pv; eval_expr(e->args[2], c, &pv);
+            if (pv.null || !sj_extract(docc, ev_s(&pv), &v, &vl)) { free(cand); free(docc); ev_null(out); return true; }
+        }
+        if (!ok) { free(cand); free(docc); ctx_error(c, "%s", "Invalid JSON text in argument 2 to function JSON_CONTAINS"); ev_null(out); return true; }
+        ev_int(out, sj_contains(v, vl, cand, strlen(cand)));
+        free(cand); free(docc);
+        return true;
+    } else if (FIS("JSON_CONTAINS_PATH")) {
+        EvalVal mv; eval_expr(e->args[1], c, &mv);
+        bool all = !mv.null && !strcasecmp(ev_s(&mv), "all");
+        int hits = 0, n = 0;
+        for (int i = 2; i < e->nargs; i++) {
+            EvalVal pv; eval_expr(e->args[i], c, &pv);
+            const char* v; size_t vl;
+            n++;
+            if (!pv.null && sj_extract(docc, ev_s(&pv), &v, &vl)) hits++;
+        }
+        ev_int(out, all ? hits == n : hits > 0);
+        free(docc);
+        return true;
+    } else if (FIS("JSON_SEARCH")) {
+        EvalVal mv, sv; eval_expr(e->args[1], c, &mv);
+        bool all = !mv.null && !strcasecmp(ev_s(&mv), "all");
+        eval_expr(e->args[2], c, &sv);
+        if (sv.null) { free(docc); ev_null(out); return true; }
+        char* pat = sv_strdup(ev_s(&sv));
+        r = pat ? sj_search(docc, all, pat) : NULL;
+        free(pat);
+    } else {                                              // JSON_MERGE_PATCH / JSON_MERGE_PRESERVE (a, b, ...)
+        bool patch = FIS("JSON_MERGE_PATCH");
+        r = docc; docc = NULL;
+        for (int i = 1; r && i < e->nargs; i++) {
+            EvalVal pv; eval_expr(e->args[i], c, &pv);
+            if (pv.null) { free(r); r = NULL; break; }
+            if (!sj_valid(ev_s(&pv))) { free(r); ctx_error(c, "Invalid JSON text in argument to function %s", f); ev_null(out); return true; }
+            char* nr = patch ? sj_merge_patch(r, ev_s(&pv)) : sj_merge_preserve(r, ev_s(&pv));
+            free(r);
+            r = nr;
+        }
+    }
+    free(docc);
+    if (!r) { ev_null(out); return true; }
+    if (!strncmp(f, "JSON_MERGE", 10)) { char* nr = sj_normalize(r, strlen(r)); free(r); r = nr; if (!r) { ev_null(out); return true; } }
+    ev_set_text(c, out, r, strlen(r));
+    free(r);
+    return true;
+}
+
+// MAKE_SET(bit, s1, s2, ...): le stringhe dei bit accesi
+static bool em_make_set(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    if (a[0].null) { ev_null(out); return true; }
+    uint64_t bits = bit_operand(&a[0]);
+    TextBuf tb = {0};
+    int n = 0;
+    for (int i = 1; i < e->nargs && i <= 64; i++) {
+        if (!(bits >> (i - 1) & 1)) continue;
+        EvalVal v; eval_expr(e->args[i], c, &v);
+        if (v.null) continue;
+        if (n++) tb_put(&tb, ",", 1);
+        tb_put(&tb, ev_s(&v), strlen(ev_s(&v)));
+    }
+    if (!tb.p) { ev_set_text(c, out, "", 0); return true; }
+    tb_result(c, out, &tb);
+    return true;
+}
+
+// iniziali maiuscole
+static bool em_initcap(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    const char* sv = ev_s(&a[0]);
+    size_t n = strlen(sv);
+    char* t = sv_malloc(n + 1);
+    if (!t) { ev_null(out); return true; }
+    bool start = true;
+    for (size_t i = 0; i <= n; i++) {
+        unsigned char ch = (unsigned char)sv[i];
+        t[i] = (char)(ch >= 0x80 ? ch : start ? toupper(ch) : tolower(ch));
+        start = !(isalnum(ch) || ch >= 0x80);
+    }
+    ev_set_text(c, out, t, n);
+    free(t);
+    return true;
+}
+
+// n-esimo pezzo (da 1; negativo: dalla fine)
+static bool em_split_part(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    const char* sv = ev_s(&a[0]);
+    char* sc = sv_strdup(sv);
+    char* dl = sv_strdup(ev_s(&a[1]));
+    long n = (long)ev_as_num(&a[2]);
+    if (!sc || !dl || n == 0) { free(sc); free(dl); if (n == 0) ctx_error(c, "%s", "SPLIT_PART field position must not be zero"); ev_null(out); return true; }
+    size_t dlen = strlen(dl);
+    const char* parts[1024];
+    size_t lens[1024];
+    int np = 0;
+    const char* p = sc;
+    for (;;) {
+        const char* q = dlen ? strstr(p, dl) : NULL;
+        if (np < 1024) { parts[np] = p; lens[np] = q ? (size_t)(q - p) : strlen(p); np++; }
+        if (!q) break;
+        p = q + dlen;
+    }
+    long k = n > 0 ? n - 1 : np + n;
+    if (k >= 0 && k < np) ev_set_text(c, out, parts[k], lens[k]); else ev_set_text(c, out, "", 0);
+    free(sc); free(dl);
+    return true;
+}
+
+// caratteri di from sostituiti da quelli di to (tolti se to è più corto)
+static bool em_translate(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    char* sv = sv_strdup(ev_s(&a[0]));
+    char* fr = sv_strdup(ev_s(&a[1]));
+    char* to = sv_strdup(ev_s(&a[2]));
+    if (!sv || !fr || !to) { free(sv); free(fr); free(to); ev_null(out); return true; }
+    size_t tl = strlen(to), k = 0;
+    for (size_t i = 0; sv[i]; i++) {
+        char* hit = strchr(fr, sv[i]);
+        if (!hit) { sv[k++] = sv[i]; continue; }
+        size_t pos = (size_t)(hit - fr);
+        if (pos < tl) sv[k++] = to[pos];
+    }
+    sv[k] = '\0';
+    ev_set_text(c, out, sv, k);
+    free(sv); free(fr); free(to);
+    return true;
+}
+
+// CONV(n, da_base, a_base), basi 2..36
+static bool em_conv(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    char b[256];
+    int fb = (int)ev_as_num(&a[1]), tbase = (int)ev_as_num(&a[2]);
+    if (fb < 0) fb = -fb;
+    bool neg_out = tbase < 0;
+    if (tbase < 0) tbase = -tbase;
+    if (fb < 2 || fb > 36 || tbase < 2 || tbase > 36) { ev_null(out); return true; }
+    const char* sv = ev_s(&a[0]);
+    bool neg = *sv == '-';
+    if (neg) sv++;
+    uint64_t v = 0;
+    for (; *sv; sv++) {
+        int d = isdigit((unsigned char)*sv) ? *sv - '0' : isalpha((unsigned char)*sv) ? toupper((unsigned char)*sv) - 'A' + 10 : 99;
+        if (d >= fb) break;
+        v = v * (uint64_t)fb + (uint64_t)d;
+    }
+    if (neg && !neg_out) v = (uint64_t)(-(int64_t)v);
+    char tmp[80];
+    int k = 0;
+    do { int d = (int)(v % (uint64_t)tbase); tmp[k++] = (char)(d < 10 ? '0' + d : 'A' + d - 10); v /= (uint64_t)tbase; } while (v && k < 79);
+    int o = 0;
+    if (neg && neg_out) b[o++] = '-';
+    while (k) b[o++] = tmp[--k];
+    ev_set_text(c, out, b, (size_t)o);
+    return true;
+}
+
+static bool em_soundex(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    char b[256];
+    static const char* const CODE = "01230120022455012623010202";   // A..Z
+    const char* sv = ev_s(&a[0]);
+    int k = 0;
+    char last = 0;
+    for (; *sv && k < 64; sv++) {
+        if (!isalpha((unsigned char)*sv)) continue;
+        char u = (char)toupper((unsigned char)*sv);
+        char d = CODE[u - 'A'];
+        if (k == 0) { b[k++] = u; last = d; continue; }
+        if (d != '0' && d != last) b[k++] = d;
+        if (u != 'H' && u != 'W') last = d;
+    }
+    while (k > 0 && k < 4) b[k++] = '0';
+    ev_set_text(c, out, b, (size_t)k);
+    return true;
+}
+
+// OVERLAY(s PLACING r FROM n [FOR m])
+static bool em_overlay(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    const char* sv = ev_s(&a[0]);
+    size_t sl = strlen(sv);
+    char* sc = sv_strdup(sv);
+    char* r = sv_strdup(ev_s(&a[1]));
+    long from = (long)ev_as_num(&a[2]);
+    long len = na > 3 ? (long)ev_as_num(&a[3]) : (long)(r ? strlen(r) : 0);
+    if (!sc || !r || from < 1) { free(sc); free(r); ev_null(out); return true; }
+    size_t st = (size_t)(from - 1) < sl ? (size_t)(from - 1) : sl;
+    size_t en = len < 0 ? st : st + (size_t)len < sl ? st + (size_t)len : sl;
+    TextBuf tb = {0};
+    tb_put(&tb, sc, st); tb_put(&tb, r, strlen(r)); tb_put(&tb, sc + en, sl - en);
+    free(sc); free(r);
+    if (!tb.p) { ev_set_text(c, out, "", 0); return true; }
+    tb_result(c, out, &tb);
+    return true;
+}
+
+// occorrenze del modello
+static bool em_regexp_count(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    char* sv = sv_strdup(ev_s(&a[0]));
+    char* pat = sv_strdup(ev_s(&a[1]));
+    long n = 0;
+    char rerr[200];
+    bool owned = false;
+    SvRegex* re = sv && pat ? sv_regex_cached(pat, false, rerr, sizeof(rerr), &owned) : NULL;
+    if (sv && pat && !re) { free(sv); free(pat); ctx_error(c, "%s", "Invalid regular expression"); ev_null(out); return true; }
+    size_t from = 0, so, eo, sl = sv ? strlen(sv) : 0;
+    sv_regex_take_limit();
+    while (re && from <= sl && sv_regex_search(re, sv, from, &so, &eo)) { n++; from = eo > so ? eo : so + 1; }
+    if (owned) sv_regex_free(re);
+    free(sv); free(pat);
+    if (regex_limit_error(c, out)) return true;
+    ev_int(out, n);
+    return true;
+}
+
+// EXPORT_SET(bit, on, off [, sep [, n]])
+static bool em_export_set(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
+    uint64_t bits = bit_operand(&a[0]);
+    char* on = sv_strdup(ev_s(&a[1]));
+    char* off = sv_strdup(ev_s(&a[2]));
+    char* sep = sv_strdup(na > 3 ? ev_s(&a[3]) : ",");
+    int nb = na > 4 ? (int)ev_as_num(&a[4]) : 64;
+    if (nb < 0 || nb > 64) nb = 64;
+    TextBuf tb = {0};
+    for (int i = 0; on && off && sep && i < nb; i++) {
+        if (i) tb_put(&tb, sep, strlen(sep));
+        const char* w = (bits >> i & 1) ? on : off;
+        tb_put(&tb, w, strlen(w));
+    }
+    free(on); free(off); free(sep);
+    if (!tb.p) { ev_set_text(c, out, "", 0); return true; }
+    tb_result(c, out, &tb);
+    return true;
+}
+
 // funzioni JSON di modifica / ricerca e funzioni di testo e date di PostgreSQL / MySQL
 static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     const char* f = e->func;
     const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
     bool jmod = FIS("JSON_SET") || FIS("JSON_INSERT") || FIS("JSON_REPLACE") || FIS("JSON_REMOVE") ||
                 FIS("JSON_ARRAY_APPEND") || FIS("JSON_ARRAY_INSERT");
-    if (jmod) {
-        EvalVal d;
-        eval_expr(e->args[0], c, &d);
-        if (d.null) { ev_null(out); return true; }
-        char* doc = sv_strdup(ev_s(&d));
-        int op = FIS("JSON_SET") ? 0 : FIS("JSON_INSERT") ? 1 : FIS("JSON_REPLACE") ? 2 : FIS("JSON_REMOVE") ? 3 :
-                 FIS("JSON_ARRAY_APPEND") ? 4 : 5;
-        int step = op == 3 ? 1 : 2;
-        if (op != 3 && e->nargs % 2 == 0) { free(doc); ctx_error(c, "Wrong number of arguments for %s", f); ev_null(out); return true; }
-        for (int i = 1; doc && i < e->nargs; i += step) {
-            EvalVal pv, vv;
-            eval_expr(e->args[i], c, &pv);
-            if (pv.null) { free(doc); doc = NULL; break; }
-            char* val = NULL;
-            if (op != 3) { eval_expr(e->args[i + 1], c, &vv); val = json_of(&vv); }
-            char* nd = sj_modify(doc, ev_s(&pv), val ? val : "", op);
-            free(val);
-            free(doc);
-            doc = nd;
-            if (!doc) { ctx_error(c, "Invalid JSON document or path in %s", f); ev_null(out); return true; }
-        }
-        if (!doc) { ev_null(out); return true; }
-        char* nd = sj_normalize(doc, strlen(doc));
-        free(doc);
-        if (!nd) { ctx_error(c, "%s", "Out of memory"); ev_null(out); return true; }
-        ev_set_text(c, out, nd, strlen(nd));
-        free(nd);
-        return true;
-    }
-    if (!strncmp(f, "JSON_", 5)) {
-        bool known = FIS("JSON_KEYS") || FIS("JSON_CONTAINS") || FIS("JSON_CONTAINS_PATH") || FIS("JSON_SEARCH") ||
-                     FIS("JSON_PRETTY") || FIS("JSON_DEPTH") || FIS("JSON_MERGE_PATCH") || FIS("JSON_QUOTE") ||
-                     FIS("JSON_STORAGE_SIZE") || FIS("JSON_MERGE_PRESERVE") || FIS("JSON_MERGE");
-        if (!known) return false;
-        EvalVal d;
-        eval_expr(e->args[0], c, &d);
-        if (FIS("JSON_QUOTE")) {
-            if (d.null) { ev_null(out); return true; }
-            char* q = sj_quote(ev_s(&d));
-            if (q) { ev_set_text(c, out, q, strlen(q)); free(q); } else ev_null(out);
-            return true;
-        }
-        if (d.null) { ev_null(out); return true; }
-        const char* doc = ev_s(&d);
-        if (FIS("JSON_STORAGE_SIZE")) { ev_int(out, (int64_t)strlen(doc)); return true; }
-        if (!sj_valid(doc)) { ctx_error(c, "Invalid JSON text in argument 1 to function %s", f); ev_null(out); return true; }
-        char* docc = sv_strdup(doc);                         // il testo può puntare a un buffer che le prossime valutazioni cambiano
-        if (!docc) { ev_null(out); return true; }
-        char* r = NULL;
-        if (FIS("JSON_KEYS") || FIS("JSON_DEPTH") || FIS("JSON_PRETTY")) {
-            const char* v = docc; size_t vl = strlen(docc);
-            if (e->nargs > 1) {
-                EvalVal pv; eval_expr(e->args[1], c, &pv);
-                if (pv.null || !sj_extract(docc, ev_s(&pv), &v, &vl)) { free(docc); ev_null(out); return true; }
-            }
-            if (FIS("JSON_DEPTH")) { ev_int(out, sj_depth(v)); free(docc); return true; }
-            if (FIS("JSON_PRETTY")) r = sj_pretty(docc);
-            else {
-                char* tmp = sv_malloc(vl + 1);                       // (strndup non c'è su MinGW)
-                if (tmp) { memcpy(tmp, v, vl); tmp[vl] = '\0'; }
-                r = tmp ? sj_keys(tmp, vl) : NULL;
-                free(tmp);
-            }
-        } else if (FIS("JSON_CONTAINS")) {
-            EvalVal cv; eval_expr(e->args[1], c, &cv);
-            if (cv.null) { free(docc); ev_null(out); return true; }
-            char* cand = sv_strdup(ev_s(&cv));
-            const char* v = docc; size_t vl = strlen(docc);
-            bool ok = cand && sj_valid(cand);
-            if (ok && e->nargs > 2) {
-                EvalVal pv; eval_expr(e->args[2], c, &pv);
-                if (pv.null || !sj_extract(docc, ev_s(&pv), &v, &vl)) { free(cand); free(docc); ev_null(out); return true; }
-            }
-            if (!ok) { free(cand); free(docc); ctx_error(c, "%s", "Invalid JSON text in argument 2 to function JSON_CONTAINS"); ev_null(out); return true; }
-            ev_int(out, sj_contains(v, vl, cand, strlen(cand)));
-            free(cand); free(docc);
-            return true;
-        } else if (FIS("JSON_CONTAINS_PATH")) {
-            EvalVal mv; eval_expr(e->args[1], c, &mv);
-            bool all = !mv.null && !strcasecmp(ev_s(&mv), "all");
-            int hits = 0, n = 0;
-            for (int i = 2; i < e->nargs; i++) {
-                EvalVal pv; eval_expr(e->args[i], c, &pv);
-                const char* v; size_t vl;
-                n++;
-                if (!pv.null && sj_extract(docc, ev_s(&pv), &v, &vl)) hits++;
-            }
-            ev_int(out, all ? hits == n : hits > 0);
-            free(docc);
-            return true;
-        } else if (FIS("JSON_SEARCH")) {
-            EvalVal mv, sv; eval_expr(e->args[1], c, &mv);
-            bool all = !mv.null && !strcasecmp(ev_s(&mv), "all");
-            eval_expr(e->args[2], c, &sv);
-            if (sv.null) { free(docc); ev_null(out); return true; }
-            char* pat = sv_strdup(ev_s(&sv));
-            r = pat ? sj_search(docc, all, pat) : NULL;
-            free(pat);
-        } else {                                              // JSON_MERGE_PATCH / JSON_MERGE_PRESERVE (a, b, ...)
-            bool patch = FIS("JSON_MERGE_PATCH");
-            r = docc; docc = NULL;
-            for (int i = 1; r && i < e->nargs; i++) {
-                EvalVal pv; eval_expr(e->args[i], c, &pv);
-                if (pv.null) { free(r); r = NULL; break; }
-                if (!sj_valid(ev_s(&pv))) { free(r); ctx_error(c, "Invalid JSON text in argument to function %s", f); ev_null(out); return true; }
-                char* nr = patch ? sj_merge_patch(r, ev_s(&pv)) : sj_merge_preserve(r, ev_s(&pv));
-                free(r);
-                r = nr;
-            }
-        }
-        free(docc);
-        if (!r) { ev_null(out); return true; }
-        if (!strncmp(f, "JSON_MERGE", 10)) { char* nr = sj_normalize(r, strlen(r)); free(r); r = nr; if (!r) { ev_null(out); return true; } }
-        ev_set_text(c, out, r, strlen(r));
-        free(r);
-        return true;
-    }
+    if (jmod) return em_json_modify(e, c, out, f, flen);
+    if (!strncmp(f, "JSON_", 5)) return em_json(e, c, out, f, flen);
     static const char* const MORE[] = { "INITCAP", "SPLIT_PART", "TRANSLATE", "CHR", "CONV", "SOUNDEX", "OVERLAY", "DATE_TRUNC",
                                         "DATE_PART", "STARTS_WITH", "REGEXP_COUNT", "MAKE_SET", "EXPORT_SET" };
     bool mine = false;
@@ -1158,78 +1345,12 @@ static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     int na = e->nargs < 8 ? e->nargs : 8;
     EvalVal a[8];
     for (int i = 0; i < na; i++) eval_expr(e->args[i], c, &a[i]);
-    if (FIS("MAKE_SET")) {                             // MAKE_SET(bit, s1, s2, ...): le stringhe dei bit accesi
-        if (a[0].null) { ev_null(out); return true; }
-        uint64_t bits = bit_operand(&a[0]);
-        TextBuf tb = {0};
-        int n = 0;
-        for (int i = 1; i < e->nargs && i <= 64; i++) {
-            if (!(bits >> (i - 1) & 1)) continue;
-            EvalVal v; eval_expr(e->args[i], c, &v);
-            if (v.null) continue;
-            if (n++) tb_put(&tb, ",", 1);
-            tb_put(&tb, ev_s(&v), strlen(ev_s(&v)));
-        }
-        if (!tb.p) { ev_set_text(c, out, "", 0); return true; }
-        tb_result(c, out, &tb);
-        return true;
-    }
+    if (FIS("MAKE_SET")) return em_make_set(e, c, out, f, flen, a, na);   // MAKE_SET(bit, s1, s2, ...): le stringhe dei bit accesi
     for (int i = 0; i < na; i++) if (a[i].null) { ev_null(out); return true; }
     char b[256];
-    if (FIS("INITCAP")) {                              // iniziali maiuscole
-        const char* sv = ev_s(&a[0]);
-        size_t n = strlen(sv);
-        char* t = sv_malloc(n + 1);
-        if (!t) { ev_null(out); return true; }
-        bool start = true;
-        for (size_t i = 0; i <= n; i++) {
-            unsigned char ch = (unsigned char)sv[i];
-            t[i] = (char)(ch >= 0x80 ? ch : start ? toupper(ch) : tolower(ch));
-            start = !(isalnum(ch) || ch >= 0x80);
-        }
-        ev_set_text(c, out, t, n);
-        free(t);
-        return true;
-    }
-    if (FIS("SPLIT_PART")) {                           // n-esimo pezzo (da 1; negativo: dalla fine)
-        const char* sv = ev_s(&a[0]);
-        char* sc = sv_strdup(sv);
-        char* dl = sv_strdup(ev_s(&a[1]));
-        long n = (long)ev_as_num(&a[2]);
-        if (!sc || !dl || n == 0) { free(sc); free(dl); if (n == 0) ctx_error(c, "%s", "SPLIT_PART field position must not be zero"); ev_null(out); return true; }
-        size_t dlen = strlen(dl);
-        const char* parts[1024];
-        size_t lens[1024];
-        int np = 0;
-        const char* p = sc;
-        for (;;) {
-            const char* q = dlen ? strstr(p, dl) : NULL;
-            if (np < 1024) { parts[np] = p; lens[np] = q ? (size_t)(q - p) : strlen(p); np++; }
-            if (!q) break;
-            p = q + dlen;
-        }
-        long k = n > 0 ? n - 1 : np + n;
-        if (k >= 0 && k < np) ev_set_text(c, out, parts[k], lens[k]); else ev_set_text(c, out, "", 0);
-        free(sc); free(dl);
-        return true;
-    }
-    if (FIS("TRANSLATE")) {                            // caratteri di from sostituiti da quelli di to (tolti se to è più corto)
-        char* sv = sv_strdup(ev_s(&a[0]));
-        char* fr = sv_strdup(ev_s(&a[1]));
-        char* to = sv_strdup(ev_s(&a[2]));
-        if (!sv || !fr || !to) { free(sv); free(fr); free(to); ev_null(out); return true; }
-        size_t tl = strlen(to), k = 0;
-        for (size_t i = 0; sv[i]; i++) {
-            char* hit = strchr(fr, sv[i]);
-            if (!hit) { sv[k++] = sv[i]; continue; }
-            size_t pos = (size_t)(hit - fr);
-            if (pos < tl) sv[k++] = to[pos];
-        }
-        sv[k] = '\0';
-        ev_set_text(c, out, sv, k);
-        free(sv); free(fr); free(to);
-        return true;
-    }
+    if (FIS("INITCAP")) return em_initcap(e, c, out, f, flen, a, na);   // iniziali maiuscole
+    if (FIS("SPLIT_PART")) return em_split_part(e, c, out, f, flen, a, na);   // n-esimo pezzo (da 1; negativo: dalla fine)
+    if (FIS("TRANSLATE")) return em_translate(e, c, out, f, flen, a, na);   // caratteri di from sostituiti da quelli di to (tolti se to è più corto)
     if (FIS("CHR")) {                                  // carattere Unicode del codice
         long cp = (long)ev_as_num(&a[0]);
         size_t k = 0;
@@ -1241,65 +1362,9 @@ static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         ev_set_text(c, out, b, k);
         return true;
     }
-    if (FIS("CONV")) {                                 // CONV(n, da_base, a_base), basi 2..36
-        int fb = (int)ev_as_num(&a[1]), tbase = (int)ev_as_num(&a[2]);
-        if (fb < 0) fb = -fb;
-        bool neg_out = tbase < 0;
-        if (tbase < 0) tbase = -tbase;
-        if (fb < 2 || fb > 36 || tbase < 2 || tbase > 36) { ev_null(out); return true; }
-        const char* sv = ev_s(&a[0]);
-        bool neg = *sv == '-';
-        if (neg) sv++;
-        uint64_t v = 0;
-        for (; *sv; sv++) {
-            int d = isdigit((unsigned char)*sv) ? *sv - '0' : isalpha((unsigned char)*sv) ? toupper((unsigned char)*sv) - 'A' + 10 : 99;
-            if (d >= fb) break;
-            v = v * (uint64_t)fb + (uint64_t)d;
-        }
-        if (neg && !neg_out) v = (uint64_t)(-(int64_t)v);
-        char tmp[80];
-        int k = 0;
-        do { int d = (int)(v % (uint64_t)tbase); tmp[k++] = (char)(d < 10 ? '0' + d : 'A' + d - 10); v /= (uint64_t)tbase; } while (v && k < 79);
-        int o = 0;
-        if (neg && neg_out) b[o++] = '-';
-        while (k) b[o++] = tmp[--k];
-        ev_set_text(c, out, b, (size_t)o);
-        return true;
-    }
-    if (FIS("SOUNDEX")) {
-        static const char* const CODE = "01230120022455012623010202";   // A..Z
-        const char* sv = ev_s(&a[0]);
-        int k = 0;
-        char last = 0;
-        for (; *sv && k < 64; sv++) {
-            if (!isalpha((unsigned char)*sv)) continue;
-            char u = (char)toupper((unsigned char)*sv);
-            char d = CODE[u - 'A'];
-            if (k == 0) { b[k++] = u; last = d; continue; }
-            if (d != '0' && d != last) b[k++] = d;
-            if (u != 'H' && u != 'W') last = d;
-        }
-        while (k > 0 && k < 4) b[k++] = '0';
-        ev_set_text(c, out, b, (size_t)k);
-        return true;
-    }
-    if (FIS("OVERLAY")) {                              // OVERLAY(s PLACING r FROM n [FOR m])
-        const char* sv = ev_s(&a[0]);
-        size_t sl = strlen(sv);
-        char* sc = sv_strdup(sv);
-        char* r = sv_strdup(ev_s(&a[1]));
-        long from = (long)ev_as_num(&a[2]);
-        long len = na > 3 ? (long)ev_as_num(&a[3]) : (long)(r ? strlen(r) : 0);
-        if (!sc || !r || from < 1) { free(sc); free(r); ev_null(out); return true; }
-        size_t st = (size_t)(from - 1) < sl ? (size_t)(from - 1) : sl;
-        size_t en = len < 0 ? st : st + (size_t)len < sl ? st + (size_t)len : sl;
-        TextBuf tb = {0};
-        tb_put(&tb, sc, st); tb_put(&tb, r, strlen(r)); tb_put(&tb, sc + en, sl - en);
-        free(sc); free(r);
-        if (!tb.p) { ev_set_text(c, out, "", 0); return true; }
-        tb_result(c, out, &tb);
-        return true;
-    }
+    if (FIS("CONV")) return em_conv(e, c, out, f, flen, a, na);   // CONV(n, da_base, a_base), basi 2..36
+    if (FIS("SOUNDEX")) return em_soundex(e, c, out, f, flen, a, na);
+    if (FIS("OVERLAY")) return em_overlay(e, c, out, f, flen, a, na);   // OVERLAY(s PLACING r FROM n [FOR m])
     if (FIS("STARTS_WITH")) {
         const char* x = ev_s(&a[0]);
         char* y = sv_strdup(ev_s(&a[1]));
@@ -1307,41 +1372,8 @@ static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         free(y);
         return true;
     }
-    if (FIS("REGEXP_COUNT")) {                         // occorrenze del modello
-        char* sv = sv_strdup(ev_s(&a[0]));
-        char* pat = sv_strdup(ev_s(&a[1]));
-        long n = 0;
-        char rerr[200];
-        bool owned = false;
-        SvRegex* re = sv && pat ? sv_regex_cached(pat, false, rerr, sizeof(rerr), &owned) : NULL;
-        if (sv && pat && !re) { free(sv); free(pat); ctx_error(c, "%s", "Invalid regular expression"); ev_null(out); return true; }
-        size_t from = 0, so, eo, sl = sv ? strlen(sv) : 0;
-        sv_regex_take_limit();
-        while (re && from <= sl && sv_regex_search(re, sv, from, &so, &eo)) { n++; from = eo > so ? eo : so + 1; }
-        if (owned) sv_regex_free(re);
-        free(sv); free(pat);
-        if (regex_limit_error(c, out)) return true;
-        ev_int(out, n);
-        return true;
-    }
-    if (FIS("EXPORT_SET")) {                           // EXPORT_SET(bit, on, off [, sep [, n]])
-        uint64_t bits = bit_operand(&a[0]);
-        char* on = sv_strdup(ev_s(&a[1]));
-        char* off = sv_strdup(ev_s(&a[2]));
-        char* sep = sv_strdup(na > 3 ? ev_s(&a[3]) : ",");
-        int nb = na > 4 ? (int)ev_as_num(&a[4]) : 64;
-        if (nb < 0 || nb > 64) nb = 64;
-        TextBuf tb = {0};
-        for (int i = 0; on && off && sep && i < nb; i++) {
-            if (i) tb_put(&tb, sep, strlen(sep));
-            const char* w = (bits >> i & 1) ? on : off;
-            tb_put(&tb, w, strlen(w));
-        }
-        free(on); free(off); free(sep);
-        if (!tb.p) { ev_set_text(c, out, "", 0); return true; }
-        tb_result(c, out, &tb);
-        return true;
-    }
+    if (FIS("REGEXP_COUNT")) return em_regexp_count(e, c, out, f, flen, a, na);   // occorrenze del modello
+    if (FIS("EXPORT_SET")) return em_export_set(e, c, out, f, flen, a, na);   // EXPORT_SET(bit, on, off [, sep [, n]])
     // DATE_TRUNC('month', d) (PostgreSQL) e DATE_PART('year', d) = EXTRACT(YEAR FROM d)
     MyDT t;
     char unit[32];
