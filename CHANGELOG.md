@@ -11,6 +11,7 @@
 - Il registro delle richieste sa il sito di ogni richiesta (`SvLogEntry.site`).
 - `MATCH ... AGAINST`: pertinenza come InnoDB (TF x IDF², parole vuote, parole da 3 caratteri), verificata contro MariaDB.
 - Corretto: `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
+- `ALTER TABLE ... ADD COLUMN ... AFTER x` / `FIRST` mettono la colonna in quella posizione (prima in fondo).
 - `SET sql_mode` vale per la sessione: senza le modalità strict (come fa WordPress) INSERT e UPDATE salvano il valore che
   salverebbe MySQL (testo troncato, numeri entro i limiti, date non valide a zero) invece di fallire.
 - PHP di sistema con `mysqli` / `pdo_mysql` spenti nel `php.ini`: il server li carica.

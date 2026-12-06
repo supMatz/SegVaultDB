@@ -369,6 +369,8 @@ typedef struct ASTNode {
             int        drop_kind;             // 0 = qualunque vincolo (DROP CONSTRAINT); CONS_CHECK / CONS_FOREIGN per
                                               // DROP CHECK / DROP FOREIGN KEY (AUD-7: prima toglievano qualunque vincolo)
             struct ASTNode* add_column;       // ADD [COLUMN] definizione (nodo CREATE TABLE con una colonna)
+            char       add_after[64];         // ... AFTER colonna (MySQL): la colonna nuova va dopo quella
+            bool       add_first;             // ... FIRST: la colonna nuova va per prima
             char       drop_column[64];       // DROP [COLUMN] nome
             char       rename_from[64];       // RENAME COLUMN vecchio TO nuovo
             char       rename_to[64];
