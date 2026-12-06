@@ -26,9 +26,8 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    `docs/superpowers/specs/2026-12-06-gui-sites-panel-design.md`): modelli statico / PHP / cartella esistente / dev
    server, database con utente e `.env`, versione di PHP per sito (menu della GUI di P4.7), richieste per sito, PHP e
    MySQL accesi quando servono, driver MySQL del PHP di sistema caricati. Verificato a schermo (`SEGVAULT_UI_SCRIPT`) e
-   con `curl`. Poi (stesso giorno, chiesti dall'utente) WordPress e Laravel (P4.9): WordPress verificato da capo a fondo
-   (download reale, SHA-1, pagina d'installazione 200 collegata al database); Laravel solo con un composer finto nei test
-   (qui Composer non c'è). **Resta:** Symfony / Drupal, condivisione (P4.12)
+   con `curl`. Poi (stesso giorno, chiesti dall'utente) WordPress, Laravel, Symfony e Drupal (P4.9): WordPress verificato da capo a fondo
+   (download reale, SHA-1, pagina d'installazione 200 collegata al database); Laravel, Symfony e Drupal con composer create-project. **Resta:** condivisione (P4.12)
    e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
    `.test` (serve il file hosts).
 5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), P3.12
@@ -72,7 +71,7 @@ parallelo, C alla fine.
 - [x] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
 - [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
       `get-php.cmd` con hash
-- [ ] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
+- [x] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
 - [x] **P4.12** tunnel pubblico per webhook e telefono
 - [ ] **P4.13** migrazione da XAMPP / Laragon / UniServerZ
 
@@ -84,8 +83,8 @@ parallelo, C alla fine.
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
 ### Dopo (nicchia o qualità del codice)
-- Compatibilità SQL: ~~P4.1 (EVENT)~~ fatto il 2026-12-04, P4.2 (spaziale), P4.3 (FULLTEXT con indice e ranking), P4.5 (information_schema),
-  P3.12 (limiti), CR-B10 (differenze da MySQL).
+- Compatibilità SQL: ~~P4.1 (EVENT)~~ fatto il 2026-12-04, P4.2 (spaziale), ~~P4.3 (FULLTEXT con indice e ranking)~~ fatto il 2026-12-06, P4.5 (information_schema),
+  P3.12 (limiti), ~~CR-B10 (differenze)~~ fatto il 2026-12-06.
 - Codice: CR-M2 (funzioni cercate per nome a ogni riga), CR-M6 (`select.c`, `server.c`, `window.c` oltre le 3 000
   righe), CR-M11 (confine GUI / logica), P3.9 (audit dei moduli rimasti), P3.11 (limiti fissi che scartano dati).
 - Prestazioni nel processo contro SQLite: caricamento ×0,61, ROLLBACK ×0,56, intervalli ×0,86, prima ricerca dopo la

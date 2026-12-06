@@ -541,16 +541,38 @@ static bool laravel_project(const SiteRequest* rq, char* err, size_t en) {
     return true;
 }
 
+// Symfony con composer create-project
+static bool symfony_project(const SiteRequest* rq, char* err, size_t en) {
+    char log[1200];
+    snprintf(log, sizeof(log), "%s/.%s-composer.log", rq->web_dir, rq->name);
+    const char* argv[] = { "composer", "create-project", "--no-interaction", "--prefer-dist", "symfony/skeleton", rq->name, NULL };
+    int r = run_wait(argv, rq->web_dir, log, 900);
+    if (r != 0) { snprintf(err, en, "composer create-project (symfony) failed (%d): see %.900s", r, log); return false; }
+    remove(log);
+    return true;
+}
+
+// Drupal con composer create-project
+static bool drupal_project(const SiteRequest* rq, char* err, size_t en) {
+    char log[1200];
+    snprintf(log, sizeof(log), "%s/.%s-composer.log", rq->web_dir, rq->name);
+    const char* argv[] = { "composer", "create-project", "--no-interaction", "--prefer-dist", "drupal/recommended-project", rq->name, NULL };
+    int r = run_wait(argv, rq->web_dir, log, 900);
+    if (r != 0) { snprintf(err, en, "composer create-project (drupal) failed (%d): see %.900s", r, log); return false; }
+    remove(log);
+    return true;
+}
+
 bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
     memset(res, 0, sizeof(*res));
     if (!site_name_ok(rq->name)) { snprintf(err, en, "Site name: lowercase letters, digits and '-' (up to 63)"); return false; }
     if (name_taken(rq)) { snprintf(err, en, "A site called %s already exists", rq->name); return false; }
     bool folder_tpl = rq->tpl == TPL_STATIC || rq->tpl == TPL_PHP;
-    bool app_tpl = rq->tpl == TPL_WORDPRESS || rq->tpl == TPL_LARAVEL;      // scaricati: cartella del sito riempita qui
+    bool app_tpl = rq->tpl == TPL_WORDPRESS || rq->tpl == TPL_LARAVEL || rq->tpl == TPL_SYMFONY || rq->tpl == TPL_DRUPAL;      // scaricati: cartella del sito riempita qui
     bool web_tpl = folder_tpl || app_tpl;
     if (web_tpl && (!rq->web_dir || !rq->web_dir[0])) { snprintf(err, en, "Choose the web folder first"); return false; }
-    if (rq->tpl == TPL_LARAVEL && !sites_composer_available()) {
-        snprintf(err, en, "Composer is not installed (getcomposer.org): Laravel projects are created with it"); return false;
+    if ((rq->tpl == TPL_LARAVEL || rq->tpl == TPL_SYMFONY || rq->tpl == TPL_DRUPAL) && !sites_composer_available()) {
+        snprintf(err, en, "Composer is not installed (getcomposer.org): Laravel/Symfony/Drupal projects are created with it"); return false;
     }
     if (rq->tpl == TPL_WORDPRESS && (!rq->salts || strlen(rq->salts) < 8 * 64)) { snprintf(err, en, "Random keys missing"); return false; }
     if (rq->tpl == TPL_EXISTING && (!rq->folder || !is_dir(rq->folder))) { snprintf(err, en, "The folder does not exist"); return false; }
@@ -595,7 +617,11 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
         if (is_dir(res->folder)) { snprintf(err, en, "%s already exists", res->folder); return false; }
         if (rq->tpl == TPL_WORDPRESS && !make_dir(res->folder)) { snprintf(err, en, "Cannot create %s", res->folder); return false; }
         snprintf(u.tree, sizeof(u.tree), "%s", res->folder);             // da qui in poi un errore toglie la cartella intera
-        bool ok = rq->tpl == TPL_WORDPRESS ? wordpress_files(rq, res->folder, err, en) : laravel_project(rq, err, en);
+        bool ok;
+        if (rq->tpl == TPL_WORDPRESS) ok = wordpress_files(rq, res->folder, err, en);
+        else if (rq->tpl == TPL_LARAVEL) ok = laravel_project(rq, err, en);
+        else if (rq->tpl == TPL_SYMFONY) ok = symfony_project(rq, err, en);
+        else ok = drupal_project(rq, err, en);
         if (!ok) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
     } else if (rq->tpl == TPL_EXISTING) {
         snprintf(res->folder, sizeof(res->folder), "%s", rq->folder);

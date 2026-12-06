@@ -24,18 +24,20 @@ enum { MI_COPY_URL = 100, MI_COPY_PW, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // vo
 
 typedef struct { Rect card, open, https, folder, req, php, more; } CardHit;
 
-#define NTPL 6
-static const char* const TPL_TITLE[NTPL] = { "Static site", "PHP app", "Existing folder", "Dev server", "WordPress", "Laravel" };
+#define NTPL 8
+static const char* const TPL_TITLE[NTPL] = { "Static site", "PHP app", "Existing folder", "Dev server", "WordPress", "Laravel", "Symfony", "Drupal" };
 static const char* const TPL_TEXT[NTPL] = {
     "HTML, CSS and JavaScript files, served as they are",
     "An index.php to start from, with an optional database",
     "A project you already have, wherever it is",
     "Vite, Next.js, Django... running on a port of this computer",
     "The latest WordPress from wordpress.org, with its database",
-    "composer create-project laravel/laravel, with its database" };
+    "composer create-project laravel/laravel, with its database",
+    "composer create-project symfony/skeleton",
+    "composer create-project drupal/recommended-project, with its database" };
 
-static bool tpl_web(int t) { return t == TPL_STATIC || t == TPL_PHP || t == TPL_WORDPRESS || t == TPL_LARAVEL; }   // nella cartella web
-static bool tpl_php(int t) { return t == TPL_PHP || t == TPL_EXISTING || t == TPL_WORDPRESS || t == TPL_LARAVEL; }
+static bool tpl_web(int t) { return t == TPL_STATIC || t == TPL_PHP || t == TPL_WORDPRESS || t == TPL_LARAVEL || t == TPL_SYMFONY || t == TPL_DRUPAL; }   // nella cartella web
+static bool tpl_php(int t) { return t == TPL_PHP || t == TPL_EXISTING || t == TPL_WORDPRESS || t == TPL_LARAVEL || t == TPL_SYMFONY || t == TPL_DRUPAL; }
 
 struct SitesView {
     PlatformWindow* win;
@@ -471,7 +473,7 @@ static void draw_steps(SitesView* v, Rect P) {           // indicatore 1-2-3
     }
 }
 
-static bool tpl_enabled(const SitesView* v, int i) { return i != TPL_LARAVEL || v->have_composer; }
+static bool tpl_enabled(const SitesView* v, int i) { return (i != TPL_LARAVEL && i != TPL_SYMFONY && i != TPL_DRUPAL) || v->have_composer; }
 
 static void draw_step1(SitesView* v, Rect P) {
     int tw = (P.w - 48 - 2 * 14) / 3, th = 112, y0 = P.y + 100;
@@ -568,9 +570,9 @@ static void draw_step3(SitesView* v, Rect P) {
                         x, y, w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
         y += 26;
     }
-    if (v->tpl == TPL_WORDPRESS || v->tpl == TPL_LARAVEL) {
+    if (v->tpl == TPL_WORDPRESS || v->tpl == TPL_LARAVEL || v->tpl == TPL_SYMFONY || v->tpl == TPL_DRUPAL) {
         ui_text_clipped(v->win, v->tpl == TPL_WORDPRESS ? "Downloads WordPress (about 30 MB) from wordpress.org and checks its SHA-1."
-                                                        : "Runs composer create-project laravel/laravel: needs internet, takes a few minutes.",
+                                                        : "Runs composer create-project: needs internet, takes a few minutes.",
                         x, y, w, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
         y += 22;
     }
@@ -587,6 +589,8 @@ static void draw_step3(SitesView* v, Rect P) {
     if (v->tpl == TPL_DEVSERVER) snprintf(s2, sizeof(s2), "Forwards to http://127.0.0.1:%s%s%s", v->le_port->text, v->le_cmd->text[0] ? ", runs " : "", v->le_cmd->text);
     else if (v->tpl == TPL_EXISTING) snprintf(s2, sizeof(s2), "Serves %s", v->le_folder->text);
     else if (v->tpl == TPL_LARAVEL) snprintf(s2, sizeof(s2), "Creates %s/%s, serves its public/", v->le_web->text, v->le_name->text);
+    else if (v->tpl == TPL_SYMFONY) snprintf(s2, sizeof(s2), "Creates %s/%s, serves its public/", v->le_web->text, v->le_name->text);
+    else if (v->tpl == TPL_DRUPAL) snprintf(s2, sizeof(s2), "Creates %s/%s, serves its web/", v->le_web->text, v->le_name->text);
     else snprintf(s2, sizeof(s2), "Creates %s/%s", v->le_web->text, v->le_name->text);
     ui_text_clipped(v->win, s1, x, y, w, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
     ui_text_clipped(v->win, s2, x, y + 22, w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
