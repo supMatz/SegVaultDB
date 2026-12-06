@@ -47,7 +47,13 @@ void      executor_set_uservars(UserVars* v);
 void      executor_uservars_free(UserVars* v);
 // stato che MySQL tiene per connessione: LAST_INSERT_ID(), FOUND_ROWS(), ROW_COUNT(). Nell'executor è per thread;
 // db_api lo salva e lo ripristina con la sessione (AUD-6: prima una sessione vedeva l'id generato da un'altra)
-typedef struct { int64_t last_insert_id; long long found_rows; long long row_count; } ExecSessionState;
+typedef struct {
+    int64_t   last_insert_id;
+    long long found_rows;
+    long long row_count;
+    char      sql_mode[256];      // SET sql_mode della sessione (P4.5)
+    bool      sql_mode_set;       // false = il valore predefinito
+} ExecSessionState;
 void      executor_session_state(ExecSessionState* out);
 void      executor_set_session_state(const ExecSessionState* in);
 // lock con nome (GET_LOCK, RELEASE_LOCK, IS_FREE_LOCK, IS_USED_LOCK, RELEASE_ALL_LOCKS): li tiene db_api per la

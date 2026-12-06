@@ -398,6 +398,9 @@ typedef struct EvalCtx {
 typedef bool (*MyFuncEval)(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 typedef struct { const char* name; MyFuncEval eval; } MyFuncDef;
 extern const MyFuncDef g_my_funcs[];
+bool  sql_mode_strict(void);                       // la sessione è in una modalità strict? (P4.5)
+void  sql_mode_set(const char* v);                 // SET sql_mode (NULL = DEFAULT)
+char* coerce_value(const Column* c, const char* v);   // valore corretto come MySQL senza strict (malloc), NULL = nessuno
 extern const int g_my_nfuncs;
 #define NL_NONE (-2)                                  // g_nl_preset: nessuna impostazione
 

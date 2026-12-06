@@ -556,6 +556,59 @@ static bool narrow_int_bounds(const Column* c, long long* lo, long long* hi) {
     return false;
 }
 
+// valore che MySQL salva senza una modalità strict al posto di uno che check_value rifiuta (P4.5): numero iniziale del
+// testo (0 se non ce n'è) portato entro i limiti del tipo, testo troncato ai caratteri della colonna, data non valida a
+// zero. malloc'd; NULL = nessuna correzione (resta l'errore)
+char* coerce_value(const Column* c, const char* v) {
+    char buf[128];
+    const char* p = v;
+    while (isspace((unsigned char)*p)) p++;
+    char* end = NULL;
+    double d = strtod(p, &end);
+    if (end == p || d != d) d = 0;
+    switch (c->type) {
+        case SV_TYPE_INT: case SV_TYPE_BIGINT: {
+            long long lo = c->type == SV_TYPE_INT ? INT_MIN : LLONG_MIN, hi = c->type == SV_TYPE_INT ? INT_MAX : LLONG_MAX;
+            if (c->flags & COLF_UNSIGNED) lo = 0;
+            long long nlo, nhi;
+            if (c->type == SV_TYPE_INT && narrow_int_bounds(c, &nlo, &nhi)) { lo = nlo; hi = nhi; }
+            d = round(d);
+            if (c->type == SV_TYPE_BIGINT && (c->flags & COLF_UNSIGNED) && d >= 9223372036854775807.0) {
+                snprintf(buf, sizeof(buf), "%llu", d >= 18446744073709551615.0 ? 18446744073709551615ULL : (unsigned long long)d);
+                break;
+            }
+            long long x = d <= (double)lo ? lo : d >= (double)hi ? hi : (long long)d;
+            snprintf(buf, sizeof(buf), "%lld", x);
+            break;
+        }
+        case SV_TYPE_FLOAT: snprintf(buf, sizeof(buf), "%.17g", d); break;
+        case SV_TYPE_DECIMAL: {
+            int s = c->decimal_prec > 0 ? c->decimal_prec - 1 : 0, ip = c->size > 0 ? c->size - s : 30;
+            if (ip > 0 && ip < 30) {
+                double lim = pow(10.0, ip) - pow(10.0, -s);
+                if (d > lim) d = lim;
+                if (d < -lim) d = -lim;
+            }
+            snprintf(buf, sizeof(buf), "%.*f", s, d);
+            break;
+        }
+        case SV_TYPE_BOOL: snprintf(buf, sizeof(buf), "%d", d != 0); break;
+        case SV_TYPE_VARCHAR: case SV_TYPE_CHAR: {
+            if (c->size <= 0) return NULL;
+            size_t k = 0;
+            int chars = 0;
+            while (v[k] && chars < c->size) { k++; while (((unsigned char)v[k] & 0xC0) == 0x80) k++; chars++; }
+            char* out = malloc(k + 1);
+            if (out) { memcpy(out, v, k); out[k] = '\0'; }
+            return out;
+        }
+        case SV_TYPE_DATE: snprintf(buf, sizeof(buf), "0000-00-00"); break;
+        case SV_TYPE_DATETIME: snprintf(buf, sizeof(buf), "0000-00-00 00:00:00"); break;
+        default: return NULL;
+    }
+    return strdup(buf);
+}
+
 const char* check_value(const Column* c, const char* v, char* msg, size_t n) {
     const char* p = v;
     while (isspace((unsigned char)*p)) p++;
@@ -1436,7 +1489,8 @@ static void fk_message(const TableSchema* C, const Constraint* f, const char* ke
 // le righe grandi vanno in pagine di overflow (overflow.h) fino a OV_MAX_ROW: controllo prima di
 // scrivere, così lo statement fallisce senza lasciare modifiche a metà
 #define SV_MAX_ROW_BYTES OV_MAX_ROW
-static const char* row_fits(const TableSchema* ts, const Tuple* t, char* msg, size_t mn) {
+static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t mn) {
+    bool strict = sql_mode_strict();               // senza strict (P4.5) i valori fuori dai limiti si portano ai limiti
     bool too_long = false;
     size_t sz = tuple_serialized_size(t, ts, &too_long);
     if (too_long) { snprintf(msg, mn, "A text value in table '%.64s' is longer than %d MB", ts->name, (int)(SV_MAX_TEXT_BYTES >> 20)); return msg; }
@@ -1446,9 +1500,10 @@ static const char* row_fits(const TableSchema* ts, const Tuple* t, char* msg, si
     }
     for (int c = 0; c < ts->num_columns && c < t->num_values; c++) {          // UNSIGNED: niente negativi
         const Column* col = &ts->columns[c];
-        const Value* v = &t->values[c];
+        Value* v = &t->values[c];
         long long lo, hi;                                // TINYINT / SMALLINT / MEDIUMINT: su ogni percorso di scrittura
         if (!v->is_null && col->type == SV_TYPE_INT && narrow_int_bounds(col, &lo, &hi) && (v->int_val < lo || v->int_val > hi)) {
+            if (!strict) { v->int_val = (int32_t)(v->int_val < lo ? lo : hi); continue; }
             snprintf(msg, mn, "Value %lld is out of range for column '%.64s' (%.40s)", (long long)v->int_val, col->name, col->sqltype);
             return msg;                                  // (prima INSERT ... VALUES (200) entrava in un TINYINT)
         }
@@ -1457,6 +1512,7 @@ static const char* row_fits(const TableSchema* ts, const Tuple* t, char* msg, si
             (!strncasecmp(col->sqltype, "int", 3) && !isalnum((unsigned char)col->sqltype[3]) ? true :
              !strncasecmp(col->sqltype, "integer", 7) && !isalnum((unsigned char)col->sqltype[7])) &&
             (uint64_t)v->bigint_val > 4294967295ULL) {
+            if (!strict) { v->bigint_val = (int64_t)((uint64_t)v->bigint_val > (1ULL << 63) ? 0 : 4294967295ULL); continue; }
             snprintf(msg, mn, "Value %llu is out of range for column '%.64s' (%.40s)", (unsigned long long)(uint64_t)v->bigint_val, col->name, col->sqltype);
             return msg;
         }
@@ -1466,6 +1522,8 @@ static const char* row_fits(const TableSchema* ts, const Tuple* t, char* msg, si
         if (col->type == SV_TYPE_BIGINT) continue;
         double x = col->type == SV_TYPE_INT ? v->int_val :
                    col->type == SV_TYPE_FLOAT ? v->float_val : col->type == SV_TYPE_DECIMAL && v->str_val ? strtod(v->str_val, NULL) : 0;
+        if (x < 0 && !strict && col->type == SV_TYPE_INT) { v->int_val = 0; continue; }
+        if (x < 0 && !strict && col->type == SV_TYPE_FLOAT) { v->float_val = 0; continue; }
         if (x < 0) { snprintf(msg, mn, "Value %g is out of range for column '%.64s' (UNSIGNED)", x, col->name); return msg; }
     }
     return NULL;
@@ -2165,6 +2223,7 @@ QueryResult* executor_set_session_vars(ExecCtx* ctx, ASTNode* stmt) {
         EvalVal v;
         eval_expr(stmt->set_exprs[k], &ec, &v);
         if (ec.err[0]) return result_error_msg(ec.err);
+        if (!strcmp(stmt->set_names[k], "@@sql_mode")) { sql_mode_set(v.null ? NULL : ev_s(&v)); continue; }   // (NULL = DEFAULT)
         uservar_set(stmt->set_names[k], &v);
     }
     return result_ok_msg(0);

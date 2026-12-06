@@ -2243,6 +2243,31 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                     continue;
                 }
             }
+            {   // sql_mode = espr | DEFAULT (anche @@[session. | global.]sql_mode): i controlli della sessione (P4.5)
+                Token sv = peek(ps);
+                const char* nm = sv.type == TOK_IDENTIFIER && sv.text ? sv.text : "";
+                if (nm[0] == '@' && nm[1] == '@') nm += 2;
+                if (!strncasecmp(nm, "session.", 8)) nm += 8;
+                else if (!strncasecmp(nm, "local.", 6)) nm += 6;
+                else if (!strncasecmp(nm, "global.", 7)) nm += 7;   // (vale per questa sessione: niente stato globale)
+                if (!strcasecmp(nm, "sql_mode") && (next_is(ps, 1, TOK_EQ) || next_is(ps, 1, TOK_ASSIGN))) {
+                    consume(ps); consume(ps);
+                    ASTExpr* x;
+                    if (word_is(ps, "DEFAULT") || ident_is(ps, "DEFAULT")) { consume(ps); x = new_expr(EXPR_NULL); }
+                    else x = parse_expr(ps);
+                    if (!x) break;
+                    char (*nn)[64] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
+                    ASTExpr** ne = nn ? sv_realloc(n->set_exprs, sizeof(ASTExpr*) * (size_t)(n->set_n + 1)) : NULL;
+                    if (nn) n->set_names = nn;
+                    if (ne) n->set_exprs = ne;
+                    if (!nn || !ne) { ast_expr_free(x); parse_fail(ps, "Out of memory", sv); break; }
+                    sv_strlcpy(n->set_names[n->set_n], 64, "@@sql_mode");
+                    n->set_exprs[n->set_n++] = x;
+                    scope = -1;
+                    if (!match(ps, TOK_COMMA)) break;
+                    continue;
+                }
+            }
             // @x = espr / @x := espr: variabile di sessione (l'espressione può contenere virgole fra parentesi)
             if (peek(ps).type == TOK_IDENTIFIER && peek(ps).text[0] == '@' && peek(ps).text[1] != '@' &&
                 (next_is(ps, 1, TOK_EQ) || next_is(ps, 1, TOK_ASSIGN))) {
