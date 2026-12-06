@@ -691,6 +691,73 @@ static void grant_rows(QueryResult* r, const User* u) {
     }
 }
 
+// ── operazioni tipizzate (CR-M11): le istruzioni SQL qui sotto e le db_user_* / db_grant di db_api.h passano da
+// qui, quindi i controlli (amministratore, nome valido, il proprio utente) sono scritti una volta sola ──
+
+static bool deny(char* err, size_t n, const char* msg) { snprintf(err, n, "%s", msg); return false; }
+
+bool auth_user_set(const char* session_user, const char* name, const char* pw, bool create, bool if_not_exists,
+                   bool native, char* err, size_t errn) {
+    bool admin = !session_user || !session_user[0] || auth_is_admin(session_user);
+    if (!admin) return deny(err, errn, "Access denied: only administrators can manage users");
+    if (!name || !valid_user_name(name)) return deny(err, errn, "Expected a user name (letters, digits, _ . -)");
+    if (!pw || strlen(pw) < 4) return deny(err, errn, "The password needs at least 4 characters");
+    if (strlen(pw) >= 256) return deny(err, errn, "The password is too long (up to 255 bytes)");
+    User* us = find_user(name);
+    if (create && us) { if (if_not_exists) return true; snprintf(err, errn, "User '%.63s' already exists", name); return false; }
+    if (!create && !us) { snprintf(err, errn, "User '%.63s' does not exist", name); return false; }
+    char salt[33];
+    if (!random_salt(salt)) return deny(err, errn, "Cannot get random bytes from the system for the password salt");
+    if (!us) us = add_user(name);
+    if (!us) return deny(err, errn, "Out of memory");
+    memcpy(us->salt, salt, sizeof(us->salt));
+    password_hash(us->salt, pw, us->hash);
+    auth_sha2_stage2(pw, us->sha2);
+    us->has_sha2 = true;
+    us->native[0] = '\0';
+    if (native) {
+        uint8_t s1[20], s2[20];
+        auth_sha1(pw, strlen(pw), s1);
+        auth_sha1(s1, 20, s2);
+        hex(s2, 20, us->native);
+        memset(s1, 0, sizeof(s1));
+    }
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
+bool auth_user_drop(const char* session_user, const char* name, bool if_exists, char* err, size_t errn) {
+    bool admin = !session_user || !session_user[0] || auth_is_admin(session_user);
+    if (!admin) return deny(err, errn, "Access denied: only administrators can manage users");
+    if (!name || !valid_user_name(name)) return deny(err, errn, "Expected a user name (letters, digits, _ . -)");
+    User* us = find_user(name);
+    if (!us) { if (if_exists) return true; snprintf(err, errn, "User '%.63s' does not exist", name); return false; }
+    if (session_user && !strcasecmp(session_user, name)) return deny(err, errn, "You cannot drop your own user");
+    free(us->g);
+    *us = g_users[--g_nusers];
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
+bool auth_grant(const char* session_user, bool grant, unsigned privs, const char* db, const char* table, bool option,
+                const char* name, char* err, size_t errn) {
+    bool admin = !session_user || !session_user[0] || auth_is_admin(session_user);
+    if (!admin) return deny(err, errn, "Access denied: only administrators can grant or revoke");
+    if (!db || !table || !db[0] || !table[0] || (!strcmp(db, "*") && strcmp(table, "*")))
+        return deny(err, errn, "Expected ON *.*, ON db.*, ON db.table or ON table");
+    if (strlen(db) > 63 || strlen(table) > 63) return deny(err, errn, "Database or table name too long");
+    if (privs & ~AUTH_ALL) return deny(err, errn, "Unknown privilege");
+    if (!privs && !option) return deny(err, errn, "Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER");
+    if (!name || !name[0]) return deny(err, errn, grant ? "Expected TO user" : "Expected FROM user");
+    User* us = find_user(name);
+    if (!us) { snprintf(err, errn, "User '%.63s' does not exist: CREATE USER first", name); return false; }
+    if (option) {
+        if (strcmp(db, "*") || strcmp(table, "*")) return deny(err, errn, "GRANT OPTION applies to *.* only");
+        if (!grant && session_user && !strcasecmp(session_user, name)) return deny(err, errn, "You cannot remove your own administrator rights");
+        us->admin = grant;
+    }
+    if (privs) set_grant(us, db, table, grant ? privs : 0, grant ? 0 : privs);
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
 bool auth_statement(const void* tokens, const char* session_user, const char* cur_db, void** out) {
     const TokenList* tl = tokens;
     Cur c = { tl, 0 };
@@ -746,15 +813,10 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
             word(&c, "EXISTS");
         }
         if (!name(&c, u, sizeof(u)) || !valid_user_name(u)) { *out = res_err("Expected a user name (letters, digits, _ . -)%s", ""); return true; }
-        User* us = find_user(u);
+        char err[300];
         if (is_drop) {
             if (!at_end(&c)) { *out = res_err("Unexpected text after DROP USER %.63s", u); return true; }
-            if (!us) { *out = if_exists ? res_new(0, NULL) : res_err("User '%.63s' does not exist", u); return true; }
-            if (session_user && !strcasecmp(session_user, u)) { *out = res_err("You cannot drop your own user%s", ""); return true; }
-            free(us->g);
-            *us = g_users[--g_nusers];
-            save_users();
-            *out = res_new(0, NULL);
+            *out = auth_user_drop(session_user, u, if_exists, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
             return true;
         }
         // IDENTIFIED [WITH plugin] BY 'password': mysql_native_password conserva anche SHA1(SHA1(pw)) per i client
@@ -775,28 +837,10 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         }
         sv_strlcpy(pw, sizeof(pw), tk(&c)->text);
         c.i++;
-        if (!at_end(&c)) { *out = res_err("Unexpected text after the password%s", ""); return true; }
-        if (strlen(pw) < 4) { *out = res_err("The password needs at least 4 characters%s", ""); return true; }
-        if (is_create && us) { *out = if_not_exists ? res_new(0, NULL) : res_err("User '%.63s' already exists", u); return true; }
-        if (is_alter && !us) { *out = res_err("User '%.63s' does not exist", u); return true; }
-        char salt[33];
-        if (!random_salt(salt)) { *out = res_err("Cannot get random bytes from the system for the password salt%s", ""); return true; }
-        if (!us) us = add_user(u);
-        if (!us) { *out = res_err("Out of memory%s", ""); return true; }
-        memcpy(us->salt, salt, sizeof(us->salt));
-        password_hash(us->salt, pw, us->hash);
-        auth_sha2_stage2(pw, us->sha2);
-        us->has_sha2 = true;
-        us->native[0] = '\0';
-        if (want_native) {
-            uint8_t s1[20], s2[20];
-            auth_sha1(pw, strlen(pw), s1);
-            auth_sha1(s1, 20, s2);
-            hex(s2, 20, us->native);
-            memset(s1, 0, sizeof(s1));
-        }
+        if (!at_end(&c)) { memset(pw, 0, sizeof(pw)); *out = res_err("Unexpected text after the password%s", ""); return true; }
+        bool ok = auth_user_set(session_user, u, pw, is_create, if_not_exists, want_native, err, sizeof(err));
         memset(pw, 0, sizeof(pw));
-        *out = save_users() ? res_new(0, NULL) : res_err("Cannot write the users file%s", "");
+        *out = ok ? res_new(0, NULL) : res_err("%s", err);
         return true;
     }
 
@@ -812,21 +856,15 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     else if (!priv_list(&c, &privs)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER%s", ""); return true; }
     if (!word(&c, "ON") || !target(&c, cur_db, db, table)) { *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", ""); return true; }
     if (!word(&c, grant ? "TO" : "FROM") || !name(&c, u, sizeof(u))) { *out = res_err(grant ? "Expected TO user%s" : "Expected FROM user%s", ""); return true; }
-    User* us = find_user(u);
-    if (!us) { *out = res_err("User '%.63s' does not exist: CREATE USER first", u); return true; }
     bool with_option = false;
     if (grant && word(&c, "WITH")) {
         if (!word(&c, "GRANT") || !word(&c, "OPTION")) { *out = res_err("Expected WITH GRANT OPTION%s", ""); return true; }
         with_option = true;
     }
     if (!at_end(&c)) { *out = res_err("Unexpected text at the end of the statement%s", ""); return true; }
-    if (with_option || option_only) {
-        if (strcmp(db, "*") || strcmp(table, "*")) { *out = res_err("GRANT OPTION applies to *.* only%s", ""); return true; }
-        if (option_only && session_user && !strcasecmp(session_user, u)) { *out = res_err("You cannot remove your own administrator rights%s", ""); return true; }
-        us->admin = with_option;
-    }
-    if (privs) set_grant(us, db, table, grant ? privs : 0, revoke ? privs : 0);
-    *out = save_users() ? res_new(0, NULL) : res_err("Cannot write the users file%s", "");
+    char err[300];
+    *out = auth_grant(session_user, grant, privs, db, table, with_option || option_only, u, err, sizeof(err))
+         ? res_new(0, NULL) : res_err("%s", err);
     return true;
 }
 

@@ -73,7 +73,6 @@ static void db_mutex_init(void) {
     executor_set_tx_source(chg_seq_now, tx_now);
     executor_set_yield_hook(engine_yield);
 }
-static void stmt_gate(void);
 void db_lock(void) {
     if (g_lock_depth == 0) {
         sv_rw_wr(&g_writer_mx);
@@ -146,7 +145,7 @@ unsigned long long db_reader_yields(void) { return atomic_load(&g_reader_yields)
 // preso: nessun altro scrittore entra; le letture vedono lo stato di prima, niente è ancora cambiato). Solo al primo
 // livello; più in profondità (non dovrebbe succedere: gli statement non sicuri passano tutti da qui prima) le
 // letture sospese falliscono invece di leggere strutture cambiate
-static void stmt_gate(void) {
+void stmt_gate(void) {
     if (g_holds_stmt || !g_lock_depth) return;
     if (sv_rw_trywr(&g_stmt_rw)) { g_holds_stmt = true; return; }
     if (g_lock_depth != TOP_DEPTH) { atomic_fetch_add(&g_ry_poison, 1); return; }

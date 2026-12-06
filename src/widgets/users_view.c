@@ -3,7 +3,6 @@
 #include "line_edit.h"
 #include "../bridge/db_api.h"
 #include "../../include/common.h"
-#include "../app/sql_quote.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +16,16 @@
 static const char* const PRIV[NPRIV] = { "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER" };
 
 enum { MODE_VIEW, MODE_NEW, MODE_PASSWORD, MODE_DELETE };
+
+// operazione chiesta (UV_EXEC): la esegue uv_apply con le funzioni tipizzate di db_api.h (CR-M11: nessun testo SQL)
+enum { OP_NONE, OP_CREATE, OP_PASSWORD, OP_DROP, OP_GRANT, OP_REVOKE };
+typedef struct {
+    int      kind;
+    char     user[64], pw[256];
+    unsigned privs;
+    char     db[64], table[64];                   // "" = tutti (*.* / db.*)
+    bool     admin;                               // WITH GRANT OPTION / REVOKE GRANT OPTION
+} UvOp;
 
 struct UsersView {
     PlatformWindow* win;
@@ -35,8 +44,9 @@ struct UsersView {
     Rect        tg_rect;
     int         mode;
     LineEdit*   le_name, *le_pw, *le_pw2;
-    char        sql[1200];
-    char        last_sql[1200];
+    UvOp        op;
+    char        desc[400];                        // l'operazione in SQL, solo da mostrare (mai eseguita)
+    char        last_sql[400];
     char        msg[400];
     bool        msg_err;
     int         scroll;
@@ -164,17 +174,30 @@ void uv_open(UsersView* v) {
 
 bool uv_is_open(const UsersView* v) { return v && v->open; }
 void uv_close(UsersView* v) { if (v) { v->open = false; reset_fields(v); } }
-const char* uv_sql(const UsersView* v) { return v->sql; }
+
+bool uv_apply(UsersView* v, char* err, size_t n) {
+    UvOp* o = &v->op;
+    const char* db = o->db[0] ? o->db : NULL, *tb = o->table[0] ? o->table : NULL;
+    bool ok = false;
+    switch (o->kind) {
+        case OP_CREATE:   ok = db_user_create(o->user, o->pw, err, n); break;
+        case OP_PASSWORD: ok = db_user_set_password(o->user, o->pw, err, n); break;
+        case OP_DROP:     ok = db_user_drop(o->user, err, n); break;
+        case OP_GRANT:    ok = db_grant(o->user, o->privs, db, tb, o->admin, err, n); break;
+        case OP_REVOKE:   ok = db_revoke(o->user, o->privs, db, tb, o->admin, err, n); break;
+        default:          snprintf(err, n, "Nothing to do"); break;
+    }
+    memset(o->pw, 0, sizeof(o->pw));               // la password non resta in memoria
+    return ok;
+}
 
 void uv_exec_done(UsersView* v, bool ok, const char* message) {
     char keep[64] = "";
     if (sel_name(v)) snprintf(keep, sizeof(keep), "%s", sel_name(v));
     if (ok && v->mode == MODE_NEW) snprintf(keep, sizeof(keep), "%.63s", v->le_name->text);
-    // l'istruzione eseguita si mostra senza la password, che non resta in memoria
-    snprintf(v->last_sql, sizeof(v->last_sql), "%s", v->sql);
-    char* idb = strstr(v->last_sql, "IDENTIFIED BY ");
-    if (idb) snprintf(idb + 14, sizeof(v->last_sql) - (size_t)(idb + 14 - v->last_sql), "'****'");
-    memset(v->sql, 0, sizeof(v->sql));
+    // l'operazione si mostra come SQL equivalente, senza la password (desc non la contiene)
+    snprintf(v->last_sql, sizeof(v->last_sql), "%s", v->desc);
+    memset(&v->op, 0, sizeof(v->op));
     if (ok) {
         snprintf(v->msg, sizeof(v->msg), "%s", message && message[0] ? message : "Saved");
         v->msg_err = false;
@@ -441,16 +464,38 @@ static bool valid_name(const char* s) {
     return true;
 }
 
-// password tra apici per SQL: apici e backslash raddoppiati
-static void quote_pw(const char* pw, char* out, size_t n) {
-    size_t k = 0;
-    out[k++] = '\'';
-    for (; *pw && k + 3 < n; pw++) {
-        if (*pw == '\'' || *pw == '\\') out[k++] = *pw;
-        out[k++] = *pw;
+// prepara l'operazione e la sua forma SQL da mostrare; db / table NULL = tutti
+static UvAction set_op(UsersView* v, int kind, const char* user, unsigned privs, const char* db, const char* table, bool admin) {
+    UvOp* o = &v->op;
+    memset(o, 0, sizeof(*o));
+    o->kind = kind;
+    snprintf(o->user, sizeof(o->user), "%s", user);
+    o->privs = privs;
+    snprintf(o->db, sizeof(o->db), "%s", db ? db : "");
+    snprintf(o->table, sizeof(o->table), "%s", table ? table : "");
+    o->admin = admin;
+    char target[140], p[120] = "";
+    if (!db) snprintf(target, sizeof(target), "*.*");
+    else if (!table) snprintf(target, sizeof(target), "`%.63s`.*", db);
+    else snprintf(target, sizeof(target), "`%.63s`.`%.63s`", db, table);
+    if (privs == DB_PRIV_ALL) snprintf(p, sizeof(p), "ALL");
+    else for (int i = 0; i < NPRIV; i++)
+        if (privs & (1u << i)) snprintf(p + strlen(p), sizeof(p) - strlen(p), "%s%s", p[0] ? ", " : "", PRIV[i]);
+    switch (kind) {
+        case OP_CREATE:   snprintf(v->desc, sizeof(v->desc), "CREATE USER %s IDENTIFIED BY '****'", user); break;
+        case OP_PASSWORD: snprintf(v->desc, sizeof(v->desc), "ALTER USER %s IDENTIFIED BY '****'", user); break;
+        case OP_DROP:     snprintf(v->desc, sizeof(v->desc), "DROP USER %s", user); break;
+        case OP_GRANT:
+            if (admin) snprintf(v->desc, sizeof(v->desc), "GRANT ALL ON *.* TO %s WITH GRANT OPTION", user);
+            else snprintf(v->desc, sizeof(v->desc), "GRANT %s ON %s TO %s", p, target, user);
+            break;
+        case OP_REVOKE:
+            if (admin && !privs) snprintf(v->desc, sizeof(v->desc), "REVOKE GRANT OPTION ON *.* FROM %s", user);
+            else snprintf(v->desc, sizeof(v->desc), "REVOKE %s ON %s FROM %s", p, target, user);
+            break;
+        default: v->desc[0] = '\0';
     }
-    out[k++] = '\'';
-    out[k] = '\0';
+    return UV_EXEC;
 }
 
 static UvAction submit(UsersView* v) {
@@ -461,14 +506,13 @@ static UvAction submit(UsersView* v) {
             for (int i = 0; i < v->nusers; i++) if (!strcasecmp(v->users[i].name, name)) return error(v, "A user with this name already exists");
         if (strlen(v->le_pw->text) < 4) return error(v, "The password needs at least 4 characters");
         if (strcmp(v->le_pw->text, v->le_pw2->text)) return error(v, "The two passwords are different");
-        char q[1100];
-        quote_pw(v->le_pw->text, q, sizeof(q));
-        snprintf(v->sql, sizeof(v->sql), "%s USER %s IDENTIFIED BY %.1100s", v->mode == MODE_NEW ? "CREATE" : "ALTER", name, q);
+        if (strlen(v->le_pw->text) >= sizeof(v->op.pw)) return error(v, "The password is too long (up to 255 bytes)");
+        set_op(v, v->mode == MODE_NEW ? OP_CREATE : OP_PASSWORD, name, 0, NULL, NULL, false);
+        memcpy(v->op.pw, v->le_pw->text, strlen(v->le_pw->text) + 1);   // lunghezza controllata sopra
         return UV_EXEC;
     }
     if (v->mode == MODE_DELETE && sel_name(v)) {
-        snprintf(v->sql, sizeof(v->sql), "DROP USER %s", sel_name(v));
-        return UV_EXEC;
+        return set_op(v, OP_DROP, sel_name(v), 0, NULL, NULL, false);
     }
     return UV_NONE;
 }
@@ -556,17 +600,12 @@ UvAction uv_event(UsersView* v, sEvent* evt) {
     if (!u || v->mode == MODE_NEW) return UV_REDRAW;
     bool admin = v->users[v->sel].admin;
     if (in_rect(v->admin_box, x, y)) {
-        snprintf(v->sql, sizeof(v->sql), admin ? "REVOKE GRANT OPTION ON *.* FROM %s" : "GRANT ALL ON *.* TO %s WITH GRANT OPTION", u);
-        return UV_EXEC;
+        return admin ? set_op(v, OP_REVOKE, u, 0, NULL, NULL, true) : set_op(v, OP_GRANT, u, DB_PRIV_ALL, NULL, NULL, true);
     }
     for (int row = 0; row < UV_TG_ROWS; row++)
         if (in_rect(v->tg_x[row], x, y) && v->tg_scroll + row < v->ntg) {
             int i = v->tg_scroll + row;
-            char qd[SQL_IDENT_MAX], qt[SQL_IDENT_MAX];      // nomi tra backtick: mai SQL (P3.11)
-            if (!sql_ident(qd, sizeof(qd), v->tg_db[i]) || !sql_ident(qt, sizeof(qt), v->tg_table[i]))
-                return error(v, "This name has a backtick or a control character: revoke it with SQL");
-            snprintf(v->sql, sizeof(v->sql), "REVOKE ALL ON %s.%s FROM %s", qd, qt, u);
-            return UV_EXEC;
+            return set_op(v, OP_REVOKE, u, DB_PRIV_ALL, v->tg_db[i], v->tg_table[i], false);
         }
     if (!admin && in_rect(v->matrix, x, y)) {
         int r = (y - v->matrix.y) / ROW_H, d = r + v->scroll;
@@ -578,15 +617,7 @@ UvAction uv_event(UsersView* v, sEvent* evt) {
             bool on = (v->grant[d] & bit) == bit;
             unsigned inh = d ? v->grant[0] : 0;
             if ((inh & bit) == bit && !on) return error(v, "Given on all databases: change it in the first row");
-            char target[80], qd[SQL_IDENT_MAX];
-            if (d == 0) snprintf(target, sizeof(target), "*.*");
-            else if (!sql_ident(qd, sizeof(qd), v->dbs[d]))
-                return error(v, "This database name has a backtick or a control character: grant it with SQL");
-            else snprintf(target, sizeof(target), "%s.*", qd);
-            const char* pn = c < NPRIV ? PRIV[c] : "ALL";
-            if (on) snprintf(v->sql, sizeof(v->sql), "REVOKE %s ON %s FROM %s", pn, target, u);
-            else snprintf(v->sql, sizeof(v->sql), "GRANT %s ON %s TO %s", pn, target, u);
-            return UV_EXEC;
+            return set_op(v, on ? OP_REVOKE : OP_GRANT, u, bit, d ? v->dbs[d] : NULL, NULL, false);
         }
     }
     return UV_REDRAW;

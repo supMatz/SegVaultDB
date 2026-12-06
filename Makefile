@@ -111,6 +111,7 @@ ENGINE_SRCS = \
 	src/bridge/db_mvcc.c \
 	src/bridge/db_locks.c \
 	src/bridge/db_backup.c \
+	src/bridge/db_admin.c \
 	src/bridge/locks.c \
 	src/bridge/auth.c \
 	src/platform/win_acl.c

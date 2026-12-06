@@ -362,6 +362,47 @@ int main(void) {
     }
     CHECK(db_init("sv_auth_test") && db_login("anna", "nuova-pw") && !db_login("anna", "segreta1"), "upgraded hash works");
 
+    // CR-M11: operazioni tipizzate (la GUI non compone più testo SQL)
+    {
+        char e[300];
+        CHECK(db_user_create("tina", "tina-pw", e, sizeof(e)) && db_login("tina", "tina-pw"), "db_user_create: %s", e);
+        CHECK(!db_user_create("tina", "altra-pw", e, sizeof(e)) && strstr(e, "already exists"), "duplicate user: %s", e);
+        CHECK(!db_user_create("x; DROP DATABASE hr", "pw-lunga", e, sizeof(e)) && !db_user_create("ugo", "pw", e, sizeof(e)),
+              "bad name / short password refused");
+        CHECK(db_user_set_password("tina", "nuova-tina", e, sizeof(e)) && db_login("tina", "nuova-tina") && !db_login("tina", "tina-pw"),
+              "db_user_set_password: %s", e);
+        CHECK(db_grant("tina", DB_PRIV_SELECT | DB_PRIV_INSERT, "shop", NULL, false, e, sizeof(e)) &&
+              db_user_grant("tina", "shop", "*") == (DB_PRIV_SELECT | DB_PRIV_INSERT), "db_grant on shop.*: %s", e);
+        const char* odd = "x` TO tina; DROP DATABASE hr; --";        // un nome qualsiasi: nessun SQL lo legge
+        CHECK(db_grant("tina", DB_PRIV_SELECT, "shop", odd, false, e, sizeof(e)) && db_user_grant("tina", "shop", odd) == DB_PRIV_SELECT,
+              "grant on an odd table name: %s", e);
+        CHECK(db_revoke("tina", DB_PRIV_ALL, "shop", odd, false, e, sizeof(e)) && db_user_grant("tina", "shop", odd) == 0,
+              "revoke on an odd table name: %s", e);
+        NameList* dl = db_list_databases();
+        bool hr = false;
+        for (int i = 0; dl && i < dl->count; i++) hr |= !strcmp(dl->names[i], "hr");
+        db_namelist_free(dl);
+        CHECK(hr, "hr still there");
+        CHECK(db_revoke("tina", DB_PRIV_INSERT, "shop", NULL, false, e, sizeof(e)) && db_user_grant("tina", "shop", "*") == DB_PRIV_SELECT,
+              "db_revoke one privilege: %s", e);
+        CHECK(!db_grant("tina", 0, "shop", NULL, true, e, sizeof(e)) && strstr(e, "*.*"), "grant option only on *.*: %s", e);
+        CHECK(db_grant("tina", DB_PRIV_ALL, NULL, NULL, true, e, sizeof(e)) && auth_is_admin("tina"), "db_grant admin: %s", e);
+        CHECK(db_revoke("tina", 0, NULL, NULL, true, e, sizeof(e)) && !auth_is_admin("tina"), "db_revoke admin: %s", e);
+        CHECK(db_user_grant("tina", "*", "*") == DB_PRIV_ALL && db_revoke("tina", DB_PRIV_ALL, NULL, NULL, false, e, sizeof(e)) &&
+              db_user_grant("tina", "*", "*") == 0, "ALL on *.* stays after REVOKE GRANT OPTION, as in SQL: %s", e);
+        db_set_user("tina");
+        CHECK(!db_user_create("ugo", "ugo-pass", e, sizeof(e)) && strstr(e, "Access denied"), "non-admin cannot create users: %s", e);
+        CHECK(!db_grant("tina", DB_PRIV_ALL, NULL, NULL, true, e, sizeof(e)) && strstr(e, "Access denied"), "non-admin cannot grant: %s", e);
+        CHECK(!db_use("hr", e, sizeof(e)), "db_use checks permissions");
+        CHECK(db_use("shop", e, sizeof(e)) && !strcmp(db_current_database(), "shop"), "db_use with a grant: %s", e);
+        db_set_user(NULL);
+        CHECK(db_use("hr", e, sizeof(e)) && !strcmp(db_current_database(), "hr"), "db_use: %s", e);
+        CHECK(!db_use("nessuno", e, sizeof(e)) && !db_use("a`b", e, sizeof(e)) && !db_use(NULL, NULL, 0), "db_use refuses bad names");
+        CHECK(ok("CREATE DATABASE via_api") && db_drop_database("via_api", e, sizeof(e)) && !db_use("via_api", NULL, 0), "db_drop_database: %s", e);
+        CHECK(!db_drop_database("via_api", e, sizeof(e)), "drop of a missing database fails");
+        CHECK(db_user_drop("tina", e, sizeof(e)) && !db_login("tina", "nuova-tina") && !db_user_drop("tina", e, sizeof(e)), "db_user_drop: %s", e);
+    }
+
     db_shutdown();
     if (system("rm -rf sv_auth_test")) {}
     if (g_fail) { printf("auth tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
