@@ -201,6 +201,49 @@ int main(void) {
     names("SELECT * FROM nm2", "a+b|upper('q')");
     t("DROP TABLE nm2", "OK:0");
     t("DROP TABLE nm", "OK:0");
+    // P4.5: USE information_schema (phpMyAdmin, script): le tabelle virtuali senza prefisso, DATABASE(), SHOW TABLES;
+    // niente scritture; USE di un altro database torna indietro
+    t("USE information_schema", "OK:0");
+    t("SELECT DATABASE()", "information_schema");
+    t("SELECT COUNT(*) > 0 FROM COLUMNS WHERE TABLE_SCHEMA = 'wp'", "1");
+    t("SELECT TABLE_NAME FROM TABLES WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'ROUTINES'", "ROUTINES");
+    t("SHOW TABLES LIKE 'PARAMETERS'", "PARAMETERS");
+    t("CREATE TABLE nope (a INT)", "ERR:");
+    t("INSERT INTO COLUMNS VALUES (1)", "ERR:");
+    t("SELECT @@version_comment IS NOT NULL", "1");
+    t("USE wp", "OK:0");
+    t("SELECT DATABASE()", "wp");
+    // binlog e replica non ci sono (P4.4): i SHOW degli strumenti danno insiemi vuoti con le colonne di MySQL
+    names("SHOW BINLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
+    t("SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 0, 25", "");
+    names("SHOW RELAYLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
+    names("SHOW BINARY LOGS", "Log_name|File_size|Encrypted");
+    names("SHOW MASTER LOGS", "Log_name|File_size|Encrypted");
+    t("SHOW REPLICA STATUS", "");
+    names("SHOW SLAVE STATUS", "Slave_IO_State|Master_Host|Master_User|Master_Port|Slave_IO_Running|Slave_SQL_Running|Seconds_Behind_Master");
+    names("SHOW REPLICA STATUS FOR CHANNEL 'x'", "Replica_IO_State|Source_Host|Source_User|Source_Port|Replica_IO_Running|Replica_SQL_Running|Seconds_Behind_Source");
+    names("SHOW REPLICAS", "Server_Id|Host|Port|Source_Id|Replica_UUID");
+    names("SHOW SLAVE HOSTS", "Server_id|Host|Port|Master_id|Slave_UUID");
+    // il dump di phpMyAdmin: tabella senza AUTO_INCREMENT, poi ADD PRIMARY KEY e MODIFY ... AUTO_INCREMENT, AUTO_INCREMENT=n
+    // (prima AUTO_INCREMENT si perdeva e ALTER TABLE non accettava opzioni di tabella)
+    t("CREATE TABLE pd (id INT NOT NULL, v VARCHAR(5))", "OK:0");
+    t("INSERT INTO pd VALUES (1, 'a'), (2, 'b')", "OK:2");
+    t("ALTER TABLE pd ADD PRIMARY KEY (id)", "OK:0");
+    t("ALTER TABLE pd MODIFY id int NOT NULL AUTO_INCREMENT, AUTO_INCREMENT=10", "OK:0");
+    t("INSERT INTO pd (v) VALUES ('c')", "OK:1");
+    t("SELECT id FROM pd WHERE v = 'c'", "10");
+    t("ALTER TABLE pd AUTO_INCREMENT = 50", "OK:0");
+    t("INSERT INTO pd (v) VALUES ('d')", "OK:1");
+    t("SELECT id FROM pd WHERE v = 'd'", "50");
+    t("ALTER TABLE pd COMMENT = 'prova', ENGINE = InnoDB, DEFAULT CHARSET = utf8mb4, ROW_FORMAT = DYNAMIC", "OK:0");
+    t("SELECT TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pd'", "prova");
+    t("ALTER TABLE pd CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin", "OK:0");
+    t("ALTER TABLE pd ADD w INT, ALGORITHM = INPLACE, LOCK = NONE", "OK:0");
+    t("ALTER TABLE pd MODIFY v VARCHAR(5) AUTO_INCREMENT", "ERR:");             // non intera e non una chiave
+    t("ALTER TABLE pd MODIFY w INT AUTO_INCREMENT", "ERR:");                    // una sola, e deve essere una chiave
+    t("ALTER TABLE pd MODIFY id INT NOT NULL", "OK:0");                         // MODIFY senza AUTO_INCREMENT lo toglie
+    t("INSERT INTO pd (v) VALUES ('e')", "ERR:");
+    t("DROP TABLE pd", "OK:0");
     // MODIFY / CHANGE ridefiniscono la colonna come in MySQL (Adminer manda sempre la definizione intera): COMMENT
     // impostato o tolto, AFTER x / FIRST la spostano; i vincoli seguono la colonna
     t("CREATE TABLE mc (id INT PRIMARY KEY, a VARCHAR(5) COMMENT 'uno', b INT UNIQUE, c INT)", "OK:0");

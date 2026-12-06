@@ -1197,7 +1197,7 @@ int catalog_add_db(Catalog* c, const char* name) {
     Database* db = cat_push_db(c);
     if (!db) return SV_FULL;
     strncpy(db->name, name, SV_MAX_NAME_LEN - 1);
-    if (c->current_db < 0) c->current_db = c->num_databases - 1;
+    if (c->current_db == -1) c->current_db = c->num_databases - 1;
     return SV_OK;
 }
 
@@ -1219,6 +1219,7 @@ int catalog_drop_db(Catalog* c, const char* name) {
 
 int catalog_use_db(Catalog* c, const char* name) {
     if (!c || !name) return SV_ERR;
+    if (!strcasecmp(name, "information_schema")) { c->current_db = CATALOG_DB_INFOSCHEMA; return SV_OK; }
     for (int i = 0; i < c->num_databases; i++)
         if (strcasecmp(c->databases[i].name, name) == 0) {
             c->current_db = i;
@@ -1232,6 +1233,8 @@ static _Thread_local int g_thread_db = -2;
 
 void catalog_set_thread_db(int index) { g_thread_db = index; }
 int  catalog_get_thread_db(void) { return g_thread_db; }
+
+int catalog_current_index(Catalog* c) { return g_thread_db != -2 ? g_thread_db : c ? c->current_db : -1; }
 
 Database* catalog_current_db(Catalog* c) {
     int i = g_thread_db != -2 ? g_thread_db : c ? c->current_db : -1;

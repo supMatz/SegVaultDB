@@ -219,6 +219,10 @@ int catalog_add_db(Catalog* c, const char* name);
 int catalog_drop_db(Catalog* c, const char* name);
 int catalog_use_db(Catalog* c, const char* name);
 Database* catalog_current_db(Catalog* c);
+// USE information_schema (P4.5): current_db = CATALOG_DB_INFOSCHEMA. catalog_current_db dà NULL (nessun database di
+// tabelle: le scritture falliscono), le SELECT senza prefisso vanno sulle tabelle virtuali
+#define CATALOG_DB_INFOSCHEMA (-3)
+int  catalog_current_index(Catalog* c);         // indice del database corrente di questo thread (-1, o CATALOG_DB_INFOSCHEMA)
 // database corrente solo per questo thread (letture in parallelo); -2 = torna a quello del catalogo
 void catalog_set_thread_db(int index);
 int  catalog_get_thread_db(void);

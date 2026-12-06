@@ -57,11 +57,14 @@ bool my_read(SvServer* s, Conn* c, InBuf* in, MyPkt* out, size_t max) {
     buf[total] = 0;
     out->p = buf;
     out->n = total;
+    atomic_fetch_add(&s->my_bytes_in, (long long)total + 4);
     return true;
 }
 
 static bool my_send_bytes(Conn* c, const char* p, size_t n) {
-    return c->mytls ? tls_write(c->mytls, p, n) : send_all(c->fd, p, n);
+    bool ok = c->mytls ? tls_write(c->mytls, p, n) : send_all(c->fd, p, n);
+    if (ok && c->s) atomic_fetch_add(&c->s->my_bytes_out, (long long)n);
+    return ok;
 }
 
 // i pacchetti riversati su file (resultset grandi, P1.14) prima di quelli in memoria
@@ -538,7 +541,13 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
             // gli stessi numeri di /api/v1/metrics, coi nomi di MySQL / MariaDB (P2.12)
             DbEngineStats es;
             if (!db_engine_stats(&es)) memset(&es, 0, sizeof(es));
-            char ev[11][24];
+            char ev[15][24];
+            mx_lock(&s->conn_mx);
+            snprintf(ev[11], 24, "%u", s->mysql_ids);
+            mx_unlock(&s->conn_mx);
+            snprintf(ev[12], 24, "%lld", atomic_load(&s->my_bytes_in));
+            snprintf(ev[13], 24, "%lld", atomic_load(&s->my_bytes_out));
+            snprintf(ev[14], 24, "%lld", atomic_load(&s->my_aborted));
             snprintf(ev[0], 24, "%llu", es.pool_requests);
             snprintf(ev[1], 24, "%llu", es.pool_misses);
             snprintf(ev[2], 24, "%d", es.pool_frames);
@@ -554,9 +563,15 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
                                  "Max_used_connections", "Open_tables", "Com_select",
                                  "Innodb_buffer_pool_read_requests", "Innodb_buffer_pool_reads", "Innodb_buffer_pool_pages_total",
                                  "Innodb_buffer_pool_pages_data", "Innodb_buffer_pool_pages_flushed", "Innodb_os_log_written",
-                                 "Innodb_row_lock_waits", "Innodb_deadlocks", "Open_transactions", "Opened_tables", "Innodb_checkpoints" };
+                                 "Innodb_row_lock_waits", "Innodb_deadlocks", "Open_transactions", "Opened_tables", "Innodb_checkpoints",
+                                 // la pagina di stato di phpMyAdmin le legge tutte (prima: errore interno). Key_*: la key cache
+                                 // di MyISAM, che qui non c'è; Slow_queries: niente registro delle query lente
+                                 "Connections", "Bytes_received", "Bytes_sent", "Aborted_connects", "Aborted_clients",
+                                 "Threads_created", "Slow_queries", "Com_admin_commands", "Key_blocks_unused", "Key_blocks_used",
+                                 "Key_read_requests", "Key_reads", "Key_write_requests", "Key_writes" };
             const char* vv[] = { up, th, "1", qs, qs, c->mytls ? tls_cipher(c->mytls) : "", c->mytls ? tls_version(c->mytls) : "",
-                                 th, ev[9], "0", ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7], ev[8], ev[9], ev[10] };
+                                 th, ev[9], "0", ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7], ev[8], ev[9], ev[10],
+                                 ev[11], ev[12], ev[13], ev[14], "0", ev[11], "0", "0", "0", "0", "0", "0", "0", "0" };
             mw_name_values(o, nm, vv, (int)(sizeof(nm) / sizeof(nm[0])), pat, my_status(*autocommit) | more);
             sql[e] = saved;
             continue;
@@ -879,7 +894,10 @@ void serve_mysql(Conn* c) {
     bool parsed = mw_parse_login(pk.p, pk.n, &lg);
     o.seq = (uint8_t)(pk.seq + 1);
     free(pk.p);
-    if (!parsed) { mw_err(&o, 1043, "08S01", "Bad handshake (protocol 4.1 required)"); my_send(c, &o); free(o.p); free(in.data); return; }
+    if (!parsed) {
+        atomic_fetch_add(&s->my_aborted, 1);
+        mw_err(&o, 1043, "08S01", "Bad handshake (protocol 4.1 required)"); my_send(c, &o); free(o.p); free(in.data); return;
+    }
     char user[64], why[300];
     double lwait = login_blocked(s, lg.user, c->client);
     int lr = -1;
@@ -890,6 +908,7 @@ void serve_mysql(Conn* c) {
         if (lr == -1 && why[0]) snprintf(m, sizeof(m), "%s", why);
         else snprintf(m, sizeof(m), "Access denied for user '%.63s' (using password: %s)", lg.user, lg.auth_len ? "YES" : "NO");
         if (lwait <= 0) { login_failed(s, lg.user, c->client); sleep_ms(300); }   // rallenta i tentativi
+        atomic_fetch_add(&s->my_aborted, 1);
         mw_err(&o, 1045, "28000", m);
         my_send(c, &o);
         if (!s->cfg.quiet) fprintf(stderr, "%s mysql login refused for '%s'\n", c->client, lg.user);

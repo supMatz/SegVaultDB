@@ -1695,7 +1695,9 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     }
     if (FIS("DATABASE") || FIS("SCHEMA")) {          // database corrente (NULL se nessuno)
         Database* db = c->x ? catalog_current_db(c->x->catalog) : NULL;
-        if (db) ev_set_text(c, out, db->name, strlen(db->name)); else ev_null(out);
+        if (db) ev_set_text(c, out, db->name, strlen(db->name));
+        else if (c->x && catalog_current_index(c->x->catalog) == CATALOG_DB_INFOSCHEMA) ev_set_text(c, out, "information_schema", 18);
+        else ev_null(out);
         return;
     }
     if (FIS("VERSION")) { ev_set_text(c, out, "8.0.35-SegVault", 15); return; }

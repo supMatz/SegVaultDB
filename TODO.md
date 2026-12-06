@@ -1159,7 +1159,18 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `1 + 1`, `'abc'`: `$row['count(*)']` in PHP non li trovava): offset dei token nel lexer, alias automatico
     (`alias_auto`, che ORDER BY / GROUP BY / HAVING non usano per risolvere i nomi). Nel protocollo MySQL un nome si
     divide in tabella e colonna solo se è un "alias.colonna" di SegVault (`QueryResult.col_qualified`): prima
-    `SELECT 2.50` arrivava come colonna "50" della tabella "2". **Resta:** phpMyAdmin, Java, un test di Adminer nella
+    `SELECT 2.50` arrivava come colonna "50" della tabella "2".
+  - **2026-12-06, phpMyAdmin 5.2.3** (a mano, `--users`): login, tutte le pagine principali, SQL, inserimento, esportazione
+    SQL e reimportazione in un altro database (AUTO_INCREMENT, procedure, funzioni, viste, trigger funzionanti). Corretto:
+    pagina di stato (Bytes_received / Bytes_sent / Connections / Aborted_connects veri, Key_* e altre a 0),
+    `USE information_schema` (anche COM_INIT_DB, per tutti gli utenti), `SHOW INDEXES` nel protocollo MySQL come
+    `SHOW INDEX` (+ `FROM t FROM db`), `SHOW BINLOG / RELAYLOG EVENTS`, `BINARY / MASTER LOGS`, `REPLICA / SLAVE STATUS`,
+    `REPLICAS` vuoti, `SHOW CREATE PROCEDURE db.nome` nel database indicato, colonne di una vista calcolate nel suo
+    database anche nelle letture in parallelo, opzioni di tabella in `ALTER TABLE` (`AUTO_INCREMENT = n`, `COMMENT`
+    applicate; ENGINE / CHARSET / COLLATE / CONVERT TO / ROW_FORMAT / ALGORITHM / LOCK accettate senza effetto) e
+    `MODIFY ... AUTO_INCREMENT` (prima ogni dump di phpMyAdmin perdeva AUTO_INCREMENT). **Restano:** `SHOW DATABASES`
+    senza filtro non elenca information_schema; `ALTER TABLE ... COLLATE / CONVERT TO` non cambiano la collation; test di
+    phpMyAdmin e Adminer nella CI. **Resta:** phpMyAdmin, Java, un test di Adminer nella
     CI; nomi automatici oltre 63 byte (restano il testo ricostruito).
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`

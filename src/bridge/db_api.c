@@ -2069,13 +2069,13 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     int idx = sess_db != READ_DB_DEFAULT ? sess_db : g_active ? g_default_session.cur_db : g_db.catalog->current_db;
     if (idx >= g_db.catalog->num_databases) idx = -1;        // database eliminato dopo l'USE della sessione
     if (dbname && dbname[0]) {
-        idx = -1;
+        idx = !strcasecmp(dbname, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;
         for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, dbname)) idx = i;
     }
     // solo una SELECT, in un database esistente, con un utente che esiste; il resto va per la via normale
     bool ok = parsed && parsed->success && parsed->count == 1 && parsed->statements[0]->type == NODE_SELECT &&
               parsed->statements[0]->select_stmt.num_into == 0 && parsed->statements[0]->nqual_dbs <= 1 &&
-              (!dbname || !dbname[0] || idx >= 0) && (!user || !user[0] || auth_user_exists(user));
+              (!dbname || !dbname[0] || idx >= 0 || idx == CATALOG_DB_INFOSCHEMA) && (!user || !user[0] || auth_user_exists(user));
     // @variabili (stato della sessione) e funzioni dell'utente (possono scrivere): via normale
     for (int i = 0; ok && tokens && i < tokens->count; i++) {
         const Token* t = &tokens->tokens[i];
@@ -2091,6 +2091,8 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     }
     char err[300];
     bool infos = false;
+    if (ok && !parsed->statements[0]->qual_db[0] && idx == CATALOG_DB_INFOSCHEMA &&
+        (parsed->statements[0]->type == NODE_SELECT || parsed->statements[0]->type == NODE_EXPLAIN)) infos = true;   // USE information_schema
     if (ok && parsed->statements[0]->qual_db[0]) {           // shop.prodotto: il database dello statement
         int q = qual_db_index(parsed->statements[0], idx, err, sizeof(err));
         if (q == QUAL_INFOSCHEMA) infos = true;
@@ -2264,7 +2266,7 @@ QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, in
     ExecSessionState saved;
     executor_session_state(&saved);
     executor_set_session_state(&s->ex);
-    QueryResult* r = readonly_exec(sql, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, sink, refused, s);
+    QueryResult* r = readonly_exec(sql, NULL, s->cur_db < 0 && s->cur_db != CATALOG_DB_INFOSCHEMA ? -1 : s->cur_db, user, timeout_ms, sink, refused, s);
     if (!*refused) executor_session_state(&s->ex);
     executor_set_session_state(&saved);
     return r;
@@ -2276,6 +2278,7 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
     if (!s || !g_db.initialized || !n) return;
     bool lk = db_rd_lock();
     if (s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases) sv_strlcpy(out, n, g_db.catalog->databases[s->cur_db].name);
+    else if (s->cur_db == CATALOG_DB_INFOSCHEMA) sv_strlcpy(out, n, "information_schema");
     db_rd_unlock(lk);
 }
 
@@ -2301,7 +2304,7 @@ QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* c
         executor_session_state(&saved);
         executor_set_session_state(&s->ex);
         *refused = false;
-        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 ? -1 : s->cur_db, user, timeout_ms, NULL, refused, t0, s);
+        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 && s->cur_db != CATALOG_DB_INFOSCHEMA ? -1 : s->cur_db, user, timeout_ms, NULL, refused, t0, s);
         if (r && !r->success && strstr(r->error, "placeholders work only in prepared statements")) {   // via normale
             db_result_free(r);
             r = NULL;
@@ -2321,9 +2324,9 @@ QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* c
 bool db_session_use(DbSession* s, const char* name, const char* user, char* err, size_t errn) {
     if (!s || !name || !g_db.initialized) { snprintf(err, errn, "Database not found"); return false; }
     bool lk = db_rd_lock();
-    int idx = -1;
+    int idx = !strcasecmp(name, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;   // (P4.5)
     for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, name)) idx = i;
-    bool ok = idx >= 0;
+    bool ok = idx >= 0 || idx == CATALOG_DB_INFOSCHEMA;
     if (!ok) snprintf(err, errn, "Database not found");
     if (ok && user && user[0]) {
         ASTNode* u = sv_calloc(1, sizeof(ASTNode));          // lo stesso controllo dello statement USE

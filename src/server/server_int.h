@@ -198,7 +198,9 @@ struct SvServer {
     struct { uint64_t key; int fails; double last, until; } login_fail[LOGIN_SLOTS];   // login sbagliati (utente + indirizzo, e solo indirizzo)
     char           tls_info[300];
     int            mysql_port;
-    uint32_t       mysql_ids;           // id delle connessioni MySQL
+    uint32_t       mysql_ids;           // id delle connessioni MySQL (anche Connections di SHOW STATUS)
+    _Atomic long long my_bytes_in, my_bytes_out;   // byte del protocollo MySQL (Bytes_received / Bytes_sent)
+    _Atomic long long my_aborted;       // login MySQL rifiutati (Aborted_connects)
     struct MyProc* procs;               // per slot di conns[]: connessioni MySQL (SHOW PROCESSLIST, KILL)
     atomic_int     stop;                // chiesto da un altro thread o da un gestore di segnale
     sv_mutex       conn_mx;             // conns[] e active

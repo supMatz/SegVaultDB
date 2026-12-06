@@ -3,6 +3,7 @@ SCOPO: DDL: vincoli, tipi, definizioni di colonna, CREATE TABLE, viste, SHOW di 
        Diviso da parser.c (CR-M6); tipi e funzioni comuni in parser_int.h.
 */
 #include "parser_int.h"
+bool executor_mysql_mode(void);
 
 // ── DDL: vincoli, tipi, colonne, CREATE TABLE, viste, SHOW, ALTER ──
 // testo SQL dei token [from, to): le stringhe tornano fra apici (con '' raddoppiati)
@@ -740,7 +741,9 @@ ASTNode* parse_show_mysql(ParserState* ps) {
                  "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s%s ORDER BY ORDINAL_POSITION",
                  full ? "COLLATION_NAME AS `Collation`," : "", full ? ", PRIVILEGES AS `Privileges`, COLUMN_COMMENT AS `Comment`" : "",
                  schema, tq, like);
-    } else if ((peek(ps).type == TOK_INDEX && !full) || ident_is(ps, "KEYS")) {
+    } else if ((peek(ps).type == TOK_INDEX && !full) || ident_is(ps, "KEYS") || (ident_is(ps, "INDEXES") && executor_mysql_mode())) {
+        // (INDEXES: nel protocollo MySQL come INDEX e KEYS, come lo chiede phpMyAdmin; nella GUI e nell'API il formato
+        // di SegVault, con indice costruito e chiavi distinte)
         consume(ps);
         if (!show_target(ps, db, table) || !show_filter(ps, "INDEX_NAME", like, sizeof(like), where, sizeof(where))) return NULL;
         if (db[0]) sql_quote(schema, sizeof(schema), db); else snprintf(schema, sizeof(schema), "DATABASE()");
@@ -791,6 +794,31 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
         snprintf(sql, sizeof(sql), "SELECT '' AS `File`, 0 AS `Position`, '' AS `Binlog_Do_DB`, '' AS `Binlog_Ignore_DB`, "
                  "'' AS `Executed_Gtid_Set` FROM information_schema.SCHEMATA WHERE 1 = 0");
+    } else if (!full && ((ident_is(ps, "BINLOG") || ident_is(ps, "RELAYLOG")) && peek2_ident(ps, "EVENTS"))) {
+        // SHOW BINLOG / RELAYLOG EVENTS [IN ...] [FROM n] [LIMIT ...]: niente log binario (P4.4), nessun evento
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        snprintf(sql, sizeof(sql), "SELECT '' AS `Log_name`, 0 AS `Pos`, '' AS `Event_type`, 0 AS `Server_id`, 0 AS `End_log_pos`, "
+                 "'' AS `Info` FROM information_schema.SCHEMATA WHERE 1 = 0");
+    } else if (!full && (ident_is(ps, "BINARY") || ident_is(ps, "MASTER")) && peek2_ident(ps, "LOGS")) {
+        // SHOW BINARY / MASTER LOGS: nessun file (MySQL con il binlog spento dà l'errore 1381; un elenco vuoto è più
+        // comodo per gli strumenti che lo chiedono, come la pagina del log binario di phpMyAdmin)
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        snprintf(sql, sizeof(sql), "SELECT '' AS `Log_name`, 0 AS `File_size`, '' AS `Encrypted` FROM information_schema.SCHEMATA WHERE 1 = 0");
+    } else if (!full && (ident_is(ps, "REPLICA") || ident_is(ps, "SLAVE")) && peek2_ident(ps, "STATUS")) {
+        // SHOW REPLICA / SLAVE STATUS [FOR CHANNEL x]: non è una replica, nessuna riga (le colonne principali di MySQL,
+        // con i nomi nuovi o vecchi secondo la parola usata)
+        bool old = ident_is(ps, "SLAVE");
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        if (old) snprintf(sql, sizeof(sql), "SELECT '' AS `Slave_IO_State`, '' AS `Master_Host`, '' AS `Master_User`, 0 AS `Master_Port`, "
+                          "'' AS `Slave_IO_Running`, '' AS `Slave_SQL_Running`, 0 AS `Seconds_Behind_Master` FROM information_schema.SCHEMATA WHERE 1 = 0");
+        else snprintf(sql, sizeof(sql), "SELECT '' AS `Replica_IO_State`, '' AS `Source_Host`, '' AS `Source_User`, 0 AS `Source_Port`, "
+                      "'' AS `Replica_IO_Running`, '' AS `Replica_SQL_Running`, 0 AS `Seconds_Behind_Source` FROM information_schema.SCHEMATA WHERE 1 = 0");
+    } else if (!full && (ident_is(ps, "REPLICAS") || (ident_is(ps, "SLAVE") && peek2_ident(ps, "HOSTS")))) {
+        // SHOW REPLICAS / SLAVE HOSTS: nessuna replica collegata
+        bool old = ident_is(ps, "SLAVE");
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        snprintf(sql, sizeof(sql), old ? "SELECT 0 AS `Server_id`, '' AS `Host`, 0 AS `Port`, 0 AS `Master_id`, '' AS `Slave_UUID` FROM information_schema.SCHEMATA WHERE 1 = 0"
+                                       : "SELECT 0 AS `Server_Id`, '' AS `Host`, 0 AS `Port`, 0 AS `Source_Id`, '' AS `Replica_UUID` FROM information_schema.SCHEMATA WHERE 1 = 0");
     } else if (!full && ident_is(ps, "TRIGGERS")) {
         // SHOW TRIGGERS [FROM | IN x] [LIKE 'tabella' | WHERE ...], con le colonne di MySQL (mysqldump chiede
         // SHOW TRIGGERS LIKE 't' per ogni tabella). FROM x: il database x come in MySQL, oppure, come SegVault ha sempre
@@ -899,15 +927,20 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         consume(ps);
         Token d = consume(ps);
         if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the routine name", d); return NULL; }
-        char nm[64], nq[200];
+        char nm[64], nq[200], rdb[64] = "", dq[200] = "DATABASE()";
         copy_text(ps, nm, sizeof(nm), d.text);
-        if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); copy_text(ps, nm, sizeof(nm), consume(ps).text); }
+        if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) {   // db.nome: la routine di quel database
+            sv_strlcpy(rdb, sizeof(rdb), nm);
+            consume(ps);
+            copy_text(ps, nm, sizeof(nm), consume(ps).text);
+            sql_quote(dq, sizeof(dq), rdb);
+        }
         sql_quote(nq, sizeof(nq), nm);
         snprintf(sql, sizeof(sql),
                  "SELECT ROUTINE_NAME AS `%s`, '' AS `sql_mode`, CONCAT('CREATE %s `', ROUTINE_NAME, '`', SV_DEFINITION) AS `Create %s`, "
                  "'utf8mb4' AS `character_set_client`, 'utf8mb4_general_ci' AS `collation_connection`, 'utf8mb4_general_ci' AS `Database Collation` "
-                 "FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = '%s' AND ROUTINE_NAME = %s",
-                 fn ? "Function" : "Procedure", fn ? "FUNCTION" : "PROCEDURE", fn ? "Function" : "Procedure", fn ? "FUNCTION" : "PROCEDURE", nq);
+                 "FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = %s AND ROUTINE_TYPE = '%s' AND ROUTINE_NAME = %s",
+                 fn ? "Function" : "Procedure", fn ? "FUNCTION" : "PROCEDURE", fn ? "Function" : "Procedure", dq, fn ? "FUNCTION" : "PROCEDURE", nq);
     } else if (!full && (ident_is(ps, "VARIABLES") || ((ident_is(ps, "GLOBAL") || ident_is(ps, "SESSION")) && peek2_ident(ps, "VARIABLES")))) {
         if (!ident_is(ps, "VARIABLES")) consume(ps);
         consume(ps);
@@ -984,6 +1017,7 @@ static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
             continue;
         }
         if (ident_is(ps, "FIRST")) { consume(ps); n->alter_table.add_first = true; continue; }
+        if (ident_is(ps, "AUTO_INCREMENT")) { consume(ps); n->alter_table.alter_def.auto_increment = true; continue; }
         if (peek(ps).type == TOK_NOT && next_is(ps, 1, TOK_NULL)) { consume(ps); consume(ps); n->alter_table.modify_nn = 1; continue; }
         if (peek(ps).type == TOK_NULL) { consume(ps); n->alter_table.modify_nn = -1; continue; }
         if (ident_is(ps, "DEFAULT")) {
@@ -997,7 +1031,47 @@ static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
 }
 
 // un'operazione di ALTER TABLE (dopo il nome della tabella)
+// opzioni di tabella in ALTER TABLE (dump di phpMyAdmin: MODIFY ... AUTO_INCREMENT, AUTO_INCREMENT=4): COMMENT e
+// AUTO_INCREMENT si applicano; ENGINE, [DEFAULT] CHARSET / COLLATE, CONVERT TO CHARACTER SET, ROW_FORMAT, ALGORITHM,
+// LOCK, ... sono accettate senza effetto (la collation di una tabella esistente non cambia: cambierebbe i confronti e i
+// controlli UNIQUE delle colonne)
+static bool parse_alter_table_option(ParserState* ps, ASTNode* n) {
+    static const char* const OPTS[] = { "ENGINE", "AUTO_INCREMENT", "COMMENT", "ROW_FORMAT", "CHARSET", "CHARACTER", "COLLATE",
+                                        "KEY_BLOCK_SIZE", "STATS_PERSISTENT", "STATS_AUTO_RECALC", "STATS_SAMPLE_PAGES", "PACK_KEYS",
+                                        "CHECKSUM", "MAX_ROWS", "MIN_ROWS", "AVG_ROW_LENGTH", "DELAY_KEY_WRITE", "ALGORITHM", "LOCK",
+                                        "INSERT_METHOD", "COMPRESSION", "ENCRYPTION", "TABLESPACE" };
+    int save = ps->pos;
+    bool deflt = ident_is(ps, "DEFAULT");
+    if (deflt) consume(ps);
+    if (ident_is(ps, "CONVERT") && !deflt) {                     // CONVERT TO CHARACTER SET x [COLLATE y]
+        while (peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        n->alter_table.table_opts = true;
+        n->alter_table.opt_auto_inc = -1;
+        return true;
+    }
+    int k = -1;
+    for (size_t i = 0; i < sizeof(OPTS) / sizeof(OPTS[0]); i++) if (ident_is(ps, OPTS[i])) k = (int)i;
+    if (k < 0 || (deflt && k != 4 && k != 5 && k != 6)) { ps->pos = save; return false; }
+    Token o = consume(ps);
+    if (!strcasecmp(o.text, "CHARACTER")) { if (ident_is(ps, "SET") || peek(ps).type == TOK_SET) consume(ps); else { ps->pos = save; return false; } }
+    match(ps, TOK_EQ);
+    Token v = consume(ps);
+    if (v.type == TOK_EOF || v.type == TOK_SEMICOLON || v.type == TOK_COMMA) { parse_fail(ps, "Expected a value for the table option", v); return true; }
+    n->alter_table.table_opts = true;
+    if (!n->alter_table.opt_has_comment && n->alter_table.opt_auto_inc == 0) n->alter_table.opt_auto_inc = -1;
+    if (!strcasecmp(o.text, "COMMENT")) {
+        if (v.type != TOK_STRING) { parse_fail(ps, "Expected a quoted comment", v); return true; }
+        copy_text(ps, n->alter_table.opt_comment, sizeof(n->alter_table.opt_comment), v.text);
+        n->alter_table.opt_has_comment = true;
+    } else if (!strcasecmp(o.text, "AUTO_INCREMENT")) {
+        if (v.type != TOK_INTEGER || !v.text) { parse_fail(ps, "Expected a number after AUTO_INCREMENT =", v); return true; }
+        n->alter_table.opt_auto_inc = atoll(v.text);
+    }
+    return true;
+}
+
 void parse_alter_op(ParserState* ps, ASTNode* n) {
+            if (parse_alter_table_option(ps, n)) return;
             // ALTER TABLE t DISABLE / ENABLE KEYS (ogni tabella di un dump di mysqldump): in MySQL vale solo per MyISAM,
             // InnoDB lo ignora; qui nessun effetto (gli indici si aggiornano a ogni riga)
             if ((ident_is(ps, "DISABLE") || ident_is(ps, "ENABLE")) && peek2_ident(ps, "KEYS")) {

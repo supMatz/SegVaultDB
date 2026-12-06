@@ -284,8 +284,10 @@ static void view_compute(ExecCtx* x, Database* db, const ViewSchema* v, ViewCols
         ASTNode* st = pr->statements[0];
         st->select_stmt.has_limit = true;                 // (con set_next vale per l'intero risultato)
         st->select_stmt.limit = 1;                        // una riga: il tipo delle colonne calcolate viene dai valori
-        int saved_db = x->catalog->current_db;
-        for (int d = 0; d < x->catalog->num_databases; d++) if (&x->catalog->databases[d] == db) x->catalog->current_db = d;
+        // nel database della vista: quello del thread comanda su quello del catalogo (letture in parallelo)
+        int saved_db = x->catalog->current_db, saved_tdb = catalog_get_thread_db();
+        for (int d = 0; d < x->catalog->num_databases; d++)
+            if (&x->catalog->databases[d] == db) { x->catalog->current_db = d; catalog_set_thread_db(d); }
         bool saved_is = g_infoschema;
         g_infoschema = false;
         g_vcols_depth++;
@@ -295,6 +297,7 @@ static void view_compute(ExecCtx* x, Database* db, const ViewSchema* v, ViewCols
         g_vcols_depth--;
         g_infoschema = saved_is;
         x->catalog->current_db = saved_db;
+        catalog_set_thread_db(saved_tdb);
     }
     if (pr) parse_result_free(pr);
     if (tk) lexer_free(tk);
@@ -872,6 +875,10 @@ static void is_priv_rows(ExecCtx* x, ISB* b, int ti) {
             }
         }
     }
+}
+
+const char* infoschema_table_name(int i) {
+    return i >= 0 && (size_t)i < sizeof(IS_TABLES) / sizeof(IS_TABLES[0]) ? IS_TABLES[i].name : NULL;
 }
 
 bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn) {

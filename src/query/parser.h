@@ -386,6 +386,10 @@ typedef struct ASTNode {
             bool       modify_full;           // MODIFY / CHANGE di MySQL: COMMENT di alter_def (vuoto = tolto); AFTER /
                                               // FIRST in add_after / add_first spostano la colonna
             bool       noop;                  // l'operazione è nel nodo next (ADD INDEX / DROP INDEX)
+            bool       table_opts;            // opzioni di tabella di MySQL (ENGINE, CHARSET, COLLATE, ...): applicate
+            bool       opt_has_comment;       // COMMENT = '...' e AUTO_INCREMENT = n (opt_auto_inc >= 0), le altre accettate
+            char       opt_comment[256];
+            long long  opt_auto_inc;
         } alter_table;
         struct {
             char       table_name[64];
