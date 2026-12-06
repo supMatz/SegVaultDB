@@ -189,16 +189,17 @@ static const struct { const char* name; const char* spec; } IS_TABLES[] = {
     { "TRIGGERS", "TRIGGER_CATALOG:s,TRIGGER_SCHEMA:s,TRIGGER_NAME:s,EVENT_MANIPULATION:s,EVENT_OBJECT_CATALOG:s,"
                   "EVENT_OBJECT_SCHEMA:s,EVENT_OBJECT_TABLE:s,ACTION_ORDER:i,ACTION_CONDITION:s,ACTION_STATEMENT:s,"
                   "ACTION_ORIENTATION:s,ACTION_TIMING:s,CREATED:s,SQL_MODE:s,DEFINER:s" },
-    { "ROUTINES", "SPECIFIC_NAME:s,ROUTINE_CATALOG:s,ROUTINE_SCHEMA:s,ROUTINE_NAME:s,ROUTINE_TYPE:s,DATA_TYPE:s,ROUTINE_BODY:s,"
-                  "ROUTINE_DEFINITION:s,IS_DETERMINISTIC:s,SQL_DATA_ACCESS:s,SECURITY_TYPE:s,CREATED:s,LAST_ALTERED:s,"
-                  "SQL_MODE:s,ROUTINE_COMMENT:s,DEFINER:s" },
+    { "ROUTINES", "SPECIFIC_NAME:s,ROUTINE_CATALOG:s,ROUTINE_SCHEMA:s,ROUTINE_NAME:s,ROUTINE_TYPE:s,DATA_TYPE:s,DTD_IDENTIFIER:s,ROUTINE_BODY:s,"
+                  "ROUTINE_DEFINITION:s,EXTERNAL_LANGUAGE:s,IS_DETERMINISTIC:s,SQL_DATA_ACCESS:s,SECURITY_TYPE:s,CREATED:s,"
+                  "LAST_ALTERED:s,SQL_MODE:s,ROUTINE_COMMENT:s,DEFINER:s,SV_DEFINITION:s" },   // SV_: il testo dopo il nome (SHOW CREATE)
     { "ENGINES", "ENGINE:s,SUPPORT:s,COMMENT:s,TRANSACTIONS:s,XA:s,SAVEPOINTS:s" },
     { "CHARACTER_SETS", "CHARACTER_SET_NAME:s,DEFAULT_COLLATE_NAME:s,DESCRIPTION:s,MAXLEN:i" },
     { "COLLATIONS", "COLLATION_NAME:s,CHARACTER_SET_NAME:s,ID:i,IS_DEFAULT:s,IS_COMPILED:s,SORTLEN:i,PAD_ATTRIBUTE:s" },
     { "PROCESSLIST", "ID:i,USER:s,HOST:s,DB:s,COMMAND:s,TIME:i,STATE:s,INFO:s" },
     { "PLUGINS", "PLUGIN_NAME:s,PLUGIN_VERSION:s,PLUGIN_STATUS:s,PLUGIN_TYPE:s" },
     { "USER_PRIVILEGES", "GRANTEE:s,TABLE_CATALOG:s,PRIVILEGE_TYPE:s,IS_GRANTABLE:s" },
-    { "PARAMETERS", "SPECIFIC_CATALOG:s,SPECIFIC_SCHEMA:s,SPECIFIC_NAME:s,ORDINAL_POSITION:i,PARAMETER_MODE:s,PARAMETER_NAME:s,DATA_TYPE:s" },
+    { "PARAMETERS", "SPECIFIC_CATALOG:s,SPECIFIC_SCHEMA:s,SPECIFIC_NAME:s,ORDINAL_POSITION:i,PARAMETER_MODE:s,PARAMETER_NAME:s,DATA_TYPE:s,"
+                    "CHARACTER_SET_NAME:s,COLLATION_NAME:s,DTD_IDENTIFIER:s,ROUTINE_TYPE:s" },
     { "EVENTS", "EVENT_CATALOG:s,EVENT_SCHEMA:s,EVENT_NAME:s,DEFINER:s,TIME_ZONE:s,EVENT_BODY:s,EVENT_DEFINITION:s,EVENT_TYPE:s,"
                 "EXECUTE_AT:s,INTERVAL_VALUE:s,INTERVAL_FIELD:s,SQL_MODE:s,STARTS:s,ENDS:s,STATUS:s,ON_COMPLETION:s,CREATED:s,"
                 "LAST_ALTERED:s,LAST_EXECUTED:s,EVENT_COMMENT:s,ORIGINATOR:i,CHARACTER_SET_CLIENT:s,COLLATION_CONNECTION:s,"
@@ -228,9 +229,128 @@ static const struct { const char* name; const char* spec; } IS_TABLES[] = {
 
 // righe di information_schema che vengono da un database (tabelle, colonne, indici, viste, routine, ...)
 // righe di una tabella (TABLES, COLUMNS, STATISTICS, chiavi, vincoli, ...)
+// una riga di COLUMNS: colonna di una tabella (tb) o di una vista (tb = tabella da cui viene, NULL se calcolata)
+static void is_column_row(ISB* b, const char* sch, const char* tname, const TableSchema* tb, const Column* col, int pos,
+                          const char* key) {
+    char buf[128], buf2[64];
+    isb_row(b); isb_s(b, "def"); isb_s(b, sch); isb_s(b, tname); isb_s(b, col->name); isb_i(b, pos);
+    if ((col->default_val[0] || col->has_default) && strcasecmp(col->default_val, "NULL")) isb_s(b, col->default_val); else isb_null(b);
+    isb_s(b, col->nullable && !col->primary_key ? "YES" : "NO");
+    is_datatype(col, buf2, sizeof(buf2)); isb_s(b, buf2);
+    long long cm = is_char_max(col);
+    if (cm >= 0) { isb_i(b, cm); isb_i(b, cm * 4 > 4294967295LL ? 4294967295LL : cm * 4); } else { isb_null(b); isb_null(b); }
+    if (col->type == SV_TYPE_INT) { isb_i(b, 10); isb_i(b, 0); }
+    else if (col->type == SV_TYPE_BIGINT) { isb_i(b, 19); isb_i(b, 0); }
+    else if (col->type == SV_TYPE_FLOAT) { isb_i(b, 22); isb_null(b); }
+    else if (col->type == SV_TYPE_DECIMAL) { isb_i(b, col->size > 0 ? col->size : 65); isb_i(b, col->decimal_prec > 0 ? col->decimal_prec - 1 : 30); }
+    else if (col->type == SV_TYPE_BOOL) { isb_i(b, 3); isb_i(b, 0); }
+    else { isb_null(b); isb_null(b); }
+    if (col->type == SV_TYPE_DATETIME) isb_i(b, 0); else isb_null(b);
+    if (is_text_col(col)) { isb_s(b, "utf8mb4"); isb_s(b, tb ? is_col_collation(tb, col) : "utf8mb4_bin"); } else { isb_null(b); isb_null(b); }
+    is_coltype(col, buf, sizeof(buf)); isb_s(b, buf);
+    isb_s(b, key);
+    bool gen = (col->flags & COLF_GENERATED) != 0;
+    snprintf(buf, sizeof(buf), "%s%s%s%s", col->auto_increment ? "auto_increment" : "",
+             default_is_now(col->default_val) ? "DEFAULT_GENERATED" : "",
+             (col->flags & COLF_ON_UPDATE_NOW) ? (default_is_now(col->default_val) ? " on update CURRENT_TIMESTAMP" : "on update CURRENT_TIMESTAMP") : "",
+             gen ? "STORED GENERATED" : "");
+    isb_s(b, buf);
+    isb_s(b, "select,insert,update,references"); isb_s(b, gen ? "" : col->comment); isb_s(b, gen ? col->comment : ""); isb_null(b);
+    isb_end(b);
+}
+
+// colonne di una vista (COLUMNS, SHOW COLUMNS; P3.13: Adminer non apriva una vista senza): la definizione eseguita con
+// LIMIT 1 nel database della vista; le colonne che vengono da una tabella ne prendono la definizione, le calcolate il
+// tipo del risultato (dai valori della riga: senza righe TEXT). In una cache finché lo schema non cambia
+// (db_schema_generation): eseguire la vista costa (anche con LIMIT si calcolano i GROUP BY). Vista guasta: nessuna
+// colonna, la lettura non fallisce
+typedef struct { char db[SV_MAX_NAME_LEN], name[SV_MAX_NAME_LEN]; uint64_t gen; int n; Column* cols; const TableSchema** from; } ViewCols;
+#define VIEWCOLS_CACHE 32
+static ViewCols g_vcols[VIEWCOLS_CACHE];               // globale: le letture possono andare in parallelo (spinlock)
+static int g_vcols_next;
+static atomic_flag g_vcols_lock = ATOMIC_FLAG_INIT;
+static _Thread_local int g_vcols_depth;
+static void vcols_lock(void) { while (atomic_flag_test_and_set_explicit(&g_vcols_lock, memory_order_acquire)) {} }
+static void vcols_unlock(void) { atomic_flag_clear_explicit(&g_vcols_lock, memory_order_release); }
+static void vcols_emit(ISB* b, const char* sch, const ViewCols* c) {
+    for (int i = 0; i < c->n && b->ok; i++) is_column_row(b, sch, c->name, c->from[i], &c->cols[i], i + 1, "");
+}
+static void view_compute(ExecCtx* x, Database* db, const ViewSchema* v, ViewCols* c) {
+    if (g_vcols_depth) return;                            // (una vista dentro il calcolo di un'altra: niente ricorsione)
+    TokenList* tk = lexer_tokenize(v->definition);
+    ParseResult* pr = tk ? parser_parse(tk) : NULL;
+    QueryResult* r = NULL;
+    if (pr && pr->success && pr->count == 1 && pr->statements[0]->type == NODE_SELECT) {
+        ASTNode* st = pr->statements[0];
+        st->select_stmt.has_limit = true;                 // (con set_next vale per l'intero risultato)
+        st->select_stmt.limit = 1;                        // una riga: il tipo delle colonne calcolate viene dai valori
+        int saved_db = x->catalog->current_db;
+        for (int d = 0; d < x->catalog->num_databases; d++) if (&x->catalog->databases[d] == db) x->catalog->current_db = d;
+        bool saved_is = g_infoschema;
+        g_infoschema = false;
+        g_vcols_depth++;
+        x->priv_off++;                                    // il corpo: con i permessi controllati a CREATE VIEW
+        r = run_select_ex(x, st, 0, false, false);
+        x->priv_off--;
+        g_vcols_depth--;
+        g_infoschema = saved_is;
+        x->catalog->current_db = saved_db;
+    }
+    if (pr) parse_result_free(pr);
+    if (tk) lexer_free(tk);
+    if (r && r->success && r->num_cols > 0) {
+        c->cols = sv_calloc((size_t)r->num_cols, sizeof(Column));
+        c->from = sv_calloc((size_t)r->num_cols, sizeof(TableSchema*));
+        for (int i = 0; c->cols && c->from && i < r->num_cols; i++) {
+            Column* col = &c->cols[i];
+            const char* tn = r->col_tables ? r->col_tables[i] : NULL, *cn = r->col_columns ? r->col_columns[i] : NULL;
+            TableSchema* t = tn && cn ? catalog_get_table(x->catalog, r->source_db[0] ? r->source_db : db->name, tn) : NULL;
+            int ci = t ? catalog_get_col_index(t, cn) : -1;
+            if (ci >= 0) {                                // colonna di una tabella: la sua definizione, senza chiavi
+                *col = t->columns[ci];
+                col->primary_key = false;
+                col->nullable = t->columns[ci].nullable && !t->columns[ci].primary_key;
+                col->auto_increment = false;
+                col->flags &= (uint8_t)~COLF_GENERATED;
+                col->comment[0] = '\0';
+                c->from[i] = t;
+            } else {
+                col->type = parse_type(r->col_types && r->col_types[i] && r->col_types[i][0] ? r->col_types[i] : "TEXT");
+                col->nullable = true;
+            }
+            sv_strlcpy(col->name, sizeof(col->name), r->col_names[i]);
+        }
+        if (c->cols && c->from) c->n = r->num_cols;
+        else { free(c->cols); free(c->from); c->cols = NULL; c->from = NULL; }
+    }
+    if (r) db_result_free(r);
+}
+static void is_view_column_rows(ExecCtx* x, ISB* b, Database* db, const ViewSchema* v, const char* sch) {
+    uint64_t gen = db_schema_generation();
+    vcols_lock();
+    for (int i = 0; i < VIEWCOLS_CACHE; i++) {
+        const ViewCols* c = &g_vcols[i];
+        if (c->gen == gen && !strcmp(c->db, db->name) && !strcmp(c->name, v->name)) { vcols_emit(b, sch, c); vcols_unlock(); return; }
+    }
+    vcols_unlock();
+    ViewCols nc;                                          // calcolata fuori dal lock (esegue la vista)
+    memset(&nc, 0, sizeof(nc));
+    sv_strlcpy(nc.db, sizeof(nc.db), db->name);
+    sv_strlcpy(nc.name, sizeof(nc.name), v->name);
+    nc.gen = gen;
+    view_compute(x, db, v, &nc);
+    vcols_emit(b, sch, &nc);
+    if (g_vcols_depth) { free(nc.cols); free(nc.from); return; }
+    vcols_lock();
+    ViewCols* slot = &g_vcols[g_vcols_next];
+    g_vcols_next = (g_vcols_next + 1) % VIEWCOLS_CACHE;
+    free(slot->cols); free(slot->from);
+    *slot = nc;
+    vcols_unlock();
+}
+
 static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* sch, TableSchema* tb) {
     Catalog* cat = x->catalog;
-    char buf[128], buf2[64];
     do {   // un continue del ciclo delle tabelle esce di qui
         switch (ti) {
             case 1: {                                            // TABLES
@@ -252,33 +372,7 @@ static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* 
                 break;
             }
             case 2:                                              // COLUMNS
-                for (int c = 0; c < tb->num_columns; c++) {
-                    const Column* col = &tb->columns[c];
-                    isb_row(b); isb_s(b, "def"); isb_s(b, sch); isb_s(b, tb->name); isb_s(b, col->name); isb_i(b, c + 1);
-                    if ((col->default_val[0] || col->has_default) && strcasecmp(col->default_val, "NULL")) isb_s(b, col->default_val); else isb_null(b);
-                    isb_s(b, col->nullable && !col->primary_key ? "YES" : "NO");
-                    is_datatype(col, buf2, sizeof(buf2)); isb_s(b, buf2);
-                    long long cm = is_char_max(col);
-                    if (cm >= 0) { isb_i(b, cm); isb_i(b, cm * 4 > 4294967295LL ? 4294967295LL : cm * 4); } else { isb_null(b); isb_null(b); }
-                    if (col->type == SV_TYPE_INT) { isb_i(b, 10); isb_i(b, 0); }
-                    else if (col->type == SV_TYPE_BIGINT) { isb_i(b, 19); isb_i(b, 0); }
-                    else if (col->type == SV_TYPE_FLOAT) { isb_i(b, 22); isb_null(b); }
-                    else if (col->type == SV_TYPE_DECIMAL) { isb_i(b, col->size > 0 ? col->size : 65); isb_i(b, col->decimal_prec > 0 ? col->decimal_prec - 1 : 30); }
-                    else if (col->type == SV_TYPE_BOOL) { isb_i(b, 3); isb_i(b, 0); }
-                    else { isb_null(b); isb_null(b); }
-                    if (col->type == SV_TYPE_DATETIME) isb_i(b, 0); else isb_null(b);
-                    if (is_text_col(col)) { isb_s(b, "utf8mb4"); isb_s(b, is_col_collation(tb, col)); } else { isb_null(b); isb_null(b); }
-                    is_coltype(col, buf, sizeof(buf)); isb_s(b, buf);
-                    isb_s(b, is_colkey(tb, c));
-                    bool gen = (col->flags & COLF_GENERATED) != 0;
-                    snprintf(buf, sizeof(buf), "%s%s%s%s", col->auto_increment ? "auto_increment" : "",
-                             default_is_now(col->default_val) ? "DEFAULT_GENERATED" : "",
-                             (col->flags & COLF_ON_UPDATE_NOW) ? (default_is_now(col->default_val) ? " on update CURRENT_TIMESTAMP" : "on update CURRENT_TIMESTAMP") : "",
-                             gen ? "STORED GENERATED" : "");
-                    isb_s(b, buf);
-                    isb_s(b, "select,insert,update,references"); isb_s(b, gen ? "" : col->comment); isb_s(b, gen ? col->comment : ""); isb_null(b);
-                    isb_end(b);
-                }
+                for (int c = 0; c < tb->num_columns; c++) is_column_row(b, sch, tb->name, tb, &tb->columns[c], c + 1, is_colkey(tb, c));
                 break;
             case 3: {                                            // STATISTICS
                 // chiave primaria e UNIQUE (vincoli), poi gli indici
@@ -376,6 +470,143 @@ static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* 
 }
 
 // righe degli oggetti di un database che non sono tabelle: viste, trigger, eventi, routine
+// testo della routine "(parametri) [RETURNS tipo] caratteristiche corpo": dove inizia il corpo (ROUTINE_DEFINITION di
+// MySQL) e le caratteristiche (DETERMINISTIC, accesso ai dati, SQL SECURITY, COMMENT)
+typedef struct { size_t body; bool det; const char* access; const char* security; char comment[256]; } RoutineHead;
+static bool rh_word(const char** p, const char* w) {
+    size_t n = strlen(w);
+    if (strncasecmp(*p, w, n) || isalnum((unsigned char)(*p)[n]) || (*p)[n] == '_') return false;
+    *p += n;
+    while (isspace((unsigned char)**p)) (*p)++;
+    return true;
+}
+static void rh_skip_parens(const char** p) {
+    int depth = 0;
+    for (; **p; (*p)++) {
+        char c = **p;
+        if (c == '\'' || c == '"' || c == '`') { for ((*p)++; **p && **p != c; (*p)++) if (**p == '\\' && c != '`' && (*p)[1]) (*p)++; if (!**p) return; }
+        else if (c == '(') depth++;
+        else if (c == ')' && --depth == 0) { (*p)++; break; }
+    }
+    while (isspace((unsigned char)**p)) (*p)++;
+}
+static void routine_head(const RoutineSchema* rt, RoutineHead* h) {
+    memset(h, 0, sizeof(*h));
+    h->access = "CONTAINS SQL";
+    h->security = "DEFINER";
+    const char* s = rt->body, *p = s;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p == '(') rh_skip_parens(&p);
+    if (rt->is_function && rh_word(&p, "RETURNS")) {
+        while (*p && !isspace((unsigned char)*p) && *p != '(') p++;              // tipo
+        while (isspace((unsigned char)*p)) p++;
+        if (*p == '(') rh_skip_parens(&p);
+        for (;;) {
+            if (rh_word(&p, "UNSIGNED") || rh_word(&p, "SIGNED") || rh_word(&p, "ZEROFILL")) continue;
+            if (rh_word(&p, "CHARACTER")) rh_word(&p, "SET");
+            else if (!rh_word(&p, "CHARSET") && !rh_word(&p, "COLLATE")) break;
+            while (*p && !isspace((unsigned char)*p)) p++;                       // il nome del set o della collation
+            while (isspace((unsigned char)*p)) p++;
+        }
+    }
+    for (;;) {
+        const char* q = p;
+        if (rh_word(&q, "DETERMINISTIC")) h->det = true;
+        else if (rh_word(&q, "NOT") && rh_word(&q, "DETERMINISTIC")) h->det = false;
+        else if ((q = p, rh_word(&q, "CONTAINS")) && rh_word(&q, "SQL")) h->access = "CONTAINS SQL";
+        else if ((q = p, rh_word(&q, "NO")) && rh_word(&q, "SQL")) h->access = "NO SQL";
+        else if ((q = p, rh_word(&q, "READS")) && rh_word(&q, "SQL") && rh_word(&q, "DATA")) h->access = "READS SQL DATA";
+        else if ((q = p, rh_word(&q, "MODIFIES")) && rh_word(&q, "SQL") && rh_word(&q, "DATA")) h->access = "MODIFIES SQL DATA";
+        else if ((q = p, rh_word(&q, "SQL")) && rh_word(&q, "SECURITY") && rh_word(&q, "DEFINER")) h->security = "DEFINER";
+        else if ((q = p, rh_word(&q, "SQL")) && rh_word(&q, "SECURITY") && rh_word(&q, "INVOKER")) h->security = "INVOKER";
+        else if ((q = p, rh_word(&q, "LANGUAGE")) && rh_word(&q, "SQL")) { }
+        else if ((q = p, rh_word(&q, "COMMENT")) && (*q == '\'' || *q == '"')) {
+            char c = *q++;
+            size_t k = 0;
+            for (; *q && !(*q == c && q[1] != c); q++) { if (*q == c || (*q == '\\' && q[1])) q++; if (k + 1 < sizeof(h->comment)) h->comment[k++] = *q; }
+            h->comment[k] = '\0';
+            if (*q == c) q++;
+            while (isspace((unsigned char)*q)) q++;
+        } else break;
+        p = q;
+    }
+    h->body = (size_t)(p - s);
+}
+
+// tipo come lo scrive MySQL in DTD_IDENTIFIER ("DECIMAL(8, 2)" -> "decimal(8,2)", senza COLLATE / CHARACTER SET) e
+// il tipo base (DATA_TYPE)
+static void is_dtd(const char* t, size_t n, char* out, size_t on, char* base, size_t bn) {
+    while (n && isspace((unsigned char)*t)) { t++; n--; }
+    while (n && isspace((unsigned char)t[n - 1])) n--;
+    size_t k = 0;
+    for (size_t i = 0; i < n && k + 1 < on; i++) {
+        if (isspace((unsigned char)t[i]) && (k == 0 || out[k - 1] == ',' || out[k - 1] == '(' || out[k - 1] == ' ' ||
+                                            (i + 1 < n && (t[i + 1] == ',' || t[i + 1] == ')' || t[i + 1] == '(')))) continue;
+        out[k++] = (char)tolower((unsigned char)t[i]);
+    }
+    out[k] = '\0';
+    static const char* const ATTR[] = { " collate", " charset", " character set" };
+    for (size_t i = 0; i < sizeof(ATTR) / sizeof(ATTR[0]); i++) {   // solo il tipo: COLLATE / CHARACTER SET a parte
+        char* c = strstr(out, ATTR[i]);
+        if (c && (c[strlen(ATTR[i])] == ' ' || c[strlen(ATTR[i])] == '\0')) *c = '\0';
+    }
+    if (base) {
+        size_t m = 0;
+        while (out[m] && out[m] != '(' && out[m] != ' ' && m + 1 < bn) { base[m] = out[m]; m++; }
+        base[m] = '\0';
+    }
+}
+
+// PARAMETERS: i parametri dal testo della routine, "(IN n VARCHAR(40), ...) ...". Per una funzione la riga 0 è il
+// tipo restituito (senza nome né modo), come in MySQL
+static void is_param_row(ISB* b, const char* sch, const RoutineSchema* rt, int pos, const char* mode, const char* name,
+                         const char* type, size_t tn) {
+    char dtd[128], base[64];
+    is_dtd(type, tn, dtd, sizeof(dtd), base, sizeof(base));
+    bool text = strstr(base, "char") || strstr(base, "text") || !strcmp(base, "enum") || !strcmp(base, "set");
+    isb_row(b); isb_s(b, "def"); isb_s(b, sch); isb_s(b, rt->name); isb_i(b, pos);
+    if (mode) isb_s(b, mode); else isb_null(b);
+    if (name) isb_s(b, name); else isb_null(b);
+    isb_s(b, base);
+    if (text) { isb_s(b, "utf8mb4"); isb_s(b, "utf8mb4_bin"); } else { isb_null(b); isb_null(b); }
+    isb_s(b, dtd); isb_s(b, rt->is_function ? "FUNCTION" : "PROCEDURE");
+    isb_end(b);
+}
+static void is_routine_params(ISB* b, const char* sch, const RoutineSchema* rt) {
+    if (rt->is_function) is_param_row(b, sch, rt, 0, NULL, NULL, rt->return_type, strlen(rt->return_type));
+    const char* p = rt->body;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p != '(') return;
+    p++;
+    for (int pos = 1; *p && b->ok; pos++) {
+        while (isspace((unsigned char)*p)) p++;
+        if (*p == ')' || !*p) break;
+        const char* mode = NULL;
+        static const char* const M[] = { "INOUT", "IN", "OUT" };
+        for (int m = 0; m < 3 && !rt->is_function; m++) {
+            size_t ml = strlen(M[m]);
+            if (!strncasecmp(p, M[m], ml) && isspace((unsigned char)p[ml])) { mode = M[m]; p += ml; break; }
+        }
+        while (isspace((unsigned char)*p)) p++;
+        char name[SV_MAX_NAME_LEN];
+        size_t k = 0;
+        if (*p == '`') {                                   // `nome con spazi` (`` = un backtick)
+            for (p++; *p && !(*p == '`' && p[1] != '`'); p++) { if (*p == '`') p++; if (k + 1 < sizeof(name)) name[k++] = *p; }
+            if (*p == '`') p++;
+        } else while (*p && !isspace((unsigned char)*p) && *p != ',' && *p != ')') { if (k + 1 < sizeof(name)) name[k++] = *p; p++; }
+        name[k] = '\0';
+        const char* ty = p;
+        int depth = 0;
+        for (; *p && (depth || (*p != ',' && *p != ')')); p++) {
+            if (*p == '(') depth++;
+            else if (*p == ')') depth--;
+            else if (*p == '\'' || *p == '"') { char q = *p; for (p++; *p && *p != q; p++) if (*p == '\\' && p[1]) p++; if (!*p) break; }
+        }
+        is_param_row(b, sch, rt, pos, mode, name, ty, (size_t)(p - ty));
+        if (*p == ',') p++;
+    }
+}
+
 static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* sch) {
     char buf[128];
     if (ti == 1)                                                 // TABLES: anche le viste
@@ -385,6 +616,11 @@ static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char*
             isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b);
             isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b); isb_null(b);
             isb_s(b, "VIEW"); isb_end(b);
+        }
+    if (ti == 2)                                                 // COLUMNS: anche quelle delle viste
+        for (int v = 0; v < db->num_views && b->ok; v++) {
+            if (!priv_any(x, sch, db->views[v].name)) continue;
+            is_view_column_rows(x, b, db, &db->views[v], sch);
         }
     if (ti == 8)                                                 // VIEWS
         for (int v = 0; v < db->num_views && b->ok; v++) {
@@ -459,8 +695,14 @@ static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char*
             const RoutineSchema* rt = &db->routines[r];
             isb_row(b); isb_s(b, rt->name); isb_s(b, "def"); isb_s(b, sch); isb_s(b, rt->name);
             isb_s(b, rt->is_function ? "FUNCTION" : "PROCEDURE"); isb_s(b, rt->is_function ? rt->return_type : "");
-            isb_s(b, "SQL"); isb_s(b, rt->body); isb_s(b, "NO"); isb_s(b, "CONTAINS SQL"); isb_s(b, "DEFINER");
-            isb_null(b); isb_null(b); isb_s(b, ""); isb_s(b, ""); isb_s(b, "root@localhost"); isb_end(b);
+            char dtd[128];
+            if (rt->is_function) { is_dtd(rt->return_type, strlen(rt->return_type), dtd, sizeof(dtd), NULL, 0); isb_s(b, dtd); }
+            else isb_null(b);
+            RoutineHead h;
+            routine_head(rt, &h);
+            isb_s(b, "SQL"); isb_s(b, rt->body + h.body); isb_s(b, "SQL"); isb_s(b, h.det ? "YES" : "NO"); isb_s(b, h.access);
+            isb_s(b, h.security); isb_null(b); isb_null(b); isb_s(b, ""); isb_s(b, h.comment); isb_s(b, "root@localhost");
+            isb_s(b, rt->body); isb_end(b);
         }
 }
 
@@ -478,6 +720,7 @@ static void is_db_rows(ExecCtx* x, ISB* b, int ti, Database* db) {
             is_table_rows(x, b, ti, db, sch, tb);
         }
         is_object_rows(x, b, ti, db, sch);
+        for (int r = 0; ti == 17 && r < db->num_routines && b->ok; r++) is_routine_params(b, sch, &db->routines[r]);
     } while (0);
 }
 

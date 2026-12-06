@@ -54,13 +54,13 @@ char* text_dup(ParserState* ps, int from, int to);
 static void parse_trig_list(ParserState* ps, TrigStmt*** v, int* n) {
     while (ps->result->success) {
         Token t = peek(ps);
-        if (t.type == TOK_EOF) { parse_fail(ps, "Expected END to close the trigger body", t); return; }
+        if (t.type == TOK_EOF) { parse_fail(ps, "Expected END to close the BEGIN ... END block", t); return; }
         if (t.type == TOK_END || t.type == TOK_ELSE || ident_is(ps, "ELSEIF") || ident_is(ps, "UNTIL") || t.type == TOK_WHEN) return;
         if (t.type == TOK_SEMICOLON) { consume(ps); continue; }
         TrigStmt* st = parse_trig_stmt(ps);
         if (!st) return;
         if (!trig_push(ps, v, n, st)) return;
-        if (!match(ps, TOK_SEMICOLON) && peek(ps).type != TOK_END) { parse_fail(ps, "Expected ';' after the statement in the trigger", peek(ps)); return; }
+        if (!match(ps, TOK_SEMICOLON) && peek(ps).type != TOK_END) { parse_fail(ps, "Expected ';' after the statement in the BEGIN ... END block", peek(ps)); return; }
     }
 }
 

@@ -904,7 +904,7 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); copy_text(ps, nm, sizeof(nm), consume(ps).text); }
         sql_quote(nq, sizeof(nq), nm);
         snprintf(sql, sizeof(sql),
-                 "SELECT ROUTINE_NAME AS `%s`, '' AS `sql_mode`, CONCAT('CREATE %s `', ROUTINE_NAME, '`', ROUTINE_DEFINITION) AS `Create %s`, "
+                 "SELECT ROUTINE_NAME AS `%s`, '' AS `sql_mode`, CONCAT('CREATE %s `', ROUTINE_NAME, '`', SV_DEFINITION) AS `Create %s`, "
                  "'utf8mb4' AS `character_set_client`, 'utf8mb4_general_ci' AS `collation_connection`, 'utf8mb4_general_ci' AS `Database Collation` "
                  "FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = '%s' AND ROUTINE_NAME = %s",
                  fn ? "Function" : "Procedure", fn ? "FUNCTION" : "PROCEDURE", fn ? "Function" : "Procedure", fn ? "FUNCTION" : "PROCEDURE", nq);
@@ -966,9 +966,24 @@ ASTNode* parse_show_mysql(ParserState* ps) {
 
 // attributi dopo il tipo in MODIFY / CHANGE: NOT NULL, NULL e DEFAULT vanno nel nodo del cambio di tipo e si applicano
 // nella stessa riscrittura delle righe, quindi tutto o niente (AUD-9: prima erano passi ALTER separati e un NOT NULL
-// fallito lasciava il tipo già cambiato). Gli altri attributi (COMMENT, AFTER, CHARACTER SET, ...) sono accettati
+// fallito lasciava il tipo già cambiato). COMMENT e AFTER x / FIRST come in MySQL (la colonna ridefinita: COMMENT
+// tolto se manca); gli altri attributi (CHARACTER SET, COLLATE, ...) sono accettati
 static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
+    n->alter_table.modify_full = true;
     while (ps->result->success && peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
+        if (ident_is(ps, "COMMENT") && next_is(ps, 1, TOK_STRING)) {
+            consume(ps);
+            copy_text(ps, n->alter_table.alter_def.comment, sizeof(n->alter_table.alter_def.comment), consume(ps).text);
+            continue;
+        }
+        if (peek(ps).type == TOK_AFTER) {
+            consume(ps);
+            Token ac = consume(ps);
+            if (ac.type != TOK_IDENTIFIER || !ac.text) { parse_fail(ps, "Expected a column name after AFTER", ac); return; }
+            copy_text(ps, n->alter_table.add_after, sizeof(n->alter_table.add_after), ac.text);
+            continue;
+        }
+        if (ident_is(ps, "FIRST")) { consume(ps); n->alter_table.add_first = true; continue; }
         if (peek(ps).type == TOK_NOT && next_is(ps, 1, TOK_NULL)) { consume(ps); consume(ps); n->alter_table.modify_nn = 1; continue; }
         if (peek(ps).type == TOK_NULL) { consume(ps); n->alter_table.modify_nn = -1; continue; }
         if (ident_is(ps, "DEFAULT")) {

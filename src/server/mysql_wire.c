@@ -400,7 +400,7 @@ static const Var VARS[] = {
     { "tx_read_only", "0" }, { "time_zone", "SYSTEM" }, { "system_time_zone", "UTC" }, { "license", "MIT" },
     { "auto_increment_increment", "1" }, { "auto_increment_offset", "1" }, { "net_buffer_length", "16384" },
     { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" }, { "have_ssl", g_have_ssl }, { "have_openssl", g_have_ssl },
-    { "default_storage_engine", "SegVault" }, { "storage_engine", "SegVault" }, { "sql_auto_is_null", "0" },
+    { "default_storage_engine", "InnoDB" }, { "storage_engine", "InnoDB" }, { "sql_auto_is_null", "0" },
     { "sql_select_limit", "18446744073709551615" }, { "max_connections", g_max_conn }, { "innodb_version", "" },
 };
 #define NVARS (int)(sizeof(VARS) / sizeof(VARS[0]))

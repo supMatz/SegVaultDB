@@ -240,6 +240,16 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
         sv_strlcpy(nc.default_val, sizeof(nc.default_val), d->default_val);
         nc.has_default = strcasecmp(d->default_val, "NULL") != 0;
     }
+    if (n->alter_table.modify_full && !(nc.flags & COLF_GENERATED))       // (le calcolate tengono lì l'espressione)
+        sv_strlcpy(nc.comment, sizeof(nc.comment), d->comment);
+    // AFTER x / FIRST: posizione nuova della colonna (stessa riscrittura delle righe)
+    int pos = ci;
+    if (n->alter_table.add_first) pos = 0;
+    else if (n->alter_table.add_after[0]) {
+        int ai = catalog_get_col_index(ts, n->alter_table.add_after);
+        if (ai < 0 || ai == ci) { snprintf(msg, sizeof(msg), "Unknown column '%.64s' in AFTER", n->alter_table.add_after); return result_error_msg(msg); }
+        pos = ai < ci ? ai + 1 : ai;                              // (togliendo la colonna, quelle dopo scalano di uno)
+    }
     if (col->auto_increment && nc.type != SV_TYPE_INT && nc.type != SV_TYPE_BIGINT) {
         snprintf(msg, sizeof(msg), "Column '%.64s' is AUTO_INCREMENT: it must stay an integer", name);
         return result_error_msg(msg);
@@ -252,10 +262,21 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
     TableSchema* ns = schema_dup(ts, 0);
     int* map = sv_malloc(sizeof(int) * SV_MAX_COLUMNS);
     if (!ns || !map) { free(ns); free(map); return result_error_msg("Out of memory"); }
-    ns->columns[ci] = nc;
-    for (int i = 0; i < ts->num_columns; i++) map[i] = i;
+    // ordine nuovo: la colonna tolta da ci e messa in pos; map[nuova] = vecchia, old2new per le colonne dei vincoli
+    int old2new[SV_MAX_COLUMNS];
+    for (int i = 0, k = 0; i < ts->num_columns; i++) {
+        if (k == pos) k++;
+        if (i == ci) continue;
+        map[k] = i;
+        old2new[i] = k++;
+    }
+    map[pos] = ci;
+    old2new[ci] = pos;
+    for (int i = 0; i < ts->num_columns; i++) ns->columns[i] = map[i] == ci ? nc : ts->columns[map[i]];
+    for (int k = 0; k < ns->num_constraints; k++)
+        for (int q = 0; q < ns->constraints[k].ncols; q++) ns->constraints[k].cols[q] = old2new[ns->constraints[k].cols[q]];
     uint32_t root = 0, pages = 0, old_root = ts->root_page_id;
-    const char* fail = rewrite_rows(ctx, ts, ns, map, NULL, ci, msg, sizeof(msg), &root, &pages);
+    const char* fail = rewrite_rows(ctx, ts, ns, map, NULL, pos, msg, sizeof(msg), &root, &pages);
     if (!fail) {
         ns->root_page_id = root;
         ns->num_pages = pages;

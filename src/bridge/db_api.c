@@ -684,6 +684,7 @@ static QueryResult* prepared_statement(const TokenList* tk) {
 // gli alberi dei prepared statement analizzati prima si rifanno (l'executor vi lascia risoluzioni che
 // dipendono dallo schema, come le colonne di USING). Prudente: più invalidazioni del necessario, mai meno.
 static uint64_t g_schema_gen = 1;
+uint64_t db_schema_generation(void) { return g_schema_gen; }   // (information_schema: cache delle colonne delle viste)
 static void schema_maybe_changed(const ASTNode* st) {
     if (!st || (st->type != NODE_SELECT && st->type != NODE_INSERT && st->type != NODE_UPDATE && st->type != NODE_DELETE))
         g_schema_gen++;
