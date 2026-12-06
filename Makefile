@@ -80,6 +80,7 @@ ENGINE_SRCS = \
 	src/storage/page.c \
 	src/storage/page_migrate.c \
 	src/storage/buffer_pool.c \
+	src/storage/engine_state.c \
 	src/table/tuple.c \
 	src/table/heap.c \
 	src/table/overflow.c \
