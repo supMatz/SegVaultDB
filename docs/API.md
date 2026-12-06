@@ -158,9 +158,11 @@ tutto il resto (`VARCHAR`, `TEXT`, `DATE`, ...) → stringa. Le date sono string
 `localhost`: lì c'è il sito predefinito (la cartella web, come htdocs di XAMPP), e il suo JavaScript non deve poterle
 leggere. Le vecchie URL (`http://localhost:PORTA/.segvault/...`) rimandano lì senza dati. Si entra con un link monouso
 (10 minuti) che lascia un cookie di sessione (30 giorni, HttpOnly, SameSite=Strict, solo per quell'host, firmato con la
-chiave `admin-key` della cartella dei dati): lo apre la GUI, lo stampa `segvault-server` all'avvio, e uno nuovo arriva da
-`POST /api/v1/admin-link` con `Authorization: Bearer <password di root o token>` (risposta `{"url": ...}`). Senza cookie
-le pagine rispondono 401 anche in lettura. Le modifiche (POST, DELETE) dal browser vogliono in più `Origin` uguale,
+chiave `admin-key` della cartella dei dati): lo apre la GUI (scheda Server, pulsante **Admin pages**), lo stampa
+`segvault-server` all'avvio, e uno nuovo arriva da `POST /api/v1/admin-link` con `Authorization: Bearer <password di
+root o token>` (risposta `{"url": ...}`). Senza cookie le pagine rispondono 401 anche in lettura, con la pagina "Sign in":
+dice dove cliccare nella GUI e ha un modulo per entrare con la password di root (o il token; in modalità aperta basta il
+pulsante). Il modulo vale solo dalla stessa origine; dopo 10 password sbagliate in un minuto risponde 429. Le modifiche (POST, DELETE) dal browser vogliono in più `Origin` uguale,
 `Sec-Fetch-Site: same-origin` (se il browser lo manda) e l'intestazione `X-SegVault-Admin`; i programmi possono usare
 invece `Authorization: Bearer` con lo stesso segreto. Solo da questo computer.
 

@@ -235,6 +235,8 @@ struct SvServer {
     uint8_t        admin_key[32];
     char           admin_code[4][48];
     double         admin_code_exp[4];
+    double         admin_fail_t0;       // accesso con la password: inizio del minuto dei tentativi sbagliati (conn_mx)
+    int            admin_fail_n;
     bool           inner_registered;    // sv_inner_register fatto per port
 };
 
