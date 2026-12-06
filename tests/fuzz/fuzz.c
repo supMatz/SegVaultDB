@@ -54,6 +54,9 @@ static const char* const SQL_SEEDS[] = {
     "SELECT 'a\\0b\\Z', 0x41, b'101', _utf8mb4'x' COLLATE utf8mb4_bin, /* c */ 1 -- c\n",
 };
 static const char* const EXEC_SEEDS[] = {
+    "SELECT id, MATCH(b, x) AGAINST('xyz zz') FROM t JOIN u ON u.t_id = t.id WHERE MATCH(b) AGAINST('zz database') ORDER BY 2 DESC",
+    "SELECT id FROM t WHERE MATCH(b) AGAINST('+zz -x* \"zz y\" ~a <b >c' IN BOOLEAN MODE)",
+    "SELECT MATCH(x) AGAINST('the of is a') + MATCH(x) AGAINST('') FROM u WHERE MATCH(x) AGAINST(x) >= 0",
     "SELECT t.id, a, b, COUNT(u.id) FROM t LEFT JOIN u ON u.t_id = t.id WHERE a >= 10 GROUP BY t.id, a, b ORDER BY 4 DESC, 1",
     "SELECT a, SUM(c) OVER (PARTITION BY a ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), LAG(b) OVER (ORDER BY id) FROM t",
     "UPDATE t SET a = a + 1, b = CONCAT(b, '!') WHERE id IN (SELECT t_id FROM u WHERE x LIKE '%a%')",
@@ -107,6 +110,11 @@ static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &
 
 static uint8_t g_buf[1 << 16];
 static size_t g_n;
+
+// SV_FUZZ_LEAKCHECK=N: ogni N input un controllo delle perdite di LeakSanitizer; alla prima, gli ultimi N input in
+// fuzz-leak.txt (uno per riga), da ripassare in un processo nuovo con una bisezione sul loro numero (il rapporto di fine
+// processo non dice quale input ha perso memoria)
+int __lsan_do_recoverable_leak_check(void) __attribute__((weak));
 
 // il sanitizer sta per fermare il processo: l'input in fuzz-crash.bin
 void __sanitizer_set_death_callback(void (*cb)(void)) __attribute__((weak));
@@ -719,6 +727,33 @@ int main(int argc, char** argv) {
             }
             T[ti].run();
             iters++;
+            // SV_FUZZ_LEAKCHECK=N: controllo ogni N input; gli ultimi N si tengono e, se c'è una perdita, si ripassano
+            // uno per uno per trovare quello che perde
+            static long period = -1;
+            static uint8_t (*ring)[4096];
+            static size_t* rlen;
+            if (period < 0) {
+                const char* lc = getenv("SV_FUZZ_LEAKCHECK");
+                period = lc && __lsan_do_recoverable_leak_check ? atol(lc) : 0;
+                if (period > 0) { ring = calloc((size_t)period, 4096); rlen = calloc((size_t)period, sizeof(size_t)); if (!ring || !rlen) period = 0; }
+            }
+            if (period > 0 && g_n < 4096) {
+                long slot = (iters - 1) % period;
+                memcpy(ring[slot], g_buf, g_n);
+                rlen[slot] = g_n;
+                if (slot == period - 1 && __lsan_do_recoverable_leak_check()) {
+                    // le perdite restano: non si può ripassare nello stesso processo. La finestra (un input per riga)
+                    // si ripassa da fuori, con una bisezione sul numero di input (vedi il commento in testa)
+                    FILE* lf = fopen("fuzz-leak.txt", "wb");
+                    for (long k = 0; lf && k < period; k++) {
+                        for (size_t b = 0; b < rlen[k]; b++) fputc(ring[k][b] == '\n' || ring[k][b] == '\r' ? ' ' : ring[k][b], lf);
+                        fputc('\n', lf);
+                    }
+                    if (lf) fclose(lf);
+                    printf("leak in the last %ld inputs: fuzz-leak.txt\n", period);
+                    return 1;
+                }
+            }
         }
         if (T[ti].generated) {
             printf("fuzz %-8s %ld queries in %.0f s: %ld compared with SQLite, %ld different (fuzz-diff.txt)\n",

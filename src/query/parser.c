@@ -1269,6 +1269,9 @@ ASTNode* parse_query(ParserState* ps) {
     head->select_stmt.ctes = ctes;
     head->select_stmt.num_ctes = nctes;
     ASTNode* tail = head;
+    // la coda va in fondo alla catena: ROLLUP / CUBE / GROUPING SETS ne hanno già una (un ramo per insieme) e il ramo di
+    // un UNION che segue va dopo, non al posto loro
+    while (tail->select_stmt.set_next) tail = tail->select_stmt.set_next;
     while (ps->result->success) {
         int op;
         if (match(ps, TOK_UNION)) op = SETOP_UNION;
@@ -1285,6 +1288,7 @@ ASTNode* parse_query(ParserState* ps) {
         tail->select_stmt.set_next = arm;
         if (!arm) break;
         tail = arm;
+        while (tail->select_stmt.set_next) tail = tail->select_stmt.set_next;
     }
     parse_order_limit(ps, head);
     if (ps->result->success && peek(ps).type == TOK_INTO && head->select_stmt.num_into == 0) parse_select_into(ps, head);

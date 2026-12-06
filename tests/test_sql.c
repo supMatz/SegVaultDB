@@ -520,7 +520,7 @@ int main(void) {
       " (2, 'Reti', 'Protocolli di rete: TCP e IP.'), (3, 'Database NoSQL', 'Documenti JSON, niente SQL classico.'),"
       " (4, 'Città', 'Perché la città è bella')", "OK:4");
     t("SELECT id FROM art WHERE MATCH(titolo, testo) AGAINST('sql') ORDER BY MATCH(titolo, testo) AGAINST('sql') DESC, id", "1;3");
-    t("SELECT id, MATCH(titolo, testo) AGAINST('SQL') FROM art WHERE id IN (1, 2) ORDER BY id", "1|1.6931;2|0");
+    t("SELECT id, ROUND(MATCH(titolo, testo) AGAINST('SQL'), 6) FROM art ORDER BY id", "1|0.181238;2|0;3|0.090619;4|0");
     t("SELECT id FROM art WHERE MATCH(testo) AGAINST('tcp json') ORDER BY id", "2;3");
     t("SELECT id FROM art WHERE MATCH(titolo, testo) AGAINST('+sql -nosql' IN BOOLEAN MODE)", "1");
     t("SELECT id FROM art WHERE MATCH(titolo, testo) AGAINST('relaz*' IN BOOLEAN MODE)", "1");
@@ -531,6 +531,22 @@ int main(void) {
     t("SELECT id FROM art WHERE MATCH(testo) AGAINST('sql' WITH QUERY EXPANSION) ORDER BY id", "1;3");
     t("SELECT id FROM art WHERE MATCH(testo) AGAINST(NULL)", "");
     t("SELECT id FROM art WHERE MATCH(testo) 'x'", "ERR:Expected AGAINST");
+    // P4.3: rilevanza come InnoDB (TF x IDF^2, IDF = log10(righe / righe con la parola); parola in tutte le righe:
+    // log10(1.0001); parole vuote e sotto i 3 caratteri ignorate). Valori attesi presi da MariaDB 10.11 InnoDB
+    t("CREATE TABLE ftr (id INT PRIMARY KEY, b TEXT, FULLTEXT KEY (b))", "OK:0");
+    t("INSERT INTO ftr VALUES (1,'MySQL database tutorial'),(2,'database database design'),(3,'cooking recipes'),(4,'the database of recipes')", "OK:4");
+    t("SELECT id FROM ftr WHERE MATCH(b) AGAINST('database recipes') ORDER BY MATCH(b) AGAINST('database recipes') DESC", "4;3;2;1");
+    t("SELECT id, ROUND(MATCH(b) AGAINST('database recipes'), 6) FROM ftr ORDER BY id", "1|0.01561;2|0.031219;3|0.090619;4|0.106229");
+    t("SELECT COUNT(*) FROM ftr WHERE MATCH(b) AGAINST('the of is')", "0");
+    t("SELECT id, ROUND(MATCH(b) AGAINST('+database -design' IN BOOLEAN MODE), 6) FROM ftr ORDER BY id", "1|0.01561;2|0;3|0;4|0.01561");
+    t("SELECT id, ROUND(MATCH(b) AGAINST('data*' IN BOOLEAN MODE), 6) FROM ftr ORDER BY id", "1|0.01561;2|0.031219;3|0;4|0.01561");
+    t("SELECT id, ROUND(MATCH(b) AGAINST('\"database tutorial\"' IN BOOLEAN MODE), 6) FROM ftr ORDER BY id", "1|0.378086;2|0;3|0;4|0");
+    t("CREATE TABLE allw (id INT PRIMARY KEY, b TEXT)", "OK:0");
+    t("INSERT INTO allw VALUES (1,'common apple'),(2,'common pear'),(3,'common plum')", "OK:3");
+    t("SELECT COUNT(*) FROM allw WHERE MATCH(b) AGAINST('common')", "3");
+    t("SELECT id, ROUND(MATCH(b) AGAINST('common apple'), 6) FROM allw ORDER BY id", "1|0.227645;2|0;3|0");
+    t("DROP TABLE ftr", "OK:0");
+    t("DROP TABLE allw", "OK:0");
     t("DROP TABLE art", "OK:0");
     // viste: OR REPLACE, ALTER, colonne, opzioni MySQL, SHOW CREATE VIEW / FULL TABLES, DESCRIBE, controlli
     t("CREATE TABLE vt (id INT PRIMARY KEY, v INT)", "OK:0");
@@ -2374,6 +2390,9 @@ int main(void) {
     t("CREATE TABLE vend (anno INT, reg VARCHAR(10), imp INT)", "OK:0");
     t("INSERT INTO vend VALUES (2023,'N',10),(2023,'S',20),(2024,'N',30),(2024,'S',40),(2024,'S',5)", "OK:5");
     t("SELECT anno, reg, SUM(imp) FROM vend GROUP BY anno, reg WITH ROLLUP", "2023|N|10;2023|S|20;2024|N|30;2024|S|45;2023|NULL|30;2024|NULL|75;NULL|NULL|105");
+    // WITH ROLLUP seguito da UNION: i rami del ROLLUP restano (prima il ramo della UNION li sostituiva: righe dei totali
+    // perse e memoria persa, trovato dal fuzzer)
+    t("SELECT anno, SUM(imp) FROM vend GROUP BY anno WITH ROLLUP UNION ALL SELECT 1999, 0", "2023|30;2024|75;NULL|105;1999|0");
     t("SELECT anno, SUM(imp), GROUPING(anno) FROM vend GROUP BY ROLLUP(anno) ORDER BY anno", "NULL|105|1;2023|30|0;2024|75|0");
     t("SELECT anno, reg, COUNT(*) FROM vend GROUP BY CUBE(anno, reg) HAVING COUNT(*) > 2", "2024|NULL|3;NULL|S|3;NULL|NULL|5");
     t("SELECT anno, reg, SUM(imp) FROM vend GROUP BY GROUPING SETS ((anno), (reg), ())", "2023|NULL|30;2024|NULL|75;NULL|N|40;NULL|S|65;NULL|NULL|105");
