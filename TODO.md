@@ -1638,7 +1638,8 @@ di CR-B10.
     `RrView`). Trovate e tolte due dichiarazioni provvisorie doppie (`g_num_savepoints`, `g_tx_err`) che separate
     sarebbero diventate due variabili. Poi `eval.c` (3 257, cresciuto con gli accumulatori di P1.14):
     date e ore, hash e codifiche in `eval_date.c` (eval.c 2 784). **Nessun file di `src/` sopra le 3 000 righe** (il più
-    grande: `server.c` 2 991). **Resta in CR-M6:** le funzioni sopra le 150 righe e il controllo in CI delle dimensioni.
+    grande: `server.c` 2 991). Controllo nella CI: `make check-sizes` (`tools/check_sizes.sh`) fallisce
+    se un file di `src/` supera le 3 000 righe. **Resta in CR-M6:** le funzioni sopra le 150 righe.
 
 - [~] **CR-M11 · Confine GUI ↔ logica: un terzo di `src/widgets/` non è interfaccia, e GUI e motore parlano solo
   costruendo testo SQL** — `src/widgets/{csv_import,mysql_import,result_export,export_bin,png_write,sql_text,
