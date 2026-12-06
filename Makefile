@@ -90,6 +90,10 @@ ENGINE_SRCS = \
 	src/query/memindex.c \
 	src/query/infoschema.c \
 	src/query/select.c \
+	src/query/select_plan.c \
+	src/query/select_window.c \
+	src/query/explain.c \
+	src/query/select_lateral.c \
 	src/query/sqljson.c \
 	src/query/regex.c \
 	src/query/stats.c \

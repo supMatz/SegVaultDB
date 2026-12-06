@@ -813,4 +813,53 @@ bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_ind
 
 extern void (*g_yield_hook)(void);     // P1.17 fase 2: cessione del motore alle letture (executor.c)
 
+#define MAX_VIEW_DEPTH   16           // viste dentro viste
+#define MAX_JOIN_ROWS    10000000     // combinazioni tenute in memoria da un join materializzato
+
+// combinazioni di righe (una tupla per sorgente) e stato di un ramo della SELECT (select.c)
+typedef struct { Tuple** v; int n, cap, w; } Combos;
+
+#define COMBO(c, i) ((c)->v + (size_t)(i) * (size_t)(c)->w)
+
+typedef struct {
+    Combos     combos;
+    Tuple**    frows[MAX_SOURCES];
+    bool       fown[MAX_SOURCES];
+    int        fn[MAX_SOURCES];
+    Tuple***   groups_buf;
+    int*       group_start;
+    int*       group_size;
+    int*       units;
+    SortKey*   keys;
+    int        nkeys_alloc;
+    Tuple**    null_combo;
+    SortKey*   winv[16];      // valori delle funzioni finestra, per unità
+    int        nwinv;          // unità per funzione
+} ArmState;
+
+// ── funzioni condivise fra i file delle query (select*.c, explain.c; CR-M6) ──
+void key_set(SortKey* k, const EvalVal* v);
+bool combos_push(Combos* c, Tuple** base, int k, Tuple* row);
+void arm_set_unit(SelectPlan* p, ArmState* st, EvalCtx* ec, int u);
+bool xv_all_true(const ExprVec* xv, EvalCtx* c);
+bool window_compute(SelectPlan* p, ArmState* st, EvalCtx* ec, ASTExpr* w, const int* units, int n, SortKey* vals);
+bool rows_append(ORows* dst, ORows* src, int i);
+size_t row_sig(const OVal* row, int ncols, char* buf, size_t cap);
+bool range_worth(const Source* S, int n);
+bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n);
+void pool_reset(Source* S);
+QueryResult* plan_explain(SelectPlan* p, bool analyze, long result_rows);
+void oval_copy(SortKey* dst, const SortKey* src);
+const char* out_type_name(const SelectPlan* p, int j, const ORows* rows, bool for_schema);
+OVal* orows_add(ORows* r);
+bool lit_number(const ASTExpr* e, double* v);
+const char* lateral_rows(SelectPlan* p, int k, Tuple** base, EvalCtx* outer, Tuple*** rows, int* nrows, char* err, size_t errn);
+const char* lateral_join_step(SelectPlan* p, EvalCtx* ec, Combos* in, Combos* out, int k, JoinType jt, ExprVec* conds);
+int key_cmp(const SortKey* a, const SortKey* b);
+bool is_text_type(DataType t);
+void gaggs_free(struct GroupAggs* g);
+bool find_hash_cond(ExprVec* conds, int k, Source* src, int* nk_col, int* other_src, int* other_col);
+bool expr_same(const ASTExpr* a, const ASTExpr* b);
+bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, ORows* res);
+
 #endif
