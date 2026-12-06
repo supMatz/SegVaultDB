@@ -59,7 +59,8 @@ WIDGET_SRCS = \
 	src/app/mysql_import.c \
 	src/app/sql_import.c \
 	src/app/sql_dump.c \
-	src/widgets/window.c
+	src/widgets/window.c \
+	src/widgets/window_grid.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
 NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
