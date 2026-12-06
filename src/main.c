@@ -7,6 +7,7 @@ SCOPO: Entry point di SegVault.
        5. Shutdown ordinato (flush WAL, salva catalogo)
 */
 
+#include "widgets/ui_script.h"
 #include "../include/common.h"
 #include "platform/platform.h"
 #include "widgets/window.h"
@@ -170,6 +171,9 @@ int main(int argc, char** argv) {
         if (!running || app_window_quit_requested(app)) break;
 
         if (app_window_tick(app, platform_time_ms())) dirty = true;
+        bool script_quit = false;                          // SEGVAULT_UI_SCRIPT: comandi da un file (sviluppo, prove)
+        if (ui_script_poll(app, win, &script_quit)) dirty = true;
+        if (script_quit) break;
         if (tray && app_window_server_running(app) != tray_state) {
             tray_state = app_window_server_running(app);
             platform_tray_update(win, tray_state ? "SegVault - server running" : "SegVault - server stopped", tray_state);
