@@ -665,7 +665,9 @@ static void txread_test(void) {
     DbSession* a = db_session_new();
     DbSession* b = db_session_new();
     bool rf;
-    CHECK(sok(a, "USE txr") && sok(b, "USE txr") && sok(a, "BEGIN") && sok(a, "UPDATE t SET v = 5 WHERE id = 1") &&
+    // questo blocco prova READ COMMITTED: il predefinito ora è REPEATABLE READ, quindi lo si chiede esplicitamente
+    CHECK(sok(a, "USE txr") && sok(b, "USE txr") && sok(a, "SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED") &&
+          sok(a, "BEGIN") && sok(a, "UPDATE t SET v = 5 WHERE id = 1") &&
           sok(a, "INSERT INTO t VALUES (2000, 100)") && sok(a, "DELETE FROM t WHERE id = 2"), "a writes in its transaction");
     CHECK(sok(b, "BEGIN") && sok(b, "UPDATE t SET v = 50 WHERE id = 3"), "b has an uncommitted change");
     long long v = pr(a, "SELECT SUM(v) FROM t", &rf);
@@ -926,9 +928,10 @@ int main(void) {
         db_session_end(sb);
         ok("DROP TABLE ai1"); ok("DROP TABLE ai2");
     }
-    // P1.19: livello di isolamento per sessione. READ COMMITTED (predefinito) rilegge il valore confermato da altri;
-    // REPEATABLE READ legge la vista della prima lettura (chi scrive non aspetta); SERIALIZABLE tiene i lock di lettura
-    // fino a COMMIT (chi scrive aspetta); SET TRANSACTION senza SESSION vale per una sola transazione
+    // P1.19: livello di isolamento per sessione. REPEATABLE READ è il predefinito come MySQL / MariaDB (deciso il
+    // 2026-12-05): legge la vista della prima lettura e chi scrive non aspetta. READ COMMITTED (chiesto con SET)
+    // rilegge il valore confermato da altri; SERIALIZABLE tiene i lock di lettura fino a COMMIT (chi scrive aspetta);
+    // SET TRANSACTION senza SESSION vale per una sola transazione
     {
         db_set_lock_wait_timeout(300);
         ok("CREATE TABLE iso (id INT PRIMARY KEY, v INT)");
@@ -937,8 +940,17 @@ int main(void) {
         DbSession* sb = db_session_new();
         char lv[64];
         CHECK(db_session_enter(sa) && ok("USE a") && text("SELECT @@transaction_isolation", lv, sizeof lv) &&
-              !strcmp(lv, "READ-COMMITTED"), "default level is READ-COMMITTED: %s", lv);
-        CHECK(ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 0, "RC: first read");
+              !strcmp(lv, "REPEATABLE-READ"), "default level is REPEATABLE-READ: %s", lv);
+        // il predefinito REPEATABLE READ è una fotografia anche senza un SET esplicito
+        CHECK(ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 0, "RR default: first read");
+        db_session_leave(sa);
+        CHECK(db_session_enter(sb) && ok("USE a") && ok("UPDATE iso SET v = 8 WHERE id = 1"), "RR default: another session commits");
+        db_session_leave(sb);
+        CHECK(db_session_enter(sa) && num("SELECT v FROM iso WHERE id = 1") == 0 && ok("COMMIT") &&
+              num("SELECT v FROM iso WHERE id = 1") == 8, "RR default: the snapshot holds until COMMIT");
+        CHECK(ok("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED") && text("SELECT @@transaction_isolation", lv, sizeof lv) &&
+              !strcmp(lv, "READ-COMMITTED"), "SET SESSION ... READ COMMITTED is reported: %s", lv);
+        CHECK(ok("BEGIN") && num("SELECT v FROM iso WHERE id = 1") == 8, "RC: first read");
         db_session_leave(sa);
         CHECK(db_session_enter(sb) && ok("USE a") && ok("UPDATE iso SET v = 9 WHERE id = 1"), "RC: another session commits meanwhile");
         db_session_leave(sb);
@@ -998,7 +1010,7 @@ int main(void) {
               "a new session gets the global level: %s", lv);
         CHECK(text("SELECT VARIABLE_VALUE FROM information_schema.SESSION_VARIABLES WHERE VARIABLE_NAME = 'transaction_isolation'", lv, sizeof lv) &&
               !strcmp(lv, "SERIALIZABLE"), "information_schema.SESSION_VARIABLES: %s", lv);
-        CHECK(ok("SET GLOBAL transaction_isolation = 'READ-COMMITTED'"), "global back");
+        CHECK(ok("SET GLOBAL transaction_isolation = 'REPEATABLE-READ'"), "global back to the default");
         db_session_leave(sc);
         db_session_end(sa); db_session_end(sb); db_session_end(sc);
         ok("DROP TABLE iso");

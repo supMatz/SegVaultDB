@@ -14,10 +14,13 @@ SCOPO: isolamento e MVCC: livelli, versioni confermate (anche incrementali), vis
 // serializzabile a livello di tabella (meno concorrenza: due transazioni che leggono e poi scrivono la stessa tabella
 // possono finire in un deadlock).
 const char* const ISO_NAMES[] = { "READ-UNCOMMITTED", "READ-COMMITTED", "REPEATABLE-READ", "SERIALIZABLE" };
-int  g_iso = 1;                  // della sessione attiva
+// Predefinito REPEATABLE READ come MySQL / MariaDB (deciso il 2026-12-05): le applicazioni scritte per MySQL
+// (leggi-e-riscrivi in transazione, report su più tabelle) hanno la stessa garanzia senza un SET. È la fotografia
+// MVCC di P1.19: chi scrive non aspetta chi legge, e una transazione vede sempre il suo inizio.
+int  g_iso = 2;                  // della sessione attiva
 int  g_iso_next = -1;            // solo la prossima transazione (-1 = nessuno)
 bool g_iso_next_fresh;           // appena impostato: lo statement SET stesso non lo consuma
-int  g_iso_global = 1;           // delle sessioni nuove (SET GLOBAL)
+int  g_iso_global = 2;           // delle sessioni nuove (SET GLOBAL)
 static int  cur_iso(void) { return g_iso_next >= 0 ? g_iso_next : g_iso; }
 // in una transazione SERIALIZABLE le letture tengono i lock fino a COMMIT (REPEATABLE READ: vista coerente, rr_install)
 bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 3; }
