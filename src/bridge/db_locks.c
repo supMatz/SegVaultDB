@@ -783,7 +783,7 @@ QueryResult* skip_locked_rows(ASTNode* st, const LockSet* ls) {
 // P1.22: una DDL che dice le sue tabelle (quelle del suo testo, con le chiavi esterne, viste e procedure che nomina):
 // aspetta solo le transazioni che le hanno usate. Le altre (DATABASE, VACUUM, OPTIMIZE, BACKUP, utenti, CALL che crea
 // tabelle) prendono il lock globale esclusivo come prima
-bool ddl_table_scoped(const ASTNode* st) {
+static bool ddl_table_scoped(const ASTNode* st) {
     switch (st->type) {
     case NODE_CREATE_TABLE: case NODE_CREATE_INDEX: case NODE_CREATE_VIEW: case NODE_DROP_TABLE: case NODE_DROP_VIEW:
     case NODE_DROP_INDEX: case NODE_ALTER_TABLE: case NODE_TRUNCATE: case NODE_CREATE_TRIGGER: case NODE_DROP_TRIGGER:
