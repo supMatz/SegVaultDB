@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "../platform_lock.h"
+#include "../catalog/schema.h"
+#include "../tx/transaction.h"
 
 #define BIG_KEEP 64
 
@@ -16,9 +18,10 @@ struct BufferPool;
 
 typedef struct EngineState {
     struct BufferPool* buffer_pool;
-    void* catalog;
-    void* tx_table;
-    bool  initialized;
+    Catalog*           catalog;
+    TxManager*         txm;
+    void*              tx_table;
+    bool               initialized;
 
     // Buffer pool cache / allocation globals
     BigEntry big_cache[BIG_KEEP];

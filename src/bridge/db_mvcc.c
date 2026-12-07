@@ -922,9 +922,9 @@ static int sinc_key_rows_cb(const void* inc, const TableSchema* ts, int col, con
 // struttura incrementale per la lettura: trovata o creata, poi avanzata. Col motore in lettura (le modifiche non
 // cambiano mentre la si tiene); più lettori della stessa finestra la avanzano una volta sola
 bool sinc_snapshot(uint64_t tx, uint64_t except, int dbi, const char* table, HeapSnapshot* out) {
-    if (dbi < 0 || dbi >= g_db.catalog->num_databases) return false;
-    Database* d = &g_db.catalog->databases[dbi];
-    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, table);
+    if (dbi < 0 || dbi >= engine_state_default()->catalog->num_databases) return false;
+    Database* d = &engine_state_default()->catalog->databases[dbi];
+    TableSchema* ts = catalog_get_table(engine_state_default()->catalog, d->name, table);
     int tid = ctab_id(d->name, table, false);
     if (!ts) return false;
     memset(out, 0, sizeof(*out));
@@ -979,7 +979,7 @@ void snapshot_clear(void) {
 _Thread_local ReaderYield g_ry;
 
 static bool rv_table_of(uint32_t root, int* dbi, TableSchema** ts) {
-    Catalog* c = g_db.catalog;
+    Catalog* c = engine_state_default()->catalog;
     for (int d = 0; c && d < c->num_databases; d++)
         for (int t = 0; t < c->databases[d].num_tables; t++)
             if (c->databases[d].tables[t]->root_page_id == root) { *dbi = d; *ts = c->databases[d].tables[t]; return true; }
@@ -991,7 +991,7 @@ static SnapInc* rv_build(int dbi, TableSchema* ts) {
     if (!si) return NULL;
     si->dbi = dbi;
     si->ts = ts;
-    si->tid = ctab_id(g_db.catalog->databases[dbi].name, ts->name, false);
+    si->tid = ctab_id(engine_state_default()->catalog->databases[dbi].name, ts->name, false);
     si->root = ts->root_page_id;
     si->losses = g_ry.losses;
     si->priv = true;
@@ -1082,7 +1082,7 @@ static bool ry_advance_all(void) {
     for (int k = 0; k < g_nsnaps; k++) {
         if (!rv_priv(k)) return false;
         SnapInc* si = (SnapInc*)g_snaps[k].inc;
-        if (si->tid < 0) si->tid = ctab_id(g_db.catalog->databases[si->dbi].name, si->ts->name, false);
+        if (si->tid < 0) si->tid = ctab_id(engine_state_default()->catalog->databases[si->dbi].name, si->ts->name, false);
         if (si->tid >= 0) sinc_advance_mode(si, true);
         si->seq_done = g_chg_seq;
         if (si->bad) return false;
@@ -1161,9 +1161,9 @@ void rr_uninstall(void) {
 // tx != 0: le modifiche di quella transazione; tx == 0 (P1.18, più transazioni scrivono righe diverse della
 // tabella): quelle di tutte le transazioni aperte tranne except (chi legge vede le sue)
 bool snapshot_build(uint64_t tx, uint64_t except, int dbi, const char* table, HeapSnapshot* out) {
-    if (dbi < 0 || dbi >= g_db.catalog->num_databases || g_nsnaps >= SNAP_MAX) return false;
-    Database* d = &g_db.catalog->databases[dbi];
-    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, table);
+    if (dbi < 0 || dbi >= engine_state_default()->catalog->num_databases || g_nsnaps >= SNAP_MAX) return false;
+    Database* d = &engine_state_default()->catalog->databases[dbi];
+    TableSchema* ts = catalog_get_table(engine_state_default()->catalog, d->name, table);
     if (!ts) return false;
     memset(out, 0, sizeof(*out));
     out->root = ts->root_page_id;

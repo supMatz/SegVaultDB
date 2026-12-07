@@ -40,31 +40,31 @@ void free_heap(uint32_t root, uint64_t lsn);
 // pagine vecchie libere (un arresto a metà lascia tabelle già compattate e altre com'erano)
 bool do_vacuum_full(int* freed) {
     int f0 = 0;
-    executor_trees_drop_all(g_db.catalog);           // le righe cambiano posto: gli alberi su disco non valgono più
+    executor_trees_drop_all(engine_state_default()->catalog);           // le righe cambiano posto: gli alberi su disco non valgono più
     if (!do_vacuum(&f0)) return false;
     for (int pass = 0; pass < 2; pass++) {
         bp_free_lowest_first(g_db.bp);
-        for (int d = 0; d < g_db.catalog->num_databases; d++) {
-            Database* db = &g_db.catalog->databases[d];
-            int prev = g_db.catalog->current_db;
-            g_db.catalog->current_db = d;
+        for (int d = 0; d < engine_state_default()->catalog->num_databases; d++) {
+            Database* db = &engine_state_default()->catalog->databases[d];
+            int prev = engine_state_default()->catalog->current_db;
+            engine_state_default()->catalog->current_db = d;
             for (int t = 0; t < db->num_tables; t++) {
                 TableSchema* ts = db->tables[t];
                 uint32_t old_root = ts->root_page_id, root = 0, pages = 0;
                 if (!old_root) continue;
                 const char* fail = executor_rebuild_table(&g_db.exec_ctx, ts, &root, &pages);
-                if (fail) { g_db.catalog->current_db = prev; fprintf(stderr, "[SegVault] VACUUM FULL: %s (table %s)\n", fail, ts->name); return false; }
+                if (fail) { engine_state_default()->catalog->current_db = prev; fprintf(stderr, "[SegVault] VACUUM FULL: %s (table %s)\n", fail, ts->name); return false; }
                 ts->root_page_id = root;
                 ts->num_pages = pages;
                 if (bp_flush_all(g_db.bp) != SV_OK || cat_save() != SV_OK) {
-                    g_db.catalog->current_db = prev;
+                    engine_state_default()->catalog->current_db = prev;
                     return false;
                 }
                 executor_invalidate_table(g_db.bp, db->name, ts->name, old_root);
                 free_heap(old_root, (uint64_t)wal_size(g_db.wal));
                 bp_free_lowest_first(g_db.bp);
             }
-            g_db.catalog->current_db = prev;
+            engine_state_default()->catalog->current_db = prev;
         }
     }
     // gli alberi su disco tenuti in vita dagli indici in memoria che li usavano come base (invalidati qui sopra con le
@@ -94,8 +94,8 @@ bool do_vacuum(int* freed) {
     uint8_t* heapu = sv_calloc((size_t)npages / 8 + 1, 1);       // pagine raggiungibili dalla catena di una tabella
     if (!used || !heapu) { free(used); free(heapu); return false; }
     heap_pages_bitmap = heapu;
-    for (int d = 0; d < g_db.catalog->num_databases; d++) {
-        Database* db = &g_db.catalog->databases[d];
+    for (int d = 0; d < engine_state_default()->catalog->num_databases; d++) {
+        Database* db = &engine_state_default()->catalog->databases[d];
         for (int t = 0; t < db->num_tables; t++) {
             HeapFile* hf = heap_open(g_db.bp, db->tables[t]->root_page_id, db->tables[t]->num_pages);
             if (hf) heap_mark_overflow(hf, used, npages);
@@ -107,9 +107,9 @@ bool do_vacuum(int* freed) {
     uint8_t* treeu = sv_calloc((size_t)npages / 8 + 1, 1);
     if (!treeu) { free(used); free(heapu); return false; }
     TreeMarks tm = { treeu, npages };
-    for (int d = 0; d < g_db.catalog->num_databases; d++)
-        for (int t = 0; t < g_db.catalog->databases[d].num_tables; t++) {
-            TableSchema* ts = g_db.catalog->databases[d].tables[t];
+    for (int d = 0; d < engine_state_default()->catalog->num_databases; d++)
+        for (int t = 0; t < engine_state_default()->catalog->databases[d].num_tables; t++) {
+            TableSchema* ts = engine_state_default()->catalog->databases[d].tables[t];
             for (int k = 0; k < ts->ntrees; k++) bpt_pages(g_db.bp, ts->tree_root[k], mark_tree_page, &tm);
         }
     {                                                    // basi degli indici pigri in memoria: ancora in uso
@@ -195,7 +195,7 @@ bool g_chg_lost;         // una modifica non è stata registrata (memoria): ROLL
 char g_session_user[64];
 
 const char* cur_db_name(void) {
-    Database* d = catalog_current_db(g_db.catalog);
+    Database* d = catalog_current_db(engine_state_default()->catalog);
     return d ? d->name : "";
 }
 
@@ -203,7 +203,7 @@ const char* cur_db_name(void) {
 // scritte, tutto lo statement viene annullato (transazione implicita, o savepoint se c'è
 // già una transazione aperta). Senza trigger le modifiche sono già validate prima di scrivere.
 QueryResult* exec_atomic(ASTNode* stmt) {
-    Database* db = catalog_current_db(g_db.catalog);
+    Database* db = catalog_current_db(engine_state_default()->catalog);
     bool dml = stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE;
     // CALL: la procedura è atomica come uno statement (se un'istruzione fallisce si annulla tutto)
     // INSERT IGNORE / REPLACE / ON DUPLICATE KEY UPDATE: più passi (INSERT, DELETE, UPDATE) per uno statement
@@ -237,8 +237,8 @@ int qual_db_index(const ASTNode* stmt, int cur, char* err, size_t errn) {
         return QUAL_INFOSCHEMA;
     }
     int q = -1;
-    for (int i = 0; i < g_db.catalog->num_databases; i++)
-        if (!strcasecmp(g_db.catalog->databases[i].name, stmt->qual_db)) q = i;
+    for (int i = 0; i < engine_state_default()->catalog->num_databases; i++)
+        if (!strcasecmp(engine_state_default()->catalog->databases[i].name, stmt->qual_db)) q = i;
     if (q < 0) { snprintf(err, errn, "Unknown database '%.63s'", stmt->qual_db); return -1; }
     if (stmt->qual_mixed && cur != q) {
         snprintf(err, errn, "Tables of different databases in one statement are not supported yet: "
@@ -264,12 +264,12 @@ bool backup_target_ok(const char* dir, char* err, size_t errn);
 QueryResult* exec_one(ASTNode* stmt) {
     // USE information_schema: le letture senza prefisso vanno sulle tabelle virtuali (le scritture trovano "nessun
     // database" e falliscono)
-    bool in_is = !stmt->qual_db[0] && catalog_current_index(g_db.catalog) == CATALOG_DB_INFOSCHEMA &&
+    bool in_is = !stmt->qual_db[0] && catalog_current_index(engine_state_default()->catalog) == CATALOG_DB_INFOSCHEMA &&
                  (stmt->type == NODE_SELECT || stmt->type == NODE_EXPLAIN);
     if (!stmt->qual_db[0] && !in_is) return exec_one_in(stmt);
     char err[300];
-    Database* cur = catalog_current_db(g_db.catalog);
-    int ci = cur ? (int)(cur - g_db.catalog->databases) : -1;
+    Database* cur = catalog_current_db(engine_state_default()->catalog);
+    int ci = cur ? (int)(cur - engine_state_default()->catalog->databases) : -1;
     int q = in_is ? QUAL_INFOSCHEMA : qual_db_index(stmt, ci, err, sizeof(err));
     if (q == QUAL_INFOSCHEMA) {                          // tutti la leggono; ognuno vede i suoi database
         executor_set_infoschema(true);
@@ -439,7 +439,7 @@ static void maint_check(MaintOut* m, const char* db, TableSchema* ts) {
                 errors++;
             }
         } else {
-            TableSchema* ps = catalog_get_table(g_db.catalog, db, c->ref_table);
+            TableSchema* ps = catalog_get_table(engine_state_default()->catalog, db, c->ref_table);
             if (!ps) { snprintf(msg, sizeof(msg), "Foreign key %s: table %s does not exist", c->name, c->ref_table); maint_row(m, ts->name, "check", "error", msg); errors++; continue; }
             char on[900] = "";
             size_t ol = 0;
@@ -474,7 +474,7 @@ static void maint_check(MaintOut* m, const char* db, TableSchema* ts) {
 }
 
 QueryResult* exec_table_maint(ASTNode* stmt) {
-    Database* d = catalog_current_db(g_db.catalog);
+    Database* d = catalog_current_db(engine_state_default()->catalog);
     if (!d) return result_error("No database selected");
     char dbname[64];
     sv_strlcpy(dbname, sizeof(dbname), d->name);
@@ -495,7 +495,7 @@ QueryResult* exec_table_maint(ASTNode* stmt) {
     bool vacuumed = false;
     for (int i = 0; i < stmt->maint.ntables; i++) {
         const char* tn = stmt->maint.tables[i];
-        TableSchema* ts = catalog_get_table(g_db.catalog, dbname, tn);
+        TableSchema* ts = catalog_get_table(engine_state_default()->catalog, dbname, tn);
         if (!ts) { maint_row(&m, tn, opl, "Error", "Table doesn't exist"); continue; }
         char msg[200], err[300], q[200];
         if (!strcmp(op, "CHECK")) { maint_check(&m, dbname, ts); continue; }
@@ -503,7 +503,7 @@ QueryResult* exec_table_maint(ASTNode* stmt) {
         snprintf(q, sizeof(q), "SELECT COUNT(*) FROM `%s`", ts->name);
         long long rows = maint_count(q, err, sizeof(err));
         if (rows < 0) { snprintf(msg, sizeof(msg), "%.180s", err); maint_row(&m, tn, opl, "error", msg); continue; }
-        ts = catalog_get_table(g_db.catalog, dbname, tn);
+        ts = catalog_get_table(engine_state_default()->catalog, dbname, tn);
         if (ts) ts->num_rows = (uint64_t)rows;
         if (strcmp(op, "ANALYZE")) executor_invalidate_indexes();          // ricostruiti al primo uso
         else if (ts && !analyze_columns(dbname, ts, rows, err, sizeof(err))) {
@@ -544,7 +544,7 @@ bool proc_auth(const ASTNode* st, char* err, size_t errn) {
 int ddl_durable(void) {
     if (io_failed()) return 0;
     size_t n = 0;
-    uint8_t* rec = g_db.wal ? catalog_delta(g_db.catalog, &n) : NULL;
+    uint8_t* rec = g_db.wal ? catalog_delta(engine_state_default()->catalog, &n) : NULL;
     if (!rec && n == 0 && g_db.wal) return 1;                    // niente di cambiato nel catalogo
     if (rec) {
         bool ok = wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0) == SV_OK;
@@ -560,7 +560,7 @@ int ddl_durable(void) {
         if (io_failed() || g_db.wal->failed) return 0;
     }
     bool ok = bp_flush_all(g_db.bp) == SV_OK && cat_save() == SV_OK;
-    if (ok) catalog_mark_logged(g_db.catalog);
+    if (ok) catalog_mark_logged(engine_state_default()->catalog);
     return ok ? 2 : 0;
 }
 

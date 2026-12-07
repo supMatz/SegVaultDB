@@ -160,7 +160,7 @@ full: $(FULL_OBJS)
 	@echo "=== Full build: $(OUT) ==="
 
 BTREE_TEST_SRCS = tests/test_btree.c src/index/bptree.c src/storage/buffer_pool.c src/storage/page.c \
-                  src/table/tuple.c src/catalog/schema.c
+                  src/table/tuple.c src/catalog/schema.c src/storage/engine_state.c
 
 SQL_TEST_SRCS = tests/test_sql.c $(ENGINE_SRCS)
 
