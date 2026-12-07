@@ -268,6 +268,7 @@ void tx_end(bool committed);
 bool try_snapshot(const LockSet* ls);
 void trees_write(void);
 void trees_free_garbage(void);
+bool ddl_table_scoped(const ASTNode* st);
 bool stmt_safe(const ASTNode* st, const TokenList* tokens);
 void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi);
 int stmt_lock_kind(const ASTNode* st);
