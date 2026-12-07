@@ -182,6 +182,12 @@ const char* const SYSVARS[][2] = {
         // letti dall'intestazione dei dump di mysqldump e dagli strumenti (P3.13): SET @OLD_SQL_NOTES=@@SQL_NOTES, ...
         { "sql_notes", "1" }, { "sql_log_bin", "1" }, { "sql_quote_show_create", "1" }, { "sql_warnings", "0" },
         { "gtid_mode", "OFF" }, { "enforce_gtid_consistency", "OFF" }, { "log_bin", "0" }, { "net_read_timeout", "30" },
+        // P4.4 fase 1: il binlog non c'è, ma gli strumenti leggono queste variabili prima di partire (mysqldump,
+        // canali di replica, Debezium). Valori di un MySQL 8 con log_bin = OFF; server_id come MariaDB (1).
+        { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" }, { "log_bin_index", "" },
+        { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
+        { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
+        { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
         { "net_write_timeout", "60" }, { "information_schema_stats_expiry", "86400" }, { "innodb_lock_wait_timeout", "50" },
         { NULL, NULL },
 };
