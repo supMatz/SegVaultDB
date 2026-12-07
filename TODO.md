@@ -146,8 +146,10 @@ parallelo, C alla fine.
 
 ### Decisioni da prendere (dell'utente)
 - [x] Livello predefinito: **deciso il 2026-12-05 → `REPEATABLE READ`** come MySQL / MariaDB (l'utente ha lasciato la scelta;
-      è quello su cui sono provati WordPress, Laravel, Symfony, e la fotografia MVCC non blocca più chi scrive). Da fare:
-      cambiare il predefinito, prove (test_sessions, fuzzer, soak), nota di rilascio.
+      è quello su cui sono provati WordPress, Laravel, Symfony, e la fotografia MVCC non blocca più chi scrive).
+      **Fatto il 2026-12-07:** `g_iso` / `g_iso_global` = 2, tabelle delle variabili aggiornate (executor e protocollo),
+      prove in `tests/test_sessions.c` (fotografia di default, READ COMMITTED esplicito, RR, SERIALIZABLE, globali),
+      `tests/test_server.c`, fuzzer e soak; nota in CHANGELOG e README / API / FORMATS.
 - [x] Certificato per firmare gli eseguibili: **sì** (2026-12-05). L'acquisto è dell'utente; da fare la pipeline (P4.18), poi P4.19.
 - [x] Origine separata per l'amministrazione (vedi "Sicurezza"): **decisa il 2026-12-05, la più sicura**: host dedicato
       `segvault.localhost` (non una porta a parte: i cookie sono condivisi fra le porte dello stesso host) per cruscotto,
@@ -601,7 +603,8 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     transazione aperta (lock globale). Test (`tests/test_sessions.c`, `rr_test`): somma e conteggio invariati mentre
     un'altra sessione aggiorna, cancella, inserisce e sposta righe, ricerche per chiave, join e subquery nella vista,
     UPDATE proprio sull'ultima versione, INSERT / DELETE propri, ROLLBACK TO, slot riusato, rinnovo. Il livello
-    predefinito resta READ COMMITTED (MySQL / MariaDB: REPEATABLE READ): da decidere.
+    **Predefinito cambiato in REPEATABLE READ il 2026-12-07** (decisione dell'utente del 2026-12-05): le prove
+    `rr_test` qui sopra sono quelle del livello predefinito; READ COMMITTED resta impostabile con `SET`.
 
 - [x] **P1.20 `[PERF]` No group commit: a `synchronous = FULL` COMMIT fsyncs the log while holding the engine's exclusive lock** — `[code]` · **Size:** `M` · **Deps:** `P1.17`
   - **Where:** `src/bridge/db_api.c:2596-2600` (`db_commit` holds `db_lock`, exclusive `g_db_rw`), `:2066-2070` (COMMIT record + `wal_flush`), `src/tx/wal.c:162-174` (`wal_flush` → one `sv_fsync` per commit).
@@ -721,6 +724,12 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     diverse insieme, poi sulla stessa tabella su pagine diverse (latch di pagina, dopo P1.18).
   - **Fatto quando:** `writers_4` su tabelle diverse ≥ 3× `writers_1`; stress di `tests/test_sessions.c` (trasferimenti
     fra conti) con 8 scrittori sempre coerente; prove di crash di `tests/test_durability.c` verdi; TSan pulito.
+  - **2026-12-07 — tentativo `707f131` annullato (`0c50dca`):** saltava `g_writer_mx` per gli statement con lock di
+    tabella, ma `engine_step_out` lo rilascia e riprende sempre: l'attesa di `GET_LOCK` o di un lock di tabella
+    sbloccava un lock mai preso e `test_sessions` restava fermo su futex (riprodotto). `writers_4` era comunque
+    73 k contro 79 k di `writers_1`: con `g_db_rw` in esclusiva per ogni scrittura non c'è nessun parallelismo da
+    guadagnare. Serve prima il punto (1) vero (ExecCtx / sessione per thread) e latch più fini; il commento in
+    `db_api.c` ("le sessioni sono scambiate in globali") descrive ancora il limite.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
@@ -1269,7 +1278,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | **DB — engine** | own C engine, MySQL dialect + wire protocol | MariaDB 10.11.19 | MySQL 8.4.1 or MariaDB 10.11.8 module | MySQL (Quick-add lists 8.4 / 9.1), PostgreSQL optional |
 | DB — concurrent queries over the MySQL protocol | ✓ parallel reads (also inside transactions), long reads and writes yield to each other (P1.17) | ✓ thread per connection | ✓ | ✓ |
 | DB — row-level locking | Partial: single-column primary key (UPDATE / DELETE / INSERT / FOR UPDATE by key); table locks otherwise (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
-| DB — isolation | ✓ READ COMMITTED default, REPEATABLE READ as snapshot (InnoDB-like), SERIALIZABLE with locks (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
+| DB — isolation | ✓ REPEATABLE READ default (snapshot, InnoDB-like), READ COMMITTED on request, SERIALIZABLE with locks (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
 | DB — FK cascades / triggers / routines / CTE / window / JSON | ✓ (probed: cascades, trigger recursion guard, CTE guard) | ✓ | ✓ | ✓ |
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | ✗ type accepted, no `ST_*` (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |

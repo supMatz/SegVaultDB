@@ -95,7 +95,7 @@ struct DbSession {
     uint64_t     tx_begin_seq;      // sequenza delle modifiche al BEGIN (diario degli indici)
     bool         tx_ddl;            // la transazione ha cambiato lo schema: ROLLBACK invalida tutto
     ExecSessionState ex;            // LAST_INSERT_ID(), FOUND_ROWS(), ROW_COUNT() della sessione (AUD-6)
-    int          iso_p1;            // livello di isolamento della sessione + 1 (0 = READ COMMITTED, P1.19)
+    int          iso_p1;            // livello di isolamento della sessione + 1 (2 = REPEATABLE READ predefinito, P1.19)
     int          iso_next_p1;       // SET TRANSACTION ISOLATION LEVEL senza SESSION: la prossima transazione + 1 (0 = nessuno)
     bool         rr_on;             // vista REPEATABLE READ della transazione (rr_install): inizio, contatori
     uint64_t     rr_S;

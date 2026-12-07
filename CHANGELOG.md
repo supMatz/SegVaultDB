@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **REPEATABLE READ è il livello predefinito, come MySQL / MariaDB (P1.19):** le `SELECT` di una transazione leggono
+  la fotografia presa alla prima di loro (più le proprie modifiche), senza tenere lock di lettura: chi scrive non
+  aspetta. `SET [SESSION] TRANSACTION ISOLATION LEVEL READ COMMITTED` riporta al comportamento di prima; `SERIALIZABLE`
+  resta con i lock fino al `COMMIT`. Deciso il 2026-12-05; prove in `test_sessions` (fotografia di default, RC
+  esplicito, RR, SERIALIZABLE, livelli globali), `test_server` (protocollo), fuzzer e soak; nessun cambiamento su
+  disco.
 - **P4.4, fase 1:** le variabili del binlog ci sono e rispondono come un MySQL con `log_bin = OFF` (`log_bin`,
   `server_id` 1, `binlog_format` ROW, `log_bin_basename` / `log_bin_index`, `log_bin_trust_function_creators`,
   `binlog_expire_logs_seconds`, `max_binlog_size`, `sync_binlog`, `binlog_checksum`, `log_replica_updates`), anche

@@ -397,7 +397,7 @@ static const Var VARS[] = {
     { "collation_connection", "utf8mb4_general_ci" }, { "collation_server", "utf8mb4_general_ci" },
     { "collation_database", "utf8mb4_general_ci" }, { "init_connect", "" }, { "interactive_timeout", "28800" },
     { "wait_timeout", "28800" }, { "net_write_timeout", "60" }, { "lower_case_table_names", "1" },
-    { "transaction_isolation", "READ-COMMITTED" }, { "tx_isolation", "READ-COMMITTED" }, { "transaction_read_only", "0" },
+    { "transaction_isolation", "REPEATABLE-READ" }, { "tx_isolation", "REPEATABLE-READ" }, { "transaction_read_only", "0" },
     { "tx_read_only", "0" }, { "time_zone", "SYSTEM" }, { "system_time_zone", "UTC" }, { "license", "MIT" },
     { "auto_increment_increment", "1" }, { "auto_increment_offset", "1" }, { "net_buffer_length", "16384" },
     { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" }, { "have_ssl", g_have_ssl }, { "have_openssl", g_have_ssl },

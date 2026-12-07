@@ -1892,7 +1892,7 @@ int main(void) {
         CHECK(!strstr(out, "no_such_variable_x"), "the warning is cleared by the next statement: %s", out);
         // P1.19: il livello di isolamento si legge e si imposta anche via protocollo MySQL (prima SERIALIZABLE fisso)
         my_query(&m, "SELECT @@transaction_isolation", out, sizeof(out));
-        CHECK(!strcmp(out, "READ-COMMITTED"), "default isolation over the wire: %s", out);
+        CHECK(!strcmp(out, "REPEATABLE-READ"), "default isolation over the wire: %s", out);
         my_query(&m, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ", out, sizeof(out));
         my_query(&m, "SELECT @@transaction_isolation, @@tx_isolation", out, sizeof(out));
         CHECK(!strcmp(out, "REPEATABLE-READ|REPEATABLE-READ"), "SET SESSION TRANSACTION over the wire: %s", out);

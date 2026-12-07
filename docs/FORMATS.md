@@ -85,12 +85,12 @@ until it is restarted.
 
 Writes take table locks held until `COMMIT` (deadlocks: error 1213, waits over 30 s: error 1205). Reads of a
 table being written by another open transaction see its last committed version. The default level is
-`READ COMMITTED` (`@@transaction_isolation` = `READ-COMMITTED`): a plain `SELECT` in a transaction releases its
-read locks at the end of the statement. `SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL …` and
-`transaction_isolation = '…'` take effect. Under `REPEATABLE READ` (as InnoDB) the plain `SELECT`s of a transaction
-read the snapshot taken by the first of them, plus the transaction's own changes, without keeping read locks (a
-writer never waits for the reader); `UPDATE`, `DELETE` and locking reads (`FOR UPDATE`, `FOR SHARE`) work on the
-latest committed version under locks. A statement that is not tracked row by row (a write to a table with triggers,
+`REPEATABLE READ` (`@@transaction_isolation` = `REPEATABLE-READ`), as MySQL / MariaDB: the plain `SELECT`s of a
+transaction read the snapshot taken by the first of them, plus the transaction's own changes, without keeping read
+locks (a writer never waits for the reader); `UPDATE`, `DELETE` and locking reads (`FOR UPDATE`, `FOR SHARE`) work on
+the latest committed version under locks. `SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL …` and
+`transaction_isolation = '…'` take effect. Under `READ COMMITTED` every plain `SELECT` sees the latest committed
+version and releases its read locks at the end of the statement. A statement that is not tracked row by row (a write to a table with triggers,
 `VACUUM`, ...) executed meanwhile renews the snapshot; a DDL waits only for the open transactions that used its tables
 (per-table metadata locks; database-level DDL, `VACUUM`, `OPTIMIZE` and `BACKUP` still wait for all of them), and
 renews the snapshots of the others. Under `SERIALIZABLE` the read

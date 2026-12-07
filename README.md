@@ -771,12 +771,12 @@ COMMIT;                 -- oppure ROLLBACK
 
 Un `SAVEPOINT` con un nome già usato sostituisce il precedente (come in MySQL); in una transazione ce ne possono essere fino a 64.
 
-Il livello di isolamento predefinito è `READ COMMITTED` (`SELECT @@transaction_isolation`): una lettura vede
-l'ultima versione confermata e non blocca chi scrive. Con `SET [SESSION] TRANSACTION ISOLATION LEVEL REPEATABLE READ`
+Il livello di isolamento predefinito è `REPEATABLE READ` come MySQL / MariaDB (`SELECT @@transaction_isolation`):
 le `SELECT` della transazione leggono la fotografia presa alla prima di loro, più le modifiche della transazione
-stessa, come InnoDB: una seconda lettura vede gli stessi dati e chi scrive non aspetta. `SERIALIZABLE` tiene invece i
-lock di lettura fino al `COMMIT` (chi vuole scrivere quelle tabelle aspetta). Senza `SESSION` vale solo per la
-prossima transazione.
+stessa, come InnoDB: una seconda lettura vede gli stessi dati e chi scrive non aspetta. Con
+`SET [SESSION] TRANSACTION ISOLATION LEVEL READ COMMITTED` ogni lettura vede l'ultima versione confermata (e non
+blocca chi scrive). `SERIALIZABLE` tiene invece i lock di lettura fino al `COMMIT` (chi vuole scrivere quelle tabelle
+aspetta). Senza `SESSION` vale solo per la prossima transazione.
 
 ### Trigger
 
