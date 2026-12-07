@@ -3,6 +3,7 @@
 #define SV_DB_INT_H
 
 #include "db_api.h"
+#include "../storage/engine_state.h"
 #include "../index/bptree.h"
 #include "../table/binesc.h"
 #include "auth.h"
@@ -218,7 +219,6 @@ typedef struct { char db[SV_MAX_NAME_LEN]; char name[SV_MAX_NAME_LEN]; char defi
 typedef struct {
     Catalog*    catalog;
     BufferPool* bp;
-    TxManager*  txm;
     WAL*        wal;
     ExecCtx     exec_ctx;
     char          data_dir[512];

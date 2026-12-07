@@ -56,8 +56,8 @@ static void ls_scan_text(LockSet* ls, int dbi, const char* sql, uint8_t mode, in
 
 // una tabella (o vista, o procedura) con quello che può toccare: trigger, chiavi esterne, definizioni
 static void ls_name(LockSet* ls, int dbi, const char* name, uint8_t mode, int depth) {
-    if (dbi < 0 || dbi >= g_db.catalog->num_databases || depth > 8 || !name[0]) return;
-    Database* d = &g_db.catalog->databases[dbi];
+    if (dbi < 0 || dbi >= engine_state_default()->catalog->num_databases || depth > 8 || !name[0]) return;
+    Database* d = &engine_state_default()->catalog->databases[dbi];
     for (int t = 0; t < d->num_tables; t++) {
         if (strcasecmp(d->tables[t]->name, name)) continue;
         if (ls_mode(ls, dbi, name) >= mode) return;            // già visto (anche nei cicli di riferimenti)
@@ -84,7 +84,7 @@ static void ls_name(LockSet* ls, int dbi, const char* name, uint8_t mode, int de
 }
 
 static int db_index_of(const char* name) {
-    for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, name)) return i;
+    for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, name)) return i;
     return -1;
 }
 
@@ -126,8 +126,8 @@ int stmt_lock_kind(const ASTNode* st) {
 
 // CALL di una procedura che crea tabelle TEMPORARY (anche in quelle che chiama): cambia lo schema
 static bool call_changes_schema(const ASTNode* st, int dbi) {
-    if (st->type != NODE_CALL || dbi < 0 || dbi >= g_db.catalog->num_databases) return false;
-    const Database* d = &g_db.catalog->databases[dbi];
+    if (st->type != NODE_CALL || dbi < 0 || dbi >= engine_state_default()->catalog->num_databases) return false;
+    const Database* d = &engine_state_default()->catalog->databases[dbi];
     for (int r = 0; r < d->num_routines; r++)
         for (const char* p = d->routines[r].body; *p; p++)
             if ((*p == 'T' || *p == 't') && !strncasecmp(p, "TEMPORARY", 9)) return true;
@@ -402,9 +402,9 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
     const char* tname = st->type == NODE_INSERT ? st->insert_stmt.table_name : st->type == NODE_UPDATE ? st->update_stmt.table_name
                       : st->type == NODE_DELETE ? st->delete_stmt.table_name : NULL;
     if (!tname || strcasecmp(tname, ls->r[0].table)) return;
-    if (ls->r[0].db >= g_db.catalog->num_databases) return;
-    Database* d = &g_db.catalog->databases[ls->r[0].db];
-    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, tname);
+    if (ls->r[0].db >= engine_state_default()->catalog->num_databases) return;
+    Database* d = &engine_state_default()->catalog->databases[ls->r[0].db];
+    TableSchema* ts = catalog_get_table(engine_state_default()->catalog, d->name, tname);
     if (!ts) return;
     for (int g = 0; g < d->num_triggers; g++) if (!strcasecmp(d->triggers[g].table_name, ts->name)) return;
     for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].flags & COLF_GENERATED) return;
@@ -533,7 +533,7 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
         for (int k = 0; k < ts->num_constraints && nk >= 0; k++) {
             const Constraint* c = &ts->constraints[k];
             if (c->kind != CONS_FOREIGN) continue;
-            TableSchema* pt = catalog_get_table(g_db.catalog, d->name, c->ref_table);
+            TableSchema* pt = catalog_get_table(engine_state_default()->catalog, d->name, c->ref_table);
             int ppk = -1, nppk = 0;
             for (int q = 0; pt && q < pt->num_columns; q++) if (pt->columns[q].primary_key) { ppk = q; nppk++; }
             if (!pt || c->ncols != 1 || nppk != 1 || strcasecmp(pt->columns[ppk].name, c->ref_cols[0])) { nk = -1; break; }
@@ -600,7 +600,7 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
 // li ha inseriti tiene anche la chiave della riga, che questo DELETE ha già preso). false solo per una collisione
 // dell'hash con un valore tenuto da un altro: il chiamante annulla la transazione (come un deadlock)
 bool uq_lock_deleted(uint64_t after) {
-    TableSchema* ts = catalog_get_table(g_db.catalog, g_uq.dbname, g_uq.table);
+    TableSchema* ts = catalog_get_table(engine_state_default()->catalog, g_uq.dbname, g_uq.table);
     int tid = ctab_id(g_uq.dbname, g_uq.table, false);
     if (!ts || tid < 0) return true;
     int pkc[16], npk = 0;
@@ -657,9 +657,9 @@ static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls)
     if (st->type != NODE_SELECT || st->select_stmt.num_joins || st->select_stmt.from_sub || st->select_stmt.set_next ||
         st->select_stmt.from_tf || st->select_stmt.num_ctes || !st->select_stmt.where) return;
     const char* tname = st->select_stmt.table_name;
-    if (!tname[0] || strcasecmp(tname, ls->r[0].table) || ls->r[0].db >= g_db.catalog->num_databases) return;
-    Database* d = &g_db.catalog->databases[ls->r[0].db];
-    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, tname);
+    if (!tname[0] || strcasecmp(tname, ls->r[0].table) || ls->r[0].db >= engine_state_default()->catalog->num_databases) return;
+    Database* d = &engine_state_default()->catalog->databases[ls->r[0].db];
+    TableSchema* ts = catalog_get_table(engine_state_default()->catalog, d->name, tname);
     if (!ts) return;
     int pk = -1, npk = 0;
     int pkc[16];                                                // (anche chiavi di più colonne, come row_lock_refine)
@@ -710,9 +710,9 @@ static bool skip_locked_prepare(const ASTNode* st, LockSet* ls) {
     if (ls->overflow || ls->n != 2 || ls->r[1].db != -1 || ls->r[0].db < 0 || ls->r[0].mode != LK_X) return false;
     if (st->type != NODE_SELECT || st->select_stmt.num_joins || st->select_stmt.from_sub || st->select_stmt.set_next ||
         st->select_stmt.from_tf || st->select_stmt.num_ctes || st->select_stmt.num_group || st->select_stmt.distinct) return false;
-    if (ls->r[0].db >= g_db.catalog->num_databases) return false;
-    Database* d = &g_db.catalog->databases[ls->r[0].db];
-    TableSchema* ts = catalog_get_table(g_db.catalog, d->name, st->select_stmt.table_name);
+    if (ls->r[0].db >= engine_state_default()->catalog->num_databases) return false;
+    Database* d = &engine_state_default()->catalog->databases[ls->r[0].db];
+    TableSchema* ts = catalog_get_table(engine_state_default()->catalog, d->name, st->select_stmt.table_name);
     if (!ts || strcasecmp(ts->name, ls->r[0].table)) return false;
     int pk = -1, npk = 0;
     for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
@@ -755,7 +755,7 @@ QueryResult* skip_locked_rows(ASTNode* st, const LockSet* ls) {
         const char* dot = nm ? strrchr(nm, '.') : NULL;
         if (nm && (!strcasecmp(nm, ls->skip_pk) || (dot && !strcasecmp(dot + 1, ls->skip_pk)))) pc = c;
     }
-    TableSchema* ts = ls->skip_db < g_db.catalog->num_databases ? catalog_get_table(g_db.catalog, g_db.catalog->databases[ls->skip_db].name, ls->skip_table) : NULL;
+    TableSchema* ts = ls->skip_db < engine_state_default()->catalog->num_databases ? catalog_get_table(engine_state_default()->catalog, engine_state_default()->catalog->databases[ls->skip_db].name, ls->skip_table) : NULL;
     int ci = ts ? catalog_get_col_index(ts, ls->skip_pk) : -1;
     if (pc < 0 || ci < 0) { db_result_free(r); return result_error("SKIP LOCKED: the primary key is not in the result"); }
     const void* owner = lock_owner();

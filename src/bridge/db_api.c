@@ -172,7 +172,7 @@ DbEngine g_db = {0};
 
 // salvataggio del catalogo con l'ultima pagina nota di ogni tabella (P1.15: heap_tail_of; 0 = ignota)
 int cat_save(void) {
-    Catalog* c = g_db.catalog;
+    Catalog* c = engine_state_default()->catalog;
     for (int d = 0; c && g_db.bp && d < c->num_databases; d++)
         for (int t = 0; t < c->databases[d].num_tables; t++) {
             TableSchema* ts = c->databases[d].tables[t];
@@ -186,7 +186,7 @@ int cat_save(void) {
 // dopo il caricamento: le code salvate (solo quelle della radice attuale della tabella) come suggerimenti
 static void tails_from_catalog(void) {
     heap_tail_reset();
-    Catalog* c = g_db.catalog;
+    Catalog* c = engine_state_default()->catalog;
     for (int d = 0; c && d < c->num_databases; d++)
         for (int t = 0; t < c->databases[d].num_tables; t++) {
             const TableSchema* ts = c->databases[d].tables[t];
@@ -344,25 +344,25 @@ bool db_init_impl(const char* data_directory) {
     }
 
     // Inizializza i componenti
-    g_db.catalog = catalog_load(g_db.cat_path);
-    catalog_mark_logged(g_db.catalog);                   // il prossimo DDL registra solo ciò che cambia
-    executor_trees_count(g_db.catalog);
+    engine_state_default()->catalog = catalog_load(g_db.cat_path);
+    catalog_mark_logged(engine_state_default()->catalog);                   // il prossimo DDL registra solo ciò che cambia
+    executor_trees_count(engine_state_default()->catalog);
     {                                                     // sequenze (CREATE SEQUENCE)
         char sp[600];
         snprintf(sp, sizeof(sp), "%s" SV_PATH_SEP "sequences.txt", data_directory);
         executor_set_seq_file(sp);
     }
     g_db.bp      = bp_create(cache_frames(g_cache_mb > 0 ? g_cache_mb : auto_cache_mb()), g_db.db_fd);
-    g_db.txm     = txm_create();
+    engine_state_default()->txm     = txm_create();
     g_db.wal     = wal_create(g_db.log_path);
 
-    if (!g_db.catalog || !g_db.bp || !g_db.txm || !g_db.wal) {
-        sv_strlcpy(g_init_error, sizeof(g_init_error), !g_db.catalog ? (catalog_load_error()[0] ? catalog_load_error() : "cannot load the catalog")
+    if (!engine_state_default()->catalog || !g_db.bp || !engine_state_default()->txm || !g_db.wal) {
+        sv_strlcpy(g_init_error, sizeof(g_init_error), !engine_state_default()->catalog ? (catalog_load_error()[0] ? catalog_load_error() : "cannot load the catalog")
                  : !g_db.wal ? "cannot open the transaction log" : "out of memory");
         if (g_db.bp) { bp_destroy(g_db.bp); g_db.bp = NULL; }
         if (g_db.wal) { wal_destroy(g_db.wal); g_db.wal = NULL; }
-        free(g_db.txm); g_db.txm = NULL;
-        catalog_free(g_db.catalog); g_db.catalog = NULL;
+        free(engine_state_default()->txm); engine_state_default()->txm = NULL;
+        catalog_free(engine_state_default()->catalog); engine_state_default()->catalog = NULL;
         sv_close(g_db.db_fd);
         return false;
     }
@@ -373,7 +373,7 @@ bool db_init_impl(const char* data_directory) {
     g_db.bp->on_link_ctx = g_db.wal;
     g_io_msg[0] = '\0';
 
-    g_db.exec_ctx.catalog = g_db.catalog;
+    g_db.exec_ctx.catalog = engine_state_default()->catalog;
     g_db.exec_ctx.bp      = g_db.bp;
     g_db.exec_ctx.wal     = g_db.wal;
     g_db.exec_ctx.tx_id   = 0;
@@ -392,8 +392,8 @@ bool db_init_impl(const char* data_directory) {
         g_db.initialized = false;
         bp_destroy(g_db.bp); g_db.bp = NULL;
         wal_destroy(g_db.wal); g_db.wal = NULL;
-        txm_destroy(g_db.txm); g_db.txm = NULL;
-        catalog_free(g_db.catalog); g_db.catalog = NULL;
+        txm_destroy(engine_state_default()->txm); engine_state_default()->txm = NULL;
+        catalog_free(engine_state_default()->catalog); engine_state_default()->catalog = NULL;
         sv_close(g_db.db_fd);
         return false;
     }
@@ -431,11 +431,11 @@ int64_t g_ckpt_kept;      // byte rimasti nel log dopo l'ultimo checkpoint (reco
 static void on_trees_dropped(void) {
     if (!g_db.wal || io_failed()) return;
     size_t n = 0;
-    uint8_t* rec = catalog_delta(g_db.catalog, &n);
+    uint8_t* rec = catalog_delta(engine_state_default()->catalog, &n);
     if (rec) {
         wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0);
         free(rec);
-    } else if (n == 1 && cat_save() == SV_OK) catalog_mark_logged(g_db.catalog);
+    } else if (n == 1 && cat_save() == SV_OK) catalog_mark_logged(engine_state_default()->catalog);
 }
 
 static void free_tree_page(void* ctx, uint32_t page) { bp_free_page_now(g_db.bp, page, *(const uint64_t*)ctx); }
@@ -480,13 +480,13 @@ bool do_checkpoint(void) {
     }
     if (wal_flush(g_db.wal) != SV_OK || bp_flush_all(g_db.bp) != SV_OK) return false;
     if (cat_save() != SV_OK) return false;
-    catalog_mark_logged(g_db.catalog);
+    catalog_mark_logged(engine_state_default()->catalog);
     trees_free_garbage();                 // il catalogo salvato non nomina più gli alberi abbandonati
     bp_checkpoint_done(g_db.bp);          // prima di accorciare il log: da qui le pagine vecchie vogliono l'immagine
     uint64_t act[SV_MAX_TRANSACTIONS];
     int n = 0;
-    for (int i = 0; i < g_db.txm->num_transactions; i++)
-        if (g_db.txm->transactions[i].active) act[n++] = g_db.txm->transactions[i].tx_id;
+    for (int i = 0; i < engine_state_default()->txm->num_transactions; i++)
+        if (engine_state_default()->txm->transactions[i].active) act[n++] = engine_state_default()->txm->transactions[i].tx_id;
     gc_hold();                            // group commit: nessun fsync in corso mentre il file del log cambia
     bool ok = wal_checkpoint_keep(g_db.wal, act, n) == SV_OK;
     gc_release(g_db.wal->fd, g_db.wal->fsize);
@@ -710,8 +710,8 @@ bool stmt_safe(const ASTNode* st, const TokenList* tokens) {
         const Token* t = &tokens->tokens[i];
         if (t->type != TOK_IDENTIFIER || !t->text) continue;
         bool call = i + 1 < tokens->count && tokens->tokens[i + 1].type == TOK_LPAREN;
-        for (int di = 0; di < g_db.catalog->num_databases; di++) {
-            const Database* d = &g_db.catalog->databases[di];
+        for (int di = 0; di < engine_state_default()->catalog->num_databases; di++) {
+            const Database* d = &engine_state_default()->catalog->databases[di];
             for (int k = 0; call && k < d->num_routines; k++) if (!strcasecmp(d->routines[k].name, t->text)) return false;
             if (st->type == NODE_SELECT) continue;
             for (int k = 0; k < d->num_triggers; k++) if (!strcasecmp(d->triggers[k].table_name, t->text)) return false;
@@ -790,7 +790,7 @@ static QueryResult* db_execute_impl(const char* sql) {
             // cancello e basta (un trylock libero: niente da classificare)
             bool live0 = atomic_load(&g_ry_live) > 0;          // viste vive prima dello statement (UNSAFE_BUMP)
             if (!live0 || !stmt_safe(parsed->statements[0], tokens)) stmt_gate();
-            stmt_locks(parsed->statements[0], tokens, ls, g_db.catalog->current_db);
+            stmt_locks(parsed->statements[0], tokens, ls, engine_state_default()->catalog->current_db);
             bool snap = stmt_lock_kind(parsed->statements[0]) == 1 && !locking_read(tokens) && !reads_hold_locks();
             uint8_t prior[MAX_STMT_LOCKS];
             if (snap) lk_modes(lock_owner(), ls->r, ls->n, prior);
@@ -856,7 +856,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
         bool plain = false;
         uint8_t prior[MAX_STMT_LOCKS];
         if (ls) {
-            stmt_locks(parsed->statements[i], tokens, ls, g_db.catalog->current_db);
+            stmt_locks(parsed->statements[i], tokens, ls, engine_state_default()->catalog->current_db);
             plain = stmt_lock_kind(parsed->statements[i]) == 1 && !locking_read(tokens) && !reads_hold_locks();
             if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
             why = acquire_locks(ls, plain);
@@ -942,7 +942,7 @@ void db_result_free_multi(QueryResult** results, int count) {
 static bool db_begin_impl(void) {
     if (!g_db.initialized) return false;
     if (g_db.exec_ctx.tx_id) return false;          // transazione già aperta
-    Transaction* tx = txm_begin(g_db.txm);
+    Transaction* tx = txm_begin(engine_state_default()->txm);
     if (!tx) return false;
     g_db.exec_ctx.tx_id = tx->tx_id;
     g_num_savepoints = 0;
@@ -967,7 +967,7 @@ static void rows_after_undo(uint64_t tx, uint64_t after) {
         const TxChange* c = &g_chg[i];
         if (c->ended || c->tx != tx || c->seq <= after || c->tid >= g_nctab) continue;
         if (c->type != LOG_INSERT && c->type != LOG_DELETE) continue;
-        TableSchema* ts = catalog_get_table(g_db.catalog, g_ctab[c->tid].db, g_ctab[c->tid].table);
+        TableSchema* ts = catalog_get_table(engine_state_default()->catalog, g_ctab[c->tid].db, g_ctab[c->tid].table);
         if (!ts) continue;
         if (c->type == LOG_INSERT) { if (ts->num_rows > 0) ts->num_rows--; }
         else ts->num_rows++;
@@ -987,7 +987,7 @@ static void invalidate_after_cache_undo(uint64_t tx, uint64_t after, bool undo_o
         if (c->ended || c->tx != tx || c->seq <= after || c->tid >= g_nctab || seen[c->tid]) continue;
         seen[c->tid] = 1;
         const ChgTable* ct = &g_ctab[c->tid];
-        TableSchema* ts = catalog_get_table(g_db.catalog, ct->db, ct->table);
+        TableSchema* ts = catalog_get_table(engine_state_default()->catalog, ct->db, ct->table);
         // dal diario, senza rileggere; ROLLBACK intero (after = 0): dal BEGIN, così un indice costruito prima della
         // transazione non viene scartato
         if (ts) executor_index_undo(g_db.bp, ct->db, ct->table, ts->root_page_id, tx, after ? after : g_tx_begin_seq);
@@ -1113,8 +1113,8 @@ static void pf_process(void) {
 void tx_end(bool committed) {
     rr_end();                              // (prima di chg_drop: senza altre viste le voci si liberano subito)
     pf_tx_end(g_db.exec_ctx.tx_id);
-    if (committed) txm_commit(g_db.txm, g_db.exec_ctx.tx_id);
-    else txm_abort(g_db.txm, g_db.exec_ctx.tx_id);
+    if (committed) txm_commit(engine_state_default()->txm, g_db.exec_ctx.tx_id);
+    else txm_abort(engine_state_default()->txm, g_db.exec_ctx.tx_id);
     chg_drop(g_db.exec_ctx.tx_id, 0, !committed);
     g_db.exec_ctx.tx_id = 0;
     g_num_savepoints = 0;
@@ -1258,8 +1258,8 @@ static bool db_rollback_to_impl(const char* name) {
 // ── Sidebar API ──────────────────────────────────────────────────
 
 static NameList* db_list_databases_impl(void) {
-    if (!g_db.initialized || !g_db.catalog) return NULL;
-    Catalog* c  = g_db.catalog;
+    if (!g_db.initialized || !engine_state_default()->catalog) return NULL;
+    Catalog* c  = engine_state_default()->catalog;
     NameList*  nl = SV_ALLOC(NameList);
     nl->count     = c->num_databases;
     nl->names     = SV_ALLOC_N(char*, nl->count);
@@ -1272,7 +1272,7 @@ static NameList* db_list_databases_impl(void) {
 
 static NameList* db_list_tables_impl(const char* db_name) {
     if (!g_db.initialized) return NULL;
-    Database* db = catalog_get_db(g_db.catalog, db_name);
+    Database* db = catalog_get_db(engine_state_default()->catalog, db_name);
     if (!db) return NULL;
     NameList* nl = SV_ALLOC(NameList);
     nl->count    = db->num_tables;
@@ -1285,7 +1285,7 @@ static NameList* db_list_tables_impl(const char* db_name) {
 
 static NameList* db_list_views_impl(const char* db_name) {
     if (!g_db.initialized) return NULL;
-    Database* db = catalog_get_db(g_db.catalog, db_name);
+    Database* db = catalog_get_db(engine_state_default()->catalog, db_name);
     if (!db) return NULL;
     NameList* nl = SV_ALLOC(NameList);
     nl->count    = db->num_views;
@@ -1298,7 +1298,7 @@ static NameList* db_list_views_impl(const char* db_name) {
 
 static NameList* db_list_functions_impl(const char* db_name) {
     if (!g_db.initialized) return NULL;
-    Database* db = catalog_get_db(g_db.catalog, db_name);
+    Database* db = catalog_get_db(engine_state_default()->catalog, db_name);
     if (!db) return NULL;
     NameList* nl = SV_ALLOC(NameList);
     nl->names    = SV_ALLOC_N(char*, db->num_routines);
@@ -1312,7 +1312,7 @@ static NameList* db_list_functions_impl(const char* db_name) {
 
 static NameList* db_list_triggers_impl(const char* db_name, const char* table) {
     if (!g_db.initialized) return NULL;
-    Database* db = catalog_get_db(g_db.catalog, db_name);
+    Database* db = catalog_get_db(engine_state_default()->catalog, db_name);
     if (!db) return NULL;
     NameList* nl = SV_ALLOC(NameList);
     nl->names    = SV_ALLOC_N(char*, db->num_triggers);
@@ -1328,7 +1328,7 @@ static NameList* db_list_triggers_impl(const char* db_name, const char* table) {
 static ColumnInfo* db_list_columns_impl(const char* db_name, const char* table,
                               int* out_count) {
     *out_count = 0;
-    TableSchema* t = catalog_get_table(g_db.catalog, db_name, table);
+    TableSchema* t = catalog_get_table(engine_state_default()->catalog, db_name, table);
     if (!t) return NULL;
     ColumnInfo* cols = SV_ALLOC_N(ColumnInfo, t->num_columns);
     for (int i = 0; i < t->num_columns; i++) {
@@ -1373,7 +1373,7 @@ void db_namelist_free(NameList* nl) {
 
 static const char* db_current_database_impl(void) {
     if (!g_db.initialized) return NULL;
-    Database* db = catalog_current_db(g_db.catalog);
+    Database* db = catalog_current_db(engine_state_default()->catalog);
     return db ? db->name : NULL;
 }
 
@@ -1388,7 +1388,7 @@ static SessionInfo* db_session_info_impl(void) {
     }
     s->tx_id          = g_db.exec_ctx.tx_id;
     s->in_transaction = (s->tx_id != 0);
-    s->auto_commit    = g_db.txm ? g_db.txm->autocommit : true;
+    s->auto_commit    = engine_state_default()->txm ? engine_state_default()->txm->autocommit : true;
     strncpy(s->server_version, SV_VERSION_STR, 31);
     return s;
 }
@@ -1397,15 +1397,15 @@ void db_session_free(SessionInfo* s) { free(s); }
 
 // CREATE TABLE che ricrea la struttura della tabella (dump, "Copy as SQL")
 static char* db_get_create_statement_impl(const char* db_name, const char* table) {
-    return executor_create_statement(g_db.catalog, db_name, table, true);
+    return executor_create_statement(engine_state_default()->catalog, db_name, table, true);
 }
 
 static char* db_get_create_statement_nofk_impl(const char* db_name, const char* table) {
-    return executor_create_statement(g_db.catalog, db_name, table, false);
+    return executor_create_statement(engine_state_default()->catalog, db_name, table, false);
 }
 
 static char* db_get_foreign_keys_impl(const char* db_name, const char* table) {
-    return executor_fk_statements(g_db.catalog, db_name, table);
+    return executor_fk_statements(engine_state_default()->catalog, db_name, table);
 }
 
 void db_free_string(char* s) { free(s); }
@@ -1467,8 +1467,8 @@ void db_shutdown_impl(void) {
     memset(&g_rr, 0, sizeof(g_rr));
     lk_reset();
     bp_destroy(g_db.bp);
-    txm_destroy(g_db.txm);
-    catalog_free(g_db.catalog);
+    txm_destroy(engine_state_default()->txm);
+    catalog_free(engine_state_default()->catalog);
     executor_invalidate_indexes();
     heap_tail_reset();      // (i suggerimenti sono di questo buffer pool: il prossimo avvio li rilegge dal catalogo)
     sv_close(g_db.db_fd);   // rilascia anche il lock del file
@@ -1633,7 +1633,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
     if (!live0 || !stmt_safe(st, p->tokens)) stmt_gate();
     if (!ls) result = result_error("Out of memory");
     else {
-        stmt_locks(st, p->tokens, ls, g_db.catalog->current_db);
+        stmt_locks(st, p->tokens, ls, engine_state_default()->catalog->current_db);
         bool plain = stmt_lock_kind(st) == 1 && !locking_read(p->tokens) && !reads_hold_locks();
         uint8_t prior[MAX_STMT_LOCKS];
         if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
@@ -1761,7 +1761,7 @@ static const char* fk_action_name(int a) {
 ForeignKeyInfo* db_list_foreign_keys(const char* db_name, int* out_count) {
     *out_count = 0;
     DB_LOCK_SAFE();
-    Database* db = db_name ? catalog_get_db(g_db.catalog, db_name) : NULL;
+    Database* db = db_name ? catalog_get_db(engine_state_default()->catalog, db_name) : NULL;
     int n = 0;
     for (int t = 0; db && t < db->num_tables; t++)
         for (int k = 0; k < db->tables[t]->num_constraints; k++) n += db->tables[t]->constraints[k].kind == CONS_FOREIGN;
@@ -1793,7 +1793,7 @@ void db_foreign_keys_free(ForeignKeyInfo* fks) { free(fks); }
 bool db_table_info(const char* db_name, const char* table, TableInfo* out, int* num_indexes) {
     memset(out, 0, sizeof(*out));
     DB_LOCK_SAFE();
-    TableSchema* t = catalog_get_table(g_db.catalog, db_name, table);
+    TableSchema* t = catalog_get_table(engine_state_default()->catalog, db_name, table);
     if (t) {
         snprintf(out->name, sizeof(out->name), "%.63s", t->name);
         snprintf(out->engine, sizeof(out->engine), "SegVault");
@@ -1816,7 +1816,7 @@ bool db_table_info(const char* db_name, const char* table, TableInfo* out, int* 
 const void* lock_owner(void) { return g_active ? (const void*)g_active : (const void*)&g_default_session; }
 
 void session_save(DbSession* s) {
-    s->cur_db = g_db.catalog ? g_db.catalog->current_db : -1;
+    s->cur_db = engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1;
     s->tx_id = g_db.exec_ctx.tx_id;
     s->gen = g_engine_gen;
     s->tx_start = g_tx_start;
@@ -1834,7 +1834,7 @@ void session_save(DbSession* s) {
 }
 
 void session_load(const DbSession* s) {
-    if (g_db.catalog) g_db.catalog->current_db = s->cur_db < g_db.catalog->num_databases ? s->cur_db : -1;
+    if (engine_state_default()->catalog) engine_state_default()->catalog->current_db = s->cur_db < engine_state_default()->catalog->num_databases ? s->cur_db : -1;
     bool same = s->gen == g_engine_gen;      // una transazione di prima del riavvio è già stata annullata
     g_db.exec_ctx.tx_id = same ? s->tx_id : 0;
     g_tx_start = same ? s->tx_start : 0;
@@ -1864,7 +1864,7 @@ DbSession* db_session_new_temp(void) {
     s->ex.row_count = -1;                        // come all'avvio: nessuno statement ancora
     s->iso_p1 = g_iso_global + 1;
     db_lock();
-    s->cur_db = g_active ? g_default_session.cur_db : (g_db.catalog ? g_db.catalog->current_db : -1);
+    s->cur_db = g_active ? g_default_session.cur_db : (engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1);
     db_unlock();
     return s;
 }
@@ -1967,7 +1967,7 @@ int db_column_int_width(const char* db, const char* table, const char* column, b
     if (!g_db.initialized || !db || !db[0] || !table || !table[0] || !column || !column[0]) return 0;
     bool locked = db_rd_lock();
     int w = 0;
-    TableSchema* t = catalog_get_table(g_db.catalog, db, table);
+    TableSchema* t = catalog_get_table(engine_state_default()->catalog, db, table);
     for (int i = 0; t && i < t->num_columns; i++) {
         const Column* c = &t->columns[i];
         if (strcasecmp(c->name, column) || c->type != SV_TYPE_INT) continue;
@@ -1989,7 +1989,7 @@ unsigned db_column_flags(const char* db, const char* table, const char* column) 
     if (!g_db.initialized || !db || !db[0] || !table || !table[0] || !column || !column[0]) return 0;
     bool locked = db_rd_lock();
     unsigned fl = 0;
-    TableSchema* t = catalog_get_table(g_db.catalog, db, table);
+    TableSchema* t = catalog_get_table(engine_state_default()->catalog, db, table);
     int ci = -1;
     for (int i = 0; t && i < t->num_columns && ci < 0; i++) if (!strcasecmp(t->columns[i].name, column)) ci = i;
     if (ci >= 0) {
@@ -2044,8 +2044,8 @@ bool db_statement_is_read(const char* sql) {
         if (!strcasecmp(t->text, "NEXTVAL") || !strcasecmp(t->text, "SETVAL") || !strcasecmp(t->text, "NEXT")) { ok = false; break; }
         if (!strcasecmp(t->text, "GET_LOCK") || !strcasecmp(t->text, "RELEASE_LOCK") || !strcasecmp(t->text, "RELEASE_ALL_LOCKS")) { ok = false; break; }   // lock con nome: della sessione
         if (i + 1 < tokens->count && tokens->tokens[i + 1].type == TOK_LPAREN)
-            for (int di = 0; ok && di < g_db.catalog->num_databases; di++) {
-                const Database* d = &g_db.catalog->databases[di];
+            for (int di = 0; ok && di < engine_state_default()->catalog->num_databases; di++) {
+                const Database* d = &engine_state_default()->catalog->databases[di];
                 for (int ri = 0; ri < d->num_routines && ok; ri++)
                     if (d->routines[ri].is_function && !strcasecmp(d->routines[ri].name, t->text)) ok = false;
             }
@@ -2066,11 +2066,11 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
                                  int timeout_ms, DbRowSink* sink, bool* refused, double t0, DbSession* sess) {
     QueryResult* r = NULL;
     // database della richiesta, altrimenti quello della sessione (predefinita: non di una sessione attiva)
-    int idx = sess_db != READ_DB_DEFAULT ? sess_db : g_active ? g_default_session.cur_db : g_db.catalog->current_db;
-    if (idx >= g_db.catalog->num_databases) idx = -1;        // database eliminato dopo l'USE della sessione
+    int idx = sess_db != READ_DB_DEFAULT ? sess_db : g_active ? g_default_session.cur_db : engine_state_default()->catalog->current_db;
+    if (idx >= engine_state_default()->catalog->num_databases) idx = -1;        // database eliminato dopo l'USE della sessione
     if (dbname && dbname[0]) {
         idx = !strcasecmp(dbname, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;
-        for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, dbname)) idx = i;
+        for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, dbname)) idx = i;
     }
     // solo una SELECT, in un database esistente, con un utente che esiste; il resto va per la via normale
     bool ok = parsed && parsed->success && parsed->count == 1 && parsed->statements[0]->type == NODE_SELECT &&
@@ -2084,7 +2084,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         if (!strcasecmp(t->text, "NEXTVAL") || !strcasecmp(t->text, "SETVAL") || !strcasecmp(t->text, "NEXT")) { ok = false; break; }   // sequenze
         if (!strcasecmp(t->text, "GET_LOCK") || !strcasecmp(t->text, "RELEASE_LOCK") || !strcasecmp(t->text, "RELEASE_ALL_LOCKS")) { ok = false; break; }   // lock con nome: della sessione
         if (idx >= 0 && i + 1 < tokens->count && tokens->tokens[i + 1].type == TOK_LPAREN) {
-            const Database* d = &g_db.catalog->databases[idx];
+            const Database* d = &engine_state_default()->catalog->databases[idx];
             for (int ri = 0; ri < d->num_routines && ok; ri++)
                 if (d->routines[ri].is_function && !strcasecmp(d->routines[ri].name, t->text)) ok = false;
         }
@@ -2176,7 +2176,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         if (ry) heap_set_page_hook(reader_yield);
     }
     if (ok) {
-        const char* dn = idx >= 0 ? g_db.catalog->databases[idx].name : "";
+        const char* dn = idx >= 0 ? engine_state_default()->catalog->databases[idx].name : "";
         if (infos) {
             executor_set_infoschema(true);
             sv_strlcpy(g_see_user, sizeof(g_see_user), user ? user : "");
@@ -2277,7 +2277,7 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
     if (n) out[0] = '\0';
     if (!s || !g_db.initialized || !n) return;
     bool lk = db_rd_lock();
-    if (s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases) sv_strlcpy(out, n, g_db.catalog->databases[s->cur_db].name);
+    if (s->cur_db >= 0 && s->cur_db < engine_state_default()->catalog->num_databases) sv_strlcpy(out, n, engine_state_default()->catalog->databases[s->cur_db].name);
     else if (s->cur_db == CATALOG_DB_INFOSCHEMA) sv_strlcpy(out, n, "information_schema");
     db_rd_unlock(lk);
 }
@@ -2325,7 +2325,7 @@ bool db_session_use(DbSession* s, const char* name, const char* user, char* err,
     if (!s || !name || !g_db.initialized) { snprintf(err, errn, "Database not found"); return false; }
     bool lk = db_rd_lock();
     int idx = !strcasecmp(name, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;   // (P4.5)
-    for (int i = 0; i < g_db.catalog->num_databases; i++) if (!strcasecmp(g_db.catalog->databases[i].name, name)) idx = i;
+    for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, name)) idx = i;
     bool ok = idx >= 0 || idx == CATALOG_DB_INFOSCHEMA;
     if (!ok) snprintf(err, errn, "Database not found");
     if (ok && user && user[0]) {
@@ -2334,7 +2334,7 @@ bool db_session_use(DbSession* s, const char* name, const char* user, char* err,
         else {
             u->type = NODE_USE;
             sv_strlcpy(u->use_stmt.db_name, sizeof(u->use_stmt.db_name), name);
-            const char* cur = s->cur_db >= 0 && s->cur_db < g_db.catalog->num_databases ? g_db.catalog->databases[s->cur_db].name : "";
+            const char* cur = s->cur_db >= 0 && s->cur_db < engine_state_default()->catalog->num_databases ? engine_state_default()->catalog->databases[s->cur_db].name : "";
             ok = auth_user_exists(user) && auth_check(user, u, cur, err, errn);
             if (!ok && !err[0]) snprintf(err, errn, "The user no longer exists");
             free(u);
@@ -2366,10 +2366,10 @@ bool db_engine_stats(DbEngineStats* out) {
         out->wal_records = g_db.wal ? (unsigned long long)g_db.wal->sequence : 0;
         out->checkpoints = g_db.wal ? (unsigned long long)g_db.wal->checkpoints : 0;
         gc_stats(&out->log_group_fsyncs, &out->log_group_waits);
-        out->databases = g_db.catalog ? g_db.catalog->num_databases : 0;
-        for (int i = 0; g_db.catalog && i < g_db.catalog->num_databases; i++) out->tables += g_db.catalog->databases[i].num_tables;
+        out->databases = engine_state_default()->catalog ? engine_state_default()->catalog->num_databases : 0;
+        for (int i = 0; engine_state_default()->catalog && i < engine_state_default()->catalog->num_databases; i++) out->tables += engine_state_default()->catalog->databases[i].num_tables;
         out->in_transaction = g_db.exec_ctx.tx_id != 0;
-        for (int i = 0; g_db.txm && i < g_db.txm->num_transactions; i++) if (g_db.txm->transactions[i].active) out->open_transactions++;
+        for (int i = 0; engine_state_default()->txm && i < engine_state_default()->txm->num_transactions; i++) if (engine_state_default()->txm->transactions[i].active) out->open_transactions++;
     }
     lk_stats(&out->lock_waits, &out->deadlocks);
     db_unlock();
@@ -2625,7 +2625,7 @@ static bool sql_mentions(const char* sql, const char* name) {
 }
 
 static char* db_get_objects_sql_impl(const char* db_name, int what) {
-    Database* db = g_db.initialized ? catalog_get_db(g_db.catalog, db_name) : NULL;
+    Database* db = g_db.initialized ? catalog_get_db(engine_state_default()->catalog, db_name) : NULL;
     if (!db) return NULL;
     SvStrBuf out = {0};                                   // buffer comune (CR-B2)
     // viste in ordine di dipendenza: una vista va dopo quelle che nomina (ciascuna viene controllata
@@ -2727,7 +2727,7 @@ static bool ev_push(EvItem** v, int* n, int* cap, const char* db, const EventSch
 }
 
 static EventSchema* ev_lookup(const char* db, const char* name) {
-    Database* d = catalog_get_db(g_db.catalog, db);
+    Database* d = catalog_get_db(engine_state_default()->catalog, db);
     for (int i = 0; d && i < d->num_events; i++) if (!strcasecmp(d->events[i].name, name)) return &d->events[i];
     return NULL;
 }
@@ -2767,9 +2767,9 @@ int db_events_run(long long now) {
     int ran = 0;
     EvItem *run = NULL, *fin = NULL;
     int nrun = 0, caprun = 0, nfin = 0, capfin = 0;
-    if (g_db.initialized && g_db.catalog) {
-        for (int d = 0; d < g_db.catalog->num_databases; d++) {
-            Database* db = &g_db.catalog->databases[d];
+    if (g_db.initialized && engine_state_default()->catalog) {
+        for (int d = 0; d < engine_state_default()->catalog->num_databases; d++) {
+            Database* db = &engine_state_default()->catalog->databases[d];
             for (int i = 0; i < db->num_events; i++) {
                 long long nx = executor_event_next(&db->events[i], g_ev_since);
                 if (nx == -1) ev_push(&fin, &nfin, &capfin, db->name, &db->events[i]);
@@ -2803,9 +2803,9 @@ int db_events_run(long long now) {
         db_result_free(r);
     }
     long long next = 0;
-    for (int d = 0; g_db.initialized && g_db.catalog && d < g_db.catalog->num_databases; d++)
-        for (int i = 0; i < g_db.catalog->databases[d].num_events; i++) {
-            long long nx = executor_event_next(&g_db.catalog->databases[d].events[i], g_ev_since);
+    for (int d = 0; g_db.initialized && engine_state_default()->catalog && d < engine_state_default()->catalog->num_databases; d++)
+        for (int i = 0; i < engine_state_default()->catalog->databases[d].num_events; i++) {
+            long long nx = executor_event_next(&engine_state_default()->catalog->databases[d].events[i], g_ev_since);
             if (nx > 0 && (!next || nx < next)) next = nx;
             if (nx == -1 && (!next || now < next)) next = now;   // (finito ma non tolto: un'altra passata)
         }
@@ -2834,9 +2834,9 @@ static void ev_thread_main(void* arg) {
 
 // col motore preso: il thread parte se c'è almeno un evento (nessun thread in più per chi non li usa)
 void ev_ensure_thread(void) {
-    if (g_ev_thread || !g_db.initialized || !g_db.catalog) return;
+    if (g_ev_thread || !g_db.initialized || !engine_state_default()->catalog) return;
     bool any = false;
-    for (int d = 0; d < g_db.catalog->num_databases && !any; d++) any = g_db.catalog->databases[d].num_events > 0;
+    for (int d = 0; d < engine_state_default()->catalog->num_databases && !any; d++) any = engine_state_default()->catalog->databases[d].num_events > 0;
     if (!any) return;
     atomic_store(&g_ev_stop, false);
     g_ev_thread = bg_thread_start(ev_thread_main, NULL);

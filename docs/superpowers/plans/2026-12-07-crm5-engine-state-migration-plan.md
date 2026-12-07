@@ -20,27 +20,53 @@
 
 ---
 
-### Task 1: Migrate Buffer Pool Globals
+### Task 2: Migrate Catalog Globals
 
 **Files:**
-- Modify: `src/storage/engine_state.h`, `src/storage/engine_state.c`, `src/storage/buffer_pool.c`, `src/bridge/db_api.c`
-- Test: `tests/test_buffer_pool.c`
+- Modify: `Makefile`, `src/storage/engine_state.h`, `src/storage/engine_state.c`, `src/bridge/db_int.h`, `src/bridge/db_api.c`
+- Test: `make test`
 
 **Interfaces:**
 - Consumes: `EngineState*` from `engine_state_default()`.
-- Produces: Updated `EngineState` with buffer pool fields; removed/refactored globals in `buffer_pool.c`.
+- Produces: Updated `EngineState` with catalog pointer; refactored `g_db.catalog` usage.
 
-- [ ] **Step 1: Identify buffer pool global variables**
-  Scan `src/storage/buffer_pool.c` and `src/bridge/db_int.h` for globals related to buffer pool.
+- [x] **Step 1: Fix Makefile `BTREE_TEST_SRCS`**
+  Add `src/storage/engine_state.c` to `BTREE_TEST_SRCS`.
 
-- [ ] **Step 2: Update `EngineState` struct**
-  Add relevant buffer pool state to `src/storage/engine_state.h`.
+- [x] **Step 2: Update `EngineState` struct**
+  Add `struct Catalog* catalog;` to `src/storage/engine_state.h`.
 
-- [ ] **Step 3: Refactor globals in `src/storage/buffer_pool.c` to use `EngineState`**
-  Modify functions to use `EngineState*` or `engine_state_default()`.
+- [x] **Step 3: Refactor globals in `src/bridge/` and others**
+  Modify functions to use `engine_state_default()->catalog` instead of `g_db.catalog`.
 
-- [ ] **Step 4: Verify with `make test`**
+- [x] **Step 4: Verify with `make test`**
+  Ensure all tests still pass, including `test_btree`.
+
+- [x] **Step 5: Commit**
+  Commit changes with appropriate message (no co-author trailer).
+
+---
+
+### Task 3: Migrate Transaction Manager Globals
+
+**Files:**
+- Modify: `src/storage/engine_state.h`, `src/bridge/db_int.h`, `src/bridge/db_api.c`
+- Test: `make test`
+
+**Interfaces:**
+- Consumes: `EngineState*` from `engine_state_default()`.
+- Produces: Updated `EngineState` with `txm` pointer; refactored `g_db.txm` usage.
+
+- [x] **Step 1: Update `EngineState` struct**
+  Add `TxManager* txm;` to `src/storage/engine_state.h`.
+
+- [x] **Step 2: Refactor globals in `src/bridge/db_api.c`**
+  Modify functions to use `engine_state_default()->txm` instead of `g_db.txm`.
+
+- [x] **Step 3: Remove `TxManager* txm;` from `DbEngine` in `src/bridge/db_int.h`**
+
+- [x] **Step 4: Verify with `make test`**
   Ensure all tests still pass.
 
-- [ ] **Step 5: Commit**
-  Commit changes with appropriate message.
+- [x] **Step 5: Commit**
+  Commit changes with appropriate message (no co-author trailer).
