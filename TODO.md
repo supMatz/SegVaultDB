@@ -1366,7 +1366,14 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     punteggi (a 2e-6) in 15 su 15; test in `tests/test_sql.c` con i valori di MariaDB. **Resta:** l'indice invertito
     (ricerca che legge < 2 % delle pagine, oggi la tabella intera due volte).
 
-- [ ] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
+- [~] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
+  - **Fase 1 fatta (2026-12-07):** le variabili del binlog rispondono come un MySQL 8 con `log_bin = OFF`
+    (`log_bin` 0, `server_id` 1, `binlog_format` ROW, `log_bin_basename` / `log_bin_index` vuote,
+    `log_bin_trust_function_creators` 0, `binlog_expire_logs_seconds`, `max_binlog_size`, `sync_binlog`,
+    `binlog_checksum` CRC32, `log_replica_updates` ON), sia in-process sia sul protocollo MySQL (le due tabelle
+    aggiornate insieme); `SHOW MASTER STATUS` / `SHOW BINARY LOG STATUS` e `SHOW BINARY LOGS` restano insiemi
+    vuoti con le colonne di MySQL, come con il binlog spento. Test in `tests/test_sql.c`, `tests/test_mysql.c` e
+    `tests/test_server.c`. **Restano le fasi 2 e 3** (WAL archiviato + ripristino a un istante, flusso di righe).
   - **Where:** missing — `src/query/parser.c:5100` rejects `SHOW BINARY LOGS` / `SHOW MASTER STATUS`; `@@log_bin`, `@@server_id`, `@@binlog_format` unknown (`executor.c:2772-2790`); the WAL (`src/tx/wal.c`) is physical (page / row images by RID), not a logical change stream.
   - **Why:** probe `eng.c`: all three statements error. MariaDB's binary log "contains a record of all changes to the databases" and is used "for replication and point-in-time recovery" (mariadb.com/kb/en/binary-log/). For a local stack the realistic needs are (a) point-in-time restore after a bad migration ("undo the last 10 minutes"), (b) CDC feeds for local dev of Debezium-style consumers, (c) tools that probe `@@log_bin` before dumping [not-verified which ones abort].
   - **Do:** phase 1 — answer the variables (`log_bin = OFF`, `server_id = 1`) and `SHOW MASTER STATUS` empty, so tools proceed; phase 2 — keep archived WAL segments after checkpoints (opt-in, size-capped) + `RESTORE … TO '2026-11-24 10:00'` replaying from the last `BACKUP TO`; phase 3 — a logical row-event stream (ROW format) over the MySQL replication protocol (`COM_BINLOG_DUMP`). Rejected: statement-based binlog (non-deterministic functions, diverges).

@@ -403,6 +403,11 @@ static const Var VARS[] = {
     { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" }, { "have_ssl", g_have_ssl }, { "have_openssl", g_have_ssl },
     { "default_storage_engine", "InnoDB" }, { "storage_engine", "InnoDB" }, { "sql_auto_is_null", "0" },
     { "sql_select_limit", "18446744073709551615" }, { "max_connections", g_max_conn }, { "innodb_version", "" },
+    // P4.4 fase 1: come un MySQL con il binlog spento (stessi valori della tabella dell'executor, eval.c)
+    { "log_bin", "0" }, { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" },
+    { "log_bin_index", "" }, { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
+    { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
+    { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
 };
 #define NVARS (int)(sizeof(VARS) / sizeof(VARS[0]))
 

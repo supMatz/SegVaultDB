@@ -1762,6 +1762,11 @@ int main(void) {
     t("/*!40000 ALTER TABLE conto DISABLE KEYS */", "OK:0");   // (in ogni dump di mysqldump)
     t("/*!40000 ALTER TABLE conto ENABLE KEYS */", "OK:0");
     t("SELECT @@SQL_NOTES, @@sql_log_bin, @@gtid_mode", "1|1|OFF");
+    // P4.4 fase 1: le variabili del binlog rispondono come un MySQL con log_bin = OFF
+    t("SELECT @@log_bin, @@server_id, @@binlog_format, @@log_bin_trust_function_creators", "0|1|ROW|0");
+    t("SELECT @@max_binlog_size, @@sync_binlog, @@binlog_checksum", "1073741824|1|CRC32");
+    t("SHOW VARIABLES LIKE 'server_id'", "server_id|1");
+    t("SHOW VARIABLES LIKE 'binlog_format'", "binlog_format|ROW");
     t("FLUSH PRIVILEGES", "OK:0");
     t("FLUSH TABLES WITH READ LOCK", "ERR:CONSISTENT SNAPSHOT");
     t("SHOW MASTER STATUS", "#0");

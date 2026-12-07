@@ -1901,6 +1901,11 @@ int main(void) {
         my_query(&m, "SET transaction_isolation = 'READ-COMMITTED'", out, sizeof(out));
         my_query(&m, "SELECT @@session.transaction_isolation", out, sizeof(out));
         CHECK(!strcmp(out, "READ-COMMITTED"), "SET transaction_isolation over the wire: %s", out);
+        // P4.4 fase 1: le variabili del binlog ci sono anche sul protocollo (stessa tabella dell'engine)
+        my_query(&m, "SELECT @@log_bin, @@server_id, @@binlog_format, @@log_bin_trust_function_creators", out, sizeof(out));
+        CHECK(!strcmp(out, "0|1|ROW|0"), "binlog variables over the wire: %s", out);
+        my_query(&m, "SHOW VARIABLES LIKE 'server_id'", out, sizeof(out));
+        CHECK(strstr(out, "|1") != NULL, "SHOW VARIABLES server_id over the wire: %s", out);
 
         // P0.8: i 256 valori di byte, anche 0x00 e 0xC0, interi attraverso il protocollo MySQL
         {

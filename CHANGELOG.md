@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **P4.4, fase 1:** le variabili del binlog ci sono e rispondono come un MySQL con `log_bin = OFF` (`log_bin`,
+  `server_id` 1, `binlog_format` ROW, `log_bin_basename` / `log_bin_index`, `log_bin_trust_function_creators`,
+  `binlog_expire_logs_seconds`, `max_binlog_size`, `sync_binlog`, `binlog_checksum`, `log_replica_updates`), anche
+  sul protocollo MySQL; `SHOW MASTER STATUS` / `SHOW BINARY LOGS` restano vuoti come con il binlog spento. Così
+  mysqldump, i driver e gli strumenti di replica partono invece di fermarsi su "unknown system variable".
 - **CR-M5 (Engine State Refactoring):** introdotta la struttura `EngineState` (`src/storage/engine_state.h`) per incapsulare lo stato globale del motore come prerequisito per il supporto a scrittori multipli (P1.23).
 - **Pannello dei siti nella GUI:** scheda *SITES* con una scheda per sito (apri, HTTPS, cartella, richieste del sito,
   versione di PHP, copia indirizzo / password del database, rimozione dall'elenco) e procedura *New site* in tre passi

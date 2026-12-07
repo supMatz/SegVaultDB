@@ -268,6 +268,10 @@ int main(void) {
     names("SHOW RELAYLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
     names("SHOW BINARY LOGS", "Log_name|File_size|Encrypted");
     names("SHOW MASTER LOGS", "Log_name|File_size|Encrypted");
+    // P4.4 fase 1: le variabili del binlog rispondono come un MySQL con log_bin = OFF (anche sul protocollo)
+    t("SELECT @@log_bin, @@server_id, @@binlog_format, @@log_bin_trust_function_creators", "0|1|ROW|0");
+    t("SELECT @@max_binlog_size, @@sync_binlog, @@binlog_checksum", "1073741824|1|CRC32");
+    names("SHOW VARIABLES LIKE 'server_id'", "Variable_name|Value");
     t("SHOW REPLICA STATUS", "");
     names("SHOW SLAVE STATUS", "Slave_IO_State|Master_Host|Master_User|Master_Port|Slave_IO_Running|Slave_SQL_Running|Seconds_Behind_Master");
     names("SHOW REPLICA STATUS FOR CHANNEL 'x'", "Replica_IO_State|Source_Host|Source_User|Source_Port|Replica_IO_Running|Replica_SQL_Running|Seconds_Behind_Source");
