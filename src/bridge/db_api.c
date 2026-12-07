@@ -14,7 +14,6 @@ SvRwLock g_writer_mx;
 atomic_int g_rd_waiting;           // lettori fermi davanti al lock del motore
 static atomic_ullong g_writer_yields;     // cessioni fatte (diagnostica, test)
 _Thread_local int g_lock_depth;
-_Thread_local bool g_need_global_write_lock = true;
 // db_session_enter_hold: il motore resta preso fino a db_session_leave_release (una query di scrittura del server in
 // un ingresso solo, invece di uno per chiamata dell'API: ognuno aspettava la fine delle letture in corso). Gli
 // statement dentro girano a profondità 2 ma contano come primo livello: attese dei lock e fsync di gruppo escono
@@ -76,7 +75,7 @@ static void db_mutex_init(void) {
 }
 void db_lock(void) {
     if (g_lock_depth == 0) {
-        if (g_need_global_write_lock) sv_rw_wr(&g_writer_mx);
+        sv_rw_wr(&g_writer_mx);
         if (!g_lock_safe) {                             // (non sicuro: dopo le letture sospese)
             atomic_fetch_add(&g_stmt_waiting, 1);
             sv_rw_wr(&g_stmt_rw);
@@ -94,7 +93,7 @@ void db_unlock(void) {
     if (--g_lock_depth == 0) {
         sv_rw_wrunlock(&g_db_rw);
         if (g_holds_stmt) { g_holds_stmt = false; sv_rw_wrunlock(&g_stmt_rw); }
-        if (g_need_global_write_lock) sv_rw_wrunlock(&g_writer_mx);
+        sv_rw_wrunlock(&g_writer_mx);
     }
 }
 // ingresso di chi fa solo cose sicure per le letture sospese, o le controlla statement per statement (db_execute_impl)
@@ -1502,29 +1501,9 @@ QueryResult* db_execute_stream(const char* sql, DbRowSink* sink) {
 }
 
 QueryResult* db_execute(const char* sql) {
-    TokenList* tokens = lexer_tokenize(sql);
-    ParseResult* parsed = tokens ? parser_parse(tokens) : NULL;
-    bool old_need = g_need_global_write_lock;
-
-    if (parsed && parsed->success && parsed->count > 0 && parsed->statements[0]) {
-        LockSet ls;
-        stmt_locks(parsed->statements[0], tokens, &ls, engine_state_default() && engine_state_default()->catalog ? engine_state_default()->catalog->current_db : 0);
-        int kind = stmt_lock_kind(parsed->statements[0]);
-        bool scoped = kind == 3 && ddl_table_scoped(parsed->statements[0]);
-        bool global_x = (kind == 3 && !scoped) || ls.overflow;
-        g_need_global_write_lock = global_x;
-    } else {
-        g_need_global_write_lock = true;
-    }
-
-    if (parsed) parse_result_free(parsed);
-    if (tokens) lexer_free(tokens);
-
     DB_LOCK_SAFE();
     QueryResult* r = db_execute_impl(sql);
     db_unlock();
-
-    g_need_global_write_lock = old_need;
     return r;
 }
 
@@ -1635,12 +1614,6 @@ static bool prep_bind(ASTExpr* e, const char* lit) {
 
 QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
     if (!p || p->broken) return NULL;
-    ASTNode* st = p->parsed->statements[0];
-    LockSet ls;
-    stmt_locks(st, p->tokens, &ls, engine_state_default() && engine_state_default()->catalog ? engine_state_default()->catalog->current_db : 0);
-    int kind = stmt_lock_kind(st);
-    bool scoped = kind == 3 && ddl_table_scoped(st);
-    g_need_global_write_lock = (kind == 3 && !scoped) || ls.overflow;
     DB_LOCK_SAFE();                               // (lo statement si controlla sotto: passo B)
     if (!g_db.initialized || ((p->gen != g_schema_gen || p->engine_gen != g_engine_gen) && !prep_parse(p))) {
         p->broken = true;
@@ -1653,23 +1626,26 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         if (k < 1 || k > n || !prep_bind(p->nodes[i], lits[k - 1])) { db_unlock(); return NULL; }
     }
     double t_start = get_time_ms();
+    ASTNode* st = p->parsed->statements[0];
     QueryResult* result;
+    LockSet* ls = sv_malloc(sizeof(LockSet));
     bool live0 = atomic_load(&g_ry_live) > 0;
     if (!live0 || !stmt_safe(st, p->tokens)) stmt_gate();
-    if (!&ls) result = result_error("Out of memory");
+    if (!ls) result = result_error("Out of memory");
     else {
-        stmt_locks(st, p->tokens, &ls, engine_state_default()->catalog->current_db);
+        stmt_locks(st, p->tokens, ls, engine_state_default()->catalog->current_db);
         bool plain = stmt_lock_kind(st) == 1 && !locking_read(p->tokens) && !reads_hold_locks();
         uint8_t prior[MAX_STMT_LOCKS];
-        if (plain) lk_modes(lock_owner(), ls.r, ls.n, prior);
-        int why = acquire_locks(&ls, plain);
+        if (plain) lk_modes(lock_owner(), ls->r, ls->n, prior);
+        int why = acquire_locks(ls, plain);
         bool rr = (why == 0 || why == 3) && rr_wanted(plain, st, p->tokens) && rr_install();
-        result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : ls.skip ? skip_locked_rows(st, &ls) : exec_tracked(st);
+        result = why == 1 || why == 2 || why == 4 || why == 5 ? lock_error(why) : ls->skip ? skip_locked_rows(st, ls) : exec_tracked(st);
         if (rr) rr_uninstall();
         if (live0 && g_holds_stmt && (why == 0 || why == 3)) UNSAFE_BUMP();
         if (why == 3) snapshot_clear();
-        if (plain) release_plain_read(&ls, prior);
+        if (plain) release_plain_read(ls, prior);
         release_if_autocommit();
+        free(ls);
     }
     // un pezzo dello statement rianalizzato dal testo dall'executor ha trovato un '?': si torna al testo
     if (result && !result->success && strstr(result->error, "placeholders work only in prepared statements")) {
