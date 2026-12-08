@@ -558,14 +558,17 @@ static bool narrow_int_bounds(const Column* c, long long* lo, long long* hi) {
 
 // valore che MySQL salva senza una modalità strict al posto di uno che check_value rifiuta (P4.5): numero iniziale del
 // testo (0 se non ce n'è) portato entro i limiti del tipo, testo troncato ai caratteri della colonna, data non valida a
-// zero. malloc'd; NULL = nessuna correzione (resta l'errore)
-char* coerce_value(const Column* c, const char* v) {
+// zero. malloc'd; NULL = nessuna correzione (resta l'errore). *warn riceve il codice d'avviso MySQL da mostrare in
+// SHOW WARNINGS (1264 fuori intervallo, 1265 troncato, 1292 data non valida, 1366 intero non valido), 0 se nessuno.
+char* coerce_value(const Column* c, const char* v, int* warn) {
     char buf[128];
     const char* p = v;
     while (isspace((unsigned char)*p)) p++;
     char* end = NULL;
     double d = strtod(p, &end);
-    if (end == p || d != d) d = 0;
+    bool numeric = end != p && d == d;
+    if (!numeric) d = 0;
+    int code = 1265;
     switch (c->type) {
         case SV_TYPE_INT: case SV_TYPE_BIGINT: {
             long long lo = c->type == SV_TYPE_INT ? INT_MIN : LLONG_MIN, hi = c->type == SV_TYPE_INT ? INT_MAX : LLONG_MAX;
@@ -575,24 +578,28 @@ char* coerce_value(const Column* c, const char* v) {
             d = round(d);
             if (c->type == SV_TYPE_BIGINT && (c->flags & COLF_UNSIGNED) && d >= 9223372036854775807.0) {
                 snprintf(buf, sizeof(buf), "%llu", d >= 18446744073709551615.0 ? 18446744073709551615ULL : (unsigned long long)d);
+                code = d >= 18446744073709551615.0 ? 1264 : 1265;
                 break;
             }
+            code = !numeric ? 1366 : (d < (double)lo || d > (double)hi) ? 1264 : 1265;
             long long x = d <= (double)lo ? lo : d >= (double)hi ? hi : (long long)d;
             snprintf(buf, sizeof(buf), "%lld", x);
             break;
         }
-        case SV_TYPE_FLOAT: snprintf(buf, sizeof(buf), "%.17g", d); break;
+        case SV_TYPE_FLOAT: snprintf(buf, sizeof(buf), "%.17g", d); code = numeric ? 1265 : 1366; break;
         case SV_TYPE_DECIMAL: {
             int s = c->decimal_prec > 0 ? c->decimal_prec - 1 : 0, ip = c->size > 0 ? c->size - s : 30;
+            bool clamped = false;
             if (ip > 0 && ip < 30) {
                 double lim = pow(10.0, ip) - pow(10.0, -s);
-                if (d > lim) d = lim;
-                if (d < -lim) d = -lim;
+                if (d > lim) { d = lim; clamped = true; }
+                if (d < -lim) { d = -lim; clamped = true; }
             }
+            code = !numeric ? 1366 : clamped ? 1264 : 1265;
             snprintf(buf, sizeof(buf), "%.*f", s, d);
             break;
         }
-        case SV_TYPE_BOOL: snprintf(buf, sizeof(buf), "%d", d != 0); break;
+        case SV_TYPE_BOOL: snprintf(buf, sizeof(buf), "%d", d != 0); code = numeric ? 1265 : 1366; break;
         case SV_TYPE_VARCHAR: case SV_TYPE_CHAR: {
             if (c->size <= 0) return NULL;
             size_t k = 0;
@@ -600,12 +607,14 @@ char* coerce_value(const Column* c, const char* v) {
             while (v[k] && chars < c->size) { k++; while (((unsigned char)v[k] & 0xC0) == 0x80) k++; chars++; }
             char* out = malloc(k + 1);
             if (out) { memcpy(out, v, k); out[k] = '\0'; }
+            if (warn) *warn = 1265;
             return out;
         }
-        case SV_TYPE_DATE: snprintf(buf, sizeof(buf), "0000-00-00"); break;
-        case SV_TYPE_DATETIME: snprintf(buf, sizeof(buf), "0000-00-00 00:00:00"); break;
+        case SV_TYPE_DATE: snprintf(buf, sizeof(buf), "0000-00-00"); code = 1292; break;
+        case SV_TYPE_DATETIME: snprintf(buf, sizeof(buf), "0000-00-00 00:00:00"); code = 1292; break;
         default: return NULL;
     }
+    if (warn) *warn = code;
     return strdup(buf);
 }
 
@@ -1489,7 +1498,7 @@ static void fk_message(const TableSchema* C, const Constraint* f, const char* ke
 // le righe grandi vanno in pagine di overflow (overflow.h) fino a OV_MAX_ROW: controllo prima di
 // scrivere, così lo statement fallisce senza lasciare modifiche a metà
 #define SV_MAX_ROW_BYTES OV_MAX_ROW
-static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t mn) {
+static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t mn, int row) {
     bool strict = sql_mode_strict();               // senza strict (P4.5) i valori fuori dai limiti si portano ai limiti
     bool too_long = false;
     size_t sz = tuple_serialized_size(t, ts, &too_long);
@@ -1503,16 +1512,31 @@ static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t m
         Value* v = &t->values[c];
         long long lo, hi;                                // TINYINT / SMALLINT / MEDIUMINT: su ogni percorso di scrittura
         if (!v->is_null && col->type == SV_TYPE_INT && narrow_int_bounds(col, &lo, &hi) && (v->int_val < lo || v->int_val > hi)) {
-            if (!strict) { v->int_val = (int32_t)(v->int_val < lo ? lo : hi); continue; }
+            if (!strict) {
+                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+                v->int_val = (int32_t)(v->int_val < lo ? lo : hi); continue;
+            }
             snprintf(msg, mn, "Value %lld is out of range for column '%.64s' (%.40s)", (long long)v->int_val, col->name, col->sqltype);
             return msg;                                  // (prima INSERT ... VALUES (200) entrava in un TINYINT)
         }
-        // INT UNSIGNED si conserva come BIGINT: al più 2^32 - 1 (prima 4294967296 entrava)
-        if (!v->is_null && col->type == SV_TYPE_BIGINT && (col->flags & COLF_UNSIGNED) &&
-            (!strncasecmp(col->sqltype, "int", 3) && !isalnum((unsigned char)col->sqltype[3]) ? true :
-             !strncasecmp(col->sqltype, "integer", 7) && !isalnum((unsigned char)col->sqltype[7])) &&
-            (uint64_t)v->bigint_val > 4294967295ULL) {
-            if (!strict) { v->bigint_val = (int64_t)((uint64_t)v->bigint_val > (1ULL << 63) ? 0 : 4294967295ULL); continue; }
+        // INT UNSIGNED si conserva come BIGINT: 0 .. 2^32 - 1 (prima 4294967296 entrava, e -5 restava)
+        bool int_unsigned = !v->is_null && col->type == SV_TYPE_BIGINT && (col->flags & COLF_UNSIGNED) &&
+            ((!strncasecmp(col->sqltype, "int", 3) && !isalnum((unsigned char)col->sqltype[3])) ||
+             (!strncasecmp(col->sqltype, "integer", 7) && !isalnum((unsigned char)col->sqltype[7])) ||
+             (!strncasecmp(col->sqltype, "mediumint", 9) && !isalnum((unsigned char)col->sqltype[9])));
+        if (int_unsigned && v->bigint_val < 0) {
+            if (!strict) {
+                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+                v->bigint_val = 0; continue;
+            }
+            snprintf(msg, mn, "Value %lld is out of range for column '%.64s' (%.40s)", (long long)v->bigint_val, col->name, col->sqltype);
+            return msg;
+        }
+        if (int_unsigned && (uint64_t)v->bigint_val > 4294967295ULL) {
+            if (!strict) {
+                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+                v->bigint_val = (int64_t)((uint64_t)v->bigint_val > (1ULL << 63) ? 0 : 4294967295ULL); continue;
+            }
             snprintf(msg, mn, "Value %llu is out of range for column '%.64s' (%.40s)", (unsigned long long)(uint64_t)v->bigint_val, col->name, col->sqltype);
             return msg;
         }
@@ -1522,8 +1546,14 @@ static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t m
         if (col->type == SV_TYPE_BIGINT) continue;
         double x = col->type == SV_TYPE_INT ? v->int_val :
                    col->type == SV_TYPE_FLOAT ? v->float_val : col->type == SV_TYPE_DECIMAL && v->str_val ? strtod(v->str_val, NULL) : 0;
-        if (x < 0 && !strict && col->type == SV_TYPE_INT) { v->int_val = 0; continue; }
-        if (x < 0 && !strict && col->type == SV_TYPE_FLOAT) { v->float_val = 0; continue; }
+        if (x < 0 && !strict && col->type == SV_TYPE_INT) {
+            executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+            v->int_val = 0; continue;
+        }
+        if (x < 0 && !strict && col->type == SV_TYPE_FLOAT) {
+            executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+            v->float_val = 0; continue;
+        }
         if (x < 0) { snprintf(msg, mn, "Value %g is out of range for column '%.64s' (UNSIGNED)", x, col->name); return msg; }
     }
     return NULL;
@@ -1550,7 +1580,7 @@ const char* cs_validate(ChangeSet* cs, char* msg, size_t mn) {
             if (j > i && !((j - i) & 255) && g_yield_hook && !cs->x->trig_depth) g_yield_hook();   // (controlli: niente scritto)
             Change* ch = &cs->v[j];
             if (ch->ts != T || !ch->nt) continue;
-            fail = row_fits(T, ch->nt, msg, mn);
+            fail = row_fits(T, ch->nt, msg, mn, 1);
             for (int c = 0; c < T->num_columns && !fail; c++)
                 if (ch->nt->values[c].is_null && (!T->columns[c].nullable || T->columns[c].primary_key)) {
                     snprintf(msg, mn, "Column '%.64s' cannot be NULL", T->columns[c].name);
@@ -1670,7 +1700,7 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
     Checks ck;
     if (checks_prepare(&ck, ts, msg, mn)) return msg;
     const char* fail = NULL;
-    for (int r = 0; r < nrows && !fail; r++) fail = row_fits(ts, rows[r], msg, mn);
+    for (int r = 0; r < nrows && !fail; r++) fail = row_fits(ts, rows[r], msg, mn, r + 1);
     for (int r = 0; r < nrows && !fail; r++) fail = checks_eval(&ck, rows[r], msg, mn);
     checks_free(&ck);
     if (fail) return fail;
@@ -2486,7 +2516,10 @@ QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt) {
     g_run_depth++;
     g_select_total = -1;
     QueryResult* r = stmt->nret > 0 ? exec_returning(ctx, stmt) : executor_run_impl(ctx, stmt);
+    bool show_warnings = stmt->type == NODE_SHOW &&
+                         (!strcmp(stmt->select_stmt.table_name, "WARNINGS") || !strcmp(stmt->select_stmt.table_name, "ERRORS"));
     if (--g_run_depth == 0) {
+        if (!show_warnings) executor_warnings_finish();   // (P4.5) SHOW WARNINGS legge quelle dello statement prima
         arena_free(text_arena());
         char dm[200];
         if (heap_damage(dm, sizeof(dm)) && (!r || r->success)) {   // pagina danneggiata: mai un risultato parziale

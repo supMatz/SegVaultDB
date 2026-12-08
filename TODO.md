@@ -1399,8 +1399,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `TRADITIONAL`, INSERT and UPDATE store what MySQL stores instead of failing: text cut to the column's characters,
     leading number of a text (0 if none), numbers clamped to the type (TINYINT ... BIGINT, UNSIGNED, DECIMAL(p,s)), invalid
     dates as zero dates (`coerce_value`, and clamping in `row_fits`). Tests in `tests/test_mysql.c` and
-    `tests/test_sessions.c`. **Still open:** warnings for the corrected values (`SHOW WARNINGS`, warning count), the
-    Adminer / phpMyAdmin CI job (P3.13).
+    `tests/test_sessions.c`. **Fatto (2026-12-08):** avvisi per i valori corretti (`SHOW WARNINGS` / `SHOW ERRORS`,
+    `SHOW COUNT(*) WARNINGS`, `@@warning_count`, `information_schema.SESSION_VARIABLES` e il campo *warnings* dell'OK
+    packet; codici 1264 / 1265 / 1292 / 1366), `SET sql_mode` applicato anche via protocollo MySQL. **Resta:** la CI
+    con Adminer / phpMyAdmin (P3.13).
 
 - [~] **P4.6 `[UX]` SQL dump import and export are whole-file in memory: import capped at 256 MB with ≥ 2× the file in RAM, export holds the entire dump; no CLI / `SOURCE` / `LOAD DATA`** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `src/widgets/window.c:4291-4303` (`read_whole_file`: grows a buffer to the whole file and gives up at 256 MB), `:4355-4379` (`run_file`: whole text → `mysql_translate` makes a second full copy → `run_text`); export: `dump_database` (`:4383`) appends every table's `CREATE` and every row as `INSERT` text to one in-memory `SBuf` (`:4391`, rows read with `SELECT * FROM t` materialised per table, `:4410`) and writes the file only at the end; `src/server/main.c` has no import option; the parser has no `LOAD DATA` (grep `LOAD DATA` in `src/query/parser.c`, `src/bridge/db_api.c`: none) and the wire does not advertise `CLIENT_LOCAL_FILES` (`src/server/mysql_wire.h:23-35`).

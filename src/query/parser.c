@@ -2352,6 +2352,39 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
 static bool pst_show(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
     do {
         consume(ps);
+        // P4.5: SHOW [COUNT(*)] WARNINGS | ERRORS. Il motore tiene gli avvisi dello statement precedente; qui non c'è
+        // SQL da generare (SHOW COUNT(*) WARNINGS vuole una sola riga con @@session.warning_count, non una SELECT).
+        if (ident_is(ps, "WARNINGS") || ident_is(ps, "ERRORS") ||
+            (ident_is(ps, "COUNT") && next_is(ps, 1, TOK_LPAREN))) {
+            bool count_only = false;
+            if (ident_is(ps, "COUNT")) {
+                consume(ps);
+                expect(ps, TOK_LPAREN);
+                expect(ps, TOK_STAR);
+                expect(ps, TOK_RPAREN);
+                count_only = true;
+            }
+            bool errors = ident_is(ps, "ERRORS");
+            if (!errors && !ident_is(ps, "WARNINGS")) { parse_fail(ps, "Expected WARNINGS or ERRORS", peek(ps)); break; }
+            consume(ps);
+            n->type = NODE_SHOW;
+            sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), errors ? "ERRORS" : "WARNINGS");
+            n->select_stmt.calc_found = count_only;
+            if (!count_only && match(ps, TOK_LIMIT)) {
+                Token a = consume(ps);
+                if (a.type != TOK_INTEGER || a.text[0] == '-') { parse_fail(ps, "LIMIT expects a number >= 0", a); break; }
+                n->select_stmt.limit = row_count(a.text);
+                n->select_stmt.has_limit = true;
+                if (match(ps, TOK_COMMA)) {
+                    Token b = consume(ps);
+                    if (b.type != TOK_INTEGER || b.text[0] == '-') { parse_fail(ps, "LIMIT expects a number >= 0", b); break; }
+                    n->select_stmt.offset = n->select_stmt.limit;
+                    n->select_stmt.limit = row_count(b.text);
+                }
+            }
+            while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+            break;
+        }
         ASTNode* mysql_show = parse_show_mysql(ps);
         if (mysql_show || !ps->result->success) { free_node(n); { *ret = mysql_show; return true; } }
         n->type = NODE_SHOW;

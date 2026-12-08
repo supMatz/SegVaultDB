@@ -1890,6 +1890,15 @@ int main(void) {
         my_query(&m, "SELECT 1", out, sizeof(out));
         my_query(&m, "SHOW WARNINGS", out, sizeof(out));
         CHECK(!strstr(out, "no_such_variable_x"), "the warning is cleared by the next statement: %s", out);
+        // P4.5: i valori corretti senza strict producono avvisi anche via protocollo: il campo warnings dell'OK e SHOW WARNINGS
+        my_query(&m, "CREATE TABLE wtest (id INT PRIMARY KEY, s VARCHAR(3))", out, sizeof(out));
+        my_query(&m, "SET @@session.sql_mode = 'NO_ENGINE_SUBSTITUTION'", out, sizeof(out));
+        my_query(&m, "INSERT INTO wtest VALUES (1, 'abcdef')", out, sizeof(out));
+        CHECK(!strcmp(out, "OK:1") && g_my_warn == 1, "corrected value: one warning in the OK packet (%s, %u)", out, g_my_warn);
+        my_query(&m, "SHOW WARNINGS", out, sizeof(out));
+        CHECK(strstr(out, "Warning|1265|") && strstr(out, "Data truncated for column 's'"), "SHOW WARNINGS over the wire: %s", out);
+        my_query(&m, "SET @@session.sql_mode = DEFAULT", out, sizeof(out));
+        my_query(&m, "DROP TABLE wtest", out, sizeof(out));
         // P1.19: il livello di isolamento si legge e si imposta anche via protocollo MySQL (prima SERIALIZABLE fisso)
         my_query(&m, "SELECT @@transaction_isolation", out, sizeof(out));
         CHECK(!strcmp(out, "REPEATABLE-READ"), "default isolation over the wire: %s", out);

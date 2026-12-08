@@ -24,6 +24,18 @@ SCOPO: DML: INSERT (anche ON DUPLICATE KEY / REPLACE / IGNORE di MySQL), UPDATE,
 #include <time.h>
 #include "exec_int.h"
 
+// P4.5: avviso di MySQL per un valore corretto senza strict, come SHOW WARNINGS lo mostra (codice da coerce_value)
+static void warn_coerced(const Column* c, const char* v, int row, int code) {
+    if (!code) return;
+    switch (code) {
+        case 1264: executor_warning(code, "Out of range value for column '%s' at row %d", c->name, row); break;
+        case 1292: executor_warning(code, "Incorrect %s value: '%s' for column '%s' at row %d",
+                                    c->type == SV_TYPE_DATE ? "date" : "datetime", v, c->name, row); break;
+        case 1366: executor_warning(code, "Incorrect integer value: '%s' for column '%s' at row %d", v, c->name, row); break;
+        default:   executor_warning(1265, "Data truncated for column '%s' at row %d", c->name, row); break;
+    }
+}
+
 // ── DML: INSERT / UPDATE / DELETE ──
 // nessun utente), dopo i trigger BEFORE: il server esegue l'endpoint con i suoi permessi (P0.2)
 static void definer_force(const ExecCtx* ctx, TableSchema* ts, Tuple* t) {
@@ -210,7 +222,10 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
             if (v.null) { text[ci] = NULL; continue; }
             DataType ty = ts->columns[ci].type;
             if (v.is_int && (ty == SV_TYPE_BIGINT || (ty == SV_TYPE_INT && v.inum >= INT32_MIN && v.inum <= INT32_MAX))) {
-                if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED) && !sql_mode_strict()) v.inum = 0;   // (P4.5)
+                if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED) && !sql_mode_strict()) {   // (P4.5)
+                    executor_warning(1264, "Out of range value for column '%.64s' at row %d", ts->columns[ci].name, r + 1);
+                    v.inum = 0;
+                }
                 if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED)) {   // i bit negativi sono
                     snprintf(fail_buf, sizeof(fail_buf), "Value %lld is out of range for column '%.64s' (UNSIGNED)",   // valori oltre 2^63
                              (long long)v.inum, ts->columns[ci].name);
@@ -277,8 +292,10 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
                 continue;
             }
             if (!direct[i] && check_value(c, text[i], msg, sizeof(msg))) {
-                char* fixed = sql_mode_strict() ? NULL : coerce_value(c, text[i]);   // senza strict: il valore di MySQL (P4.5)
+                int wcode = 0;
+                char* fixed = sql_mode_strict() ? NULL : coerce_value(c, text[i], &wcode);   // senza strict: il valore di MySQL (P4.5)
                 if (!fixed) { fail = msg; break; }
+                warn_coerced(c, text[i], r + 1, wcode);          // MySQL: un avviso per valore corretto
                 if (S->ncoerced < nc) coerced[S->ncoerced++] = fixed; else { free(fixed); fail = msg; break; }
                 text[i] = fixed;
             }
@@ -490,8 +507,10 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
                 break;
             }
             char* fixed = NULL;
+            int wcode = 0;
             if (text && check_value(c, text, msg, sizeof(msg))) {
-                if (sql_mode_strict() || !(fixed = coerce_value(c, text))) { fail = msg; break; }   // senza strict (P4.5)
+                if (sql_mode_strict() || !(fixed = coerce_value(c, text, &wcode))) { fail = msg; break; }   // senza strict (P4.5)
+                if (wcode) warn_coerced(c, text, i + 1, wcode);
                 text = fixed;
             }
             column_set_from_text(&nt[i]->values[ci], c, text);

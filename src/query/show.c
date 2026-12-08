@@ -254,6 +254,36 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
         }
         return r;
     }
+    // P4.5: SHOW WARNINGS / ERRORS [LIMIT ...] e SHOW COUNT(*) WARNINGS / ERRORS, senza database corrente
+    if (!strcmp(kind, "WARNINGS") || !strcmp(kind, "ERRORS")) {
+        bool errors = !strcmp(kind, "ERRORS");
+        int nw = 0;
+        const ExecWarning* w = executor_warnings(&nw);
+        if (n->select_stmt.calc_found) {
+            char head[40], val[24];
+            snprintf(head, sizeof head, "@@session.%s_count", errors ? "error" : "warning");
+            snprintf(val, sizeof val, "%d", errors ? 0 : executor_warning_count());
+            const char* names[1] = { head };
+            QueryResult* r = text_result(1, names);
+            const char* v[1] = { val };
+            if (!r || !text_row(r, &cap, v)) { if (r) db_result_free(r); return result_error_msg("Out of memory"); }
+            return r;
+        }
+        static const char* const NAMES[] = { "Level", "Code", "Message" };
+        QueryResult* r = text_result(3, NAMES);
+        if (!r) return result_error_msg("Out of memory");
+        int skip = n->select_stmt.offset, lim = n->select_stmt.has_limit ? n->select_stmt.limit : INT32_MAX;
+        for (int i = 0; i < nw && lim > 0; i++) {
+            if (errors) break;                                    // (gli errori non sono ancora registrati: P4.5)
+            if (skip > 0) { skip--; continue; }
+            char code[24];
+            snprintf(code, sizeof code, "%d", w[i].code);
+            const char* v[3] = { "Warning", code, w[i].message };
+            if (!text_row(r, &cap, v)) { db_result_free(r); return result_error_msg("Out of memory"); }
+            lim--;
+        }
+        return r;
+    }
     if (!db) return result_error_msg("No database selected");
     // (SHOW TRIGGERS: riscritto dal parser su information_schema.TRIGGERS, con le colonne di MySQL)
     // SHOW CREATE VIEW v, e SHOW CREATE TABLE v se v è una vista: MySQL risponde così, e mysqldump lo chiede per ogni

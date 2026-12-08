@@ -1,6 +1,7 @@
 // Valutazione delle espressioni: variabili dell'utente e di sistema, sequenze, ricerca full-text, date, funzioni di
 // MySQL, aggregati, eval_expr. Separato da executor.c (CR-M6); tipi condivisi in exec_int.h
 #include "exec_int.h"
+#include <stdarg.h>
 
 // ── valutazione ──
 
@@ -225,6 +226,10 @@ void sql_mode_set(const char* v) {
     g_sql_mode_set = true;
 }
 static const char* sysvar_value(const char* name) {
+    // P4.5: contatori dell'ultimo statement, non valori fissi
+    static _Thread_local char wc[24];
+    if (!strcasecmp(name, "warning_count")) { snprintf(wc, sizeof wc, "%d", executor_warning_count()); return wc; }
+    if (!strcasecmp(name, "error_count")) return "0";
     for (size_t i = 0; SYSVARS[i][0]; i++) if (!strcasecmp(SYSVARS[i][0], name)) return SYSVARS[i][1];
     return NULL;
 }
@@ -873,6 +878,42 @@ static double ft_rank(const FtQuery* fq, const char* const* docs, int nd) {
 _Thread_local long long g_found_rows;
 _Thread_local long long g_select_total;    // righe dell'ultima query prima di OFFSET / LIMIT     // FOUND_ROWS(): righe dell'ultima SELECT (senza LIMIT con SQL_CALC_FOUND_ROWS)
 _Thread_local long long g_row_count = -1; // ROW_COUNT(): righe modificate dall'ultimo statement
+
+// ── avvisi dell'ultimo statement (P4.5) ─────────────────────────
+// Due elenchi: quello che SHOW WARNINGS e @@warning_count leggono (g_warn), e quello dello statement in corso
+// (g_new). A fine statement i nuovi avvisi sostituiscono i vecchi; uno statement senza avvisi li azzera, ma solo
+// dopo essere stato eseguito: SELECT @@warning_count legge ancora quelli dello statement precedente, come MySQL.
+static _Thread_local ExecWarning g_warn[SV_MAX_WARNINGS];
+static _Thread_local int g_nwarn, g_warn_total;
+static _Thread_local ExecWarning g_new_warn[SV_MAX_WARNINGS];
+static _Thread_local int g_nnew, g_new_total;
+
+void executor_warning(int code, const char* fmt, ...) {
+    g_new_total++;
+    if (g_nnew >= SV_MAX_WARNINGS) return;
+    ExecWarning* w = &g_new_warn[g_nnew++];
+    w->code = code;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(w->message, sizeof(w->message), fmt, ap);
+    va_end(ap);
+}
+void executor_warnings_clear(void) {
+    g_nwarn = g_warn_total = g_nnew = g_new_total = 0;
+}
+int executor_warning_count(void) { return g_warn_total; }
+static _Thread_local int g_last_warn;
+int executor_last_warning_count(void) { return g_last_warn; }
+const ExecWarning* executor_warnings(int* n) { if (n) *n = g_nwarn; return g_warn; }
+void executor_warnings_finish(void) {
+    if (g_new_total) {
+        g_nwarn = g_nnew;
+        g_warn_total = g_new_total;
+        memcpy(g_warn, g_new_warn, sizeof(ExecWarning) * (size_t)g_nnew);
+    } else g_nwarn = g_warn_total = 0;
+    g_nnew = g_new_total = 0;
+    g_last_warn = g_warn_total;
+}
 ExecNamedLockHook g_nlock_hook;                  // impostato una volta da db_init
 void executor_set_named_lock_hook(ExecNamedLockHook h) { g_nlock_hook = h; }
 _Thread_local int g_nl_preset = NL_NONE;
@@ -884,6 +925,9 @@ void executor_session_state(ExecSessionState* out) {
     out->row_count = g_row_count;
     memcpy(out->sql_mode, g_sql_mode, sizeof(out->sql_mode));
     out->sql_mode_set = g_sql_mode_set;
+    out->nwarnings = g_nwarn;
+    out->warnings_total = g_warn_total;
+    memcpy(out->warnings, g_warn, sizeof(ExecWarning) * (size_t)g_nwarn);
 }
 void executor_set_session_state(const ExecSessionState* in) {
     g_last_insert_id = in->last_insert_id;
@@ -892,6 +936,10 @@ void executor_set_session_state(const ExecSessionState* in) {
     memcpy(g_sql_mode, in->sql_mode, sizeof(g_sql_mode));
     g_sql_mode[sizeof(g_sql_mode) - 1] = '\0';
     g_sql_mode_set = in->sql_mode_set;
+    g_nwarn = in->nwarnings > SV_MAX_WARNINGS ? SV_MAX_WARNINGS : in->nwarnings;
+    g_warn_total = in->warnings_total;
+    memcpy(g_warn, in->warnings, sizeof(ExecWarning) * (size_t)g_nwarn);
+    g_nnew = g_new_total = 0;
 }
 
 // ── valutazione ──

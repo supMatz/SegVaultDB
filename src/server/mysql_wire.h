@@ -84,6 +84,7 @@ void mw_lenstr(MwOut* o, const char* s, size_t n);
 // ssl: annuncia CLIENT_SSL (il client può chiedere TLS prima del login)
 void mw_handshake(MwOut* o, uint32_t conn_id, const uint8_t scramble[20], bool ssl);
 void mw_ok(MwOut* o, uint64_t affected, uint64_t insert_id, unsigned status, const char* info);
+void mw_ok_warn(MwOut* o, uint64_t affected, uint64_t insert_id, unsigned status, unsigned warnings, const char* info);
 void mw_err(MwOut* o, unsigned code, const char* sqlstate, const char* msg);
 void mw_eof(MwOut* o, unsigned status);
 void mw_auth_switch(MwOut* o, const uint8_t scramble[20]);
