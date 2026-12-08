@@ -2,6 +2,15 @@
 
 ## Non rilasciato
 
+- **Avvisi come MySQL per i valori corretti senza strict (P4.5):** `INSERT` / `UPDATE` senza `STRICT_TRANS_TABLES`
+  registrano un avviso per ogni valore corretto (fuori intervallo 1264, troncato 1265, data non valida 1292, intero non
+  valido 1366), `SHOW WARNINGS` / `SHOW ERRORS` / `SHOW COUNT(*) WARNINGS` li mostrano, `@@warning_count` e
+  `information_schema.SESSION_VARIABLES` danno il numero, il campo *warnings* dell'OK packet del protocollo MySQL lo
+  riporta (così i driver possono chiedere `SHOW WARNINGS` senza eseguirlo a vuoto) e `SET` di una variabile sconosciuta
+  continua a produrre il suo avviso 1193. `SET sql_mode` via protocollo ora arriva davvero al motore. Test in
+  `tests/test_mysql.c` e `tests/test_server.c`. Prove: fuzzer SQL 5.635.386 input senza errori, soak di 2 minuti con
+  4 `SIGKILL` e 0 anomalie (59.805 insert confermati), benchmark invariati o migliori (`writers_4` 99,7k op/s contro
+  91,8k prima, prepared point lookup 399,8k contro 331,4k).
 - **REPEATABLE READ è il livello predefinito, come MySQL / MariaDB (P1.19):** le `SELECT` di una transazione leggono
   la fotografia presa alla prima di loro (più le proprie modifiche), senza tenere lock di lettura: chi scrive non
   aspetta. `SET [SESSION] TRANSACTION ISOLATION LEVEL READ COMMITTED` riporta al comportamento di prima; `SERIALIZABLE`

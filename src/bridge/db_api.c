@@ -1507,6 +1507,19 @@ QueryResult* db_execute(const char* sql) {
     return r;
 }
 
+int db_last_warning_count(void) {
+    return executor_last_warning_count();             // per thread: nessun lock
+}
+void db_warning_clear(void) {
+    executor_warnings_clear();
+    executor_warnings_finish();
+}
+void db_warning_set(int code, const char* message) {
+    executor_warnings_clear();
+    executor_warning(code, "%s", message ? message : "");
+    executor_warnings_finish();
+}
+
 
 static void prep_clear(DbPrepared* p) {
     free(p->nodes);

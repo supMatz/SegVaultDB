@@ -45,6 +45,13 @@ typedef struct UserVars UserVars;
 UserVars* executor_uservars(void);
 void      executor_set_uservars(UserVars* v);
 void      executor_uservars_free(UserVars* v);
+// avvisi di MySQL (P4.5): i valori che il motore ha corretto senza strict, come in SHOW WARNINGS. Il massimo è quello
+// predefinito di max_error_count; oltre si contano ma non si mostrano piu'
+#define SV_MAX_WARNINGS 64
+typedef struct {
+    int  code;
+    char message[160];
+} ExecWarning;
 // stato che MySQL tiene per connessione: LAST_INSERT_ID(), FOUND_ROWS(), ROW_COUNT(). Nell'executor è per thread;
 // db_api lo salva e lo ripristina con la sessione (AUD-6: prima una sessione vedeva l'id generato da un'altra)
 typedef struct {
@@ -53,7 +60,17 @@ typedef struct {
     long long row_count;
     char      sql_mode[256];      // SET sql_mode della sessione (P4.5)
     bool      sql_mode_set;       // false = il valore predefinito
+    int       nwarnings;          // avvisi dell'ultimo statement (P4.5)
+    int       warnings_total;     // anche oltre SV_MAX_WARNINGS
+    ExecWarning warnings[SV_MAX_WARNINGS];
 } ExecSessionState;
+// avvisi dello statement in corso e dell'ultimo (per SHOW WARNINGS e @@warning_count)
+void      executor_warning(int code, const char* fmt, ...);
+void      executor_warnings_clear(void);
+void      executor_warnings_finish(void);
+int       executor_warning_count(void);
+int       executor_last_warning_count(void);   // anche dopo che la sessione ha ripristinato il suo stato (OK packet)
+const ExecWarning* executor_warnings(int* n);
 void      executor_session_state(ExecSessionState* out);
 void      executor_set_session_state(const ExecSessionState* in);
 // lock con nome (GET_LOCK, RELEASE_LOCK, IS_FREE_LOCK, IS_USED_LOCK, RELEASE_ALL_LOCKS): li tiene db_api per la

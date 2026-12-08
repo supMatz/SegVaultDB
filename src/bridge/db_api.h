@@ -220,6 +220,12 @@ QueryResult* db_execute_stream(const char* sql, DbRowSink* sink);
 // esecuzione di qualsiasi statement
 QueryResult* db_execute(const char* sql);
 
+// avvisi dello statement appena eseguito su questo thread (P4.5): per il campo warnings dell'OK packet
+int db_last_warning_count(void);
+// il server li usa per gli statement che applica senza passare dal motore (SET di variabili sconosciute)
+void db_warning_clear(void);
+void db_warning_set(int code, const char* message);
+
 // esecuzione di più statement separati da ";" in sequenza, ritorna un array di QueryResult, uno per statement
 QueryResult** db_execute_multi(const char* sql, int* out_count);
 

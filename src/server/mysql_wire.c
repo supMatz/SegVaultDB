@@ -157,6 +157,11 @@ void mw_ok(MwOut* o, uint64_t affected, uint64_t insert_id, unsigned status, con
     mw_ok_w(o, affected, insert_id, status, 0, info);
 }
 
+// OK con il numero di avvisi dello statement (P4.5): il client sa se vale la pena mandare SHOW WARNINGS
+void mw_ok_warn(MwOut* o, uint64_t affected, uint64_t insert_id, unsigned status, unsigned warnings, const char* info) {
+    mw_ok_w(o, affected, insert_id, status, warnings, info);
+}
+
 void mw_err(MwOut* o, unsigned code, const char* sqlstate, const char* msg) {
     mw_begin(o);
     mw_u8(o, 0xff);
@@ -488,9 +493,8 @@ void mw_name_values(MwOut* o, const char* const* names, const char* const* value
     mw_eof(o, status);
 }
 
-// avviso dell'ultimo SET senza effetto su una variabile sconosciuta (una connessione = un thread):
-// SHOW WARNINGS lo mostra, ogni altra istruzione lo cancella, come in MySQL
-static _Thread_local char g_set_warn[200];
+// avvisi dell'ultimo statement: nel motore (P4.5). Un SET che il server applica da sé (senza passare dal
+// motore) li sostituisce o li azzera qui, perché SHOW WARNINGS li legge dal motore.
 
 // variabili di sistema che un SET può nominare senza effetto: quelle di VARS e le famiglie che i driver
 // e i dump impostano (set di caratteri, modalità SQL, fuso orario, timeout di rete, transazioni)
@@ -550,10 +554,6 @@ static bool set_unknown_var(const char* p, char* out, size_t on) {
 
 bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
     const char* p = skip_ws(sql);
-    {
-        const char* w = p;
-        if (!(word(&w, "SHOW") && (word(&w, "WARNINGS") || word(&w, "COUNT")))) g_set_warn[0] = 0;
-    }
     // SET NAMES / SET sql_mode / SET SESSION ...: accettati senza effetto. Vanno al motore, che li
     // applica: le variabili dell'utente (SET @x = ...) e FOREIGN_KEY_CHECKS / UNIQUE_CHECKS (la prima
     // riga di ogni mysqldump), oltre a SET PASSWORD
@@ -564,23 +564,25 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             if (*c == '@' && c[1] == '@') { c++; continue; }               // @@variabile di sistema
             if (*c == '@') return false;                                  // @variabile dell'utente
             if ((*c == 'f' || *c == 'F') && !strncasecmp(c, "foreign_key_checks", 18)) return false;
+            if ((*c == 's' || *c == 'S') && !strncasecmp(c, "sql_mode", 8)) return false;   // P4.5: applicato dal motore
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "synchronous", 11)) return false;   // applicate dal motore
             if ((*c == 'c' || *c == 'C') && !strncasecmp(c, "cache_size", 10)) return false;
             if ((*c == 'i' || *c == 'I') && !strncasecmp(c, "isolation", 9)) return false;   // SET TRANSACTION ISOLATION LEVEL, transaction_isolation (P1.19)
         }
         char unk[80];
         if (set_unknown_var(p, unk, sizeof(unk))) {
-            snprintf(g_set_warn, sizeof(g_set_warn), "Unknown system variable '%s' (ignored by SegVault)", unk);
-            mw_ok_w(o, 0, 0, status, 1, NULL);
-        } else {
-            mw_ok(o, 0, 0, status, NULL);
-        }
+            char msg[200];
+            snprintf(msg, sizeof(msg), "Unknown system variable '%s' (ignored by SegVault)", unk);
+            db_warning_set(1193, msg);
+        } else db_warning_clear();
+        mw_ok_warn(o, 0, 0, status, (unsigned)db_last_warning_count(), NULL);
         return true;
     }
     p = skip_ws(sql);
     if (word(&p, "SHOW")) {
         if (!word(&p, "SESSION") && !word(&p, "GLOBAL")) word(&p, "FULL");
         if (word(&p, "VARIABLES")) {
+            db_warning_clear();                                  // SHOW VARIABLES non passa dal motore
             char pat[128] = "%";
             if (word(&p, "LIKE")) {
                 p = skip_ws(p);
@@ -604,23 +606,21 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             mw_eof(o, status);
             return true;
         }
-        static const char* const W[] = { "Level", "Code", "Message" };
         static const char* const C[] = { "Collation", "Charset", "Id", "Default", "Compiled", "Sortlen" };
         static const char* const E[] = { "Engine", "Support", "Comment", "Transactions", "XA", "Savepoints" };
         static const char* const S[] = { "Charset", "Description", "Default collation", "Maxlen" };
         const char* const* names = NULL;
         int nn = 0;
-        if (word(&p, "WARNINGS") || word(&p, "ERRORS")) { names = W; nn = 3; }
-        else if (word(&p, "COLLATION")) { names = C; nn = 6; }
+        if (word(&p, "COLLATION")) { names = C; nn = 6; }
         else if (word(&p, "ENGINES")) { names = E; nn = 6; }
         else if (word(&p, "CHARACTER") || word(&p, "CHARSET")) { names = S; nn = 4; }
-        if (!names) return false;
+        if (!names) return false;                                // SHOW WARNINGS / ERRORS va al motore (P4.5)
+        db_warning_clear();                                      // anche questo SHOW non passa dal motore
         text_header(o, nn, names);
         mw_eof(o, status);
         if (names == E) { const char* v[6] = { "SegVault", "DEFAULT", "SegVault storage engine", "YES", "NO", "YES" }; text_row(o, 6, v); }
         if (names == S) { const char* v[4] = { "utf8mb4", "UTF-8 Unicode", "utf8mb4_general_ci", "4" }; text_row(o, 4, v); }
         if (names == C) { const char* v[6] = { "utf8mb4_general_ci", "utf8mb4", "45", "Yes", "Yes", "1" }; text_row(o, 6, v); }
-        if (names == W && g_set_warn[0]) { const char* v[3] = { "Warning", "1193", g_set_warn }; text_row(o, 3, v); }
         mw_eof(o, status);
         return true;
     }
@@ -643,6 +643,7 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
         var[l] = '\0';
         if (!strcasecmp(var, "synchronous") || !strcasecmp(var, "cache_size") || !strcasecmp(var, "foreign_key_checks") ||
             !strcasecmp(var, "identity") || !strcasecmp(var, "last_insert_id") ||
+            !strcasecmp(var, "warning_count") || !strcasecmp(var, "error_count") ||
             !strcasecmp(var, "transaction_isolation") || !strcasecmp(var, "tx_isolation"))
             return false;                                    // valori reali: li conosce il motore
         const char* v = var_value(var);

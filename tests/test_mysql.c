@@ -137,6 +137,17 @@ int main(void) {
     t("SELECT * FROM sm", "1|abcde|127|0000-00-00|12|0|999.9|0000-00-00 00:00:00");
     t("UPDATE sm SET s = 'zzzzzzzz', n = -1000, i = 'x' WHERE id = 1", "OK:1");
     t("SELECT s, n, i FROM sm", "zzzzz|-128|0");
+    // P4.5: ogni valore corretto produce un avviso, come MySQL (SHOW WARNINGS, @@warning_count, SHOW COUNT(*))
+    t("INSERT INTO sm VALUES (3, 'abcdefgh', 300, '2024-13-45', '12abc', -5, 12345.6, 'yesterday')", "OK:1");
+    t("SHOW WARNINGS", "#7");
+    t("SHOW WARNINGS LIMIT 2", "#2");
+    t("SHOW WARNINGS LIMIT 0, 1", "Warning|1264|Out of range value for column 'u' at row 1");
+    t("SHOW COUNT(*) WARNINGS", "7");
+    t("SELECT @@warning_count", "7");
+    t("SHOW WARNINGS", "#0");                       // il SELECT precedente li ha azzerati
+    t("DELETE FROM sm WHERE id = 3", "OK:1");
+    t("SHOW WARNINGS", "#0");
+    t("SELECT @@warning_count", "0");
     t("SET @@session.sql_mode = (SELECT CONCAT(@@sql_mode, ',STRICT_TRANS_TABLES'))", "OK:0");
     t("SELECT @@sql_mode", "NO_ENGINE_SUBSTITUTION,ERROR_FOR_DIVISION_BY_ZERO,STRICT_TRANS_TABLES");
     t("UPDATE sm SET s = 'zzzzzzzz'", "ERR:too long");

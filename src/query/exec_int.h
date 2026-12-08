@@ -28,6 +28,8 @@
 #include <strings.h>
 #include <limits.h>
 #include <errno.h>
+// (P4.5) a fine statement: gli avvisi nuovi diventano quelli di SHOW WARNINGS, o si azzerano
+void executor_warnings_finish(void);
 #ifdef _WIN32
 __declspec(dllimport) void __stdcall Sleep(unsigned long ms);
 static inline void sv_win_sleep(unsigned long ms) { Sleep(ms); }
@@ -411,7 +413,7 @@ extern const MyFuncDef g_my_funcs[];
 uint64_t db_schema_generation(void);               // cambia dopo ogni DDL (src/bridge/db_api.c)
 bool  sql_mode_strict(void);                       // la sessione è in una modalità strict? (P4.5)
 void  sql_mode_set(const char* v);                 // SET sql_mode (NULL = DEFAULT)
-char* coerce_value(const Column* c, const char* v);   // valore corretto come MySQL senza strict (malloc), NULL = nessuno
+char* coerce_value(const Column* c, const char* v, int* warn);   // valore corretto come MySQL senza strict (malloc), NULL = nessuno; *warn = codice d'avviso o 0
 extern const int g_my_nfuncs;
 #define NL_NONE (-2)                                  // g_nl_preset: nessuna impostazione
 

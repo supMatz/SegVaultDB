@@ -623,8 +623,9 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
             continue;
         }
         if (r->num_cols > 0) { if (binary) mw_resultset_binary(o, r, cur ? cur : "", st); else mw_resultset(o, r, cur ? cur : "", st); }
-        else mw_ok(o, (uint64_t)(r->rows_affected > 0 ? r->rows_affected : 0),
-                   (uint64_t)(r->last_insert_id > 0 ? r->last_insert_id : 0), st, NULL);
+        else mw_ok_warn(o, (uint64_t)(r->rows_affected > 0 ? r->rows_affected : 0),
+                        (uint64_t)(r->last_insert_id > 0 ? r->last_insert_id : 0), st,
+                        (unsigned)db_last_warning_count(), NULL);
         db_result_free(r);
     }
     free(ranges);
