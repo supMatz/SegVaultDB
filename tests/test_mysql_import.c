@@ -4,6 +4,7 @@
 #include "src/app/sql_import.h"
 #include "src/app/sql_dump.h"
 #include "src/app/sql_text.h"
+#include "src/app/gunzip.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -274,6 +275,132 @@ static void streaming_tests(void) {
     remove("imp2.sql");
 }
 
+// ---- .sql.gz: decoder senza zlib (blocchi stored scritti qui, Huffman da gzip di sistema se c'è) ----
+static unsigned long crc32_of(const unsigned char* d, size_t n) {
+    unsigned long c = 0xFFFFFFFFul;
+    for (size_t i = 0; i < n; i++) {
+        c ^= d[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320ul & (0ul - (c & 1)));
+    }
+    return c ^ 0xFFFFFFFFul;
+}
+
+// un membro gzip con blocchi stored (40 000 byte l'uno), con FNAME per provare l'header
+static size_t gz_stored(unsigned char* out, const char* text, size_t n) {
+    static const unsigned char hdr[10] = {0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3};
+    size_t o = 0;
+    memcpy(out, hdr, 10); o = 10;
+    memcpy(out + o, "dump.sql", 9); o += 9;
+    size_t i = 0;
+    do {
+        size_t k = n - i > 40000 ? 40000 : n - i;
+        out[o++] = (unsigned char)(i + k >= n);           // BFINAL, BTYPE 00
+        out[o++] = (unsigned char)k; out[o++] = (unsigned char)(k >> 8);
+        out[o++] = (unsigned char)~k; out[o++] = (unsigned char)(~k >> 8);
+        memcpy(out + o, text + i, k); o += k; i += k;
+    } while (i < n);
+    unsigned long c = crc32_of((const unsigned char*)text, n);
+    for (int b = 0; b < 4; b++) out[o++] = (unsigned char)(c >> (8 * b));
+    for (int b = 0; b < 4; b++) out[o++] = (unsigned char)(n >> (8 * b));
+    return o;
+}
+
+typedef struct { const unsigned char* p; size_t n, at; } MemIn;
+static size_t mem_read(void* ud, void* buf, size_t n) {
+    MemIn* m = ud;
+    size_t k = 7 + (m->at % 13);                           // letture spezzettate: il decoder deve riprendere
+    if (k > n) k = n;
+    if (k > m->n - m->at) k = m->n - m->at;
+    memcpy(buf, m->p + m->at, k); m->at += k;
+    return k;
+}
+
+// decomprime tutto; ritorna i byte (o -1) e mette l'errore in err
+static long gunzip_all(const unsigned char* gz, size_t n, char* out, size_t cap, const char** err) {
+    static char e[200];
+    MemIn m = {gz, n, 0};
+    SvGunzip* z = sv_gunzip_new(mem_read, &m);
+    long tot = 0, got;
+    while ((got = sv_gunzip_read(z, out + tot, (cap - (size_t)tot) < 777 ? cap - (size_t)tot : 777)) > 0) tot += got;
+    snprintf(e, sizeof(e), "%s", got < 0 ? sv_gunzip_error(z) : "");
+    *err = e;
+    sv_gunzip_free(z);
+    return got < 0 ? -1 : tot;
+}
+
+static void gzip_tests(void) {
+    size_t tn = 0, tcap = 200000;
+    char* text = malloc(tcap);
+    tn += (size_t)snprintf(text + tn, tcap - tn, "CREATE DATABASE gz;\nUSE gz;\nCREATE TABLE r (id INT PRIMARY KEY, v VARCHAR(40));\nSET @k = 7;\n");
+    for (int i = 1; i <= 2000; i++) tn += (size_t)snprintf(text + tn, tcap - tn, "INSERT INTO r VALUES (%d, 'riga %d; con ''apici''');\n", i, i);
+    unsigned char* gz = malloc(2 * tcap + 64);
+    char* back = malloc(2 * tcap);
+    const char* err;
+    size_t gn = gz_stored(gz, text, tn);
+    CHECK(sv_is_gzip(gz, gn) && !sv_is_gzip("CREATE", 6), "gzip magic");
+    long got = gunzip_all(gz, gn, back, 2 * tcap, &err);
+    CHECK(got == (long)tn && !memcmp(back, text, tn), "stored blocks decoded (%ld of %ld bytes) %s", got, (long)tn, err);
+    // due membri di fila = il testo due volte (come cat a.gz b.gz)
+    size_t g2 = gz_stored(gz + gn, text, tn);
+    got = gunzip_all(gz, gn + g2, back, 2 * tcap, &err);
+    CHECK(got == 2 * (long)tn && !memcmp(back + tn, text, tn), "two gzip members: %ld bytes %s", got, err);
+    // troncato e corrotto: errore, non dati sbagliati in silenzio
+    got = gunzip_all(gz, gn - 6, back, 2 * tcap, &err);
+    CHECK(got < 0 && strstr(err, "truncated"), "truncated file: %s", err);
+    gz[gn / 2] ^= 0x20;
+    got = gunzip_all(gz, gn, back, 2 * tcap, &err);
+    CHECK(got < 0 && strstr(err, "CRC"), "corrupt byte: %s", err);
+    gz[gn / 2] ^= 0x20;
+    got = gunzip_all((const unsigned char*)"\x1f\x8b\x08\x00", 4, back, 2 * tcap, &err);
+    CHECK(got < 0, "header only: %s", err);
+
+    // import di un .sql.gz con un errore a metà di un blocco di INSERT, poi ripresa da lì
+    char* bad = malloc(tcap + 100);
+    size_t cut = (size_t)(strstr(text, "INSERT INTO r VALUES (1500,") - text);
+    memcpy(bad, text, cut);
+    size_t bn = cut + (size_t)sprintf(bad + cut, "INSERT INTO r VALUES (3, 'doppio');\n");
+    memcpy(bad + bn, text + cut, tn - cut); bn += tn - cut;
+    size_t bg = gz_stored(gz, bad, bn);
+    FILE* f = fopen("imp_gz.sql.gz", "wb");
+    fwrite(gz, 1, bg, f); fclose(f);
+    SqlImportOptions o;
+    memset(&o, 0, sizeof(o));
+    SqlImportProgress p;
+    bool ok = sql_import_file("imp_gz.sql.gz", &o, &p);
+    CHECK(!ok && p.gzip && p.failed_at == 1504 && p.resume_at == 1504, "gz import stops at the duplicate (gzip %d, failed_at %lld, resume_at %lld): %s",
+          p.gzip, p.failed_at, p.resume_at, p.error);
+    CHECK(p.text_bytes > (long long)cut && p.bytes_done == (long long)bg, "progress counts text and compressed bytes (%lld, %lld)", p.text_bytes, p.bytes_done);
+    CHECK(!strcmp(scalar("SELECT COUNT(*) FROM gz.r"), "1499"), "rows of the batch before the error kept: %s", scalar("SELECT COUNT(*) FROM gz.r"));
+    // ripresa dal file corretto: USE e SET prima del punto si rieseguono, il resto no
+    f = fopen("imp_gz.sql.gz", "wb");
+    fwrite(gz, 1, gz_stored(gz, text, tn), f); fclose(f);
+    o.start_statement = p.resume_at;
+    ok = sql_import_file("imp_gz.sql.gz", &o, &p);
+    CHECK(ok && p.resumed == 1503 && p.statements == 501, "resumed (resumed %lld, statements %lld): %s", p.resumed, p.statements, p.error);
+    CHECK(!strcmp(scalar("SELECT CONCAT(COUNT(*), ':', SUM(id)) FROM gz.r"), "2000:2001000"), "all rows after the resume: %s",
+          scalar("SELECT CONCAT(COUNT(*), ':', SUM(id)) FROM gz.r"));
+
+    // il file ha le sue transazioni: l'errore annulla quella aperta e si riprende dal suo BEGIN
+    write_file("imp_tx.sql", "USE gz;\nCREATE TABLE w (id INT PRIMARY KEY);\nBEGIN;\nINSERT INTO w VALUES (1);\nCOMMIT;\nBEGIN;\n"
+                             "INSERT INTO w VALUES (2);\nINSERT INTO w VALUES (2);\nCOMMIT;\n");
+    memset(&o, 0, sizeof(o));
+    ok = sql_import_file("imp_tx.sql", &o, &p);
+    CHECK(!ok && p.failed_at == 8 && p.resume_at == 6, "resume point is the open BEGIN (failed_at %lld, resume_at %lld)", p.failed_at, p.resume_at);
+    CHECK(!strcmp(scalar("SELECT COUNT(*) FROM gz.w"), "1"), "open transaction of the file rolled back: %s", scalar("SELECT COUNT(*) FROM gz.w"));
+
+    // Huffman vero (fisso e dinamico): gzip di sistema, se c'è
+    write_file("imp_h.sql", text);
+    if (system("gzip -9 -c imp_h.sql > imp_h.gz 2>/dev/null && gzip -1 -c imp_h.sql >> imp_h.gz 2>/dev/null") == 0) {
+        f = fopen("imp_h.gz", "rb");
+        size_t hn = fread(gz, 1, 2 * tcap + 64, f);
+        fclose(f);
+        got = gunzip_all(gz, hn, back, 2 * tcap, &err);
+        CHECK(got == 2 * (long)tn && !memcmp(back, text, tn) && !memcmp(back + tn, text, tn), "system gzip -9 + -1 decoded: %ld %s", got, err);
+    } else printf("  (gzip not installed: Huffman test skipped)\n");
+    remove("imp_h.sql"); remove("imp_h.gz"); remove("imp_tx.sql"); remove("imp_gz.sql.gz");
+    free(text); free(gz); free(back); free(bad);
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     CHECK(mysql_looks_like_dump(DUMP) && !mysql_looks_like_dump("SELECT 1;"), "detection");
@@ -367,6 +494,7 @@ int main(void) {
     db_result_free(q);
     free(sql);
     streaming_tests();
+    gzip_tests();
     db_shutdown();
     if (system("rm -rf sv_my_test")) {}
     if (g_fail) { printf("mysql import tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

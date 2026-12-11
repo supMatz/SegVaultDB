@@ -61,6 +61,7 @@ WIDGET_SRCS = \
 	src/widgets/sites_view.c \
 	src/app/mysql_import.c \
 	src/app/sql_import.c \
+	src/app/gunzip.c \
 	src/app/sql_dump.c \
 	src/widgets/window.c \
 	src/widgets/window_grid.c \
@@ -133,7 +134,7 @@ FULL_OBJS = $(FULL_SRCS:.c=.o)
 all: full server
 
 # ── server HTTP/JSON (nessuna GUI, nessuna libreria X11): segvault-server ──
-SERVER_SRCS = src/server/main.c src/server/service.c $(NET_SRCS) src/app/sql_text.c src/app/mysql_import.c src/app/sql_import.c src/app/sql_dump.c src/app/grid_edit.c $(ENGINE_SRCS)
+SERVER_SRCS = src/server/main.c src/server/service.c $(NET_SRCS) src/app/sql_text.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c $(ENGINE_SRCS)
 SERVER_OBJS = $(patsubst %.c,build-server/%.o,$(SERVER_SRCS))
 
 server: segvault-server
@@ -273,7 +274,7 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 test-offline: test_server test_web test_mail test_redis test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
 	sh tests/check_offline.sh
 
-TEST_MY_SRCS = tests/test_mysql_import.c src/app/mysql_import.c src/app/sql_import.c src/app/sql_dump.c src/app/grid_edit.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_MY_SRCS = tests/test_mysql_import.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # import dei dump di MySQL
 test_mysql_import: $(TEST_MY_SRCS) src/app/mysql_import.h libsegvault.a

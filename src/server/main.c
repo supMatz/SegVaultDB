@@ -135,12 +135,13 @@ static void import_progress(void* ud, const SqlImportProgress* p) {
     fprintf(stderr, "import: %.0f / %.0f MB (%.0f%%), %lld statements, %.1f MB/s\n", mb, tot,
             tot > 0 ? mb * 100.0 / tot : 100.0, p->statements, p->seconds > 0 ? mb / p->seconds : 0.0);
 }
-static int run_import(const char* path, const char* db, bool force) {
+static int run_import(const char* path, const char* db, bool force, long long from) {
     double last = -10;
     SqlImportOptions o;
     memset(&o, 0, sizeof(o));
     o.database = db;
     o.force = force;
+    o.start_statement = from;
     o.progress = import_progress;
     o.ud = &last;
     SqlImportProgress p;
@@ -148,6 +149,10 @@ static int run_import(const char* path, const char* db, bool force) {
     if (p.error[0]) fprintf(stderr, "import: %s\n", p.error);
     fprintf(stderr, "import %s: %lld statements%s, %lld rows, %lld errors, %lld skipped, %.1f s\n", ok ? "done" : "stopped",
             p.statements, p.mysql_dump ? " (MySQL dump)" : "", p.rows, p.errors, p.skipped, p.seconds);
+    if (p.resumed) fprintf(stderr, "import: %lld statements before %lld not run again (USE / SET applied)\n", p.resumed, from);
+    if (!ok && p.resume_at > 0 && !p.cancelled)
+        fprintf(stderr, "import: the statements before %lld are saved; after fixing the cause, resume with\n"
+                        "        --import %s --from-statement %lld\n", p.resume_at, path, p.resume_at);
     db_shutdown();
     return ok ? 0 : 1;
 }
@@ -239,7 +244,8 @@ static void usage(const char* argv0) {
            "                        and Options -Indexes apply, as in Apache)\n"
            "      --import FILE     run an SQL script or a MySQL / MariaDB / phpMyAdmin dump into the data directory\n"
            "                        and exit (streamed: any size, constant memory; -d DB = target database,\n"
-           "                        --force = continue after errors). The server must not be running on it\n"
+           "                        --force = continue after errors, --from-statement N = resume at statement N, as\n"
+           "                        numbered in the error). Also .sql.gz (gzip). The server must not be running on it\n"
            "      --dump DB FILE    write an SQL dump of database DB (structure, data, foreign keys, views, triggers,\n"
            "                        routines) to FILE and exit; streamed, constant memory\n"
            "  -q, --quiet           do not log requests\n"
@@ -271,6 +277,7 @@ typedef struct {
     char           php_path[1024];
     const char*    import_path, *dump_db, *dump_path;
     bool           import_force;
+    long long      import_from;
     bool           root_created;                      // password di root appena creata (si mostra una volta)
 } MainOpts;
 
@@ -395,6 +402,7 @@ static int parse_args(MainOpts* o, int argc, char** argv) {
         else if (ARG("--import", "--import")) o->import_path = argv[++i];
         else if (!strcmp(a, "--dump") && i + 2 < argc) { o->dump_db = argv[++i]; o->dump_path = argv[++i]; }
         else if (!strcmp(a, "--force")) o->import_force = true;
+        else if (ARG("--from-statement", "--from-statement")) o->import_from = atoll(argv[++i]);
         else if (a[0] == '-') { fprintf(stderr, "unknown or incomplete option: %s (see --help)\n", a); return 2; }
         else o->data_dir = a;
         #undef ARG
@@ -551,7 +559,7 @@ static int open_engine(MainOpts* o) {
         db_shutdown();
         return 1;
     }
-    if (o->import_path) return run_import(o->import_path, o->cfg.default_db, o->import_force);
+    if (o->import_path) return run_import(o->import_path, o->cfg.default_db, o->import_force, o->import_from);
     if (o->dump_db) {
         SqlDumpStats st;
         char err[400];

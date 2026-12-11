@@ -2,6 +2,16 @@
 
 ## Non rilasciato
 
+- **Import di `.sql.gz` e ripresa dopo un errore (P4.6):** `--import` e la finestra file leggono i dump compressi
+  con gzip senza zlib: un decompressore interno (blocchi stored, Huffman fisso e dinamico, più membri concatenati,
+  controllo di CRC-32 e lunghezza) che segnala file troncati o corrotti invece di importare dati sbagliati. Se
+  l'import si ferma, il messaggio dice il numero dell'istruzione e come riprendere:
+  `--import FILE --from-statement N` salta le istruzioni già salvate (rieseguendo solo `USE` e `SET`). Se il file
+  aveva una sua transazione aperta al momento dell'errore, la transazione viene annullata e la ripresa parte dal
+  suo `BEGIN`. Nella GUI i `.gz` passano sempre dall'import a flusso e il filtro del dialogo li mostra. Test in
+  `tests/test_mysql_import.c` (76 controlli, anche con `gzip` di sistema), ASan/UBSan puliti, 6000 file corrotti a
+  caso tutti rifiutati senza crash.
+
 - **Letture concorrenti di nuovo veloci (regressione di CR-M5):** `engine_state_default()` prendeva un mutex globale a
   ogni chiamata, e il percorso di lettura la chiama più volte per query: con 16 lettori `readers_16` era sceso da
   2,6 M a 0,8 M op/s (trovato con bisezione su e21bcc2). Ora lo stato si crea una volta sola e si legge con un

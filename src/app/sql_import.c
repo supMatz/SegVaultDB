@@ -5,6 +5,7 @@
 // riga), errore con numero dello statement e posizione nel file.
 #include "sql_import.h"
 #include "mysql_import.h"
+#include "gunzip.h"
 #include "../bridge/db_api.h"
 #include "../../include/sv_strbuf.h"
 #include "../platform_compat.h"
@@ -27,7 +28,9 @@ typedef struct {
     bool      in_batch;
     int       nbatch;
     size_t    batch_bytes;
-    long long pos;                      // byte del file letti fino al blocco corrente (per gli errori)
+    long long pos;                      // byte di testo letti fino al blocco corrente (per gli errori)
+    long long index;                    // numero dello statement corrente nel file (da 1)
+    long long tx_start;                 // statement del BEGIN della transazione del file aperta (0 = nessuna)
     bool      failed;
 } Imp;
 
@@ -39,6 +42,13 @@ static bool word_is(const char* s, size_t n, const char* w) {
     return n >= l && !strncasecmp(s, w, l) && (n == l || !(isalnum((unsigned char)s[l]) || s[l] == '_'));
 }
 
+static bool strcasestr_n(const char* s, size_t n, const char* w) {   // ROLLBACK TO SAVEPOINT non chiude
+    size_t l = strlen(w);
+    for (size_t i = 0; i + l <= n && i < 64; i++)
+        if (!strncasecmp(s + i, w, l)) return true;
+    return false;
+}
+
 static bool run(Imp* m, const char* sql) {
     QueryResult* r = db_execute(sql);
     bool ok = r && r->success;
@@ -48,8 +58,9 @@ static bool run(Imp* m, const char* sql) {
         size_t l = strlen(sql);
         snprintf(head, sizeof(head), "%.*s%s", (int)(l < 120 ? l : 120), sql, l > 120 ? "..." : "");
         for (char* c = head; *c; c++) if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
-        snprintf(m->p->error, sizeof(m->p->error), "statement %lld (near byte %lld): %.400s -- %s", m->p->statements + 1,
+        snprintf(m->p->error, sizeof(m->p->error), "statement %lld (near byte %lld): %.400s -- %s", m->index,
                  m->pos, r ? r->error : "out of memory", head);
+        m->p->failed_at = m->index;
     }
     db_result_free(r);
     return ok;
@@ -68,10 +79,24 @@ static bool on_stmt(void* ud, const char* s, size_t n) {
     if (m->opt->cancel && atomic_load(m->opt->cancel)) { m->p->cancelled = true; return false; }
     while (n && isspace((unsigned char)*s)) { s++; n--; }
     if (!n) return true;
+    m->index++;
+    if (m->index < m->opt->start_statement) {
+        // ripresa: gli statement già importati si saltano, ma USE e SET danno il contesto a quelli dopo
+        m->p->resumed++;
+        if (!(word_is(s, n, "USE") || word_is(s, n, "SET"))) return true;
+        batch_end(m);
+        m->q.n = 0;
+        svsb_put(&m->q, s, n);
+        if (m->q.oom) { snprintf(m->p->error, sizeof(m->p->error), "out of memory"); m->failed = true; return false; }
+        if (!run(m, m->q.p)) { m->p->errors++; if (!m->opt->force) { m->failed = true; return false; } }
+        return true;
+    }
     bool txs = word_is(s, n, "BEGIN") || word_is(s, n, "START") || word_is(s, n, "COMMIT") || word_is(s, n, "ROLLBACK") ||
                word_is(s, n, "SAVEPOINT") || word_is(s, n, "RELEASE");
     bool dml = word_is(s, n, "INSERT") || word_is(s, n, "UPDATE") || word_is(s, n, "DELETE") || word_is(s, n, "REPLACE");
     if (txs && !m->own_tx) { batch_end(m); m->own_tx = true; }   // il file gestisce le sue transazioni
+    if (word_is(s, n, "BEGIN") || word_is(s, n, "START")) m->tx_start = m->index;
+    else if (word_is(s, n, "COMMIT") || (word_is(s, n, "ROLLBACK") && !strcasestr_n(s, n, " TO "))) m->tx_start = 0;
     if (!dml) batch_end(m);                                        // DDL, SET, ...: fuori dai blocchi
     else if (!m->own_tx && !m->in_batch) { if (run(m, "BEGIN")) m->in_batch = true; }
     m->q.n = 0;
@@ -95,6 +120,21 @@ static bool on_stmt(void* ud, const char* s, size_t n) {
 static void report(Imp* m, double t0) {
     m->p->seconds = now_s() - t0;
     if (m->opt->progress) m->opt->progress(m->opt->ud, m->p);
+}
+
+static size_t file_read(void* ud, void* buf, size_t n) { return fread(buf, 1, n, (FILE*)ud); }
+
+// prossimo blocco di testo: dal file o decompresso; 0 alla fine, -1 se il .gz è rovinato
+static long next_chunk(FILE* f, SvGunzip* z, char* buf, size_t cap) {
+    if (!z) return (long)fread(buf, 1, cap, f);
+    size_t got = 0;
+    while (got < cap) {                                      // blocchi pieni: meno giri nello splitter
+        long r = sv_gunzip_read(z, buf + got, cap - got);
+        if (r < 0) return -1;
+        if (!r) break;
+        got += (size_t)r;
+    }
+    return (long)got;
 }
 
 bool sql_import_file(const char* path, const SqlImportOptions* opt, SqlImportProgress* p) {
@@ -135,24 +175,47 @@ bool sql_import_file(const char* path, const SqlImportOptions* opt, SqlImportPro
         free(name.p);
         if (!ok) { free(buf); fclose(f); return false; }
     }
-    size_t got = fread(buf, 1, CHUNK, f);
+    uint8_t magic[3];
+    size_t nm = fread(magic, 1, sizeof(magic), f);
+    SvGunzip* z = NULL;
+    if (sv_is_gzip(magic, nm)) {
+        p->gzip = true;
+        z = sv_gunzip_new(file_read, f);
+        if (!z) { free(buf); fclose(f); snprintf(p->error, sizeof(p->error), "out of memory"); return false; }
+    }
+    rewind(f);
+    long got = next_chunk(f, z, buf, CHUNK);
+    if (got < 0) got = 0;                                    // (l'errore si riporta sotto)
     buf[got] = '\0';
     p->mysql_dump = mysql_looks_like_dump(buf);              // (sui primi MB: intestazione, ENGINE=, DELIMITER)
     SqlStream* x = sqls_new(p->mysql_dump, on_stmt, &m);
     bool ok = x != NULL;
     while (ok && got > 0) {
-        p->bytes_done += (long long)got;
-        if (!sqls_feed(x, buf, got)) { snprintf(p->error, sizeof(p->error), "out of memory"); ok = false; break; }
-        m.pos = p->bytes_done;
+        p->text_bytes += (long long)got;
+        p->bytes_done = z ? sv_gunzip_in_bytes(z) : p->text_bytes;
+        if (!sqls_feed(x, buf, (size_t)got)) { snprintf(p->error, sizeof(p->error), "out of memory"); ok = false; break; }
+        m.pos = p->text_bytes;
         if (m.failed || p->cancelled) break;
         report(&m, t0);
-        got = fread(buf, 1, CHUNK, f);
+        got = next_chunk(f, z, buf, CHUNK);
     }
     if (ok && ferror(f)) { snprintf(p->error, sizeof(p->error), "cannot read %s", path); ok = false; }
+    else if (ok && got < 0) {
+        // si ferma prima dello statement a metà: quelli completi sono già stati eseguiti
+        snprintf(p->error, sizeof(p->error), "%s: %s (after %lld bytes of SQL)", path, sv_gunzip_error(z), p->text_bytes);
+        ok = false;
+    }
     if (ok && !m.failed && !p->cancelled && !sqls_finish(x)) { snprintf(p->error, sizeof(p->error), "out of memory"); ok = false; }
     if (x) p->skipped = sqls_stats(x)->skipped;
     batch_end(&m);                                           // le righe importate fino all'errore restano (come mysql)
+    if (m.failed && m.tx_start) {
+        // la transazione del file era a metà: si annulla tutta (come mysql che chiude la connessione)
+        // e si riprende dal suo BEGIN, altrimenti le righe prima dell'errore andrebbero perse
+        db_result_free(db_execute("ROLLBACK"));
+        p->resume_at = m.tx_start;
+    } else if (m.failed) p->resume_at = p->failed_at;
     sqls_free(x);
+    sv_gunzip_free(z);
     free(m.q.p);
     free(buf);
     fclose(f);
