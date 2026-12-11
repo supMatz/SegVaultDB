@@ -150,6 +150,54 @@ int main(void) {
     CHECK(pieces > 0 && pieces < 13, "at 100%% a token is drawn in one piece: %d pieces", pieces);
     g_rec = 0;
 
+    // 7. doppio clic e trascinamento: la selezione cresce di parole intere, in avanti e all'indietro;
+    //    triplo clic e trascinamento: righe intere
+    const char* W = "alpha beta gamma delta\nsecond line\nthird";
+    textbox_set_text(tb, W);
+    tb->scroll_x = tb->scroll_y = 0;
+    g_rec = 1; g_nrec = 0;
+    tb->base.draw((Widget*)tb, win);
+    int x0 = -1;
+    for (int i = 0; i < g_nrec; i++) if (!strcmp(g_drawn[i].s, "alpha")) x0 = g_drawn[i].x;
+    g_rec = 0;
+    int y0 = tb->base.bounds.y + tb->pad_top + tb->line_height / 2;
+    #define XAT(col) (x0 + (col) * tb->char_w + 1)
+    sEvent me;
+    memset(&me, 0, sizeof(me));
+    me.mouse_button = SV_MOUSE_LEFT;
+    char sel[64];
+    #define SEL() (snprintf(sel, sizeof(sel), "%.*s", SV_MAX(tb->sel_anchor, tb->cursor_pos) - SV_MIN(tb->sel_anchor, tb->cursor_pos), \
+                            tb->text + SV_MIN(tb->sel_anchor, tb->cursor_pos)), sel)
+    #define MOUSE(t, col, line) (me.type = (t), me.mouse_x = XAT(col), me.mouse_y = y0 + (line) * tb->line_height, \
+                                 tb->base.handle_event((Widget*)tb, &me))
+    tb->last_click_ms = 0;
+    MOUSE(EVT_MOUSE_DOWN, 7, 0); MOUSE(EVT_MOUSE_UP, 7, 0); MOUSE(EVT_MOUSE_DOWN, 7, 0);
+    CHECK(x0 >= 0 && !strcmp(SEL(), "beta"), "double click selects the word: '%s'", sel);
+    MOUSE(EVT_MOUSE_MOVE, 19, 0);
+    CHECK(!strcmp(SEL(), "beta gamma delta"), "dragging right takes the whole words passed: '%s'", sel);
+    MOUSE(EVT_MOUSE_MOVE, 2, 0);
+    CHECK(!strcmp(SEL(), "alpha beta") && tb->cursor_pos == 0, "dragging left takes whole words and keeps the first: '%s'", sel);
+    MOUSE(EVT_MOUSE_MOVE, 8, 0);
+    CHECK(!strcmp(SEL(), "beta"), "back on the first word: only that word: '%s'", sel);
+    MOUSE(EVT_MOUSE_MOVE, 3, 1);
+    CHECK(!strcmp(SEL(), "beta gamma delta\nsecond"), "dragging to the next line ends on a whole word: '%s'", sel);
+    MOUSE(EVT_MOUSE_UP, 3, 1);
+    MOUSE(EVT_MOUSE_MOVE, 20, 0);
+    CHECK(!strcmp(SEL(), "beta gamma delta\nsecond"), "after release moving does nothing: '%s'", sel);
+    tb->last_click_ms = 0;
+    MOUSE(EVT_MOUSE_DOWN, 3, 1); MOUSE(EVT_MOUSE_UP, 3, 1); MOUSE(EVT_MOUSE_DOWN, 3, 1); MOUSE(EVT_MOUSE_UP, 3, 1);
+    MOUSE(EVT_MOUSE_DOWN, 3, 1);
+    CHECK(!strcmp(SEL(), "second line\n"), "triple click selects the line: '%s'", sel);
+    MOUSE(EVT_MOUSE_MOVE, 1, 2);
+    CHECK(!strcmp(SEL(), "second line\nthird"), "dragging after a triple click takes whole lines: '%s'", sel);
+    MOUSE(EVT_MOUSE_MOVE, 1, 0);
+    CHECK(!strcmp(SEL(), "alpha beta gamma delta\nsecond line\n"), "and upwards: '%s'", sel);
+    MOUSE(EVT_MOUSE_UP, 1, 0);
+    tb->last_click_ms = 0;
+    MOUSE(EVT_MOUSE_DOWN, 2, 0); MOUSE(EVT_MOUSE_MOVE, 8, 0);
+    CHECK(!strcmp(SEL(), "pha be"), "a single click still drags by character: '%s'", sel);
+    MOUSE(EVT_MOUSE_UP, 8, 0);
+
     free(huge);
     free(dump);
     widget_destroy((Widget*)tb);
