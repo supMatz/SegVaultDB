@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **Scritture più veloci con molte sessioni e nelle transazioni grandi**: il cambio di sessione copiava ogni volta
+  tutto l'elenco dei savepoint (64 posti, ~5 KB) anche quando era vuoto; ora copia solo quelli aperti. La tabella dei
+  lock cercava le voci scorrendole tutte, quindi una transazione con migliaia di righe bloccate (per esempio 10 000
+  `INSERT` fra `BEGIN` e `COMMIT`) rallentava in modo quadratico; ora ha un indice hash. Con UPDATE in autocommit si
+  passa da circa 163 000 a 178 000 operazioni al secondo con una connessione, e da 143 000 a 156 000 con quattro.
 - **I risultati dei JOIN arrivano al client a blocchi** (P1.14): un `SELECT` con JOIN (INNER, LEFT, RIGHT, FULL, CROSS,
   anche fra più tabelle e con condizioni non di uguaglianza) senza `GROUP BY` / `DISTINCT` / `LIMIT` legge la prima
   tabella 2 048 righe alla volta e manda ogni blocco appena unito, invece di costruire tutto il risultato in memoria;

@@ -1926,7 +1926,8 @@ void session_save(DbSession* s) {
     s->iso_p1 = g_iso + 1;
     s->iso_next_p1 = g_iso_next + 1;
     s->nsp = g_num_savepoints;
-    memcpy(s->sp, g_savepoints, sizeof(s->sp));
+    // solo i savepoint vivi: l'elenco intero sono ~5 KB copiati a ogni cambio di sessione
+    memcpy(s->sp, g_savepoints, sizeof(s->sp[0]) * (size_t)g_num_savepoints);
     s->rr_on = g_rr.on; s->rr_S = g_rr.S; s->rr_epoch = g_rr.epoch; s->rr_losses = g_rr.losses;
     sv_strlcpy(s->user, sizeof(s->user), g_session_user);
 }
@@ -1945,7 +1946,7 @@ void session_load(const DbSession* s) {
     g_iso_next = s->iso_next_p1 - 1;
     g_iso_next_fresh = false;
     g_num_savepoints = same ? s->nsp : 0;
-    memcpy(g_savepoints, s->sp, sizeof(g_savepoints));
+    memcpy(g_savepoints, s->sp, sizeof(g_savepoints[0]) * (size_t)g_num_savepoints);
     g_rr.on = same && s->rr_on; g_rr.S = s->rr_S; g_rr.epoch = s->rr_epoch; g_rr.losses = s->rr_losses;
     sv_strlcpy(g_session_user, sizeof(g_session_user), s->user);
 }
