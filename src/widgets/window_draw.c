@@ -2,6 +2,7 @@
 SCOPO: disegno della finestra (editor, griglia, barre, pannelli sovrapposti), grafico dei risultati e scelta del tema.
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 
 // ── grafico dei risultati ────────────────────────────────────────
@@ -115,7 +116,7 @@ bool fk_follow(AppWindow* app, bool parent, bool run) {
         snprintf(meta, sizeof(meta), "%d row%s", r->num_rows, r->num_rows == 1 ? "" : "s");
         set_status(app, STATUS_OK, msg, meta);
     } else {
-        snprintf(msg, sizeof(msg), "Error: %.240s", r ? r->error : "no response");
+        snprintf(msg, sizeof(msg), tr("Error: %.240s"), r ? r->error : "no response");
         set_status(app, STATUS_ERROR, msg, "");
         if (r) db_result_free(r);
     }
@@ -470,16 +471,16 @@ static void draw_splitter_and_status(AppWindow* app) {
     }
 
     char meta_buf[160];
-    const char* meta = app->status_meta;
+    const char* meta = tr(app->status_meta);
     bool filtered = table_view_filtered(app->results) && grid_ready(app);
     if (filtered) {
-        snprintf(meta_buf, sizeof(meta_buf), "%d of %d rows", table_view_row_count(app->results),
+        snprintf(meta_buf, sizeof(meta_buf), tr("%d of %d rows"), table_view_row_count(app->results),
                  app->results->result->num_rows);
         meta = meta_buf;
     }
     if (meta[0]) {
         int mw = platform_measure_text_ex(win, meta, -1, TH_FONT_SMALL + 1, FONT_MONO);
-        int msg_w = platform_measure_text_ex(win, app->lbl_status->text, -1, TH_FONT_UI, FONT_UI);
+        int msg_w = platform_measure_text_ex(win, tr(app->lbl_status->text), -1, TH_FONT_UI, FONT_UI);
         if (right - mw - 16 - lb->x >= SV_MIN(msg_w, 160)) {
             platform_draw_text_ex(win, meta, -1,
                                   (Point){right - mw, ui_text_y(win, st, TH_FONT_SMALL + 1, FONT_MONO)},

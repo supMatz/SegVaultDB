@@ -2,6 +2,7 @@
 // CR-M6: window.c era di 6 400 righe.
 #ifndef SV_WINDOW_INT_H
 #define SV_WINDOW_INT_H
+#include "../app/i18n.h"
 #include "window.h"
 #include "../platform/platform.h"
 #include "label.h"

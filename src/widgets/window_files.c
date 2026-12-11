@@ -333,6 +333,7 @@ void draw_bar_button(AppWindow* app, Rect r, const char* text, bool active) {
                                                                          : (Color){0, 0, 0, 0};
     if (bg.a) ui_round_box(win, r, bg, active ? TH_ACCENT : bg, 4);
     if (text) {
+        text = tr(text);
         int tw = platform_measure_text_ex(win, text, -1, TH_FONT_SMALL + 1, FONT_UI_BOLD);
         platform_draw_text_ex(win, text, -1, (Point){r.x + (r.w - tw) / 2, ui_text_y(win, r, TH_FONT_SMALL + 1, FONT_UI_BOLD)},
                               active ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI_BOLD);

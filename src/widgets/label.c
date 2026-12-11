@@ -1,13 +1,14 @@
 #include "label.h"
 #include "widget.h"
 #include "theme.h"
+#include "../app/i18n.h"
 #include <string.h>
 
 static void label_draw(Widget* self, PlatformWindow* win) {
     Label* lbl = (Label*)self;
     Rect b = self->bounds;
 
-    int text_w = platform_measure_text_ex(win, lbl->text, -1, lbl->font_size, lbl->style);
+    int text_w = platform_measure_text_ex(win, tr(lbl->text), -1, lbl->font_size, lbl->style);
     if (lbl->clip && text_w > b.w) text_w = b.w;
     int x;
 
@@ -19,9 +20,9 @@ static void label_draw(Widget* self, PlatformWindow* win) {
 
     int y = ui_text_y(win, b, lbl->font_size, lbl->style);
     if (lbl->clip)
-        ui_text_clipped(win, lbl->text, x, y, b.w, lbl->color, lbl->font_size, lbl->style);
+        ui_text_clipped(win, tr(lbl->text), x, y, b.w, lbl->color, lbl->font_size, lbl->style);
     else
-        platform_draw_text_ex(win, lbl->text, -1, (Point){x, y}, lbl->color, lbl->font_size, lbl->style);
+        platform_draw_text_ex(win, tr(lbl->text), -1, (Point){x, y}, lbl->color, lbl->font_size, lbl->style);
 }
 
 static bool label_handle_event(Widget* self, sEvent* evt) {

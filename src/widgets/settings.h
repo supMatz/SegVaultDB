@@ -32,6 +32,7 @@ typedef struct {
     int show_footer;
     int toolbar_style;
     int ui_font_size;       // dimensione del testo dell'interfaccia (11..16)
+    int language;           // 0 = automatica (sistema), 1 = inglese, 2 = italiano
     int ui_scale;           // scala della finestra: 0 = automatica (dpi), poi 100 %, 125 % ... 300 %
     // editor
     int font_size;

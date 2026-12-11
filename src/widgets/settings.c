@@ -31,6 +31,7 @@ static const char* const DELIMS[]    = { "Comma  ,", "Semicolon  ;", "Tab" };
 static const char* const CSVNULLS[]  = { "Empty field", "NULL" };
 static const char* const UISCALE[]   = { "Automatic (screen DPI)", "100 %", "125 %", "150 %", "175 %", "200 %",
                                          "250 %", "300 %" };
+static const char* const LANGS[]     = { "Automatic (system)", "English", "Italiano" };   // ordine = LANG_* di i18n.h
 static const char* const STARTUP[]   = { "Ask every time", "SQL editor", "API server" };
 
 #define N(a) ((int)(sizeof(a) / sizeof(a[0])))
@@ -41,6 +42,8 @@ static SettingDef DEFS[] = {
       SET_CHOICE, S(theme), 0, 0, 0, g_theme_names, 0 },
     { "Appearance", "accent", "Accent color", "Buttons, selection, cursor and highlights; works with every theme",
       SET_CHOICE, S(accent), ACCENT_THEME, 0, 0, ACCENTS, N(ACCENTS) },
+    { "Appearance", "language", "Language", "Language of the interface (Automatic follows the system)",
+      SET_CHOICE, S(language), 0, 0, 0, LANGS, N(LANGS) },
     { "Appearance", "ui_font_size", "Interface text size", "Size of menus, labels and buttons",
       SET_INT, S(ui_font_size), 13, 11, 16, NULL, 0 },
     { "Appearance", "ui_scale", "Display scale", "Size of the whole window on high-density screens (sharp, not stretched)",
