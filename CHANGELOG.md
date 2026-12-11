@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- **Trigger con `SET NEW.c = NEW.c`**: assegnare a una colonna il suo stesso valore in un trigger `BEFORE` leggeva
+  memoria già liberata (trovato dal fuzz notturno). Ora il testo vecchio si libera solo dopo la copia.
 - **Scritture concorrenti un po' più veloci** (P1.23, primo passo): lexer e parser di `INSERT`, `UPDATE`,
   `DELETE`, `SELECT` e `REPLACE` lavorano fuori dal lock esclusivo del motore, così più connessioni analizzano le
   query insieme. Con un solo scrittore 145 k → 163 k scritture/s, con quattro 123 k → 134 k.
