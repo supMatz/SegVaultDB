@@ -92,7 +92,8 @@ struct SitesView {
     char       tver[DT_COUNT][32], tcmd[DT_COUNT][160];
     char       tools_msg[300];
     bool       tools_err;
-    Rect       tools_btn, tools_panel, tools_close, tools_recheck, tools_done, t_link[DT_COUNT], t_cmd[DT_COUNT], t_get_php, x_link[3];
+    Rect       tools_btn, tools_panel, tools_close, tools_recheck, tools_done, t_link[DT_COUNT], t_cmd[DT_COUNT], t_get_php, t_add_php[3], x_link[3];
+    char       get_ver[8];                                // la versione da scaricare in php\<v> ("" = PHP principale)
     Rect       php_banner_btn, done_link;
 };
 
@@ -722,6 +723,18 @@ static void draw_wizard(SitesView* v, int W, int H) {
 
 // ── strumenti di sviluppo: cosa c'è, cosa manca e dove prenderlo ──
 
+#ifdef _WIN32
+static const char* const ADD_PHP[3] = { "8.5", "8.4", "8.3" };   // da destra verso sinistra
+
+// la versione c'è già: in php\<v> (menu dei siti) o come PHP principale ("8.4.28")
+static bool has_php_version(const SitesView* v, const char* pv) {
+    for (int i = 0; i < v->nphp; i++) if (!strcmp(v->php[i], pv)) return true;
+    size_t l = strlen(pv);
+    const char* m = v->tver[DT_PHP];
+    return v->tfound[DT_PHP] && !strncmp(m, pv, l) && (m[l] == '.' || m[l] == '\0');
+}
+#endif
+
 static void draw_tools(SitesView* v, int W, int H) {
     PlatformWindow* win = v->win;
     platform_fill_rect(win, (Rect){0, 0, W, H}, ui_alpha(TH_BG, 170));
@@ -739,6 +752,7 @@ static void draw_tools(SitesView* v, int W, int H) {
     memset(v->t_cmd, 0, sizeof(v->t_cmd));
     memset(v->x_link, 0, sizeof(v->x_link));
     v->t_get_php = (Rect){0, 0, 0, 0};
+    memset(v->t_add_php, 0, sizeof(v->t_add_php));
     int rh = SV_MIN(64, (P.h - 210) / DT_COUNT), y = P.y + 78;
     for (int i = 0; i < DT_COUNT; i++, y += rh) {
         const DevTool* t = devtools_get((DevToolId)i);
@@ -764,6 +778,17 @@ static void draw_tools(SitesView* v, int W, int H) {
             bx -= bw + 8;
             v->t_get_php = (Rect){bx, row.y + (rh - 6 - 28) / 2, bw, 28};
             button(v, v->t_get_php, lb, 1);
+        } else if (i == DT_PHP && v->probed) {          // altre versioni in php\<v>, per il menu PHP di ogni sito
+            for (int k = 0; k < 3; k++) {
+                const char* pv = ADD_PHP[k];
+                if (has_php_version(v, pv)) continue;
+                char l[24];
+                snprintf(l, sizeof(l), "+ PHP %s", pv);
+                bw = text_w(v, l, TH_FONT_SMALL + 1, FONT_UI) + 20;
+                bx -= bw + 6;
+                v->t_add_php[k] = (Rect){bx, row.y + (rh - 6 - 28) / 2, bw, 28};
+                button(v, v->t_add_php[k], l, 0);
+            }
         }
 #else
         if (v->probed && !v->tfound[i] && v->tcmd[i][0]) {  // il comando del gestore di pacchetti, da incollare in un terminale
@@ -835,7 +860,17 @@ static SitesAction tools_event(SitesView* v, sEvent* evt) {
         v->tools = false; return act(SA_REDRAW, NULL);
     }
     if (in_rect(v->tools_recheck, x, y)) { v->pend = PEND_PROBE; return act(SA_APPLY, NULL); }
-    if (in_rect(v->t_get_php, x, y)) { v->pend = PEND_GET_PHP; return act(SA_APPLY, NULL); }
+    if (in_rect(v->t_get_php, x, y)) { v->get_ver[0] = '\0'; v->pend = PEND_GET_PHP; return act(SA_APPLY, NULL); }
+#ifdef _WIN32
+    for (int k = 0; k < 3; k++)
+        if (in_rect(v->t_add_php[k], x, y)) {
+            snprintf(v->get_ver, sizeof(v->get_ver), "%s", ADD_PHP[k]);
+            snprintf(v->tools_msg, sizeof(v->tools_msg), tr("Downloading PHP %s and checking its SHA-256..."), ADD_PHP[k]);
+            v->tools_err = false;
+            v->pend = PEND_GET_PHP;
+            return act(SA_APPLY, NULL);
+        }
+#endif
     for (int i = 0; i < DT_COUNT; i++) {
         if (in_rect(v->t_link[i], x, y)) return act(SA_OPEN_LINK, devtools_url((DevToolId)i));
         if (in_rect(v->t_cmd[i], x, y)) {
@@ -1057,8 +1092,11 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
     } else if (v->pend == PEND_GET_PHP) {
         char dir[1024];
         if (!devtools_exe_dir(dir, sizeof(dir))) { snprintf(err, en, "%s", tr("cannot find the folder of SegVault")); return false; }
-        ok = devtools_get_php(dir, err, en);
-        if (ok) {
+        ok = devtools_get_php(dir, v->get_ver[0] ? v->get_ver : NULL, err, en);
+        if (ok && v->get_ver[0]) {                       // una versione in più: compare nel menu PHP dei siti
+            if (v->nphp < MAX_PHP) snprintf(v->php[v->nphp++], sizeof(v->php[0]), "%s", v->get_ver);
+            v->applied.rescan = true;
+        } else if (ok) {
             v->applied.php_on = !v->php_on;
             v->applied.restart = true;
             v->applied.rescan = true;
@@ -1093,6 +1131,7 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
     } else if (v->pend == PEND_PROBE || v->pend == PEND_GET_PHP) {
         if (!ok) snprintf(v->tools_msg, sizeof(v->tools_msg), "%.299s", msg && msg[0] ? msg : tr("The download failed"));
         else if (v->pend == PEND_PROBE) snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("Tools checked"));
+        else if (v->get_ver[0]) snprintf(v->tools_msg, sizeof(v->tools_msg), tr("PHP %s downloaded and verified: choose it in the PHP menu of a site"), v->get_ver);
         else snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("PHP downloaded next to SegVault; it is now in use"));
         v->tools_err = !ok;
     } else {

@@ -4,6 +4,8 @@ SCOPO: strumenti di sviluppo attorno a SegVault (vedi devtools.h).
 #include "devtools.h"
 #include "sites.h"
 #include "../server/fastcgi.h"
+#include "../server/json.h"
+#include "../bridge/auth.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -267,36 +269,155 @@ bool devtools_exe_dir(char* out, size_t n) {
     return true;
 }
 
-bool devtools_get_php(const char* exe_dir, char* err, size_t en) {
+// ── PHP per Windows, verificato ──
+
+static bool clean_zip_name(const char* z) {
+    size_t l = strlen(z);
+    if (l < 9 || l > 120 || strncmp(z, "php-", 4) || strcmp(z + l - 4, ".zip") || strstr(z, "..")) return false;
+    for (const char* c = z; *c; c++)
+        if (!isalnum((unsigned char)*c) && *c != '.' && *c != '-' && *c != '_') return false;
+    return true;
+}
+
+bool devtools_php_release(const char* json, size_t len, const char* ver, char* zip, size_t zn, char sha[65], char* full, size_t fn) {
+    if (zn) zip[0] = '\0';
+    sha[0] = '\0';
+    if (fn) full[0] = '\0';
+    if (!json || !ver || !ver[0]) return false;
+    char e[96];
+    JsonVal* root = json_parse(json, len, e, sizeof(e));
+    if (!root) return false;
+    bool ok = false;
+    const JsonVal* rel = root->type == JSON_OBJECT ? json_get(root, ver) : NULL;
+    for (int i = 0; rel && rel->type == JSON_OBJECT && i < rel->count && !ok; i++) {
+        const char* k = rel->keys[i];
+        size_t kl = strlen(k);
+        if (strncmp(k, "nts-", 4) || kl < 8 || strcmp(k + kl - 4, "-x64")) continue;   // nts-vs16-x64, nts-vs17-x64...
+        const JsonVal* z = json_get(&rel->items[i], "zip");
+        const JsonVal* p = z ? json_get(z, "path") : NULL;
+        const JsonVal* h = z ? json_get(z, "sha256") : NULL;
+        if (!p || !h || p->type != JSON_STRING || h->type != JSON_STRING || h->len != 64 || !clean_zip_name(p->str)) continue;
+        bool hex = true;
+        for (int j = 0; j < 64; j++) {
+            if (!isxdigit((unsigned char)h->str[j])) { hex = false; break; }
+            sha[j] = (char)tolower((unsigned char)h->str[j]);
+        }
+        sha[64] = '\0';
+        if (!hex) { sha[0] = '\0'; continue; }
+        snprintf(zip, zn, "%s", p->str);
+        const JsonVal* fv = json_get(rel, "version");
+        if (fn && fv && fv->type == JSON_STRING) snprintf(full, fn, "%.23s", fv->str);
+        ok = strlen(zip) == strlen(p->str);
+    }
+    json_free(root);
+    if (!ok) { if (zn) zip[0] = '\0'; sha[0] = '\0'; if (fn) full[0] = '\0'; }
+    return ok;
+}
+
+bool devtools_file_sha256(const char* path, char hex[65]) {
+    hex[0] = '\0';
+    FILE* f = path ? fopen(path, "rb") : NULL;
+    if (!f) return false;
+    size_t cap = 1 << 20, n = 0;
+    unsigned char* buf = malloc(cap);
+    bool ok = buf != NULL;
+    while (ok) {
+        if (n == cap) {
+            if (cap >= ((size_t)1 << 30)) { ok = false; break; }   // oltre 1 GiB non è uno zip di PHP
+            unsigned char* nb = realloc(buf, cap * 2);
+            if (!nb) { ok = false; break; }
+            buf = nb; cap *= 2;
+        }
+        size_t r = fread(buf + n, 1, cap - n, f);
+        n += r;
+        if (r == 0) { ok = !ferror(f); break; }
+    }
+    fclose(f);
+    if (ok) {
+        uint8_t d[32];
+        auth_sha256(buf, n, d);
+        for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
+    }
+    free(buf);
+    return ok;
+}
+
+bool devtools_verify_file(const char* path, const char* sha, char* err, size_t en) {
+    char got[65];
+    if (!devtools_file_sha256(path, got)) { snprintf(err, en, "The download could not be read"); remove(path); return false; }
+    if (!sha || strlen(sha) != 64) { snprintf(err, en, "No checksum to verify the download with"); remove(path); return false; }
+    for (int i = 0; i < 64; i++)
+        if (got[i] != tolower((unsigned char)sha[i])) {
+            snprintf(err, en, "The download does not match its published SHA-256 checksum and was deleted (damaged or tampered with)");
+            remove(path);
+            return false;
+        }
+    return true;
+}
+
+bool devtools_get_php(const char* exe_dir, const char* ver, char* err, size_t en) {
     err[0] = '\0';
 #ifndef _WIN32
-    (void)exe_dir;
+    (void)exe_dir; (void)ver;
     char cmd[200];
     if (devtools_install_cmd(DT_PHP, devtools_local_pkg_manager(), cmd, sizeof(cmd))) snprintf(err, en, "Install PHP with: %s", cmd);
     else snprintf(err, en, "Install php-cgi with the package manager of your distribution");
     return false;
 #else
     if (!exe_dir || !exe_dir[0]) { snprintf(err, en, "The SegVault folder is unknown"); return false; }
-    char php_dir[1100], zip[1100], exe[1200], log[1200];
-    snprintf(php_dir, sizeof(php_dir), "%s\\php", exe_dir);
+    if (ver && (!isdigit((unsigned char)ver[0]) || strlen(ver) > 8 || strspn(ver, "0123456789.") != strlen(ver))) {
+        snprintf(err, en, "Not a PHP version: %.20s", ver); return false;
+    }
+    char base[1100], php_dir[1120], zip[1100], exe[1200], log[1200], rj[1100];
+    snprintf(base, sizeof(base), "%s\\php", exe_dir);
+    if (ver) snprintf(php_dir, sizeof(php_dir), "%s\\%s", base, ver);
+    else snprintf(php_dir, sizeof(php_dir), "%s", base);
     snprintf(exe, sizeof(exe), "%s\\php-cgi.exe", php_dir);
     struct stat st;
     if (stat(exe, &st) == 0) return true;                // già lì
     snprintf(zip, sizeof(zip), "%s\\php-download.zip", exe_dir);
     snprintf(log, sizeof(log), "%s\\php-download.log", exe_dir);
-    static const char* const vers[] = { "8.5", "8.4", "8.3" };
-    bool got = false;
-    for (size_t i = 0; i < sizeof(vers) / sizeof(vers[0]) && !got; i++) {
-        char url[200];
-        snprintf(url, sizeof(url), "https://windows.php.net/downloads/releases/latest/php-%s-nts-Win32-vs17-x64-latest.zip", vers[i]);
-        const char* argv[] = { "curl", "-fsSL", "--retry", "2", "-o", zip, url, NULL };
-        got = sites_run_wait(argv, exe_dir, log, 900) == 0;
+    snprintf(rj, sizeof(rj), "%s\\php-releases.json", exe_dir);
+    // l'elenco ufficiale: nome dello zip e SHA-256 di ogni versione (windows.php.net rimanda a downloads.php.net)
+    const char* ra[] = { "curl", "-fsSL", "--retry", "2", "-o", rj, "https://downloads.php.net/~windows/releases/releases.json", NULL };
+    char* json = NULL;
+    size_t jl = 0;
+    if (sites_run_wait(ra, exe_dir, log, 120) == 0) {
+        FILE* f = fopen(rj, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (sz > 0 && sz < (4L << 20) && (json = malloc((size_t)sz + 1)) != NULL) {
+                jl = fread(json, 1, (size_t)sz, f);
+                json[jl] = '\0';
+            }
+            fclose(f);
+        }
     }
-    if (!got) {
-        remove(zip);
-        snprintf(err, en, "PHP could not be downloaded (no internet, or curl missing: Windows 10 or later). Get the Non Thread Safe x64 zip from windows.php.net and extract it into %.600s", php_dir);
+    remove(rj);
+    if (!json) {
+        snprintf(err, en, "The list of PHP releases could not be downloaded (no internet, or curl missing: Windows 10 or later). Get the Non Thread Safe x64 zip from windows.php.net and extract it into %.600s", php_dir);
         return false;
     }
+    static const char* const latest[] = { "8.5", "8.4", "8.3" };
+    char name[128] = "", sha[65] = "", full[24] = "";
+    bool found = false;
+    if (ver) found = devtools_php_release(json, jl, ver, name, sizeof(name), sha, full, sizeof(full));
+    else for (size_t i = 0; i < sizeof(latest) / sizeof(latest[0]) && !found; i++)
+        found = devtools_php_release(json, jl, latest[i], name, sizeof(name), sha, full, sizeof(full));
+    free(json);
+    if (!found) { snprintf(err, en, "PHP %.20s is not in the list of Windows releases", ver ? ver : "8.x"); return false; }
+    char url[300];
+    snprintf(url, sizeof(url), "https://downloads.php.net/~windows/releases/%s", name);
+    const char* da[] = { "curl", "-fsSL", "--retry", "2", "-o", zip, url, NULL };
+    if (sites_run_wait(da, exe_dir, log, 900) != 0) {
+        remove(zip);
+        snprintf(err, en, "PHP %s could not be downloaded (see php-download.log)", full[0] ? full : name);
+        return false;
+    }
+    if (!devtools_verify_file(zip, sha, err, en)) return false;
+    _mkdir(base);
     _mkdir(php_dir);
     const char* tar[] = { "tar", "-xf", zip, "-C", php_dir, NULL };
     int rc = sites_run_wait(tar, exe_dir, log, 600);

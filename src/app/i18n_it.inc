@@ -562,6 +562,8 @@
 { "The download failed", "Il download non \xc3\xa8 riuscito" },
 { "Tools checked", "Strumenti controllati" },
 { "PHP downloaded next to SegVault; it is now in use", "PHP scaricato accanto a SegVault; ora \xc3\xa8 in uso" },
+{ "Downloading PHP %s and checking its SHA-256...", "Download di PHP %s e controllo dello SHA-256..." },
+{ "PHP %s downloaded and verified: choose it in the PHP menu of a site", "PHP %s scaricato e verificato: sceglilo nel menu PHP di un sito" },
 { "Runs the PHP sites (php-cgi)", "Esegue i siti PHP (php-cgi)" },
 { "PHP packages; creates Laravel, Symfony and Drupal projects", "Pacchetti PHP; crea progetti Laravel, Symfony e Drupal" },
 { "npm and the dev servers of Vite, Next.js, Nuxt...", "npm e i server di sviluppo di Vite, Next.js, Nuxt..." },
