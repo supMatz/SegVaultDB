@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Editor: selezione per parole e righe intere**: dopo un doppio clic, trascinando con il tasto premuto si
+  selezionano parole intere; dopo un triplo clic (o un clic sul margine dei numeri di riga) righe intere, in
+  entrambe le direzioni. Test in `tests/test_textbox.c`.
 - **Versioni di PHP scaricate e verificate (P4.7, fine)**: su Windows il pannello Strumenti aggiunge PHP 8.5, 8.4 o
   8.3 con un clic (`php\<versione>`, subito nel menu PHP dei siti); lo zip viene da `releases.json` di
   windows.php.net e viene confrontato con lo SHA-256 pubblicato: se non coincide è cancellato e non usato.

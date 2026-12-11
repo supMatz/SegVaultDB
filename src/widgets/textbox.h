@@ -74,6 +74,8 @@ typedef struct {
 
     // mouse
     bool     dragging;
+    int      drag_unit;    // 1 caratteri, 2 parole intere, 3 righe intere
+    int      drag_a, drag_b; // parola o riga del doppio/triplo clic: resta sempre selezionata
     uint64_t last_click_ms;
     int      click_count;
     int      last_click_x, last_click_y;

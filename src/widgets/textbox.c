@@ -388,7 +388,7 @@ static int word_right(const TextBox* tb, int p) {
     return p;
 }
 
-static void select_word_at(TextBox* tb, int off) {
+static void word_range(const TextBox* tb, int off, int* ra, int* rb) {
     int a = off, b = off;
     if (off < tb->text_len && is_word_char(tb->text[off])) {
         while (a > 0 && is_word_char(tb->text[a - 1])) a--;
@@ -398,6 +398,12 @@ static void select_word_at(TextBox* tb, int off) {
     } else {
         b = utf8_next(tb, off);
     }
+    *ra = a; *rb = b;
+}
+
+static void select_word_at(TextBox* tb, int off) {
+    int a, b;
+    word_range(tb, off, &a, &b);
     tb->sel_anchor = a;
     tb->cursor_pos = b;
     update_cursor_linecol(tb);
@@ -1284,7 +1290,11 @@ static bool textbox_handle_event(Widget* self, sEvent* evt) {
                 move_cursor(tb, off, false, false);
                 tb->sel_anchor = tb->cursor_pos;
             }
-            tb->dragging = tb->click_count == 1;
+            // trascinando dopo un doppio (triplo) clic la selezione cresce di parole (righe) intere
+            tb->drag_unit = in_gutter ? 3 : tb->click_count;
+            tb->drag_a = SV_MIN(tb->sel_anchor, tb->cursor_pos);
+            tb->drag_b = SV_MAX(tb->sel_anchor, tb->cursor_pos);
+            tb->dragging = true;
             tb->last_edit_kind = EDIT_NONE;
             return true;
         }
@@ -1297,8 +1307,20 @@ static bool textbox_handle_event(Widget* self, sEvent* evt) {
                 else if (evt->mouse_y > b.y + b.h) tb->scroll_y++;
                 clamp_scroll(tb);
                 int off = hit_offset(tb, evt->mouse_x, evt->mouse_y);
-                if (tb->sel_anchor < 0) tb->sel_anchor = tb->cursor_pos;
-                tb->cursor_pos = off;
+                if (tb->drag_unit >= 2) {
+                    int wa, wb;
+                    if (tb->drag_unit == 2) word_range(tb, off, &wa, &wb);
+                    else {
+                        int l = line_of(tb, off);
+                        wa = line_start(tb, l);
+                        wb = (l + 1 < tb->num_lines) ? line_start(tb, l + 1) : tb->text_len;
+                    }
+                    if (wa < tb->drag_a) { tb->sel_anchor = tb->drag_b; tb->cursor_pos = wa; }
+                    else { tb->sel_anchor = tb->drag_a; tb->cursor_pos = SV_MAX(wb, tb->drag_b); }
+                } else {
+                    if (tb->sel_anchor < 0) tb->sel_anchor = tb->cursor_pos;
+                    tb->cursor_pos = off;
+                }
                 update_cursor_linecol(tb);
                 tb->pref_col = tb->cursor_col;
                 ensure_visible(tb);
