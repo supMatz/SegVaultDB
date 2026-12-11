@@ -6,8 +6,15 @@
   cancella più ai checkpoint ma si archivia in `wal-archive` (fino a 1 GB, poi si scartano i pezzi più vecchi).
   Partendo dall'ultimo `BACKUP TO` si può tornare a un istante preciso (`'2026-12-11 10:00:00'`), per esempio
   subito prima di una migrazione sbagliata: le transazioni confermate fino a quell'istante restano, le successive
-  spariscono, e i dati di prima finiscono in `before-restore`. Per ora dall'API C (`db_restore_at`); comando SQL e
-  pulsante nella GUI arriveranno dopo.
+  spariscono, e i dati di prima finiscono in `before-restore`. Da SQL: `RESTORE [DATABASE] FROM 'cartella'
+  [UNTIL | TO 'istante']` (solo amministratori, non dentro una transazione; dopo il ripristino la sessione resta
+  sullo stesso utente e database). Il limite dell'archivio si cambia con `SET GLOBAL wal_archive_max_mb = N` e si
+  legge con `@@wal_archive` / `@@wal_archive_max_mb`. Nella GUI, *Ripristina backup* accetta `cartella @ istante`.
+- **Database corrente di una sessione per nome**: se un'altra connessione cancellava il database corrente e ne
+  creava un altro, la sessione poteva ritrovarsi sul database nuovo. Ora, come in MySQL, resta sul nome: le query
+  falliscono finché non si fa `USE` o il database non torna.
+- **Pagine da liberare dopo un riavvio del motore**: le pagine in attesa di essere liberate sopravvivevano a uno
+  spegnimento e riaccensione nello stesso processo (ripristino da backup) e potevano finire in un file nuovo.
 - **Ordine dall'indice anche per testi e date** (P1.15): `ORDER BY … LIMIT`, `MIN` / `MAX` e gli intervalli
   (`BETWEEN`, `>=`, `<`) su colonne `VARCHAR`, `CHAR`, `TEXT`, `DATE` e `DATETIME` indicizzate leggono l'albero
   su disco invece di tutta la tabella, anche dopo le scritture (prima solo le colonne intere). Sulle colonne senza

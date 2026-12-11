@@ -128,11 +128,29 @@ static bool arch_enable(const char* data_dir, long long mb) {
     return ok;
 }
 
+// SET GLOBAL wal_archive_max_mb: il limite dell'archivio acceso (riscritto in max_mb), o di quello che si accenderà
+static long long g_arch_mb = 1024;
+
+bool db_wal_archive_set_mb(long long mb, char* err, size_t errn) {
+    if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
+    if (mb < 1 || mb > (1LL << 24)) { snprintf(err, errn, "wal_archive_max_mb is a number of megabytes (1 to 16777216)"); return false; }
+    if (wal_archive_dir() && !arch_enable(g_db.data_dir, mb)) { snprintf(err, errn, "cannot write the WAL archive limit"); return false; }
+    g_arch_mb = mb;
+    return true;
+}
+
+bool db_wal_archive_on(void) { return wal_archive_dir() != NULL; }
+
+long long db_wal_archive_mb(void) {
+    int64_t m = wal_archive_max();
+    return m > 0 ? (long long)(m >> 20) : g_arch_mb;
+}
+
 bool db_wal_archive_set(bool on, char* err, size_t errn) {
     if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
     if (on) {
         if (wal_archive_dir()) return true;
-        if (!arch_enable(g_db.data_dir, 1024)) { snprintf(err, errn, "cannot create the WAL archive folder"); return false; }
+        if (!arch_enable(g_db.data_dir, g_arch_mb)) { snprintf(err, errn, "cannot create the WAL archive folder"); return false; }
         return true;
     }
     char d[600], m[640];
@@ -205,7 +223,7 @@ static bool cat_drop_trees(const char* cat_path) {
 // i dati come erano all'istante when: backup in dir (fatto con l'archivio acceso), poi i record dell'archivio
 // fino all'ultimo COMMIT / DDL non successivo a when; le transazioni ancora aperte a quel punto si annullano.
 // Utenti e sequenze restano quelli attuali; i dati di prima vanno in <dati>/before-restore
-static bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t errn) {
+bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t errn) {
     if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
     if (g_open_tx > 0) { snprintf(err, errn, "Restore is not allowed while a transaction is open"); return false; }
     if (!dir || !bk_has_data(dir)) { snprintf(err, errn, "%.300s is not a SegVault backup (segvault.db missing)", dir ? dir : ""); return false; }
@@ -279,7 +297,7 @@ static bool db_restore_at_impl(const char* dir, const char* when, char* err, siz
     return ok;
 }
 
-static bool db_restore_impl(const char* dir, char* err, size_t errn) {
+bool db_restore_impl(const char* dir, char* err, size_t errn) {
     if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
     if (g_open_tx > 0) { snprintf(err, errn, "Restore is not allowed while a transaction is open"); return false; }
     if (!dir || !bk_has_data(dir)) { snprintf(err, errn, "%.300s is not a SegVault backup (segvault.db missing)", dir ? dir : ""); return false; }

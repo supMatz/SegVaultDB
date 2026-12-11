@@ -23,6 +23,13 @@ static long long num(const char* sql) {
     db_result_free(r);
     return v;
 }
+static bool str(const char* sql, const char* want) {
+    QueryResult* r = db_execute(sql);
+    bool g = r && r->success && r->num_rows && !r->rows[0].cells[0].is_null && !strcmp(r->rows[0].cells[0].value, want);
+    if (r && !r->success) snprintf(g_err, sizeof(g_err), "%.1000s", r->error);
+    db_result_free(r);
+    return g;
+}
 
 #define DIR  "sv_backup_test"
 #define DATA DIR "/data"
@@ -130,6 +137,43 @@ int main(void) {
     db_shutdown();
     CHECK(db_init(DATA "/before-restore") && ok("USE shop"), "open before pitr: %s", g_err);
     CHECK(num("SELECT COUNT(*) FROM t") == 2 && num("SELECT COUNT(*) FROM t WHERE id = 12") == 0, "data before pitr kept: %s %lld", g_err, (long long)num("SELECT COUNT(*) FROM t"));
+    db_shutdown();
+
+    // P4.4: RESTORE da SQL, @@wal_archive, wal_archive_max_mb
+    CHECK(db_init(DATA) && ok("USE shop"), "reopen for sql restore: %s", g_err);
+    CHECK(ok("SET GLOBAL wal_archive = ON") && str("SELECT @@wal_archive", "ON"), "@@wal_archive: %s", g_err);
+    CHECK(num("SELECT @@wal_archive_max_mb") == 1024, "default archive limit");
+    CHECK(ok("SET GLOBAL wal_archive_max_mb = 64") && num("SELECT @@wal_archive_max_mb") == 64, "archive limit set: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive_max_mb = 0") && strstr(g_err, "megabytes"), "archive limit 0 refused: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive_max_mb = molto") && strstr(g_err, "megabytes"), "archive limit not a number: %s", g_err);
+    CHECK(num("SELECT @@wal_archive_max_mb") == 64, "bad value leaves the limit");
+    CHECK(ok("CREATE USER capo IDENTIFIED BY 'capo-pass'") && ok("GRANT ALL ON *.* TO capo WITH GRANT OPTION"), "admin user");
+    CHECK(ok("CREATE USER bob IDENTIFIED BY 'bob-pass'") && ok("GRANT ALL ON shop.* TO bob"), "plain user");
+    CHECK(ok("BACKUP TO '" DIR "/bk5'"), "backup for sql restore: %s", g_err);
+    CHECK(ok("INSERT INTO t VALUES (13, 'dopo5')"), "row after bk5");
+    s0 = time(NULL);
+    while (time(NULL) == s0) { }
+    at = time(NULL);
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime(&at));
+    while (time(NULL) == at) { }
+    CHECK(ok("INSERT INTO t VALUES (14, 'tardi5')"), "row after the point");
+    db_set_user("bob");
+    CHECK(!ok("RESTORE FROM '" DIR "/bk5'") && strstr(g_err, "denied"), "restore is for administrators: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive_max_mb = 10") && strstr(g_err, "denied"), "archive limit is for administrators: %s", g_err);
+    db_set_user(NULL);
+    CHECK(ok("BEGIN") && !ok("RESTORE FROM '" DIR "/bk5'") && strstr(g_err, "transaction") && ok("ROLLBACK"), "no restore inside a transaction: %s", g_err);
+    CHECK(!ok("RESTORE FROM '" DIR "/nessuno'") && strstr(g_err, "not a SegVault backup"), "sql restore from a non-backup: %s", g_err);
+    CHECK(num("SELECT COUNT(*) FROM t WHERE id >= 13") == 2, "nothing changed after a failed sql restore");
+    char until[120];
+    snprintf(until, sizeof(until), "RESTORE DATABASE FROM '" DIR "/bk5' UNTIL '%s'", when);
+    db_set_user("capo");
+    CHECK(ok(until), "sql pitr: %s", g_err);
+    CHECK(db_session_user() && !strcmp(db_session_user(), "capo"), "same user after restore");
+    CHECK(num("SELECT COUNT(*) FROM t WHERE id = 13") == 1 && num("SELECT COUNT(*) FROM t WHERE id = 14") == 0, "same database, rows up to the point: %s", g_err);
+    CHECK(ok("RESTORE FROM '" DIR "/bk5'"), "sql restore: %s", g_err);
+    CHECK(num("SELECT COUNT(*) FROM t WHERE id >= 13") == 0, "restored to the backup: %s", g_err);
+    CHECK(ok("INSERT INTO t VALUES (15, 'ok')"), "writable after sql restore: %s", g_err);
+    db_set_user(NULL);
     db_shutdown();
 
     free(big);
