@@ -716,3 +716,59 @@ bool site_remove(const char* ini_path, const char* name, char* err, size_t en) {
     const char* k[3] = { key, k2, k3 }; const char* v[3] = { NULL, NULL, NULL };
     return ini_set_keys(ini_path, k, v, 3, err, en);
 }
+
+// P4.22: la porta MySQL è cambiata. .env (DB_HOST locale e DB_PORT=old -> new, riga riscritta al suo posto) e
+// wp-config.php ('127.0.0.1:old' / 'localhost:old') dei siti cartella. Gli altri valori restano come sono
+int sites_update_mysql_port(const char* web_dir, const char* ini_path, int old_port, int new_port) {
+    if (old_port <= 0 || new_port <= 0 || old_port == new_port) return 0;
+    SiteInfo* v = NULL;
+    int n = sites_list(web_dir, ini_path, &v);
+    if (n < 0) return -1;
+    int changed = 0;
+    char path[1200], val[64], ops[16];
+    snprintf(ops, sizeof(ops), "%d", old_port);
+    for (int i = 0; i < n; i++) {
+        if (v[i].kind == SITE_PROXY || !v[i].target[0]) continue;
+        snprintf(path, sizeof(path), "%s/.env", v[i].target);
+        char* t = is_file(path) ? read_all(path) : NULL;
+        if (t && kv_get(t, "DB_HOST", val, sizeof(val)) && (!strcmp(val, "127.0.0.1") || !strcmp(val, "localhost")) &&
+            kv_get(t, "DB_PORT", val, sizeof(val)) && !strcmp(val, ops)) {
+            size_t cap = strlen(t) + 32, k = 0;
+            char* out = malloc(cap);
+            if (out) {
+                for (const char* l = t; *l; ) {
+                    const char* nl = strchr(l, '\n');
+                    size_t len = nl ? (size_t)(nl + 1 - l) : strlen(l);
+                    if (!strncmp(l, "DB_PORT=", 8)) {
+                        bool crlf = len >= 2 && l[len - 2] == '\r';
+                        k += (size_t)snprintf(out + k, cap - k, "DB_PORT=%d%s", new_port, nl ? (crlf ? "\r\n" : "\n") : "");
+                    } else { memcpy(out + k, l, len); k += len; }
+                    l += len;
+                }
+                out[k] = '\0';
+                if (write_file(path, out, true)) changed++;
+                free(out);
+            }
+        }
+        free(t);
+        snprintf(path, sizeof(path), "%s/wp-config.php", v[i].target);
+        t = is_file(path) ? read_all(path) : NULL;
+        if (t) {
+            static const char* const hosts[] = { "127.0.0.1", "localhost" };
+            bool hit = false;
+            for (int h = 0; h < 2; h++) {
+                char from[64], to[64];
+                snprintf(from, sizeof(from), "'%s:%d'", hosts[h], old_port);
+                snprintf(to, sizeof(to), "'%s:%d'", hosts[h], new_port);
+                if (!strstr(t, from)) continue;
+                char* r = replace_all(t, from, to, NULL);
+                if (!r) break;
+                free(t); t = r; hit = true;
+            }
+            if (hit && write_file(path, t, true)) changed++;
+            free(t);
+        }
+    }
+    sites_free(v);
+    return changed;
+}
