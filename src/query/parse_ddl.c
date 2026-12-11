@@ -489,7 +489,8 @@ static void parse_column_def(ParserState* ps, ASTNode* n) {
                    ident_is(ps, "VISIBLE") || ident_is(ps, "INVISIBLE")) {
             if (ident_is(ps, "UNSIGNED")) cd->flags |= COLF_UNSIGNED;
             consume(ps);
-        } else if (ident_is(ps, "COLUMN_FORMAT") || ident_is(ps, "STORAGE")) {
+        } else if (ident_is(ps, "COLUMN_FORMAT") || ident_is(ps, "STORAGE") ||
+                   (ident_is(ps, "SRID") && next_is(ps, 1, TOK_INTEGER))) {   // MySQL: col GEOMETRY SRID 4326
             consume(ps);
             consume(ps);
         } else if (match(ps, TOK_ON)) {                               // ON UPDATE CURRENT_TIMESTAMP[(n)]

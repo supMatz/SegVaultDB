@@ -439,6 +439,20 @@ bool  sql_mode_strict(void);                       // la sessione è in una moda
 void  sql_mode_set(const char* v);                 // SET sql_mode (NULL = DEFAULT)
 char* coerce_value(const Column* c, const char* v, int* warn);   // valore corretto come MySQL senza strict (malloc), NULL = nessuno; *warn = codice d'avviso o 0
 extern const int g_my_nfuncs;
+// funzioni spaziali (eval_geo.c)
+bool geo_from_text(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_from_wkb(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_point(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_as(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_xy(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_srid(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_type(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_distance(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_distance_sphere(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_mbr_rel(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_contains(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_measure(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+
 #define NL_NONE (-2)                                  // g_nl_preset: nessuna impostazione
 
 static inline void ctx_error(EvalCtx* c, const char* fmt, const char* a) {

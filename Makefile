@@ -97,6 +97,7 @@ ENGINE_SRCS = \
 	src/query/eval.c \
 	src/query/eval_date.c \
 	src/query/eval_mysql.c \
+	src/query/eval_geo.c \
 	src/query/routine.c \
 	src/query/show.c \
 	src/query/memindex.c \

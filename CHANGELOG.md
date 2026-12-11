@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **Funzioni spaziali (P4.2, primo passo):** `ST_GeomFromText`, `ST_GeomFromWKB`, `POINT()`, `ST_AsText`,
+  `ST_AsBinary`, `ST_AsGeoJSON`, `ST_X`/`ST_Y`/`ST_Latitude`/`ST_Longitude`, `ST_SRID`, `ST_GeometryType`,
+  `ST_Distance` (Vincenty per SRID 4326), `ST_Distance_Sphere`, le funzioni `MBR*`, `ST_Contains`/`ST_Within`/
+  `ST_Intersects`/`ST_Disjoint`/`ST_Equals`, `ST_Area`, `ST_Length`, con i nomi MySQL 5.7 (`AsText`, `GeomFromText`…).
+  I valori hanno il formato interno di MySQL (SRID + WKB), quindi i client ricevono gli stessi byte; SRID 4326 usa
+  l'ordine lat lon di MySQL 8. Le colonne accettano `SRID n`. Manca ancora l'indice `SPATIAL`.
 - **Riordino dei join anche con molte condizioni (P3.12 #7):** con 128 o più condizioni in AND (WHERE + ON) il
   riordino dei join interni si saltava in silenzio: risultato giusto ma piano peggiore. Ora le liste sono grandi
   quanto la query.
