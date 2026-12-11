@@ -1,10 +1,8 @@
 #include "storage/engine_state.h"
 #include <stdlib.h>
-#include <pthread.h>
 #include <string.h>
 
 EngineState* sv_engine_default = NULL;
-static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 EngineState* engine_state_init(void) {
     EngineState* st = (EngineState*)malloc(sizeof(EngineState));
@@ -16,14 +14,15 @@ EngineState* engine_state_init(void) {
 }
 
 EngineState* engine_state_default_slow(void) {
-    pthread_mutex_lock(&g_state_mutex);
-    EngineState* s = sv_engine_default;
-    if (!s) {
-        s = engine_state_init();
-        __atomic_store_n(&sv_engine_default, s, __ATOMIC_RELEASE);
-    }
-    pthread_mutex_unlock(&g_state_mutex);
-    return s;
+    // (senza pthread: la build Windows non la collega) il primo che arriva installa lo stato, gli altri usano il suo
+    EngineState* s = __atomic_load_n(&sv_engine_default, __ATOMIC_ACQUIRE);
+    if (s) return s;
+    EngineState* n = engine_state_init();
+    if (!n) return NULL;
+    EngineState* exp = NULL;
+    if (__atomic_compare_exchange_n(&sv_engine_default, &exp, n, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return n;
+    free(n);
+    return exp;
 }
 
 void engine_state_free(EngineState* st) {
