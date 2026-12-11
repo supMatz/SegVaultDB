@@ -182,6 +182,16 @@ jobs:
         run: make -j"$(nproc)" server
       - name: Clients against segvault-server
         run: PATH=/tmp/compat-venv/bin:$PATH COMPAT_JARS=/tmp/jars COMPAT_REQUIRE=1 sh tests/compat/run.sh ./segvault-server
+      - name: Adminer and phpMyAdmin (pinned versions and SHA-256)
+        run: |
+          sudo apt-get install -y --no-install-recommends php-xml php-mbstring unzip
+          mkdir -p /tmp/webapps && cd /tmp/webapps
+          curl -fsSLo adminer.php https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2-mysql-en.php
+          curl -fsSLo pma.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-english.zip
+          printf '%s  %s\n' 38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9 adminer.php a59e54436489a9676edc0a8b2294ade4092bdad1c25919f857b20ec96b944920 pma.zip | sha256sum -c -
+          unzip -q pma.zip
+      - name: Web apps against segvault-server
+        run: sh tests/compat/webapps.sh ./segvault-server /tmp/webapps/adminer.php /tmp/webapps/phpMyAdmin-5.2.3-english
 
   bench:
     # P3.6: gli scenari di bench/suite.c su SegVault e SQLite. Sui runner condivisi solo gli scenari CPU-bound

@@ -97,6 +97,9 @@ int main(void) {
     CHECK(has_row("SHOW GRANTS FOR anna", "GRANT SELECT ON `shop`.* TO anna") &&
           has_row("SHOW GRANTS FOR anna", "INSERT, UPDATE ON `shop`.`ordine`"), "show grants (names quoted as in MySQL)");
     CHECK(has_row("SHOW GRANTS FOR capo", "WITH GRANT OPTION"), "admin grant shown");
+    // P3.13: l'amministratore (root, che non è un utente) ha tutti i privilegi: la pagina utente di Adminer lo chiede
+    CHECK(has_row("SHOW GRANTS FOR 'root'@'%'", "GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION") &&
+          has_row("SHOW GRANTS", "GRANT ALL PRIVILEGES"), "root grants");
     CHECK(db_user_grant("anna", "shop", "*") == DB_PRIV_SELECT && db_user_grant("anna", "shop", "ordine") == (DB_PRIV_INSERT | DB_PRIV_UPDATE), "grant api");
 
     // ── anna: SELECT su shop, INSERT/UPDATE su ordine ──

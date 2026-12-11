@@ -785,11 +785,20 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         if (word(&c, "GRANTS")) {
             const char* who = session_user;
             if (word(&c, "FOR")) { if (!name(&c, u, sizeof(u))) { *out = res_err("Expected a user name after FOR%s", ""); return true; } who = u; }
+            static const char* const N[1] = { "Grants" };
+            // l'amministratore (sessione desktop o root senza utente con quel nome) ha tutti i privilegi:
+            // Adminer e phpMyAdmin chiedono SHOW GRANTS [FOR root] per la pagina dei privilegi
+            if (admin && (!who || !who[0] || (!strcasecmp(who, "root") && !find_user(who)))) {
+                QueryResult* r = res_new(1, N);
+                const char* v[1] = { "GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION" };
+                if (r) res_row(r, v);
+                *out = r;
+                return true;
+            }
             if (!who || !who[0]) { *out = res_err("SHOW GRANTS needs FOR user (the desktop session is the administrator)%s", ""); return true; }
             if (!admin && strcasecmp(who, session_user)) { *out = res_err("Access denied: you can only see your own grants%s", ""); return true; }
             User* us = find_user(who);
             if (!us) { *out = res_err("User '%.63s' does not exist", who); return true; }
-            static const char* const N[1] = { "Grants" };
             QueryResult* r = res_new(1, N);
             if (r) grant_rows(r, us);
             *out = r;

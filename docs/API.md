@@ -350,10 +350,13 @@ e `COMMIT`, errore di chiave duplicata (1062 / `23000`), `insertId` e righe tocc
 | SQLAlchemy (con PyMySQL) | 2.1.9 | `create_all`, insert / select, riflessione (`inspect`) da `SHOW CREATE TABLE` | ✅ |
 | PHP PDO_MYSQL, mysqli | quelli di Ubuntu | prepare emulati e nativi, `get_result` | nella CI |
 | client `mysql`, `mysqldump` | quelli di Ubuntu | query, dump e import dello stesso database | nella CI |
+| Adminer | 6.3.2 | login, database, tabelle, viste, routine, trigger, utenti, SQL, esportazione | nella CI |
+| phpMyAdmin | 5.2.3 | login, pagine principali, esportazione SQL e reimportazione | nella CI |
 
 `SHOW CREATE TABLE` restituisce il testo come lo scrive MySQL (`) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=...`),
 e le colonne `TINYINT` / `SMALLINT` / `MEDIUMINT` arrivano ai driver col loro tipo (`TINYINT(1)` come booleano per
-Connector/J). Mancano ancora Adminer e phpMyAdmin (P3.13).
+Connector/J). Adminer 6.3.2 e phpMyAdmin 5.2.3 sono nella CI (`tests/compat/webapps.sh`): pagine principali,
+esportazione SQL e reimportazione.
 
 Java: MySQL Connector/J e MariaDB Connector/J sono nella CI (`tests/compat/Jdbc.java`). Quando OpenSSL c'è, il
 protocollo MySQL offre TLS con la CA locale di SegVault: MariaDB Connector/J 4 rifiuta quel certificato e si collega
