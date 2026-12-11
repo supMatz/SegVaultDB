@@ -822,6 +822,8 @@ struct SelectPlan {
     bool* used_tree;     // la ricerca per chiave ha usato l'albero su disco (P1.6)
     int       batch;                      // righe per blocco della lettura (0 = tutte insieme)
     bool      sort_keys_out;              // P1.14: chiavi di ORDER BY in coda alle righe, non ordinate (ordinamento esterno)
+    bool      stream_next;                // P1.14: blocco successivo di uno streaming: si rilegge solo la sorgente 0
+    struct JPipe* jstream;                // P1.14: join a blocchi, tabelle hash delle sorgenti 1.. tenute fra i blocchi
     // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti
     int* range_col;
     ASTExpr** range_lo;
@@ -883,6 +885,7 @@ static inline OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (siz
 void orows_free(ORows* r);
 bool plan_add_window(SelectPlan* p, ASTExpr* w);
 void plan_free(SelectPlan* p);
+void join_stream_free(SelectPlan* p);
 void plan_free_void(void* p);
 int plan_join_type(const SelectPlan* p, int s);
 int plan_joined_copy(const SelectPlan* p, int s, int c, int* rk, int* rc);
@@ -892,6 +895,8 @@ int plan_using_left(const SelectPlan* p, int s, int c);
 int plan_width(const SelectPlan* p);
 bool probe_text_ci(const EvalVal* v, DataType col, char* buf, size_t n, bool ci);
 bool query_exec(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res);
+QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
+QueryResult* stream_select_try(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth);   // NULL = non in streaming
 QueryResult* run_select(ExecCtx* ctx, ASTNode* n, int depth, bool explain);
 void source_free(Source* s);
 bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_index, char* plan, size_t plann);

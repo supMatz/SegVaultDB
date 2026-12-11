@@ -400,9 +400,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     vanno con la lettura che aggrega e con il pozzo dei join: 1 M righe, `COUNT(DISTINCT g)` 206 → 54 MB e 166 → 104 ms,
     `GROUP_CONCAT` per gruppo 206 → 63 MB (136 → 165 ms); `COUNT(DISTINCT)` per gruppo più lento (139 → 225 ms: mille
     insiemi vivi insieme) per un quarto della memoria. Fuzzer: SQLite più un confronto con la strada vecchia
-    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. **Resta:** `ORDER BY` senza LIMIT sui
-    join e con GROUP BY / DISTINCT (quello su una tabella fatto il 2026-12-11), `GROUP_CONCAT … ORDER BY` /
-    finestre su join grandi, le sorgenti stesse caricate intere prima del join.
+    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. I join senza GROUP BY / DISTINCT / LIMIT
+    vanno al client a blocchi di 2 048 righe della prima tabella (2026-12-11, `select_stream.c`; le altre tabelle
+    caricate una volta, hash tenuti fra i blocchi, code di RIGHT / FULL alla fine), con `ORDER BY` nell'ordinamento su
+    disco. **Resta:** GROUP BY / DISTINCT con `ORDER BY` sui join, `GROUP_CONCAT … ORDER BY` / finestre su join
+    grandi, le tabelle dopo la prima caricate intere.
   - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
     un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o
     posizione di una colonna non pura (`RAND()`, `UUID()`, funzioni dell'utente, subquery, aggregati) la chiave è il valore
