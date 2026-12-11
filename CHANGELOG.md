@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **Letture concorrenti di nuovo veloci (regressione di CR-M5):** `engine_state_default()` prendeva un mutex globale a
+  ogni chiamata, e il percorso di lettura la chiama più volte per query: con 16 lettori `readers_16` era sceso da
+  2,6 M a 0,8 M op/s (trovato con bisezione su e21bcc2). Ora lo stato si crea una volta sola e si legge con un
+  caricamento atomico senza lock; `readers_16` torna a 2,4 M op/s, `make bench` senza regressioni.
 - **`LOAD DATA [LOCAL] INFILE` (P4.6):** import di CSV/TSV riga per riga come MySQL, anche da file grandi:
   `FIELDS TERMINATED BY` / `[OPTIONALLY] ENCLOSED BY` / `ESCAPED BY`, `LINES STARTING BY` / `TERMINATED BY`,
   `IGNORE n LINES`, elenco delle colonne, `SET colonna = espressione`, `REPLACE` / `IGNORE`, `CHARACTER SET`

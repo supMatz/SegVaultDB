@@ -54,7 +54,8 @@ parallelo, C alla fine.
 ### Fase A — motore per la produzione (i 6 punti)
 - [x] **P1.18** lock di riga completi: chiavi primarie su più colonne, `FOR UPDATE` / `FOR SHARE` per righe, DELETE
       con UNIQUE oltre la chiave
-- [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati)
+- [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati;
+      2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
 - [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
