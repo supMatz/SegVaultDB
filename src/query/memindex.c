@@ -98,6 +98,7 @@ static void mi_free_zombies(void) {
 void executor_invalidate_indexes(void) {
     heap_cache_clear();
     mi_free_zombies();
+    sp_invalidate_all();
     while (g_mem_indexes) {
         MemIndex* nx = g_mem_indexes->next;
         mi_free(g_mem_indexes);
@@ -112,6 +113,7 @@ void executor_invalidate_table(BufferPool* bp, const char* db, const char* table
 
 void mi_invalidate_table(const char* db, const char* table) {
     mi_free_zombies();                                 // (motore in esclusiva: nessuna lettura in corso)
+    sp_invalidate_table(db, table);
     MemIndex** pp = &g_mem_indexes;
     while (*pp) {
         MemIndex* ix = *pp;
@@ -507,8 +509,8 @@ static bool mi_range_locked(MemIndex* ix, bool numeric, const EvalVal* lo, const
 // la colonna ha un indice (chiave primaria, AUTO_INCREMENT, UNIQUE o CREATE INDEX)?
 bool col_is_indexed(const TableSchema* ts, int ci) {
     if (ts->columns[ci].primary_key || ts->columns[ci].auto_increment || ts->columns[ci].unique) return true;
-    for (int i = 0; i < ts->num_indexes; i++)
-        if (!strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return true;
+    for (int i = 0; i < ts->num_indexes; i++)          // (SPATIAL: R-tree a parte, spatial_index.c)
+        if (ts->indexes[i].fulltext != 2 && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return true;
     for (int i = 0; i < ts->num_constraints; i++) {
         const Constraint* c = &ts->constraints[i];
         // (le chiavi esterne hanno un indice solo per i controlli di integrità, come in PostgreSQL:
@@ -691,6 +693,7 @@ void executor_index_journal_drop(uint64_t tx, uint64_t after) {
 // dopo l'annullamento delle modifiche di tx più recenti di after sulla tabella: indici riportati indietro con il
 // diario (o scartati se non si può), mappa dello spazio libero da rifare
 void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint32_t root_page_id, uint64_t tx, uint64_t after) {
+    sp_invalidate_table(db, table);                    // R-tree: rifatto alla prossima ricerca
     if (ij_lost(tx)) { executor_invalidate_table(bp, db, table, root_page_id); return; }
     mi_free_zombies();
     MemIndex** pp = &g_mem_indexes;
@@ -719,6 +722,7 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
 }
 
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
+    sp_on_write(db, ts, NULL, rid, t, rid);
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
         if (!mi_add_tuple(ix, ts, t, rid)) {
@@ -732,6 +736,7 @@ void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
 // UPDATE: negli indici la cui chiave non cambia, con la riga allo stesso posto, niente (prima via e di nuovo dentro,
 // in fondo alla lista, per ogni indice a ogni UPDATE). Se cambia la chiave primaria la lista perde l'ordine
 void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid) {
+    sp_on_write(db, ts, old, rid, nt, nrid);
     bool same_rid = rid.page_id == nrid.page_id && rid.slot_id == nrid.slot_id;
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
@@ -758,6 +763,7 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
 }
 
 void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
+    sp_on_write(db, ts, t, rid, NULL, rid);
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
         mi_remove_tuple(ix, ts, t, rid);

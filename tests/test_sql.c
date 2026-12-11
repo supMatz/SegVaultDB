@@ -2228,6 +2228,77 @@ int main(void) {
         t("SELECT HEX(p) FROM gpl WHERE id = 2", "00000000010100000000000000000000400000000000000000");
         t("DROP TABLE gpl", "OK:0");
     }
+    {   // P4.2 (b): indice SPATIAL (R-tree in memoria): stessi risultati della tabella senza indice, mantenuto dalle scritture
+        static char q[600];
+        t("CREATE TABLE spx (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0, SPATIAL KEY sg (g))", "OK:0");
+        t("CREATE TABLE spy (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0)", "OK:0");
+        t("BEGIN", "OK:0");
+        for (int i = 0; i < 900; i++) {
+            snprintf(q, sizeof(q), "INSERT INTO spx VALUES (%d, POINT(%d, %d))", i, i % 30, i / 30);
+            t(q, "OK:1");
+        }
+        t("INSERT INTO spx VALUES (1000, ST_GeomFromText('POLYGON((3 3,8 3,8 9,3 9,3 3))')), "
+          "(1001, ST_GeomFromText('LINESTRING(-5 -5,40 40)')), (1002, ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'))", "OK:3");
+        t("COMMIT", "OK:0");
+        t("INSERT INTO spy SELECT * FROM spx", "OK:903");
+        static const char* const pr[] = {
+            "MBRContains(ST_GeomFromText('POLYGON((2 2,5 2,5 5,2 5,2 2))'), g)",
+            "MBRIntersects(g, ST_GeomFromText('POLYGON((2.5 2.5,5 2.5,5 7,2.5 7,2.5 2.5))'))",
+            "MBRWithin(g, ST_GeomFromText('LINESTRING(0 0,3 1)'))",
+            "MBRTouches(g, ST_GeomFromText('POLYGON((8 9,12 9,12 12,8 12,8 9))'))",
+            "MBREquals(g, POINT(7, 7))",
+            "ST_Contains(ST_GeomFromText('POLYGON((0 0,6 0,6 6,0 0))'), g)",
+            "ST_Intersects(POINT(4, 4), g)",
+            "ST_Within(g, ST_GeomFromText('POLYGON((10 10,20 10,20 20,10 20,10 10))'))",
+            "MBRContains(g, POINT(5, 5)) AND id > 10",
+            "MBRIntersects(g, POINT(500, 500))",
+        };
+        int npr = (int)(sizeof(pr) / sizeof(pr[0]));
+        for (int round = 0; round < 3; round++) {
+            for (int i = 0; i < npr; i++) {
+                char a[4096] = "", b[4096] = "";
+                snprintf(q, sizeof(q), "SELECT COUNT(*), SUM(id) FROM spx WHERE %s", pr[i]);
+                QueryResult* r = db_execute(q);
+                if (r && r->success) render(r, a, sizeof(a)); else snprintf(a, sizeof(a), "ERR");
+                db_result_free(r);
+                snprintf(q, sizeof(q), "SELECT COUNT(*), SUM(id) FROM spy WHERE %s", pr[i]);
+                r = db_execute(q);
+                if (r && r->success) render(r, b, sizeof(b)); else snprintf(b, sizeof(b), "ERR");
+                db_result_free(r);
+                tests++;
+                if (strcmp(a, b) || !strcmp(a, "ERR")) { failed++; printf("FAIL %d: spatial index round %d: %s\n   index: %s\n   scan:  %s\n", tests, round, pr[i], a, b); }
+            }
+            if (round == 0) {                     // scritture: l'indice segue inserimenti, modifiche e cancellazioni
+                const char* w[] = { "UPDATE %s SET g = POINT(4, 4) WHERE id < 20", "DELETE FROM %s WHERE id BETWEEN 100 AND 160",
+                                    "INSERT INTO %s VALUES (2000, ST_GeomFromText('POLYGON((1 1,2 1,2 2,1 1))'))",
+                                    "UPDATE %s SET g = ST_GeomFromText('POINT(300 300)') WHERE id = 1000" };
+                for (int k = 0; k < 4; k++) {
+                    snprintf(q, sizeof(q), w[k], "spx"); db_result_free(db_execute(q));
+                    snprintf(q, sizeof(q), w[k], "spy"); db_result_free(db_execute(q));
+                }
+            } else if (round == 1) {              // annullate: l'indice torna come prima
+                t("BEGIN", "OK:0");
+                t("DELETE FROM spx WHERE id < 500", "OK:439");
+                t("UPDATE spx SET g = POINT(5, 5)", "OK:404");
+                t("ROLLBACK", "OK:0");
+            }
+        }
+        {
+            tests++;
+            QueryResult* r = db_execute("EXPLAIN SELECT id FROM spx WHERE MBRContains(ST_GeomFromText('POLYGON((2 2,5 2,5 5,2 5,2 2))'), g)");
+            char got[8192] = "";
+            if (r && r->success) render(r, got, sizeof(got));
+            if (strncmp(got, "1|Spatial index scan|spx using spx.g (in-memory R-tree: ", 56)) { failed++; printf("FAIL %d: spatial EXPLAIN\n   got: %.300s\n", tests, got); }
+            db_result_free(r);
+        }
+        t("SELECT COUNT(*) FROM spx WHERE MBRContains(g, NULL)", "0");
+        t("SELECT COUNT(*) FROM spx WHERE MBRIntersects(g, ST_GeomFromText('POINT(1 1)', 4326))", "ERR:different srids");
+        t("SELECT COUNT(*) FROM spx WHERE MBRIntersects(g, 'abc')", "ERR:Invalid GIS data");
+        t("CREATE SPATIAL INDEX sy ON spy (g)", "OK:0");
+        t("SELECT id FROM spy WHERE MBREquals(g, POINT(7, 7)) ORDER BY id", "217");
+        t("DROP TABLE spx", "OK:0");
+        t("DROP TABLE spy", "OK:0");
+    }
     {   // P3.12: più di 8 JOIN (WordPress meta_query, EAV di Magento); 61 tabelle come MySQL, la 62ª è un errore
         static char q[20000];
         t("CREATE TABLE jm (id INT PRIMARY KEY, k INT, v INT)", "OK:0");

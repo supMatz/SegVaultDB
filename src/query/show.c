@@ -50,7 +50,7 @@ static void tb_fk(TBuf* b, const TableSchema* ts, const Constraint* c) {
 static void tb_indexes(TBuf* b, const TableSchema* t, const char* ind) {
     for (int i = 0; i < t->num_indexes; i++) {
         const Index* ix = &t->indexes[i];
-        tb_add(b, ",\n%s%sKEY `%s` (", ind, ix->fulltext ? "FULLTEXT " : ix->unique ? "UNIQUE " : "", ix->name);
+        tb_add(b, ",\n%s%sKEY `%s` (", ind, ix->fulltext == 2 ? "SPATIAL " : ix->fulltext ? "FULLTEXT " : ix->unique ? "UNIQUE " : "", ix->name);
         int nc = ix->ncols > 0 ? ix->ncols : 1;
         for (int k = 0; k < nc; k++) tb_add(b, "%s`%s`", k ? ", " : "", ix->ncols > 0 ? ix->cols[k] : ix->col_name);
         svsb_putc(b, ')');
@@ -375,7 +375,7 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
         int ci = catalog_get_col_index(ts, ts->indexes[i].col_name);
         if (ci < 0) continue;
         sv_strlcpy(ix[nix].name, sizeof(ix[nix].name), ts->indexes[i].name);
-        ix[nix].cols[0] = ci; ix[nix].n = 1; ix[nix].kind = "INDEX (hash)";
+        ix[nix].cols[0] = ci; ix[nix].n = 1; ix[nix].kind = ts->indexes[i].fulltext == 2 ? "SPATIAL (R-tree)" : "INDEX (hash)";
         nix++;
     }
     for (int i = 0; i < ts->num_constraints; i++) {

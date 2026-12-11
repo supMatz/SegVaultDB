@@ -400,7 +400,7 @@ static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* 
                         isb_row(b); isb_s(b, "def"); isb_s(b, sch); isb_s(b, tb->name); isb_i(b, ix->unique ? 0 : 1); isb_s(b, sch);
                         isb_s(b, ix->name); isb_i(b, j + 1); isb_s(b, cn); isb_s(b, ix->fulltext ? NULL : "A");
                         isb_i(b, (long long)tb->num_rows); isb_null(b); isb_null(b);
-                        isb_s(b, ci >= 0 && tb->columns[ci].nullable ? "YES" : ""); isb_s(b, ix->fulltext ? "FULLTEXT" : "BTREE");
+                        isb_s(b, ci >= 0 && tb->columns[ci].nullable ? "YES" : ""); isb_s(b, ix->fulltext == 2 ? "SPATIAL" : ix->fulltext ? "FULLTEXT" : "BTREE");
                         isb_s(b, ""); isb_s(b, ""); isb_s(b, "YES"); isb_null(b);
                         isb_end(b);
                     }

@@ -31,7 +31,7 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
    `.test` (serve il file hosts).
 5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), ~~P3.12
-   (limiti)~~ fatto il 2026-12-11, CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale: funzioni fatte il 2026-12-11, resta l'R-tree).
+   (limiti)~~ fatto il 2026-12-11, CR-B10 (differenze), P3.13 (client in CI), ~~P4.2 (spaziale)~~ funzioni e indice R-tree fatti il 2026-12-11.
 6. Poi: `REPEATABLE READ` predefinito, pipeline di firma (P4.18) e aggiornamenti (P4.19), resto del motore (P1.14,
    P1.15, CR-M5 → P1.23, P4.4), GUI in italiano e accessibilità, macOS.
 
@@ -84,7 +84,7 @@ parallelo, C alla fine.
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
 ### Dopo (nicchia o qualità del codice)
-- Compatibilità SQL: ~~P4.1 (EVENT)~~ fatto il 2026-12-04, P4.2 (spaziale), ~~P4.3 (FULLTEXT con indice e ranking)~~ fatto il 2026-12-06, P4.5 (information_schema),
+- Compatibilità SQL: ~~P4.1 (EVENT)~~ fatto il 2026-12-04, ~~P4.2 (spaziale)~~ fatto il 2026-12-11, ~~P4.3 (FULLTEXT con indice e ranking)~~ fatto il 2026-12-06, P4.5 (information_schema),
   P3.12 (limiti), ~~CR-B10 (differenze)~~ fatto il 2026-12-06.
 - Codice: CR-M2 (funzioni cercate per nome a ogni riga), CR-M6 (`select.c`, `server.c`, `window.c` oltre le 3 000
   righe), CR-M11 (confine GUI / logica), P3.9 (audit dei moduli rimasti), P3.11 (limiti fissi che scartano dati).
@@ -1291,7 +1291,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — isolation | ✓ REPEATABLE READ default (snapshot, InnoDB-like), READ COMMITTED on request, SERIALIZABLE with locks (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
 | DB — FK cascades / triggers / routines / CTE / window / JSON | ✓ (probed: cascades, trigger recursion guard, CTE guard) | ✓ | ✓ | ✓ |
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
-| DB — spatial | ~ `ST_*` functions (WKT / WKB / GeoJSON, distances, MBR), no SPATIAL index yet (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
+| DB — spatial | ✓ `ST_*` functions (WKT / WKB / GeoJSON, distances, MBR), in-memory R-tree SPATIAL index (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
 | DB — EVENT scheduler | ✓ `CREATE` / `ALTER` / `DROP EVENT`, `event_scheduler`, `SHOW EVENTS`, dump / import (P4.1) | ✓ | ✓ | ✓ |
 | DB — binlog / point-in-time recovery | ✗ (P4.4) | ✓ | ✓ | ✓ |
 | DB — MySQL-size limits | Partial: 61 joins / 64 indexes / 16 key parts ✓; 32 function args ✓, 64-character names ✓ (P3.12) | ✓ | ✓ | ✓ |

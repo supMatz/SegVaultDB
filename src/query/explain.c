@@ -164,7 +164,12 @@ static bool range_explain(PlanOut* po, SelectPlan* p, int s, const char* indent,
     }
     const char* col = S->ts->columns[p->range_col[s]].name;
     char det[400];
-    if (range_worth(S, (int)found)) {
+    if (p->spat_key[s] && range_worth(S, (int)found)) {
+        *est = (double)found;
+        snprintf(det, sizeof(det), "%.64s using %.64s.%.64s (in-memory R-tree: %ld candidate row%s whose bounding box meets the geometry's)",
+                 S->name, S->table, col, found, found == 1 ? "" : "s");
+        plan_row_a(po, indent, "Spatial index scan", det, *est, po->analyze ? p->st_scanned[s] : -1);
+    } else if (range_worth(S, (int)found)) {
         *est = (double)found;
         snprintf(det, sizeof(det), "%.64s using %.64s.%.64s (ordered in-memory index: %ld row%s in the range, read in page order)",
                  S->name, S->table, col, found, found == 1 ? "" : "s");
@@ -243,7 +248,8 @@ static double explain_arm(PlanOut* po, SelectPlan* p, const char* indent, int de
         } else if (p->range_col[s] >= 0 && range_explain(po, p, s, indent, &est)) {
             // scansione per intervallo (righe e scelta dell'accesso in range_explain): con l'indice, le condizioni
             // dell'intervallo sono già nel conteggio
-            if (est < (double)S->ts->num_rows || range_worth(S, (int)est)) est_probe_done[s] = true;
+            // (R-tree: i candidati non sono ancora il risultato, la condizione resta nella stima)
+            if (!p->spat_key[s] && (est < (double)S->ts->num_rows || range_worth(S, (int)est))) est_probe_done[s] = true;
         } else {
             est = (double)S->ts->num_rows;
             snprintf(det, sizeof(det), "%.64s (about %llu rows)", S->name, (unsigned long long)S->ts->num_rows);

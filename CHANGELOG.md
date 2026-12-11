@@ -1,5 +1,15 @@
 # Changelog
 
+## Non rilasciato
+
+- **Indice `SPATIAL` (P4.2, secondo passo):** `SPATIAL KEY` / `SPATIAL INDEX` in `CREATE TABLE` e
+  `CREATE SPATIAL INDEX` sono un R-tree in memoria, costruito al primo uso e aggiornato a ogni INSERT/UPDATE/DELETE
+  (anche dentro le transazioni, ROLLBACK compreso). Il planner lo usa per `MBRContains`/`MBRWithin`/`MBRIntersects`/
+  `MBRCovers`/`MBRCoveredBy`/`MBREquals`/`MBROverlaps`/`MBRTouches` e `ST_Contains`/`ST_Within`/`ST_Intersects`/
+  `ST_Equals` tra la colonna e una geometria costante: l'indice dà i candidati, il predicato si ricontrolla riga per
+  riga, quindi il risultato è identico alla scansione. `EXPLAIN` mostra "Spatial index scan". SRID diversi danno
+  l'errore di MySQL. Test in `tests/test_sql.c` (indice contro scansione dopo scritture e ROLLBACK).
+
 ## 1.9.0 — 2026-12-11
 
 Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Funzioni spaziali, `LOAD DATA INFILE`,

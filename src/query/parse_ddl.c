@@ -582,9 +582,8 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
             skip_index_using(ps);
             k->ncols = parse_name_list(ps, k->cols, SV_MAX_KEY_COLS);
             skip_index_using(ps);
-            k->fulltext = fulltext;
+            k->fulltext = fulltext ? 1 : spatial ? 2 : 0;    // SPATIAL: R-tree in memoria (spatial_index.c)
             if (!ps->result->success) return;
-            if (spatial) n->create_table.num_keys--;              // SPATIAL: ignorato
             continue;
         }
         parse_column_def(ps, n);
@@ -1179,6 +1178,7 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                 consume(ps);
                 // ADD {INDEX | KEY | FULLTEXT [INDEX] | SPATIAL [INDEX]} [nome] (colonne): CREATE INDEX (Laravel, Doctrine)
                 if (peek(ps).type == TOK_INDEX || peek(ps).type == TOK_KEY || ident_is(ps, "FULLTEXT") || ident_is(ps, "SPATIAL")) {
+                    uint8_t kind = ident_is(ps, "FULLTEXT") ? 1 : ident_is(ps, "SPATIAL") ? 2 : 0;
                     if (ident_is(ps, "FULLTEXT") || ident_is(ps, "SPATIAL")) { consume(ps); if (peek(ps).type == TOK_INDEX || peek(ps).type == TOK_KEY) consume(ps); }
                     else consume(ps);
                     char iname[SV_MAX_NAME_LEN] = "";
@@ -1196,6 +1196,7 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     sv_strlcpy(ix->create_index.index_name, sizeof(ix->create_index.index_name), iname);
                     sv_strlcpy(ix->create_index.table_name, sizeof(ix->create_index.table_name), n->alter_table.table_name);
                     copy_text(ps, ix->create_index.col_name, sizeof(ix->create_index.col_name), c0.text);
+                    ix->create_index.fulltext = kind;
                     n->alter_table.noop = true;
                     n->chain = ix;
                     return;

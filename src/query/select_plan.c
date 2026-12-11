@@ -100,7 +100,7 @@ bool plan_add_window(SelectPlan* p, ASTExpr* w) {
 }
 
 
-#define PLAN_SRC_FIELDS(X) X(Source, src) X(ExprVec, pre_static) X(ExprVec, pre_dyn) X(ExprVec, jcond) X(int, probe_col) X(ASTExpr*, probe_key) X(bool, probe_dyn) X(bool, used_index) X(bool, used_tree) X(int, range_col) X(ASTExpr*, range_lo) X(ASTExpr*, range_hi) X(long, range_rows) X(long, probe_rows) X(StrMap, pmap) X(int*, pnext) X(int*, using_left) X(int, using_n) X(long, st_scanned) X(long, st_loaded) X(long, st_dyn) X(long, st_join)
+#define PLAN_SRC_FIELDS(X) X(Source, src) X(ExprVec, pre_static) X(ExprVec, pre_dyn) X(ExprVec, jcond) X(int, probe_col) X(ASTExpr*, probe_key) X(bool, probe_dyn) X(bool, used_index) X(bool, used_tree) X(int, range_col) X(ASTExpr*, range_lo) X(ASTExpr*, range_hi) X(ASTExpr*, spat_key) X(long, range_rows) X(long, probe_rows) X(StrMap, pmap) X(int*, pnext) X(int*, using_left) X(int, using_n) X(long, st_scanned) X(long, st_loaded) X(long, st_dyn) X(long, st_join)
 
 // gli array per sorgente del piano, per ns sorgenti, in un solo blocco azzerato
 static bool plan_alloc_src(SelectPlan* p, int ns) {
@@ -615,6 +615,34 @@ static void find_range(SelectPlan* p, int s, ExprVec* conds) {
     }
 }
 
+// P4.2: "relazione spaziale fra una colonna con indice SPATIAL di s e una geometria costante" (MBRContains,
+// ST_Intersects, ...): ogni relazione tranne il disgiungimento vuole i riquadri (chiusi) che si toccano, e le righe
+// candidate vengono dall'R-tree; la condizione si ricontrolla riga per riga
+static void find_spatial(SelectPlan* p, int s, ExprVec* conds) {
+    static const char* const rel[] = { "MBRCONTAINS", "MBRWITHIN", "MBRINTERSECTS", "MBRCOVERS", "MBRCOVEREDBY", "MBREQUALS",
+                                       "MBROVERLAPS", "MBRTOUCHES", "ST_CONTAINS", "ST_WITHIN", "ST_INTERSECTS", "ST_EQUALS" };
+    const TableSchema* ts = p->src[s].ts;
+    for (int i = 0; i < conds->n && p->range_col[s] < 0; i++) {
+        ASTExpr* w = conds->v[i];
+        if (w->type != EXPR_FUNC || w->nargs != 2) continue;
+        bool known = false;
+        for (size_t r = 0; r < sizeof(rel) / sizeof(rel[0]) && !known; r++) known = !strcasecmp(w->func, rel[r]);
+        if (!known) continue;
+        for (int side = 0; side < 2; side++) {
+            ASTExpr* col = w->args[side], * key = w->args[1 - side];
+            if (col->type != EXPR_COLUMN || col->bound <= 0 || col->outer || BOUND_SRC(col->bound) != s) continue;
+            uint64_t m = 0; bool o = false, op = false;
+            expr_refs(key, &m, &o, &op);
+            if (m || o || op) continue;
+            int ci = BOUND_COL(col->bound);
+            if (!col_is_spatial(ts, ci)) continue;
+            p->range_col[s] = ci;
+            p->spat_key[s] = key;
+            break;
+        }
+    }
+}
+
 // valuta gli estremi dell'intervallo e prende i RID dall'indice; false = indice non utilizzabile
 // (tipo dell'estremo non confrontabile con quello della colonna, memoria, lettura annullata)
 // RID raccolti da bpt_range (in ordine di chiave)
@@ -639,6 +667,17 @@ bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
     Database* db = S->db[0] ? catalog_get_db(p->x->catalog, S->db) : catalog_current_db(p->x->catalog);
     int ci = p->range_col[s];
     if (!db || ci < 0) return false;
+    if (p->spat_key[s]) {                                              // P4.2: candidati dall'R-tree
+        EvalVal g;
+        eval_expr(p->spat_key[s], ec, &g);
+        if (g.null) { *rids = NULL; *n = 0; return true; }            // relazione con NULL: nessuna riga
+        if (g.is_num) return false;
+        const char* gs = ev_s(&g);
+        double q[4];
+        uint32_t srid;
+        if (!geo_blob_mbr(gs, strlen(gs), q, &srid)) return false;     // geometria non valida o vuota: l'errore lo dà la lettura
+        return sp_query(p->x, S->db[0] ? S->db : db->name, S->ts, ci, q, srid, rids, n);
+    }
     bool numeric = is_int_type(S->ts->columns[ci].type);
     EvalVal lo, hi;
     ASTExpr* bx[2] = { p->range_lo[s], p->range_hi[s] };
@@ -1396,6 +1435,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         find_probe(p, s, &p->pre_dyn[s], true);
         find_probe(p, s, &p->pre_static[s], false);
         if (p->probe_col[s] < 0 || p->probe_dyn[s]) find_range(p, s, &p->pre_static[s]);
+        if (p->range_col[s] < 0 && (p->probe_col[s] < 0 || p->probe_dyn[s])) find_spatial(p, s, &p->pre_static[s]);
     }
 
     // 5. rami di UNION / INTERSECT / EXCEPT
