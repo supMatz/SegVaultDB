@@ -1184,13 +1184,15 @@ static bool plan_load(SelectPlan* p) {
             }
             if (s == 0 && olim_col >= 0 && db) {
                 int ti = tree_for(S->ts, olim_col);
-                MemIndex* have = ti >= 0 ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[olim_col].name) : NULL;
-                if (ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD) && !heap_snapshot_active(S->ts->root_page_id) && (!have || have->base_root)) {
+                MemIndex* have = mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[olim_col].name);
+                bool lazy = have && have->base_root && (have->base_fl & TREE_ORD);   // dopo una scrittura: base + memoria
+                if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD))) && !heap_snapshot_active(S->ts->root_page_id)) {
                     OlimCtx oc = { p, s, hf, &ec, cur, &cap, {0}, used_after_read(p, s), tuple_create(S->ts->num_columns),
                                    NULL, SV_PAGE_SIZE + 64, olim_need, true };
                     oc.sbuf = sv_malloc(oc.scap);
                     if (oc.used && oc.view && oc.sbuf) {
-                        bool read = bpt_range(p->x->bp, S->ts->tree_root[ti], NULL, NULL, olim_desc, olim_cb, &oc);
+                        bool read = lazy ? mi_tree_walk(have, NULL, NULL, olim_desc, olim_cb, &oc)
+                                         : bpt_range(p->x->bp, S->ts->tree_root[ti], NULL, NULL, olim_desc, olim_cb, &oc);
                         if (read && oc.ok && S->n >= olim_need) { done = true; p->used_index[s] = true; p->used_tree[s] = true; }
                         else S->n = 0;                     // l'albero non basta (NULL, errore): la lettura normale
                     }

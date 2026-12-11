@@ -1314,6 +1314,80 @@ static int tree_from_lazy(BufferPool* bp, MemIndex* ix, bool ordk, uint64_t lsn,
     return rc;
 }
 
+// ── visita in ordine di chiave di un indice pigro: albero base + modifiche in memoria (P1.15) ──
+// Dopo la prima scrittura gli alberi della tabella diventano indici pigri e intervalli, ORDER BY ... LIMIT e MIN/MAX
+// leggevano tutta la tabella (300 000 righe: 14 ms invece di 0,1). Qui le chiavi della base fra lo e hi, saltando
+// quelle cambiate in memoria, fuse con le liste in memoria nello stesso intervallo. Chiavi nella forma dell'albero
+typedef struct {
+    MemIndex*   ix;
+    OvKey*      ov;
+    int         nov, oi;
+    bool        dups, desc, stop;
+    char        skip[BPT_MAX_KEY + 1];
+    bool        (*fn)(void* ctx, const char* key, const RID* rids, int n);
+    void*       ctx;
+} LazyWalk;
+static int ov_before(const LazyWalk* w, const char* a, const char* b) {     // a viene prima di b nella visita?
+    int c = strcmp(a, b);
+    return w->desc ? -c : c;
+}
+static bool lw_emit(LazyWalk* w, int i) {
+    const RidList* l = &w->ix->lists[w->ov[i].list];
+    if (l->n > 0 && !w->fn(w->ctx, w->ov[i].tk, l->r, l->n)) w->stop = true;
+    return !w->stop;
+}
+static bool lw_cb(void* ctx, const char* key, const RID* rids, int n) {
+    LazyWalk* w = ctx;
+    char lk[BPT_MAX_KEY + 1];
+    size_t l = strlen(key);
+    if (w->dups) { const char* cut = strchr(key, '\x01'); if (cut) l = (size_t)(cut - key); }
+    if (l > BPT_MAX_KEY) l = BPT_MAX_KEY;
+    memcpy(lk, key, l);
+    lk[l] = '\0';
+    while (w->oi < w->nov && ov_before(w, w->ov[w->oi].tk, lk) < 0) if (!lw_emit(w, w->oi++)) return false;
+    if (w->oi < w->nov && !strcmp(w->ov[w->oi].tk, lk)) {           // chiave cambiata: vale la memoria
+        memcpy(w->skip, lk, l + 1);
+        return lw_emit(w, w->oi++);
+    }
+    if (w->skip[0] && !strcmp(w->skip, lk)) return true;              // (altre voci della stessa chiave)
+    if (!w->fn(w->ctx, key, rids, n)) { w->stop = true; return false; }
+    return true;
+}
+static int ovkey_cmp_desc(const void* a, const void* b) { return -ovkey_cmp(a, b); }
+// false: memoria esaurita o albero illeggibile (segnato: il prossimo statement ricostruisce l'indice)
+bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
+                  bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx) {
+    if (!ix->base_root || !(ix->base_fl & TREE_ORD) || tree_is_bad(ix->base_root)) return false;
+    LazyWalk w;
+    memset(&w, 0, sizeof(w));
+    w.ix = ix;
+    w.dups = (ix->base_fl & TREE_DUPS) != 0;
+    w.desc = desc;
+    w.fn = fn;
+    w.ctx = ctx;
+    char (*enc)[17] = NULL;
+    if (ix->nlists) {
+        w.ov = sv_try_malloc(sizeof(OvKey) * (size_t)ix->nlists);
+        enc = sv_try_malloc(sizeof(*enc) * (size_t)ix->nlists);
+        if (!w.ov || !enc) { free(w.ov); free(enc); return false; }
+    }
+    for (int i = 0; i < ix->nlists; i++) {                   // anche le liste vuote: nascondono la chiave della base
+        const char* k = tkey_enc(ix->lkeys[i], enc[w.nov]);
+        if (!k || (lo && strcmp(k, lo) < 0) || (hi && strcmp(k, hi) > 0)) continue;
+        w.ov[w.nov++] = (OvKey){ k, i };
+    }
+    qsort(w.ov, (size_t)w.nov, sizeof(OvKey), desc ? ovkey_cmp_desc : ovkey_cmp);
+    bool ok = bpt_range(ix->bp, ix->base_root, lo, hi, desc, lw_cb, &w);
+    if (!ok && !w.stop) {
+        tree_mark_bad(ix->base_root);
+        heap_damage_note(ix->base_root, "an unreadable on-disk index (rebuilt from the table by the next statement)");
+    }
+    while (ok && !w.stop && w.oi < w.nov) lw_emit(&w, w.oi++);
+    free(w.ov);
+    free(enc);
+    return ok;
+}
+
 static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size_t shrink_over);
 int executor_trees_shrink(ExecCtx* ctx, uint64_t lsn, size_t over) {
     if (!over || executor_index_bytes() <= over) return 0;

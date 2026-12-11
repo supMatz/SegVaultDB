@@ -698,10 +698,13 @@ bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
     }
     // P1.15: albero su disco con chiavi intere ordinate e nessun indice completo in memoria (dopo un riavvio): l'intervallo
     // dall'albero, senza costruire l'indice leggendo tutta la tabella (5 milioni di righe: 340 ms per 1 000 righe)
+    // Dopo una scrittura l'albero vive nell'indice pigro (base + modifiche in memoria): l'intervallo da lì
     int ti = numeric ? tree_for(S->ts, ci) : -1;
-    if (ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD) && !heap_snapshot_active(S->ts->root_page_id)) {
-        MemIndex* have = mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name);
-        if (!have || have->base_root) {
+    MemIndex* have = numeric ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name) : NULL;
+    bool lazy = have && have->base_root && (have->base_fl & TREE_ORD);
+    if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD))) && !heap_snapshot_active(S->ts->root_page_id)) {
+        bool dups = lazy ? (have->base_fl & TREE_DUPS) != 0 : (S->ts->tree_ci[ti] & TREE_DUPS) != 0;
+        {
             char lb[24], hb[40];
             const char* lk = NULL, *hk = NULL;
             if (bx[0]) {
@@ -714,17 +717,19 @@ bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
                 double d = hi.is_int ? (double)hi.inum : floor(hi.num);
                 long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
                 snprintf(hb, sizeof(hb), "%016llx%s", (unsigned long long)v ^ 0x8000000000000000ULL,
-                         (S->ts->tree_ci[ti] & TREE_DUPS) ? TREE_DUPS_HI : "");
+                         dups ? TREE_DUPS_HI : "");
                 hk = hb;
             }
             RidAcc acc = { NULL, 0, 0, false };
-            if (bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc) && !acc.oom) {
+            bool read = lazy ? mi_tree_walk(have, lk, hk, false, rid_acc_cb, &acc)
+                             : bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc);
+            if (read && !acc.oom) {
                 *rids = acc.r;
                 *n = acc.n;
                 return true;
             }
             free(acc.r);
-            tree_mark_bad(S->ts->tree_root[ti]);
+            if (!lazy && !read) tree_mark_bad(S->ts->tree_root[ti]);
             return false;
         }
     }

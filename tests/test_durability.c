@@ -1482,6 +1482,51 @@ int main(void) {
         printf("on-disk index: 3 writes, 2 refused duplicates and 5 lookups after restart read %lld pages (table ~1 600)\n", w1 - w0);
         CHECK(w1 - w0 < 200, "no full table scan after writes (%lld pages read)", w1 - w0);
         CHECK(ok("INSERT INTO ai (v) VALUES (2)") && num("SELECT id FROM ai WHERE v = 2") == 101, "AUTO_INCREMENT continues from the tree's maximum");
+        // P1.15: dopo le scritture intervalli, ORDER BY ... LIMIT e MIN/MAX uniscono l'albero e le modifiche in memoria
+        // (prima: lettura di tutta la tabella)
+        {
+            static char got[4096];
+            #define TXT(sql, out) do { QueryResult* r_ = q(sql); size_t o_ = 0; out[0] = 0; \
+                for (int i_ = 0; r_ && r_->success && i_ < r_->num_rows && o_ + 32 < sizeof(out); i_++) \
+                    o_ += (size_t)snprintf(out + o_, sizeof(out) - o_, "%s%s", i_ ? "," : "", \
+                                           r_->rows[i_].cells[0].is_null ? "N" : r_->rows[i_].cells[0].value); \
+                db_result_free(r_); } while (0)
+            ok("INSERT INTO imp VALUES (5001, 15003, 'x')");      // prima scrittura: indici pigri
+            long long l0 = stat_num("buffer_misses");
+            TXT("SELECT id FROM imp ORDER BY id DESC LIMIT 3", got);
+            CHECK(!strcmp(got, "5001,5000,4999"), "after writes, DESC LIMIT merges the new key: %s", got);
+            ok("DELETE FROM imp WHERE id = 5000");
+            ok("INSERT INTO imp VALUES (-5, -15, 'x'), (25000, 75000, 'x')");
+            ok("DELETE FROM imp WHERE id IN (1, 2, 4321)");
+            TXT("SELECT id FROM imp ORDER BY id DESC LIMIT 4", got);
+            CHECK(!strcmp(got, "25000,5001,4999,4998"), "deleted key hidden, new key interleaved: %s", got);
+            TXT("SELECT id FROM imp ORDER BY id LIMIT 3", got);
+            CHECK(!strcmp(got, "-5,3,4"), "ASC: negative new key first, deleted base keys skipped: %s", got);
+            TXT("SELECT id FROM imp WHERE id BETWEEN 4319 AND 4323", got);
+            CHECK(!strcmp(got, "4319,4320,4322,4323"), "range skips a deleted key: %s", got);
+            TXT("SELECT id FROM imp WHERE id >= 4998 AND id < 30000", got);
+            CHECK(!strcmp(got, "4998,4999,5001,25000"), "range with new keys: %s", got);
+            ok("UPDATE imp SET id = 4321 WHERE id = 3");
+            TXT("SELECT id FROM imp WHERE id BETWEEN 4320 AND 4322", got);
+            CHECK(!strcmp(got, "4320,4321,4322"), "key moved by an UPDATE: %s", got);
+            TXT("SELECT k FROM imp WHERE k BETWEEN 2 AND 13 ORDER BY k", got);
+            CHECK(!strcmp(got, "9,12"), "secondary key: deleted rows gone, moved row kept: %s", got);
+            CHECK(num("SELECT MIN(id) FROM imp") == -5 && num("SELECT MAX(id) FROM imp") == 25000 &&
+                  num("SELECT MAX(id) FROM imp WHERE id % 7 = 0") == 4998 && num("SELECT MIN(k) FROM imp") == -15 &&
+                  num("SELECT MAX(k) FROM imp") == 75000, "MIN / MAX after writes");
+            long long l1 = stat_num("buffer_misses");
+            printf("on-disk index: ordered reads after writes read %lld pages\n", l1 - l0);
+            CHECK(l1 - l0 < 20, "no full table scan for ranges / ORDER BY / MIN-MAX after writes (%lld pages)", l1 - l0);
+            // albero con una voce per riga (molti doppioni)
+            ok("UPDATE dupt SET g = 9 WHERE id = 1");
+            ok("DELETE FROM dupt WHERE id = 4");
+            CHECK(num("SELECT COUNT(*) FROM dupt WHERE g BETWEEN 1 AND 2") == 1499 && num("SELECT COUNT(*) FROM dupt WHERE g BETWEEN 0 AND 0") == 749 &&
+                  num("SELECT COUNT(*) FROM dupt WHERE g >= 3") == 751, "duplicate-key tree: ranges after writes");
+            TXT("SELECT g FROM dupt ORDER BY g DESC LIMIT 3", got);
+            CHECK(!strcmp(got, "9,3,3"), "duplicate-key tree: DESC LIMIT after writes: %s", got);
+            CHECK(num("SELECT MIN(g) FROM dupt") == 0 && num("SELECT MAX(g) FROM dupt") == 9, "duplicate-key tree: MIN / MAX after writes");
+            #undef TXT
+        }
         db_shutdown();
         CHECK(db_init(TB), "reopen after writes over on-disk indexes");
         ok("USE d");

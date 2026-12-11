@@ -749,6 +749,8 @@ void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid);
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid);
 void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid);
 MemIndex* mi_peek(const char* db, const char* table, const char* col);
+bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
+                  bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx);
 bool mi_range(MemIndex* ix, bool numeric, const EvalVal* lo, const EvalVal* hi, RID** out, int* nout);
 bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n);
 bool col_is_spatial(const TableSchema* ts, int ci);
