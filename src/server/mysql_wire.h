@@ -110,7 +110,7 @@ typedef struct {
     char     user[64];
     uint8_t  auth[64];
     size_t   auth_len;
-    char     db[64];
+    char     db[SV_MAX_NAME_LEN];
     char     plugin[64];
 } MwLogin;
 bool mw_parse_login(const uint8_t* p, size_t n, MwLogin* out);

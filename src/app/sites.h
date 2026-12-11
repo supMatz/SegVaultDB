@@ -9,6 +9,7 @@ SCOPO: i siti del server per il pannello della GUI, senza grafica (testabile da 
 #define SV_SITES_H
 
 #include <stdbool.h>
+#include "../../include/common.h"
 #include <stddef.h>
 
 typedef enum { SITE_FOLDER, SITE_NAMED_FOLDER, SITE_PROXY } SiteKind;
@@ -20,7 +21,7 @@ typedef struct {
     char     target[1024];   // cartella del sito, oppure http://host:porta (SITE_PROXY)
     char     php[24];        // versione di PHP ("" = la predefinita)
     PhpFrom  php_from;
-    char     db[64];         // DB_DATABASE del suo .env ("" se non c'è)
+    char     db[SV_MAX_NAME_LEN];         // DB_DATABASE del suo .env ("" se non c'è)
     bool     has_public;     // cartella con public/ (Laravel): il server serve quella
     bool     has_env;
     char     proc[512];      // comando tenuto in vita con il sito (site_proc.NOME), "" se nessuno
@@ -56,7 +57,7 @@ typedef struct {
 
 typedef struct {
     char folder[1024];         // cartella del sito ("" per un dev server)
-    char db[64], db_user[64];  // "" senza database
+    char db[SV_MAX_NAME_LEN], db_user[64];  // "" senza database
     bool env_written;          // .env scritto (false se c'era già: i valori vanno copiati a mano)
     bool needs_restart;        // riga nuova in server.ini: il server la legge all'avvio
 } SiteResult;

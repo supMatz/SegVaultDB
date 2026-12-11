@@ -7,17 +7,18 @@ SCOPO: modello del diagramma dello schema (senza GUI): tabelle con le colonne, r
 #define SCHEMA_MODEL_H
 
 #include <stdbool.h>
+#include "../../include/common.h"
 #include <stddef.h>
 
 typedef struct {
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     char type[64];             // "INT", "VARCHAR(100)"
     bool pk, notnull, unique, autoinc;
     bool fk;                   // fa parte di una chiave esterna
 } SmCol;
 
 typedef struct {
-    char  name[64];
+    char  name[SV_MAX_NAME_LEN];
     int   ncols;
     SmCol* cols;               // ncols colonne (malloc'd, liberate da sm_free)
     int   x, y, w, h;          // coordinate del diagramma (w, h calcolati da chi disegna)
@@ -27,17 +28,17 @@ typedef struct {
 } SmTable;
 
 typedef struct {
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     int  child, parent;        // indici delle tabelle (figlia = quella con la chiave esterna)
     int  ncols;
-    char cols[8][64];
+    char cols[8][SV_MAX_NAME_LEN];
     bool optional;             // una colonna della chiave ammette NULL: (0,1) invece di (1,1)
     bool one_to_one;           // la chiave esterna è UNIQUE o è la chiave primaria della figlia
     char on_delete[16];
 } SmRel;
 
 typedef struct {
-    char     db[64];
+    char     db[SV_MAX_NAME_LEN];
     SmTable* t;
     int      nt;
     SmRel*   r;

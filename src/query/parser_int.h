@@ -16,14 +16,15 @@ typedef struct {
     int        pos;
     ParseResult* result;
     int        depth;          // annidamento corrente delle espressioni
-    char       qual_db[64];    // database dei nomi db.tabella dello statement ("" = nessuno)
+    char       qual_db[SV_MAX_NAME_LEN];    // database dei nomi db.tabella dello statement ("" = nessuno)
     bool       plain_table;    // lo statement usa anche tabelle senza database
     int        gs_nested;      // rilettura di una SELECT con ROLLUP / CUBE / GROUPING SETS (un ramo)
-    char       tok_db[64];     // database dell'ultimo nome di tabella letto ("" = senza)
-    char       dbs[SV_MAX_STMT_DBS][64];   // tutti i database nominati dallo statement
+    char       tok_db[SV_MAX_NAME_LEN];     // database dell'ultimo nome di tabella letto ("" = senza)
     int        ndbs;
     int        ntables;        // nomi di tabella letti nello statement (il primo è la destinazione di INSERT / UPDATE / DELETE)
     bool       first_qualified;
+    // in fondo e fuori dall'azzeramento di parser_parse (12 KB): si leggono solo le prime ndbs
+    char       dbs[SV_MAX_STMT_DBS][SV_MAX_NAME_LEN];   // tutti i database nominati dallo statement
 } ParserState;
 
 #define MAX_EXPR_DEPTH 128     // parentesi, operatori e funzioni annidati
@@ -45,7 +46,7 @@ static inline bool match(ParserState* ps, TokenType tt) {
 }
 
 // nomi qualificati dello statement salvati e ripresi (subquery, corpi delle routine)
-typedef struct { char qual_db[64]; bool plain, first; int ndbs, ntables; } QualSave;
+typedef struct { char qual_db[SV_MAX_NAME_LEN]; bool plain, first; int ndbs, ntables; } QualSave;
 #define SV_MAX_ROUTINE_PARAMS 1024        // parametri di una routine / argomenti di CALL (P3.12: erano 32)
 
 #define MAX_FUNC_ARGS 32                 // posti iniziali di una lista di argomenti (cresce: args_room)
@@ -84,7 +85,7 @@ void parse_alter_op(ParserState* ps, ASTNode* n);
 bool next_is(ParserState* ps, int ahead, TokenType tt);
 ASTExpr* new_expr(ExprType type);
 ASTExpr* new_binary(OpType op, ASTExpr* l, ASTExpr* r);
-bool names_push(ParserState* ps, char (**arr)[64], int* n, int* cap, const char* text);
+bool names_push(ParserState* ps, char (**arr)[SV_MAX_NAME_LEN], int* n, int* cap, const char* text);
 bool ident_is(ParserState* ps, const char* word);
 extern _Thread_local PlaceholderReg g_preg;
 void free_node(ASTNode* n);

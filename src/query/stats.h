@@ -10,12 +10,13 @@ SCOPO: statistiche delle colonne per l'ottimizzatore (P1.13), raccolte da ANALYZ
 #define SV_STATS_H
 
 #include <stdbool.h>
+#include "../../include/common.h"
 #include <stdint.h>
 
 #define STATS_BUCKETS 16
 
 typedef struct {
-    char   name[64];
+    char   name[SV_MAX_NAME_LEN];
     double ndv;                      // valori distinti (senza NULL)
     double null_frac;
     bool   numeric;                  // min / max / hist validi
@@ -24,7 +25,7 @@ typedef struct {
 } ColStats;
 
 typedef struct {
-    char      db[64], table[64];
+    char      db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
     double    rows;
     int       ncols;
     ColStats* cols;

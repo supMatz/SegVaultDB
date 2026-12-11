@@ -295,45 +295,99 @@ void catalog_free(Catalog* c) {
 // ── formati precedenti ──
 // Index e Constraint come erano su disco fino alla v7 (8 colonne di chiave): solo per leggere i formati fissi v4 / v5
 typedef struct {
-    char     name[SV_MAX_NAME_LEN];
-    char     col_name[SV_MAX_NAME_LEN];
+    char     name[SV_V5_NAME_LEN];
+    char     col_name[SV_V5_NAME_LEN];
     bool     unique;
     char     type[16];
     uint32_t root_page_id;
     uint8_t  ncols;
     uint8_t  fulltext;
-    char     cols[SV_V5_KEY_COLS][SV_MAX_NAME_LEN];
+    char     cols[SV_V5_KEY_COLS][SV_V5_NAME_LEN];
 } IndexV5;
 typedef struct {
-    char     name[SV_MAX_NAME_LEN];
+    char     name[SV_V5_NAME_LEN];
     uint8_t  kind, ncols, on_delete, on_update;
     uint8_t  cols[SV_V5_KEY_COLS];
-    char     ref_table[SV_MAX_NAME_LEN];
-    char     ref_cols[SV_V5_KEY_COLS][SV_MAX_NAME_LEN];
+    char     ref_table[SV_V5_NAME_LEN];
+    char     ref_cols[SV_V5_KEY_COLS][SV_V5_NAME_LEN];
     char     check[SV_CHECK_LEN];
 } ConstraintV5;
 
+// nomi dei formati fissi: 64 byte su disco, SV_MAX_NAME_LEN in memoria
+static void name_from_v5(char* dst, const char* src) {
+    memcpy(dst, src, SV_V5_NAME_LEN);
+    dst[SV_V5_NAME_LEN - 1] = '\0';
+}
+// Column, ViewSchema, RoutineSchema, TriggerSchema con i nomi di 64 byte dei formati v1-v5
+typedef struct {
+    char       name[SV_V5_NAME_LEN];
+    DataType   type;
+    int        size, decimal_prec;
+    bool       nullable, primary_key, auto_increment, unique, has_default;
+    char       default_val[128];
+    char       comment[256];
+    char       sqltype[48];
+    uint8_t    flags;
+} ColumnV5;
+typedef struct { char name[SV_V5_NAME_LEN]; char definition[SV_MAX_SQL_LEN]; } ViewSchemaV5;
+typedef struct { char name[SV_V5_NAME_LEN]; bool is_function; char body[SV_MAX_SQL_LEN]; char return_type[64]; } RoutineSchemaV5;
+typedef struct {
+    char name[SV_V5_NAME_LEN]; char table_name[SV_V5_NAME_LEN]; bool before; char event[16]; char body[SV_MAX_SQL_LEN];
+} TriggerSchemaV5;
+
+static void column_from_v5(Column* c, const ColumnV5* o) {
+    memset(c, 0, sizeof(*c));
+    name_from_v5(c->name, o->name);
+    c->type = o->type; c->size = o->size; c->decimal_prec = o->decimal_prec;
+    c->nullable = o->nullable; c->primary_key = o->primary_key; c->auto_increment = o->auto_increment;
+    c->unique = o->unique; c->has_default = o->has_default;
+    memcpy(c->default_val, o->default_val, sizeof(c->default_val));
+    memcpy(c->comment, o->comment, sizeof(c->comment));
+    memcpy(c->sqltype, o->sqltype, sizeof(c->sqltype));
+    c->flags = o->flags;
+}
+static void view_from_v5(ViewSchema* v, const ViewSchemaV5* o) {
+    memset(v->name, 0, sizeof(v->name));
+    name_from_v5(v->name, o->name);
+    memcpy(v->definition, o->definition, sizeof(v->definition));
+}
+static void routine_from_v5(RoutineSchema* r, const RoutineSchemaV5* o) {
+    memset(r, 0, sizeof(*r));
+    name_from_v5(r->name, o->name);
+    r->is_function = o->is_function;
+    memcpy(r->body, o->body, sizeof(r->body));
+    memcpy(r->return_type, o->return_type, sizeof(r->return_type));
+}
+static void trigger_from_v5(TriggerSchema* t, const TriggerSchemaV5* o) {
+    memset(t, 0, sizeof(*t));
+    name_from_v5(t->name, o->name);
+    name_from_v5(t->table_name, o->table_name);
+    t->before = o->before;
+    memcpy(t->event, o->event, sizeof(t->event));
+    memcpy(t->body, o->body, sizeof(t->body));
+}
+
 static void index_from_v5(Index* x, const IndexV5* o) {
     memset(x, 0, sizeof(*x));
-    memcpy(x->name, o->name, sizeof(x->name)); memcpy(x->col_name, o->col_name, sizeof(x->col_name));
+    name_from_v5(x->name, o->name); name_from_v5(x->col_name, o->col_name);
     x->unique = o->unique; memcpy(x->type, o->type, sizeof(x->type)); x->root_page_id = o->root_page_id;
     x->ncols = o->ncols <= SV_V5_KEY_COLS ? o->ncols : 0; x->fulltext = o->fulltext;
-    for (int k = 0; k < SV_V5_KEY_COLS; k++) memcpy(x->cols[k], o->cols[k], sizeof(x->cols[k]));
+    for (int k = 0; k < SV_V5_KEY_COLS; k++) name_from_v5(x->cols[k], o->cols[k]);
 }
 static void cons_from_v5(Constraint* c, const ConstraintV5* o) {
     memset(c, 0, sizeof(*c));
-    memcpy(c->name, o->name, sizeof(c->name));
+    name_from_v5(c->name, o->name);
     c->kind = o->kind; c->ncols = o->ncols <= SV_V5_KEY_COLS ? o->ncols : 0; c->on_delete = o->on_delete; c->on_update = o->on_update;
     memcpy(c->cols, o->cols, SV_V5_KEY_COLS);
-    memcpy(c->ref_table, o->ref_table, sizeof(c->ref_table));
-    for (int k = 0; k < SV_V5_KEY_COLS; k++) memcpy(c->ref_cols[k], o->ref_cols[k], sizeof(c->ref_cols[k]));
+    name_from_v5(c->ref_table, o->ref_table);
+    for (int k = 0; k < SV_V5_KEY_COLS; k++) name_from_v5(c->ref_cols[k], o->ref_cols[k]);
     memcpy(c->check, o->check, sizeof(c->check));
 }
 
 // v5: la TableSchema di SegVault 1.3 (64 colonne dentro la struttura)
 typedef struct {
-    char      name[SV_MAX_NAME_LEN];
-    Column    columns[64];
+    char      name[SV_V5_NAME_LEN];
+    ColumnV5  columns[64];
     int       num_columns;
     IndexV5   indexes[SV_V5_INDEXES];
     int       num_indexes;
@@ -350,15 +404,15 @@ _Static_assert(sizeof(TableSchemaV5) == 62736, "TableSchemaV5: disposizione del 
 
 // v1..v4: stesse strutture senza i campi della v5
 typedef struct {
-    char name[SV_MAX_NAME_LEN]; DataType type; int size; int decimal_prec;
+    char name[SV_V5_NAME_LEN]; DataType type; int size; int decimal_prec;
     bool nullable, primary_key, auto_increment, unique, has_default;
     char default_val[128]; char comment[256];
 } ColumnV4;
 typedef struct {
-    char name[SV_MAX_NAME_LEN]; char col_name[SV_MAX_NAME_LEN]; bool unique; char type[16]; uint32_t root_page_id;
+    char name[SV_V5_NAME_LEN]; char col_name[SV_V5_NAME_LEN]; bool unique; char type[16]; uint32_t root_page_id;
 } IndexV4;
 typedef struct {
-    char name[SV_MAX_NAME_LEN];
+    char name[SV_V5_NAME_LEN];
     ColumnV4 columns[64]; int num_columns;
     IndexV4 indexes[SV_V5_INDEXES]; int num_indexes;
     uint32_t root_page_id, num_pages; uint64_t num_rows; char comment[256];
@@ -372,8 +426,8 @@ static bool table_from_v5(TableSchema* t, const TableSchemaV5* o) {
     int n = o->num_columns >= 0 && o->num_columns <= 64 ? o->num_columns : 0;
     TableSchema* tmp = schema_new_aux(n, SV_V5_INDEXES, SV_V5_CONSTRAINTS);
     if (!tmp) return false;
-    memcpy(tmp->name, o->name, sizeof(tmp->name));
-    memcpy(tmp->columns, o->columns, sizeof(Column) * (size_t)n);
+    name_from_v5(tmp->name, o->name);
+    for (int i = 0; i < n; i++) column_from_v5(&tmp->columns[i], &o->columns[i]);
     tmp->num_columns = n;
     for (int i = 0; i < SV_V5_INDEXES; i++) index_from_v5(&tmp->indexes[i], &o->indexes[i]);
     tmp->num_indexes = o->num_indexes >= 0 && o->num_indexes <= SV_V5_INDEXES ? o->num_indexes : 0;
@@ -394,7 +448,7 @@ static bool table_from_v4(TableSchema* t, const TableSchemaV4* o) {
     memcpy(v->name, o->name, sizeof(v->name));
     v->num_columns = o->num_columns >= 0 && o->num_columns <= 64 ? o->num_columns : 0;
     for (int i = 0; i < 64; i++) {
-        Column* c = &v->columns[i];
+        ColumnV5* c = &v->columns[i];
         const ColumnV4* oc = &o->columns[i];
         memcpy(c->name, oc->name, sizeof(c->name));
         c->type = oc->type; c->size = oc->size; c->decimal_prec = oc->decimal_prec;
@@ -425,14 +479,14 @@ static bool table_from_v4(TableSchema* t, const TableSchemaV4* o) {
 // formato più vecchio (v1): la struct Catalog intera, con le TableSchema senza vincoli
 typedef struct { uint8_t raw[TABLE_V3_SIZE]; } TableSchemaV3;
 typedef struct {
-    char           name[SV_MAX_NAME_LEN];
+    char           name[SV_V5_NAME_LEN];
     TableSchemaV3  tables[256];
     int            num_tables;
-    ViewSchema     views[64];
+    ViewSchemaV5   views[64];
     int            num_views;
-    RoutineSchema  routines[64];
+    RoutineSchemaV5 routines[64];
     int            num_routines;
-    TriggerSchema  triggers[64];
+    TriggerSchemaV5 triggers[64];
     int            num_triggers;
 } DatabaseV1;
 typedef struct {
@@ -840,10 +894,12 @@ Catalog* catalog_load(const char* path) {
             for (int d = 0; ok && d < ndb; d++) {
                 Database* db = cat_push_db(c);
                 int32_t nt, nv, nr, ntr;
-                ok = db && read_all(fd, db->name, sizeof(db->name)) &&
+                char dbname[SV_V5_NAME_LEN];
+                ok = db && read_all(fd, dbname, sizeof(dbname)) &&
                      read_i32(fd, &nt) && read_i32(fd, &nv) && read_i32(fd, &nr) && read_i32(fd, &ntr) &&
                      nt >= 0 && nt <= 256 && nv >= 0 && nv <= 64 && nr >= 0 && nr <= 64 && ntr >= 0 && ntr <= 64;
                 if (!ok) break;
+                name_from_v5(db->name, dbname);
                 if (version >= 5u) {
                     TableSchemaV5* old = sv_try_malloc(sizeof(TableSchemaV5));
                     ok = old != NULL;
@@ -864,10 +920,15 @@ Catalog* catalog_load(const char* path) {
                 }
                 ok = ok && grow((void**)&db->views, &db->cap_views, nv, sizeof(ViewSchema)) &&
                      grow((void**)&db->routines, &db->cap_routines, nr, sizeof(RoutineSchema)) &&
-                     grow((void**)&db->triggers, &db->cap_triggers, ntr, sizeof(TriggerSchema)) &&
-                     read_all(fd, db->views,    sizeof(ViewSchema)    * (size_t)nv) &&
-                     read_all(fd, db->routines, sizeof(RoutineSchema) * (size_t)nr) &&
-                     read_all(fd, db->triggers, sizeof(TriggerSchema) * (size_t)ntr);
+                     grow((void**)&db->triggers, &db->cap_triggers, ntr, sizeof(TriggerSchema));
+                if (ok) {   // nomi di 64 byte su disco: un elemento alla volta
+                    union { ViewSchemaV5 v; RoutineSchemaV5 r; TriggerSchemaV5 t; }* ov = sv_try_malloc(sizeof(*ov));
+                    ok = ov != NULL;
+                    for (int i = 0; ok && i < nv; i++)  if ((ok = read_all(fd, &ov->v, sizeof(ov->v)))) view_from_v5(&db->views[i], &ov->v);
+                    for (int i = 0; ok && i < nr; i++)  if ((ok = read_all(fd, &ov->r, sizeof(ov->r)))) routine_from_v5(&db->routines[i], &ov->r);
+                    for (int i = 0; ok && i < ntr; i++) if ((ok = read_all(fd, &ov->t, sizeof(ov->t)))) trigger_from_v5(&db->triggers[i], &ov->t);
+                    free(ov);
+                }
                 if (ok) { db->num_views = nv; db->num_routines = nr; db->num_triggers = ntr; db_sane(db); }
             }
             if (ok) c->current_db = (cur >= -1 && cur < ndb) ? cur : -1;
@@ -899,7 +960,7 @@ Catalog* catalog_load(const char* path) {
             Database* nd = cat_push_db(c);
             if (!nd || od->num_tables < 0 || od->num_tables > 256 || od->num_views < 0 || od->num_views > 64 ||
                 od->num_routines < 0 || od->num_routines > 64 || od->num_triggers < 0 || od->num_triggers > 64) { ok = false; break; }
-            memcpy(nd->name, od->name, sizeof(nd->name));
+            name_from_v5(nd->name, od->name);
             for (int t = 0; ok && t < od->num_tables; t++) {
                 TableSchemaV4 tmp;
                 memset(&tmp, 0, sizeof(tmp));
@@ -911,9 +972,10 @@ Catalog* catalog_load(const char* path) {
                  grow((void**)&nd->routines, &nd->cap_routines, od->num_routines, sizeof(RoutineSchema)) &&
                  grow((void**)&nd->triggers, &nd->cap_triggers, od->num_triggers, sizeof(TriggerSchema));
             if (!ok) break;
-            memcpy(nd->views, od->views, sizeof(ViewSchema) * (size_t)od->num_views);          nd->num_views = od->num_views;
-            memcpy(nd->routines, od->routines, sizeof(RoutineSchema) * (size_t)od->num_routines); nd->num_routines = od->num_routines;
-            memcpy(nd->triggers, od->triggers, sizeof(TriggerSchema) * (size_t)od->num_triggers); nd->num_triggers = od->num_triggers;
+            for (int i = 0; i < od->num_views; i++)    view_from_v5(&nd->views[i], &od->views[i]);
+            for (int i = 0; i < od->num_routines; i++) routine_from_v5(&nd->routines[i], &od->routines[i]);
+            for (int i = 0; i < od->num_triggers; i++) trigger_from_v5(&nd->triggers[i], &od->triggers[i]);
+            nd->num_views = od->num_views; nd->num_routines = od->num_routines; nd->num_triggers = od->num_triggers;
             db_sane(nd);
         }
         if (ok) {

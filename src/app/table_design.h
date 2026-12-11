@@ -14,19 +14,19 @@ SCOPO: modello del designer di tabelle (senza GUI): la struttura di una tabella 
 
 typedef struct {
     int  orig;               // colonna originale (indice in DesignTable dell'originale), -1 = nuova
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     int  type;               // indice in design_types()
     char size[16];           // VARCHAR / CHAR: lunghezza
     char def[128];           // DEFAULT come scritto ("" = nessuno, "NULL" = DEFAULT NULL)
     bool pk, notnull, unique, autoinc;
     bool index;              // CREATE INDEX sulla colonna
-    char unique_name[64];    // nome del vincolo UNIQUE esistente (per eliminarlo)
-    char index_name[64];     // nome dell'indice esistente
+    char unique_name[SV_MAX_NAME_LEN];    // nome del vincolo UNIQUE esistente (per eliminarlo)
+    char index_name[SV_MAX_NAME_LEN];     // nome dell'indice esistente
 } DesignCol;
 
 // ~360 KB: da allocare sullo heap o static, non sullo stack
 typedef struct {
-    char      name[64];
+    char      name[SV_MAX_NAME_LEN];
     int       ncols;
     DesignCol cols[DESIGN_MAX_COLS];
 } DesignTable;

@@ -44,9 +44,9 @@ typedef enum {
 } CompletionKind;
 
 typedef struct {
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     char detail[64];   // es. tipo della colonna
-    char parent[64];   // tabella di appartenenza (colonne)
+    char parent[SV_MAX_NAME_LEN];   // tabella di appartenenza (colonne)
     CompletionKind kind;
 } CompletionItem;
 

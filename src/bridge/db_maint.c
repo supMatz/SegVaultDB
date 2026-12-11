@@ -241,10 +241,10 @@ int qual_db_index(const ASTNode* stmt, int cur, char* err, size_t errn) {
     int q = -1;
     for (int i = 0; i < engine_state_default()->catalog->num_databases; i++)
         if (!strcasecmp(engine_state_default()->catalog->databases[i].name, stmt->qual_db)) q = i;
-    if (q < 0) { snprintf(err, errn, "Unknown database '%.63s'", stmt->qual_db); return -1; }
+    if (q < 0) { snprintf(err, errn, "Unknown database '%s'", stmt->qual_db); return -1; }
     if (stmt->qual_mixed && cur != q) {
         snprintf(err, errn, "Tables of different databases in one statement are not supported yet: "
-                 "qualify every table with '%.63s.' or run USE %.63s first", stmt->qual_db, stmt->qual_db);
+                 "qualify every table with '%s.' or run USE %s first", stmt->qual_db, stmt->qual_db);
         return -1;
     }
     return q;
@@ -410,7 +410,7 @@ static long long maint_count(const char* sql, char* err, size_t en) {
 
 // CHECK TABLE: si leggono tutte le righe e si controllano chiave primaria, NOT NULL, UNIQUE e chiavi esterne
 static void maint_check(MaintOut* m, const char* db, TableSchema* ts) {
-    char q[1200], err[300], msg[400];
+    char q[1200], err[300], msg[900];
     int errors = 0;
     snprintf(q, sizeof(q), "SELECT COUNT(*) FROM `%s`", ts->name);
     long long rows = maint_count(q, err, sizeof(err));
@@ -478,7 +478,7 @@ static void maint_check(MaintOut* m, const char* db, TableSchema* ts) {
 QueryResult* exec_table_maint(ASTNode* stmt) {
     Database* d = catalog_current_db(engine_state_default()->catalog);
     if (!d) return result_error("No database selected");
-    char dbname[64];
+    char dbname[SV_MAX_NAME_LEN];
     sv_strlcpy(dbname, sizeof(dbname), d->name);
     const char* op = stmt->maint.op;
     char opl[12];
@@ -499,7 +499,7 @@ QueryResult* exec_table_maint(ASTNode* stmt) {
         const char* tn = stmt->maint.tables[i];
         TableSchema* ts = catalog_get_table(engine_state_default()->catalog, dbname, tn);
         if (!ts) { maint_row(&m, tn, opl, "Error", "Table doesn't exist"); continue; }
-        char msg[200], err[300], q[200];
+        char msg[600], err[300], q[SV_MAX_NAME_LEN + 32];
         if (!strcmp(op, "CHECK")) { maint_check(&m, dbname, ts); continue; }
         // ANALYZE / REPAIR / OPTIMIZE: conteggio esatto delle righe (statistiche dell'ottimizzatore) e indici ricostruiti
         snprintf(q, sizeof(q), "SELECT COUNT(*) FROM `%s`", ts->name);

@@ -32,7 +32,7 @@ typedef struct {
     int    kind;                // 0 UPDATE, 1 DELETE, 2 INSERT
     bool   matched;
     char*  cond;                // AND ... (NULL = nessuna)
-    char (*cols)[64];           // UPDATE SET / INSERT (colonne): liste dinamiche (P3.12: 32, e 2,3 KB per clausola)
+    char (*cols)[SV_MAX_NAME_LEN];           // UPDATE SET / INSERT (colonne): liste dinamiche (P3.12: 32, e 2,3 KB per clausola)
     char** vals;
     int    n, ncols, cap;
     bool   has_cols;
@@ -62,7 +62,7 @@ typedef struct WindowSpec {
     int             fs, fe;        // FB_* di inizio e fine
     int64_t         fs_off, fe_off;// n di "n PRECEDING / n FOLLOWING"
     int             slot;          // posizione fra le funzioni finestra della query (executor)
-    char            ref[64];       // OVER nome: finestra definita nella clausola WINDOW (risolta dal parser)
+    char            ref[SV_MAX_NAME_LEN];       // OVER nome: finestra definita nella clausola WINDOW (risolta dal parser)
     bool            range_time;    // RANGE INTERVAL n unità PRECEDING: fs_off / fe_off in secondi
 } WindowSpec;
 
@@ -93,8 +93,8 @@ typedef enum { OP_EQ, OP_NEQ, OP_LT, OP_GT, OP_LE, OP_GE,
 typedef struct ASTExpr {
     ExprType type;
     OpType   op;
-    char     col_name[64];
-    char     table_name[64];
+    char     col_name[SV_MAX_NAME_LEN];
+    char     table_name[SV_MAX_NAME_LEN];
     union {
         int64_t  int_val;
         double   float_val;
@@ -109,7 +109,7 @@ typedef struct ASTExpr {
     int16_t  fmine;           // EXPR_FUNC: cache dell'executor (0 = da calcolare, k > 0 = g_my_funcs[k - 1], -1 = fuori da
                               // eval_mysql): prima 115 strcmp per riga per ogni funzione fuori elenco (CR-M2)
     char     func[32];        // EXPR_AGG / EXPR_FUNC: nome della funzione (maiuscolo)
-    char     alias[64];       // SELECT ... AS alias
+    char     alias[SV_MAX_ALIAS_LEN];       // SELECT ... AS alias
     bool     alias_auto;      // alias = nome della colonna come MySQL (testo scritto), non scritto con AS: ORDER BY /
                               // GROUP BY / HAVING non lo usano per risolvere i nomi
     // risoluzione fatta dall'executor prima di eseguire (EXPR_COLUMN):
@@ -137,7 +137,7 @@ void frame_text(const WindowSpec* w, char* buf, size_t n);
 enum { ALT_NONE, ALT_TYPE, ALT_SET_DEFAULT, ALT_DROP_DEFAULT, ALT_SET_NOT_NULL, ALT_DROP_NOT_NULL };
 
 typedef struct {
-    char     name[64];
+    char     name[SV_MAX_NAME_LEN];
     char     type[32];
     int      size;
     bool     nullable;
@@ -155,22 +155,22 @@ typedef struct {
 
 // KEY / INDEX / FULLTEXT KEY di CREATE TABLE (UNIQUE KEY diventa un vincolo)
 typedef struct {
-    char     name[64];
+    char     name[SV_MAX_NAME_LEN];
     int      ncols;
-    char     cols[SV_MAX_KEY_COLS][64];
+    char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
     bool     fulltext;
 } TableKeyDef;
 #define SV_MAX_KEY_DEFS SV_MAX_INDEXES       // KEY / INDEX in CREATE TABLE (lista dinamica, P3.12)
 
 // vincolo di CREATE TABLE / ALTER TABLE ADD CONSTRAINT (di colonna o di tabella)
 typedef struct {
-    char     name[64];               // CONSTRAINT nome ("" = generato)
+    char     name[SV_MAX_NAME_LEN];               // CONSTRAINT nome ("" = generato)
     int      kind;                   // CONS_PRIMARY, CONS_UNIQUE, CONS_FOREIGN, CONS_CHECK (schema.h)
     int      ncols;
-    char     cols[SV_MAX_KEY_COLS][64];
-    char     ref_table[64];
+    char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
+    char     ref_table[SV_MAX_NAME_LEN];
     int      nref;
-    char     ref_cols[SV_MAX_KEY_COLS][64];        // vuoto: la chiave primaria della tabella riferita
+    char     ref_cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];        // vuoto: la chiave primaria della tabella riferita
     int      on_delete, on_update;   // FkAction
     char     check[512];             // testo della condizione
 } ConstraintDef;
@@ -181,7 +181,7 @@ typedef struct {
 enum { TFC_PATH, TFC_ORDINALITY, TFC_EXISTS, TFC_NESTED };
 enum { TFE_NULL, TFE_DEFAULT, TFE_ERROR };     // ON EMPTY / ON ERROR
 typedef struct {
-    char      name[64];
+    char      name[SV_MAX_NAME_LEN];
     int       kind;            // TFC_*
     ColumnDef def;
     char      path[256];
@@ -197,30 +197,30 @@ typedef struct TableFunc {
     TFCol*    cols;            // JSON_TABLE: COLUMNS (...), con le NESTED PATH appiattite
     int       ncols;
     int       nout;            // colonne prodotte
-    char    (*colnames)[64];   // alias(colonne) (heap; P3.12: erano 8)
+    char    (*colnames)[SV_MAX_NAME_LEN];   // alias(colonne) (heap; P3.12: erano 8)
     int       ncolnames, cap_colnames;
 } TableFunc;
 
 typedef struct {
     ASTExpr*   condition;      // ON (NULL = prodotto cartesiano)
     JoinType   type;
-    char       table_name[64];
-    char       alias[64];      // "" = nessun alias
+    char       table_name[SV_MAX_NAME_LEN];
+    char       alias[SV_MAX_NAME_LEN];      // "" = nessun alias
     struct ASTNode* sub;       // JOIN (SELECT ...) alias: tabella derivata
     bool       natural;        // NATURAL JOIN: uguaglianza sulle colonne con lo stesso nome
-    char     (*using_cols)[64];    // JOIN ... USING (colonne) (heap; P3.12: erano 8)
+    char     (*using_cols)[SV_MAX_NAME_LEN];    // JOIN ... USING (colonne) (heap; P3.12: erano 8)
     int        nusing, cap_using;
     bool       using_built;    // condizione ON già costruita da NATURAL / USING
     bool       lateral;        // LATERAL (subquery) / CROSS APPLY / OUTER APPLY: ricalcolata per ogni riga a sinistra
     TableFunc* tf;             // JOIN JSON_TABLE(...) / GENERATE_SERIES(...) (sempre laterale)
-    char       table_db[64];   // JOIN db.tabella ("" = il database corrente)
+    char       table_db[SV_MAX_NAME_LEN];   // JOIN db.tabella ("" = il database corrente)
 } ASTJoin;
 
 // WITH nome AS (SELECT ...)
 typedef struct {
-    char            name[64];
+    char            name[SV_MAX_NAME_LEN];
     struct ASTNode* node;
-    char          (*cols)[64];     // WITH nome (colonne) AS ... (heap; P3.12: erano 16)
+    char          (*cols)[SV_MAX_NAME_LEN];     // WITH nome (colonne) AS ... (heap; P3.12: erano 16)
     int             ncols, cap_cols;
     bool            recursive;     // WITH RECURSIVE
     void*           work;          // durante il calcolo ricorsivo: righe dell'iterazione precedente
@@ -244,10 +244,10 @@ enum { INS_NORMAL, INS_IGNORE, INS_REPLACE };
 typedef struct ASTNode {
     StmtType type;
     bool     if_exists;        // DROP ... IF EXISTS / CREATE ... IF NOT EXISTS
-    char     qual_db[64];      // database dei nomi qualificati (shop.prodotto); "" = quello corrente
+    char     qual_db[SV_MAX_NAME_LEN];      // database dei nomi qualificati (shop.prodotto); "" = quello corrente
     bool     qual_mixed;       // anche tabelle senza database: valide solo se il corrente è qual_db
     // tutti i database nominati (shop.prodotto JOIN uni.esame): i permessi si controllano su ognuno
-    char   (*qual_dbs)[64];         // database nominati dallo statement (heap, NULL se nessuno; permessi)
+    char   (*qual_dbs)[SV_MAX_NAME_LEN];         // database nominati dallo statement (heap, NULL se nessuno; permessi)
     int      nqual_dbs;
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
     int      set_evsched;      // NODE_SET: event_scheduler = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato)
@@ -265,15 +265,15 @@ typedef struct ASTNode {
     struct ASTExpr** returning;
     int      nret;
     // NODE_SET: assegnazioni di variabili di sessione (SET @a = 1, @b := 2)
-    char   (*set_names)[64];
+    char   (*set_names)[SV_MAX_NAME_LEN];
     struct ASTExpr** set_exprs;
     int      set_n;
     union {
         struct {
             ASTExpr**  columns;          // num_cols espressioni (lista dinamica dal P1.11, prima 64 al massimo)
             int        num_cols, cap_cols;
-            char       table_name[64];
-            char       table_alias[64];  // "" = nessun alias
+            char       table_name[SV_MAX_NAME_LEN];
+            char       table_alias[SV_MAX_NAME_LEN];  // "" = nessun alias
             char       show_like[128];   // SHOW TABLES / DATABASES LIKE 'p'
             bool       has_show_like;
             ASTExpr*   where;
@@ -287,7 +287,7 @@ typedef struct ASTNode {
             bool       distinct;
             bool       calc_found;     // SQL_CALC_FOUND_ROWS: FOUND_ROWS() = righe senza LIMIT
             // SELECT ... INTO v1, @v2: i valori dell'unica riga vanno nelle variabili (routine o sessione)
-            char     (*into)[64];          // SELECT … INTO variabili (heap; P3.12: erano 16)
+            char     (*into)[SV_MAX_NAME_LEN];          // SELECT … INTO variabili (heap; P3.12: erano 16)
             int        num_into, cap_into;
             ASTExpr**  group_exprs;    // num_group (cap_group allocate)
             int        num_group, cap_group;
@@ -296,7 +296,7 @@ typedef struct ASTNode {
             int        num_joins, cap_joins;
             struct ASTNode* from_sub;  // FROM (SELECT ...) alias: tabella derivata
             TableFunc* from_tf;        // FROM JSON_TABLE(...) / GENERATE_SERIES(...) alias
-            char       table_db[64];   // FROM db.tabella: il database della prima sorgente ("" = corrente)
+            char       table_db[SV_MAX_NAME_LEN];   // FROM db.tabella: il database della prima sorgente ("" = corrente)
             // SELECT ... UNION [ALL] / INTERSECT / EXCEPT SELECT ...: catena dei rami.
             // Con set_next != NULL, ORDER BY e LIMIT di questo nodo valgono per l'intero risultato.
             struct ASTNode* set_next;
@@ -306,7 +306,7 @@ typedef struct ASTNode {
             int        num_ctes;
         } select_stmt;
         struct {
-            char       table_name[64];
+            char       table_name[SV_MAX_NAME_LEN];
             char**     columns;        // lista dinamica (P1.11)
             int        num_cols, cap_cols;
             ASTExpr**  values;         // num_rows * num_values espressioni (riga per riga)
@@ -314,15 +314,15 @@ typedef struct ASTNode {
             int        num_rows;
             struct ASTNode* select;    // INSERT INTO t [(colonne)] SELECT ...
             int        mode;           // INS_* (INSERT IGNORE, REPLACE)
-            char     (*dup_cols)[64];  // ON DUPLICATE KEY UPDATE col = espr, ... (num_dup, cap_dup allocate)
+            char     (*dup_cols)[SV_MAX_NAME_LEN];  // ON DUPLICATE KEY UPDATE col = espr, ... (num_dup, cap_dup allocate)
             ASTExpr**  dup_exprs;
             int        num_dup, cap_dup;
-            char       row_alias[64];  // VALUES (...) AS nuovo: nuovo.col = il valore proposto
+            char       row_alias[SV_MAX_NAME_LEN];  // VALUES (...) AS nuovo: nuovo.col = il valore proposto
         } insert_stmt;
         // P4.6: LOAD DATA [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t [FIELDS ...] [LINES ...]
         //        [IGNORE n LINES] [(colonne)] [SET colonna = espressione, ...]
         struct {
-            char       table_name[64];
+            char       table_name[SV_MAX_NAME_LEN];
             char*      path;            // il file (malloc)
             bool       local;           // LOCAL: sul protocollo MySQL il file arriva dal client; nel motore il percorso è del server
             int        mode;            // INS_NORMAL / INS_IGNORE / INS_REPLACE
@@ -333,15 +333,15 @@ typedef struct ASTNode {
             char*      lines_start;     // LINES STARTING BY (default "")
             long long  ignore_lines;    // IGNORE n LINES
             char*      charset;         // CHARACTER SET (accettato; i byte si leggono come sono)
-            char     (*columns)[64];    // colonne del file, nell'ordine dei campi (NULL = tutte, nell'ordine della tabella)
+            char     (*columns)[SV_MAX_NAME_LEN];    // colonne del file, nell'ordine dei campi (NULL = tutte, nell'ordine della tabella)
             int        num_cols, cap_cols;
             ASTExpr**  set_exprs;       // SET colonna = espressione (senza colonne del file), dopo i campi
-            char     (*set_cols)[64];
+            char     (*set_cols)[SV_MAX_NAME_LEN];
             int        num_sets, cap_sets;
         } load_stmt;
         struct {
-            char       table_name[64];
-            char     (*set_cols)[64];  // num_sets colonne (cap_sets allocate, come set_exprs / set_tables / set_texts)
+            char       table_name[SV_MAX_NAME_LEN];
+            char     (*set_cols)[SV_MAX_NAME_LEN];  // num_sets colonne (cap_sets allocate, come set_exprs / set_tables / set_texts)
             ASTExpr**  set_exprs;
             int        num_sets, cap_sets;
             ASTExpr*   where;
@@ -349,27 +349,27 @@ typedef struct ASTNode {
             char*      multi_from;            // "t1 a JOIN t2 b ON ..." (NULL = forma semplice)
             char*      multi_where;           // condizione (NULL = nessuna)
             char*      order_limit;           // "ORDER BY ... LIMIT n" (NULL = nessuno)
-            char     (*set_tables)[64];       // a.col: "a" ("" = non qualificata)
+            char     (*set_tables)[SV_MAX_NAME_LEN];       // a.col: "a" ("" = non qualificata)
             char**     set_texts;                // testo dell'espressione (multi-tabella / ORDER BY)
         } update_stmt;
         struct {
-            char       table_name[64];
+            char       table_name[SV_MAX_NAME_LEN];
             ASTExpr*   where;
             // MySQL: DELETE a, b FROM ..., DELETE FROM t AS x ..., ORDER BY / LIMIT
             char*      multi_from;
             char*      multi_where;
             char*      order_limit;
-            char     (*targets)[64];        // tabelle (o alias) da cui si cancella (heap; P3.12: erano 8)
+            char     (*targets)[SV_MAX_NAME_LEN];        // tabelle (o alias) da cui si cancella (heap; P3.12: erano 8)
             int        num_targets, cap_targets;
         } delete_stmt;
         struct {
-            char       db_name[64];
+            char       db_name[SV_MAX_NAME_LEN];
         } create_db;
         struct {
-            char       db_name[64];
+            char       db_name[SV_MAX_NAME_LEN];
         } drop_db;
         struct {
-            char       table_name[64];
+            char       table_name[SV_MAX_NAME_LEN];
             ColumnDef* columns;               // lista dinamica (P1.11: fino a SV_MAX_COLUMNS colonne)
             int        num_columns, cap_columns;
             ConstraintDef* cons;              // num_cons (ast_cons_add): prima 16 dentro ogni ASTNode (27 KB)
@@ -381,25 +381,25 @@ typedef struct ASTNode {
             long long  auto_increment;        // AUTO_INCREMENT = n
             bool       temporary;             // CREATE TEMPORARY TABLE
             struct ASTNode* as_select;        // CREATE TABLE t AS SELECT ...
-            char       like_table[64];        // CREATE TABLE t LIKE s
+            char       like_table[SV_MAX_NAME_LEN];        // CREATE TABLE t LIKE s
         } create_table;
         struct {
-            char       table_name[64];
-            char       new_name[64];          // RENAME TO
-            ConstraintDef add;                // ADD [CONSTRAINT nome] vincolo
+            char       table_name[SV_MAX_NAME_LEN];
+            char       new_name[SV_MAX_NAME_LEN];          // RENAME TO
+            ConstraintDef* add;               // ADD [CONSTRAINT nome] vincolo (heap: 7 KB, solo con has_add)
             bool       has_add;
-            char       drop_constraint[64];   // DROP CONSTRAINT nome
+            char       drop_constraint[SV_MAX_NAME_LEN];   // DROP CONSTRAINT nome
             int        drop_kind;             // 0 = qualunque vincolo (DROP CONSTRAINT); CONS_CHECK / CONS_FOREIGN per
                                               // DROP CHECK / DROP FOREIGN KEY (AUD-7: prima toglievano qualunque vincolo)
             struct ASTNode* add_column;       // ADD [COLUMN] definizione (nodo CREATE TABLE con una colonna)
-            char       add_after[64];         // ... AFTER colonna (MySQL): la colonna nuova va dopo quella
+            char       add_after[SV_MAX_NAME_LEN];         // ... AFTER colonna (MySQL): la colonna nuova va dopo quella
             bool       add_first;             // ... FIRST: la colonna nuova va per prima
-            char       drop_column[64];       // DROP [COLUMN] nome
-            char       rename_from[64];       // RENAME COLUMN vecchio TO nuovo
-            char       rename_to[64];
+            char       drop_column[SV_MAX_NAME_LEN];       // DROP [COLUMN] nome
+            char       rename_from[SV_MAX_NAME_LEN];       // RENAME COLUMN vecchio TO nuovo
+            char       rename_to[SV_MAX_NAME_LEN];
             // ALTER [COLUMN] nome TYPE t | SET DEFAULT v | DROP DEFAULT | SET NOT NULL | DROP NOT NULL
             // (MODIFY [COLUMN] nome tipo: come TYPE)
-            char       alter_col[64];
+            char       alter_col[SV_MAX_NAME_LEN];
             int        alter_kind;            // ALT_*
             ColumnDef  alter_def;             // tipo e dimensione (TYPE) o valore (SET DEFAULT)
             int8_t     modify_nn;             // MODIFY / CHANGE: 1 NOT NULL, -1 NULL, 0 non detto (applicati con il tipo,
@@ -415,68 +415,68 @@ typedef struct ASTNode {
             bool       opt_convert;           // CONVERT TO CHARACTER SET x [COLLATE y]: anche tutte le colonne di testo
         } alter_table;
         struct {
-            char       table_name[64];
+            char       table_name[SV_MAX_NAME_LEN];
             bool       temporary;             // DROP TEMPORARY TABLE
-            char     (*more)[64];             // DROP TABLE a, b, c: le tabelle dopo la prima (heap)
+            char     (*more)[SV_MAX_NAME_LEN];             // DROP TABLE a, b, c: le tabelle dopo la prima (heap)
             int        nmore, cap_more;
         } drop_table;
         struct {
-            char       index_name[64];
-            char       table_name[64];
-            char       col_name[64];              // la prima colonna (quella con cui si cerca)
-            char       cols[SV_MAX_KEY_COLS][64]; // tutte le colonne (AUD-5: prima al più 8, le altre perse)
+            char       index_name[SV_MAX_NAME_LEN];
+            char       table_name[SV_MAX_NAME_LEN];
+            char       col_name[SV_MAX_NAME_LEN];              // la prima colonna (quella con cui si cerca)
+            char     (*cols)[SV_MAX_NAME_LEN];             // ncols colonne (heap; AUD-5: prima al più 8, le altre perse)
             int        ncols;
         } create_index;
         struct {
-            char       index_name[64];
-            char       table_name[64];
+            char       index_name[SV_MAX_NAME_LEN];
+            char       table_name[SV_MAX_NAME_LEN];
         } drop_index;
         struct {
-            char       view_name[64];
+            char       view_name[SV_MAX_NAME_LEN];
             char*      definition;     // malloc'd (fino a SV_MAX_SQL_LEN): prima 64 KB dentro ogni ASTNode
             bool       replace;        // CREATE OR REPLACE VIEW
             bool       alter;          // ALTER VIEW: la vista deve esistere
         } create_view;
         struct {
-            char       view_name[64];
+            char       view_name[SV_MAX_NAME_LEN];
         } drop_view;
         struct {
-            char       db_name[64];
+            char       db_name[SV_MAX_NAME_LEN];
         } use_stmt;
         struct {
-            char       name[64];
+            char       name[SV_MAX_NAME_LEN];
         } savepoint;
         struct {
-            char       name[64];
+            char       name[SV_MAX_NAME_LEN];
         } rollback_to;
         struct {
-            char       name[64];
-            char       table_name[64];
+            char       name[SV_MAX_NAME_LEN];
+            char       table_name[SV_MAX_NAME_LEN];
             bool       before;
             char       event[16];
             char*      body;           // malloc'd (fino a SV_MAX_SQL_LEN; anche il testo delle routine)
         } create_trigger;
         struct {
-            char       name[64];
+            char       name[SV_MAX_NAME_LEN];
             bool       is_function;     // DROP FUNCTION (NODE_DROP_PROCEDURE)
         } drop_trigger;
         // CREATE SEQUENCE s [START WITH n] [INCREMENT BY k] [MINVALUE m] [MAXVALUE x] [CYCLE], ALTER ... RESTART, DROP
         struct {
-            char       name[64];
+            char       name[SV_MAX_NAME_LEN];
             int        op;                  // 0 CREATE, 1 DROP, 2 ALTER
             long long  start, inc, minv, maxv, restart_with;
             bool       has_start, has_inc, has_min, has_max, cycle, has_cycle, restart, has_restart_with;
         } seq;
         // MERGE: le parti come testo SQL (eseguite come INSERT / UPDATE / DELETE)
         struct {
-            char       target[64], talias[64], salias[64];
+            char       target[SV_MAX_NAME_LEN], talias[SV_MAX_NAME_LEN], salias[SV_MAX_NAME_LEN];
             char*      source;              // tabella o (subquery), con " AS alias[(colonne)]"
             char*      on;
             MergeWhen* when;                // clausole WHEN (P3.12: erano 8 dentro il nodo, 18 KB)
             int        nwhen, cap_when;
         } merge;
         struct {
-            char       name[64];
+            char       name[SV_MAX_NAME_LEN];
             ASTExpr**  args;                // heap (P3.12: erano 32 dentro il nodo)
             int        nargs, cap_args;
         } call;
@@ -485,8 +485,8 @@ typedef struct ASTNode {
         } backup;
         struct {
             int        op;             // 0 CREATE, 1 ALTER, 2 DROP
-            char       name[64];
-            char       rename[64];     // ALTER EVENT ... RENAME TO nome ("" = no)
+            char       name[SV_MAX_NAME_LEN];
+            char       rename[SV_MAX_NAME_LEN];     // ALTER EVENT ... RENAME TO nome ("" = no)
             bool       has_schedule;
             struct ASTExpr* at;        // ON SCHEDULE AT espressione (una volta)
             struct ASTExpr* every;     // ON SCHEDULE EVERY quantità unità [STARTS ...] [ENDS ...]
@@ -497,11 +497,11 @@ typedef struct ASTNode {
             int        status;         // -1 = non detto, 0 DISABLE, 1 ENABLE, 2 DISABLE ON SLAVE
             char*      comment;        // NULL = non detto
             char*      body;           // l'istruzione dopo DO (NULL = non detta: ALTER)
-            char       definer[64];    // messo da db_api: l'utente della sessione ("" = root)
+            char       definer[SV_MAX_NAME_LEN];    // messo da db_api: l'utente della sessione ("" = root)
         } event;
         struct {
             char       op[12];         // CHECK, ANALYZE, OPTIMIZE, REPAIR
-            char     (*tables)[64];   // heap
+            char     (*tables)[SV_MAX_NAME_LEN];   // heap
             int        ntables, cap_tables;
         } maint;
         struct {
@@ -558,15 +558,15 @@ typedef enum { TS_SQL, TS_SET, TS_SIGNAL, TS_IF,
 typedef struct TrigStmt {
     TrigStmtKind      kind;
     ASTNode*          sql;          // TS_SQL; TS_CURSOR: la SELECT
-    char              col[64];      // TS_SET: colonna di NEW
+    char              col[SV_MAX_NAME_LEN];      // TS_SET: colonna di NEW
     ASTExpr*          expr;         // TS_SET / TS_RETURN / DEFAULT di TS_DECLARE: valore; TS_SIGNAL: messaggio (NULL = RESIGNAL)
     ASTExpr*          cond;         // TS_IF / TS_WHILE / TS_REPEAT (UNTIL)
     struct TrigStmt** then_v;       // TS_IF: THEN; blocchi e cicli: corpo; TS_HANDLER: l'istruzione
     int               nthen;
     struct TrigStmt** else_v;       // ELSEIF diventa un IF dentro l'ELSE
     int               nelse;
-    char              label[64];    // etichetta di blocco / ciclo; LEAVE / ITERATE: destinazione; cursore
-    char            (*names)[64];   // TS_DECLARE: variabili; TS_ASSIGN / TS_FETCH: destinazioni
+    char              label[SV_MAX_NAME_LEN];    // etichetta di blocco / ciclo; LEAVE / ITERATE: destinazione; cursore
+    char            (*names)[SV_MAX_NAME_LEN];   // TS_DECLARE: variabili; TS_ASSIGN / TS_FETCH: destinazioni
     int               nnames;
     struct ASTExpr**  exprs;        // TS_ASSIGN: un valore per destinazione
     ColumnDef*        vdef;         // TS_DECLARE: tipo
@@ -578,7 +578,7 @@ typedef struct TrigStmt {
 typedef struct {
     bool       success;
     char       error[256];
-    char     (*of_cols)[64];       // UPDATE OF colonne (heap; P3.12: erano 8)
+    char     (*of_cols)[SV_MAX_NAME_LEN];       // UPDATE OF colonne (heap; P3.12: erano 8)
     int        n_of, cap_of;
     bool       for_each_row;        // false = FOR EACH STATEMENT
     ASTExpr*   when;
@@ -589,7 +589,7 @@ typedef struct {
 // parametro di una routine: IN / OUT / INOUT nome tipo
 enum { PARAM_IN, PARAM_OUT, PARAM_INOUT };
 typedef struct {
-    char      name[64];
+    char      name[SV_MAX_NAME_LEN];
     int       mode;
     ColumnDef def;
 } RoutineParam;

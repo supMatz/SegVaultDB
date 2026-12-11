@@ -18,7 +18,7 @@ SCOPO: modifica dei dati nella griglia dei risultati (come phpMyAdmin / DBeaver)
 #define GE_MAX_KEY    16           // = SV_MAX_KEY_COLS
 
 typedef struct {
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     int  key[GE_MAX_KEY];        // colonne del risultato che formano la chiave primaria
     int  nkey;
     bool key_ok;                 // la chiave primaria è tutta nel risultato
@@ -27,7 +27,7 @@ typedef struct {
 
 typedef struct {
     const QueryResult* r;
-    char    db[64];
+    char    db[SV_MAX_NAME_LEN];
     GeTable t[GE_MAX_TABLES];
     int     nt;
     int     col_table[GE_MAX_COLS];        // tabella di ogni colonna del risultato (-1 = calcolata)

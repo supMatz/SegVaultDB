@@ -33,7 +33,7 @@ static void wait_lock_change(unsigned long long seq, double deadline) {
 
 
 static void ls_add(LockSet* ls, int db, const char* name, uint8_t mode) {
-    char low[64];
+    char low[SV_MAX_NAME_LEN];
     size_t l = strlen(name);
     if (l >= sizeof(low)) l = sizeof(low) - 1;
     for (size_t i = 0; i < l; i++) low[i] = (char)tolower((unsigned char)name[i]);
@@ -544,7 +544,7 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
                 if (ts->columns[fc].has_default && strcasecmp(ts->columns[fc].default_val, "NULL")) nk = -1;
                 continue;
             }
-            char low[64];
+            char low[SV_MAX_NAME_LEN];
             size_t ll = strlen(pt->name);
             if (ll >= sizeof(low)) ll = sizeof(low) - 1;
             for (size_t q = 0; q < ll; q++) low[q] = (char)tolower((unsigned char)pt->name[q]);
@@ -560,7 +560,7 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
                 LkReq q;
                 q.db = ls->r[0].db;
                 q.mode = LK_S;
-                snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", low, kt);
+                snprintf(q.table, sizeof(q.table), "%.192s\x1f%.23s", low, kt);
                 bool dup = false;
                 for (int j = 0; j < npar && !dup; j++) dup = !strcmp(par[j].table, q.table);
                 if (!dup) par[npar++] = q;
@@ -568,28 +568,39 @@ static void row_lock_refine(const ASTNode* st, LockSet* ls) {
         }
     }
     if (nk < 0 || nk + npar + 2 > MAX_STMT_LOCKS) { free(keys); free(par); return; }
-    LkReq tab = ls->r[0], glob = ls->r[ls->n - 1];
-    tab.mode = LK_IX;
-    ls->n = 0;
-    ls->r[ls->n++] = tab;
+    // sul posto, senza copiare le voci intere (P3.12: 232 byte l'una): la tabella resta in r[0], la globale in fondo
+    LkReq* tab = &ls->r[0];
+    uint8_t gmode = ls->r[ls->n - 1].mode;
+    tab->mode = LK_IX;
+    ls->n = 1;
     for (int j = 0; j < npar; j++) ls->r[ls->n++] = par[j];
     free(par);
+    size_t tl = strlen(tab->table);
     for (int k = 0; k < nk; k++) {
-        LkReq q;
-        q.db = tab.db;
-        q.mode = LK_X;
-        snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", tab.table, keys[k]);
+        LkReq* q = &ls->r[ls->n];
+        size_t kl = strlen(keys[k]);
+        if (tl + 1 + kl >= sizeof(q->table)) kl = sizeof(q->table) - tl - 2;
+        q->db = tab->db;
+        q->mode = LK_X;
+        memcpy(q->table, tab->table, tl);
+        q->table[tl] = '\x1f';
+        memcpy(q->table + tl + 1, keys[k], kl);
+        q->table[tl + 1 + kl] = '\0';
         bool dup = false;
-        for (int j = 1; j < ls->n && !dup; j++) dup = !strcmp(ls->r[j].table, q.table);
-        if (!dup) ls->r[ls->n++] = q;
+        for (int j = 1; j < ls->n && !dup; j++) dup = !strcmp(ls->r[j].table, q->table);
+        if (!dup) ls->n++;
     }
-    ls->r[ls->n++] = glob;
+    LkReq* glob = &ls->r[ls->n++];
+    glob->db = -1;
+    glob->mode = gmode;
+    glob->table[0] = '*';
+    glob->table[1] = '\0';
     g_row_stmts++;
     free(keys);
     if (uq_delete) {
         g_uq.on = true;
-        g_uq.db = tab.db;
-        sv_strlcpy(g_uq.lk_table, sizeof(g_uq.lk_table), tab.table);
+        g_uq.db = tab->db;
+        sv_strlcpy(g_uq.lk_table, sizeof(g_uq.lk_table), tab->table);
         sv_strlcpy(g_uq.table, sizeof(g_uq.table), ts->name);
         sv_strlcpy(g_uq.dbname, sizeof(g_uq.dbname), d->name);
     }
@@ -640,7 +651,7 @@ bool uq_lock_deleted(uint64_t after) {
             LkReq q;
             q.db = g_uq.db;
             q.mode = LK_X;
-            snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", g_uq.lk_table, key);
+            snprintf(q.table, sizeof(q.table), "%.192s\x1f%.23s", g_uq.lk_table, key);
             ok = lk_try(owner, &q, 1);
         }
         tuple_free_with_schema(t, ts);
@@ -694,7 +705,7 @@ static void row_lock_select(const ASTNode* st, const TokenList* tl, LockSet* ls)
         LkReq q;
         q.db = tab.db;
         q.mode = share ? LK_S : LK_X;
-        snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", tab.table, keys[k]);
+        snprintf(q.table, sizeof(q.table), "%.192s\x1f%.23s", tab.table, keys[k]);
         bool dup = false;
         for (int j = 1; j < ls->n && !dup; j++) dup = !strcmp(ls->r[j].table, q.table);
         if (!dup) ls->r[ls->n++] = q;
@@ -769,7 +780,7 @@ QueryResult* skip_locked_rows(ASTNode* st, const LockSet* ls) {
             q.db = ls->skip_db;
             q.mode = LK_X;
             if (!r->rows[i].cells[pc].is_null && row_key_of_value(&ts->columns[ci], r->rows[i].cells[pc].value, key, sizeof(key))) {
-                snprintf(q.table, sizeof(q.table), "%.63s\x1f%.23s", ls->skip_table, key);
+                snprintf(q.table, sizeof(q.table), "%.192s\x1f%.23s", ls->skip_table, key);
                 keep = lk_try(owner, &q, 1);
             }
         }
@@ -805,7 +816,7 @@ static bool ls_add_mdl(LockSet* ls, uint8_t mode) {
         if (ls->r[i].db < 0 || strchr(ls->r[i].table, '\x1f')) continue;
         LkReq* m = &ls->r[ls->n++];
         m->db = ls->r[i].db;
-        snprintf(m->table, sizeof(m->table), "\x1d%.63s", ls->r[i].table);
+        snprintf(m->table, sizeof(m->table), "\x1d%.192s", ls->r[i].table);
         m->mode = mode;
     }
     return true;

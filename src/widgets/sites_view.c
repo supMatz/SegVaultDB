@@ -216,7 +216,7 @@ static void draw_card(SitesView* v, int i, Rect c) {
         ui_icon_chevron(win, x + w - 12, y + 10, 7, CHEVRON_DOWN, fg);
         x += w + 6;
     }
-    if (s->db[0]) { char dl[80]; snprintf(dl, sizeof(dl), "DB %s", s->db); chip(v, &x, y, dl, TH_TEXT_MUTED, TH_SURFACE_2); }
+    if (s->db[0]) { char dl[SV_MAX_NAME_LEN + 4]; snprintf(dl, sizeof(dl), "DB %s", s->db); chip(v, &x, y, dl, TH_TEXT_MUTED, TH_SURFACE_2); }
     if (s->proc[0]) chip(v, &x, y, "runs a command", TH_TEXT_MUTED, TH_SURFACE_2);
     if (v->https_port) chip(v, &x, y, "HTTPS", TH_TEXT_MUTED, TH_SURFACE_2);
     // azioni

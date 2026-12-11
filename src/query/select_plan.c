@@ -250,7 +250,7 @@ static bool source_materialize(ExecCtx* x, Source* s, ASTNode* q, int depth, con
         for (int i = 0; i < sp->nout; i++) {
             const char* cn = sp->out[i].name;
             const char* dot = strrchr(cn, '.');
-            snprintf(ts->columns[i].name, sizeof(ts->columns[i].name), "%.63s", dot ? dot + 1 : cn);
+            sv_strlcpy(ts->columns[i].name, sizeof(ts->columns[i].name), dot ? dot + 1 : cn);
             ts->columns[i].type = parse_type(out_type_name(sp, i, &rows, true));
             ts->columns[i].nullable = true;
         }
@@ -384,7 +384,7 @@ static int cte_recursive(ExecCtx* x, Source* s, ASTCte* c, const CteScope* sc, i
         for (int j = 0; j < step.ncols; j++) {
             const char* cn = c->ncols ? c->cols[j] : anchor_plan->out[j].name;
             const char* dot = strrchr(cn, '.');
-            snprintf(ts->columns[j].name, sizeof(ts->columns[j].name), "%.63s", dot ? dot + 1 : cn);
+            sv_strlcpy(ts->columns[j].name, sizeof(ts->columns[j].name), dot ? dot + 1 : cn);
             DataType t = parse_type(out_type_name(anchor_plan, j, &step, true));
             if (t == SV_TYPE_INT && anchor_plan->out[j].src_type < 0) t = SV_TYPE_BIGINT;   // i calcoli possono crescere
             ts->columns[j].type = t;
@@ -446,7 +446,7 @@ static bool source_open(ExecCtx* x, Database* db, Source* s, const char* table, 
     memset(s, 0, sizeof(*s));
     if (tdb && tdb[0] && !derived) {                       // db.tabella: quel database (anche diverso dal corrente)
         db = catalog_get_db(x->catalog, tdb);
-        if (!db) { snprintf(err, errn, "Unknown database '%.63s'", tdb); return false; }
+        if (!db) { snprintf(err, errn, "Unknown database '%s'", tdb); return false; }
         sv_strlcpy(s->db, sizeof(s->db), db->name);
     }
     sv_strlcpy(s->table, sizeof(s->table), table);
@@ -762,7 +762,7 @@ static bool lateral_open(SelectPlan* p, int k, ASTNode* sub, const TableFunc* tf
         for (int i = 0; i < s->lat_plan->nout; i++) {
             const char* cn = s->lat_plan->out[i].name;
             const char* dot = strrchr(cn, '.');
-            snprintf(ts->columns[i].name, sizeof(ts->columns[i].name), "%.63s", dot ? dot + 1 : cn);
+            sv_strlcpy(ts->columns[i].name, sizeof(ts->columns[i].name), dot ? dot + 1 : cn);
             int st = s->lat_plan->out[i].src_type;
             ts->columns[i].type = st >= 0 ? (DataType)st : SV_TYPE_TEXT;   // le altre: decise dai primi valori
             ts->columns[i].nullable = true;
@@ -1035,13 +1035,13 @@ static void join_reorder(ExecCtx* x, ASTNode* n, const CteScope* scope) {
     ASTExpr* where = n->select_stmt.where;
     for (int j = 0; j < nj; j++) { where = jo_and(where, n->select_stmt.joins[j].condition); n->select_stmt.joins[j].condition = NULL; }
     n->select_stmt.where = where;
-    char tn[JO_MAX][64], al[JO_MAX][64], tdb[JO_MAX][64];
+    char tn[JO_MAX][SV_MAX_NAME_LEN], al[JO_MAX][SV_MAX_NAME_LEN], tdb[JO_MAX][SV_MAX_NAME_LEN];
     for (int i = 0; i < ns; i++) {
         const char* a = i == 0 ? n->select_stmt.table_alias : n->select_stmt.joins[i - 1].alias;
         const char* d = i == 0 ? n->select_stmt.table_db : n->select_stmt.joins[i - 1].table_db;
-        sv_strlcpy(tn[i], 64, S[i].table);
-        sv_strlcpy(al[i], 64, a);
-        sv_strlcpy(tdb[i], 64, d);
+        sv_strlcpy(tn[i], SV_MAX_NAME_LEN, S[i].table);
+        sv_strlcpy(al[i], SV_MAX_NAME_LEN, a);
+        sv_strlcpy(tdb[i], SV_MAX_NAME_LEN, d);
     }
     for (int k = 0; k < ns; k++) {
         int i = best[k];
@@ -1159,9 +1159,9 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
                 if (!a || !b2 || !eq) { free(a); free(b2); free(eq); ast_expr_free(cond); FAIL("Out of memory"); }
                 a->type = b2->type = EXPR_COLUMN;
                 sv_strlcpy(a->table_name, sizeof(a->table_name), p->src[ls].name);
-                snprintf(a->col_name, sizeof(a->col_name), "%.63s", names[u]);
+                snprintf(a->col_name, sizeof(a->col_name), "%s", names[u]);
                 sv_strlcpy(b2->table_name, sizeof(b2->table_name), R->name);
-                snprintf(b2->col_name, sizeof(b2->col_name), "%.63s", names[u]);
+                snprintf(b2->col_name, sizeof(b2->col_name), "%s", names[u]);
                 eq->type = EXPR_BINARY; eq->op = OP_EQ; eq->left = a; eq->right = b2; eq->depth = 1;
                 if (!cond) cond = eq;
                 else {
@@ -1316,7 +1316,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         }
         if (e->alias[0])                                                   sv_strlcpy(oc->name, sizeof(oc->name), e->alias);
         else if (e->type == EXPR_COLUMN && p->nsrc > 1 && e->outer == 0 && e->bound > 0) {
-            snprintf(oc->name, sizeof(oc->name), "%.64s.%.64s", p->src[BOUND_SRC(e->bound)].name, e->col_name);
+            snprintf(oc->name, sizeof(oc->name), "%s.%s", p->src[BOUND_SRC(e->bound)].name, e->col_name);
             oc->qualified = true;
         }
         else if (e->type == EXPR_COLUMN || (e->type == EXPR_FUNC && e->col_name[0]))   // (colonna di USING in un FULL JOIN)

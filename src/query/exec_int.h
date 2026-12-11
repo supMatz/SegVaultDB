@@ -480,7 +480,7 @@ typedef struct BindCtx {
 
 // ── sequenze (eval.c) ──
 typedef struct {
-    char db[64], name[64]; int64_t value, inc, minv, maxv, start; bool cycle, called;
+    char db[SV_MAX_NAME_LEN], name[SV_MAX_NAME_LEN]; int64_t value, inc, minv, maxv, start; bool cycle, called;
     // riserva (P3.9): NEXTVAL salva "res" (fino a 32 incrementi avanti) e poi dà i valori fino a lì senza scrivere il
     // file; dopo una caduta si riparte da res, quindi nessun valore già dato si ripete (resta un salto, come la
     // cache delle sequenze di PostgreSQL). Alla chiusura pulita si salva il valore esatto
@@ -579,7 +579,7 @@ typedef struct {
 
 enum { CTL_NONE, CTL_LEAVE, CTL_ITERATE, CTL_RETURN, CTL_EXIT };
 
-typedef struct { char name[64]; ASTNode* sql; QueryResult* res; int pos; bool open; } RtCursor;
+typedef struct { char name[SV_MAX_NAME_LEN]; ASTNode* sql; QueryResult* res; int pos; bool open; } RtCursor;
 typedef struct { TrigStmt* h; int level; } RtHandler;
 
 // Ambiente di un trigger o di una routine. Le variabili locali (parametri e DECLARE) sono le colonne
@@ -602,7 +602,7 @@ typedef struct TrigScope {
     int     nh;
     int     level;        // profondità dei blocchi BEGIN ... END
     int     ctl;          // CTL_*: LEAVE / ITERATE / RETURN / uscita da un handler EXIT
-    char    ctl_label[64];
+    char    ctl_label[SV_MAX_NAME_LEN];
     int     exit_level;
     EvalVal ret;
     bool    has_ret;
@@ -666,8 +666,6 @@ static inline void karena_free(KArena* a) {
 }
 
 typedef struct MemIndex {
-    char      db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
-    char      col[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];   // nome della colonna, o "a,b" per una chiave composta
     int       cols[SV_MAX_KEY_COLS];      // posizioni delle colonne della chiave
     int       ncols;
     StrMap    map;          // chiave -> posizione in lists (testi in arena, come lkeys)
@@ -695,6 +693,9 @@ typedef struct MemIndex {
     uint64_t  built_seq;    // sequenza delle modifiche (db_api) quando è stato costruito: un ROLLBACK che annulla
                             // modifiche più recenti lo scarta (le sue chiavi le includono senza diario)
     struct MemIndex* next;
+    // i nomi in fondo (3,5 KB dal P3.12): i campi letti a ogni statement (executor_index_bytes) restano vicini
+    char      db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
+    char      col[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];   // nome della colonna, o "a,b" per una chiave composta
 } MemIndex;
 extern MemIndex* g_mem_indexes;
 typedef struct { int cols[SV_MAX_KEY_COLS]; int n; bool primary; const char* name; } KeyDef;
@@ -759,7 +760,7 @@ typedef struct { OVal* v; int nrows, ncols, cap; Arena sa; bool sarena; } ORows;
 typedef struct {
     ASTExpr* e;
     bool     owned;          // creata per espandere *
-    char     name[160];
+    char     name[2 * SV_MAX_NAME_LEN + 2];
     int      src_type;       // tipo della colonna se è un riferimento diretto, altrimenti -1
     bool     qualified;      // name = "alias.colonna" scritto da SegVault (colonne omonime di più tabelle)
 } OutCol;

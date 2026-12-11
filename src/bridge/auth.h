@@ -84,7 +84,7 @@ const char* auth_user_name(int i);
 // permessi dati esattamente su db.table (senza ereditare da *.* o db.*)
 unsigned auth_grant_on(const char* user, const char* db, const char* table);
 int      auth_grant_count(const char* user);
-bool     auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs);   // db/table 64 byte
+bool     auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs);   // db/table SV_MAX_NAME_LEN byte
 
 void auth_sha256(const void* data, size_t n, uint8_t out[32]);
 const char* auth_priv_name(unsigned bit);

@@ -101,10 +101,10 @@ static TrigStmt* trig_new(ParserState* ps, TrigStmtKind k) {
 }
 
 static bool trig_add_name(ParserState* ps, TrigStmt* t, const char* name) {
-    char (*nn)[64] = sv_realloc(t->names, sizeof(*t->names) * (size_t)(t->nnames + 1));
+    char (*nn)[SV_MAX_NAME_LEN] = sv_realloc(t->names, sizeof(*t->names) * (size_t)(t->nnames + 1));
     if (!nn) { parse_fail(ps, "Out of memory", peek(ps)); return false; }
     t->names = nn;
-    copy_text(ps, t->names[t->nnames++], 64, name);
+    copy_text(ps, t->names[t->nnames++], SV_MAX_NAME_LEN, name);
     return true;
 }
 
@@ -283,7 +283,7 @@ static TrigStmt* parse_trig_declare(ParserState* ps) {
 
 static TrigStmt* parse_trig_stmt(ParserState* ps) {
     // etichetta: nome: BEGIN | WHILE | REPEAT | LOOP
-    char label[64] = "";
+    char label[SV_MAX_NAME_LEN] = "";
     if (peek(ps).type == TOK_IDENTIFIER && next_is(ps, 1, TOK_COLON)) {
         copy_text(ps, label, sizeof(label), consume(ps).text);
         consume(ps);
@@ -345,7 +345,7 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
         copy_text(ps, t->label, sizeof(t->label), c.text);
         if (!match(ps, TOK_INTO)) { parse_fail(ps, "Expected INTO after FETCH", peek(ps)); trig_stmt_free(t); return NULL; }
         do {
-            char nm[64];
+            char nm[SV_MAX_NAME_LEN];
             if (!parse_target(ps, nm, sizeof(nm)) || !trig_add_name(ps, t, nm)) { trig_stmt_free(t); return NULL; }
         } while (match(ps, TOK_COMMA));
         return t;
@@ -363,7 +363,7 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
         consume(ps);
         t->kind = TS_ASSIGN;
         do {
-            char nm[64];
+            char nm[SV_MAX_NAME_LEN];
             // prima lo spazio per l'espressione (NULL), poi il nome: se il SET è incompleto trig_stmt_free
             // libera exprs[0 .. nnames-1] senza leggere oltre l'array (trovato dal fuzzer)
             ASTExpr** ne = sv_realloc(t->exprs, sizeof(ASTExpr*) * (size_t)(t->nnames + 1));

@@ -332,7 +332,7 @@ typedef struct {
 typedef struct MyProc {
     bool       used, busy, kill_conn;
     uint32_t   id;
-    char       user[64], host[64], db[64];
+    char       user[64], host[64], db[SV_MAX_NAME_LEN];
     double     since;                   // inizio del comando in corso (o della connessione)
     char       info[200];               // istruzione in corso
     atomic_int cancel;

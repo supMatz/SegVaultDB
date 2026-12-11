@@ -13,6 +13,7 @@ SCOPO: lock delle tabelle per le transazioni concorrenti (locking a due fasi str
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "../../include/common.h"
 
 // modi (bit): S lettura, X scrittura, IX intenzione di scrivere alcune righe (P1.18: sulla tabella, con un lock X
 // per ogni riga toccata, voce "tabella\x1f<hash della chiave>"). IX è compatibile con IX, non con S né con X.
@@ -20,7 +21,7 @@ SCOPO: lock delle tabelle per le transazioni concorrenti (locking a due fasi str
 #define LK_X  2
 #define LK_IX 4
 #define LK_IS 8       // intenzione di leggere alcune righe (P1.18: padre di una chiave esterna): in conflitto solo con X
-#define LK_NAME_MAX 96    // nome di una voce: tabella (fino a 63) + separatore + hash della chiave
+#define LK_NAME_MAX (SV_MAX_NAME_LEN + 32)   // nome di una voce: tabella (fino a 192 byte) + separatore + hash della chiave
 
 typedef struct {
     int     db;            // indice del database nel catalogo

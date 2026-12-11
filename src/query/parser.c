@@ -65,7 +65,7 @@ Token table_tok(ParserState* ps) {
                 char m[64]; snprintf(m, sizeof(m), "Too many databases in one statement (max %d)", SV_MAX_STMT_DBS);
                 parse_fail(ps, m, t);
             }
-            else sv_strlcpy(ps->dbs[ps->ndbs++], 64, t.text);
+            else sv_strlcpy(ps->dbs[ps->ndbs++], SV_MAX_NAME_LEN, t.text);
         }
         return n;
     }
@@ -107,6 +107,17 @@ void copy_text(ParserState* ps, char* dst, size_t cap, const char* src) {
             ps->result->success = false;
         }
         n = cap - 1;
+    }
+    // P3.12: i campi dei nomi contano i caratteri come MySQL (64 per tabelle, colonne, indici; 256 per gli alias),
+    // non i byte: 64 lettere accentate occupano 128 byte ed entrano, la 65ª lettera no
+    size_t maxc = cap == SV_MAX_NAME_LEN ? SV_MAX_NAME_CHARS : cap == SV_MAX_ALIAS_LEN ? SV_MAX_ALIAS_CHARS : 0;
+    if (maxc && n < cap) {
+        size_t chars = 0;
+        for (size_t i = 0; i < n; i++) if (((unsigned char)src[i] & 0xC0) != 0x80) chars++;
+        if (chars > maxc && ps->result->success) {
+            snprintf(ps->result->error, sizeof(ps->result->error), "Identifier name '%.40s...' is too long", src);
+            ps->result->success = false;
+        }
     }
     memcpy(dst, src, n);
     dst[n] = '\0';
@@ -540,7 +551,7 @@ static ASTNode* parse_derived(ParserState* ps, char* name, size_t cap) {
     ps->depth--;
     if (!ps->result->success) return q;
     if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the subquery in FROM", peek(ps)); return q; }
-    char alias[64] = "";
+    char alias[SV_MAX_NAME_LEN] = "";
     parse_table_alias(ps, alias, sizeof(alias));
     if (alias[0] && peek(ps).type == TOK_LPAREN) derived_col_names(ps, q);
     copy_text(ps, name, cap, alias[0] ? alias : "subquery");
@@ -654,7 +665,7 @@ static TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap) {
     if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the table function", peek(ps));
     if (ps->result->success && !json && (t->nargs < 2 || t->nargs > 3)) parse_fail(ps, "GENERATE_SERIES(start, stop [, step])", fn);
     if (!ps->result->success) { tf_free(t); return NULL; }
-    char a[64] = "";
+    char a[SV_MAX_NAME_LEN] = "";
     parse_table_alias(ps, a, sizeof(a));
     if (a[0] && match(ps, TOK_LPAREN)) {                  // alias(colonne)
         do {
@@ -811,11 +822,11 @@ static void parse_select_into(ParserState* ps, ASTNode* n) {
             char m[60]; snprintf(m, sizeof(m), "Too many INTO variables (max %d)", SV_MAX_COLUMNS);
             parse_fail(ps, m, peek(ps)); return;
         }
-        char v[64];
+        char v[SV_MAX_NAME_LEN];
         Token at = peek(ps);
         if (!parse_target(ps, v, sizeof(v))) return;
         if (!names_push(ps, &n->select_stmt.into, &n->select_stmt.num_into, &n->select_stmt.cap_into, "")) { parse_fail(ps, "Out of memory", at); return; }
-        sv_strlcpy(n->select_stmt.into[n->select_stmt.num_into - 1], 64, v);
+        sv_strlcpy(n->select_stmt.into[n->select_stmt.num_into - 1], SV_MAX_NAME_LEN, v);
     } while (match(ps, TOK_COMMA));
 }
 
@@ -1335,12 +1346,12 @@ static bool upd_set_room(ParserState* ps, ASTNode* n) {
         return false;
     }
     if (k < n->update_stmt.cap_sets) return true;
-    int nc = n->update_stmt.cap_sets ? n->update_stmt.cap_sets * 2 : 8;
-    char (*c)[64] = sv_realloc(n->update_stmt.set_cols, sizeof(*c) * (size_t)nc);
+    int nc = n->update_stmt.cap_sets ? n->update_stmt.cap_sets * 2 : 4;   // 4 nomi: 772 byte, nella cache veloce di malloc
+    char (*c)[SV_MAX_NAME_LEN] = sv_realloc(n->update_stmt.set_cols, sizeof(*c) * (size_t)nc);
     if (c) n->update_stmt.set_cols = c;
     ASTExpr** e = c ? sv_realloc(n->update_stmt.set_exprs, sizeof(ASTExpr*) * (size_t)nc) : NULL;
     if (e) n->update_stmt.set_exprs = e;
-    char (*t)[64] = e ? sv_realloc(n->update_stmt.set_tables, sizeof(*t) * (size_t)nc) : NULL;
+    char (*t)[SV_MAX_NAME_LEN] = e ? sv_realloc(n->update_stmt.set_tables, sizeof(*t) * (size_t)nc) : NULL;
     if (t) n->update_stmt.set_tables = t;
     char** x = t ? sv_realloc(n->update_stmt.set_texts, sizeof(char*) * (size_t)nc) : NULL;
     if (!x) { parse_fail(ps, "Out of memory", peek(ps)); return false; }
@@ -1361,7 +1372,7 @@ static bool ins_dup_room(ParserState* ps, ASTNode* n, const char* what) {
     }
     if (k < n->insert_stmt.cap_dup) return true;
     int nc = n->insert_stmt.cap_dup ? n->insert_stmt.cap_dup * 2 : 8;
-    char (*c)[64] = sv_realloc(n->insert_stmt.dup_cols, sizeof(*c) * (size_t)nc);
+    char (*c)[SV_MAX_NAME_LEN] = sv_realloc(n->insert_stmt.dup_cols, sizeof(*c) * (size_t)nc);
     if (c) n->insert_stmt.dup_cols = c;
     ASTExpr** e = c ? sv_realloc(n->insert_stmt.dup_exprs, sizeof(ASTExpr*) * (size_t)nc) : NULL;
     if (!e) { parse_fail(ps, "Out of memory", peek(ps)); return false; }
@@ -1663,7 +1674,7 @@ static void parse_update(ParserState* ps, ASTNode* n) {
         Token cn = consume(ps);
         if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in SET", cn); return; }
         Token col = cn;
-        char qual[64] = "";
+        char qual[SV_MAX_NAME_LEN] = "";
         if (match(ps, TOK_DOT)) {                     // tabella.colonna
             copy_text(ps, qual, sizeof(qual), cn.text);
             col = consume(ps);
@@ -1730,7 +1741,7 @@ static bool merge_room(ParserState* ps, MergeWhen* w, int need) {
     }
     int nc = w->cap ? w->cap * 2 : 8;
     while (nc < need) nc *= 2;
-    char (*c)[64] = sv_realloc(w->cols, sizeof(*c) * (size_t)nc);
+    char (*c)[SV_MAX_NAME_LEN] = sv_realloc(w->cols, sizeof(*c) * (size_t)nc);
     if (c) w->cols = c;
     char** v = c ? sv_realloc(w->vals, sizeof(char*) * (size_t)nc) : NULL;
     if (!v) { parse_fail(ps, "Out of memory", peek(ps)); return false; }
@@ -1761,7 +1772,7 @@ static void parse_merge(ParserState* ps, ASTNode* n) {
         if (src.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the source table after USING", src); return; }
     }
     int src_end = ps->pos;
-    char sa[64] = "";
+    char sa[SV_MAX_NAME_LEN] = "";
     parse_table_alias(ps, sa, sizeof(sa));
     if (sa[0]) sv_strlcpy(n->merge.salias, sizeof(n->merge.salias), sa);
     else if (ps->tokens->tokens[st].type == TOK_IDENTIFIER) sv_strlcpy(n->merge.salias, sizeof(n->merge.salias), ps->tokens->tokens[st].text);
@@ -1808,7 +1819,7 @@ static void parse_merge(ParserState* ps, ASTNode* n) {
                 Token c = consume(ps);
                 if (c.type == TOK_IDENTIFIER && match(ps, TOK_DOT)) c = consume(ps);      // t.col
                 if (c.type != TOK_IDENTIFIER || !match(ps, TOK_EQ)) { parse_fail(ps, "Expected column = value", c); return; }
-                copy_text(ps, w->cols[w->n], 64, c.text);
+                copy_text(ps, w->cols[w->n], SV_MAX_NAME_LEN, c.text);
                 w->vals[w->n] = expr_text(ps);
                 if (!w->vals[w->n]) return;
                 w->n++;
@@ -1824,7 +1835,7 @@ static void parse_merge(ParserState* ps, ASTNode* n) {
                     Token c = consume(ps);
                     if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return; }
                     if (!merge_room(ps, w, k + 1)) return;
-                    copy_text(ps, w->cols[k++], 64, c.text);
+                    copy_text(ps, w->cols[k++], SV_MAX_NAME_LEN, c.text);
                     w->ncols = k;
                 } while (match(ps, TOK_COMMA));
                 if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); return; }
@@ -2038,7 +2049,7 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             Token tn = table_tok(ps);
             copy_text(ps, n->create_index.table_name, sizeof(n->create_index.table_name), tn.text);
             expect(ps, TOK_LPAREN);
-            char cols[SV_MAX_KEY_COLS][64];
+            char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
             int ncols = 0;
             while (ps->result->success) {
                 Token cn = consume(ps);
@@ -2055,21 +2066,31 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             }
             if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
             if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
-            for (int k = 0; k < ncols; k++) snprintf(n->create_index.cols[k], sizeof(n->create_index.cols[k]), "%.63s", cols[k]);
-            n->create_index.ncols = ncols;
+            if (ncols > 0 && ps->result->success) {
+                n->create_index.cols = sv_calloc((size_t)ncols, sizeof(*n->create_index.cols));
+                if (!n->create_index.cols) parse_fail(ps, "Out of memory", peek(ps));
+                else for (int k = 0; k < ncols; k++) sv_strlcpy(n->create_index.cols[k], sizeof(n->create_index.cols[k]), cols[k]);
+            }
+            n->create_index.ncols = n->create_index.cols ? ncols : 0;
             if (unique_index && ps->result->success) {
                 // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
-                char table[64], name[64];
+                char table[SV_MAX_NAME_LEN], name[SV_MAX_NAME_LEN];
                 sv_strlcpy(table, sizeof(table), n->create_index.table_name);
                 sv_strlcpy(name, sizeof(name), n->create_index.index_name);
+                free(n->create_index.cols);
                 memset(&n->alter_table, 0, sizeof(n->alter_table));
                 n->type = NODE_ALTER_TABLE;
                 sv_strlcpy(n->alter_table.table_name, sizeof(n->alter_table.table_name), table);
-                sv_strlcpy(n->alter_table.add.name, sizeof(n->alter_table.add.name), name);
-                n->alter_table.add.kind = CONS_UNIQUE;
-                n->alter_table.add.ncols = ncols;
-                for (int k = 0; k < ncols; k++) snprintf(n->alter_table.add.cols[k], sizeof(n->alter_table.add.cols[k]), "%.63s", cols[k]);
-                n->alter_table.has_add = true;
+                ConstraintDef* c = sv_calloc(1, sizeof(*c));
+                n->alter_table.add = c;
+                if (!c) parse_fail(ps, "Out of memory", peek(ps));
+                else {
+                    sv_strlcpy(c->name, sizeof(c->name), name);
+                    c->kind = CONS_UNIQUE;
+                    c->ncols = ncols;
+                    for (int k = 0; k < ncols; k++) sv_strlcpy(c->cols[k], sizeof(c->cols[k]), cols[k]);
+                    n->alter_table.has_add = true;
+                }
             }
             // più colonne: l'indice accelera tramite la prima (come il prefisso di un indice composto)
         } else if (sub.type == TOK_VIEW) {
@@ -2276,7 +2297,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                     if (word_is(ps, "DEFAULT") || ident_is(ps, "DEFAULT")) { consume(ps); x = new_expr(EXPR_NULL); }
                     else x = parse_expr(ps);
                     if (!x) break;
-                    char (*nn)[64] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
+                    char (*nn)[SV_MAX_NAME_LEN] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
                     ASTExpr** ne = nn ? sv_realloc(n->set_exprs, sizeof(ASTExpr*) * (size_t)(n->set_n + 1)) : NULL;
                     if (nn) n->set_names = nn;
                     if (ne) n->set_exprs = ne;
@@ -2295,12 +2316,12 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                 consume(ps);
                 ASTExpr* x = parse_expr(ps);
                 if (!x) break;
-                char (*nn)[64] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
+                char (*nn)[SV_MAX_NAME_LEN] = sv_realloc(n->set_names, sizeof(*n->set_names) * (size_t)(n->set_n + 1));
                 ASTExpr** ne = nn ? sv_realloc(n->set_exprs, sizeof(ASTExpr*) * (size_t)(n->set_n + 1)) : NULL;
                 if (nn) n->set_names = nn;
                 if (ne) n->set_exprs = ne;
                 if (!nn || !ne) { ast_expr_free(x); parse_fail(ps, "Out of memory", v); break; }
-                sv_strlcpy(n->set_names[n->set_n], 64, v.text + 1);
+                sv_strlcpy(n->set_names[n->set_n], SV_MAX_NAME_LEN, v.text + 1);
                 n->set_exprs[n->set_n++] = x;
                 if (!match(ps, TOK_COMMA)) break;
                 continue;
@@ -2544,7 +2565,7 @@ static bool load_push_col(ParserState* ps, ASTNode* n, Token c) {
     }
     if (k >= n->load_stmt.cap_cols) {
         int nc = n->load_stmt.cap_cols ? n->load_stmt.cap_cols * 2 : 16;
-        char (*v)[64] = sv_realloc(n->load_stmt.columns, sizeof(*v) * (size_t)nc);
+        char (*v)[SV_MAX_NAME_LEN] = sv_realloc(n->load_stmt.columns, sizeof(*v) * (size_t)nc);
         if (!v) { parse_fail(ps, "Out of memory", c); return false; }
         n->load_stmt.columns = v;
         n->load_stmt.cap_cols = nc;
@@ -2567,7 +2588,7 @@ static bool load_push_set(ParserState* ps, ASTNode* n, Token c, ASTExpr* v) {
         ASTExpr** ne = sv_realloc(n->load_stmt.set_exprs, sizeof(*ne) * (size_t)nc);
         if (!ne) { parse_fail(ps, "Out of memory", c); ast_expr_free(v); return false; }
         n->load_stmt.set_exprs = ne;
-        char (*nc2)[64] = sv_realloc(n->load_stmt.set_cols, sizeof(*nc2) * (size_t)nc);
+        char (*nc2)[SV_MAX_NAME_LEN] = sv_realloc(n->load_stmt.set_cols, sizeof(*nc2) * (size_t)nc);
         if (!nc2) { parse_fail(ps, "Out of memory", c); ast_expr_free(v); return false; }
         n->load_stmt.set_cols = nc2;
         n->load_stmt.cap_sets = nc;
@@ -2938,7 +2959,7 @@ ParseResult* parser_parse(TokenList* tokens) {
     r->statements = NULL;
 
     ParserState ps;
-    memset(&ps, 0, sizeof(ps));
+    memset(&ps, 0, offsetof(ParserState, dbs));
     ps.tokens = tokens;
     ps.pos = 0;
     ps.result = r;
@@ -3116,6 +3137,10 @@ void free_node(ASTNode* n) {
             break;
         case NODE_ALTER_TABLE:
             free_node(n->alter_table.add_column);
+            free(n->alter_table.add);
+            break;
+        case NODE_CREATE_INDEX:
+            free(n->create_index.cols);
             break;
         case NODE_CREATE_TABLE:
             free(n->create_table.columns);

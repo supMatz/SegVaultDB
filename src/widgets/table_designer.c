@@ -186,7 +186,7 @@ void td_draw(TableDesigner* td, int W, int H) {
     ui_round_box(win, P, TH_SURFACE, TH_BORDER_STRONG, 10);
 
     // intestazione
-    char title[160];
+    char title[2 * SV_MAX_NAME_LEN + 40];
     if (td->is_new) snprintf(title, sizeof(title), "New table in %s", td->db);
     else snprintf(title, sizeof(title), "Structure of %s.%s", td->db, td->orig.name);
     platform_draw_text_ex(win, title, -1, (Point){P.x + 24, P.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);

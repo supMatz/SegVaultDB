@@ -118,7 +118,10 @@ static inline bool sv_name_decode(char* s, size_t max) {
 #define SV_MAX_TABLES       1000000  // max tabelle per db (liste dinamiche)
 #define SV_MAX_COLUMNS      1024 // max colonne per tabella (MySQL: 4096, InnoDB: 1017)
 #define SV_MAX_INDEXES      64   // max indici per tabella, come MySQL (P3.12: erano 16)
-#define SV_MAX_NAME_LEN     64   // max lunghezza nomi tabelle, colonne
+#define SV_MAX_NAME_CHARS   64   // nomi di database, tabelle, colonne, indici: 64 caratteri come MySQL
+#define SV_MAX_NAME_LEN     193  // in byte con il NUL: 64 caratteri del piano BMP (fino a 3 byte UTF-8, come gli identificatori MySQL)
+#define SV_MAX_ALIAS_CHARS  256  // alias delle colonne del risultato (SELECT ... AS nome), come MySQL
+#define SV_MAX_ALIAS_LEN    257  // in byte con il NUL: 256 caratteri ASCII
 #define SV_MAX_SQL_LEN     65536 // max lunghezza di una query SQL
 #define SV_MAX_TEXT_BYTES  (16u << 20) // un testo al massimo (le righe grandi vanno in pagine di overflow)
 #define SV_PAGE_SIZE       4096  // max dimensione pagina in byte (4 KB)

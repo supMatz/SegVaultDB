@@ -462,7 +462,7 @@ bool import_csv(AppWindow* app, const char* path) {
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
-    char table[64];
+    char table[SV_MAX_NAME_LEN];
     csv_table_name_from_path(path, table, sizeof(table));
     bool exists = table_exists(table);
     CsvJob cj = { csv, table, !exists, NULL, {0} };
@@ -476,7 +476,7 @@ bool import_csv(AppWindow* app, const char* path) {
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
-    char label[128];
+    char label[SV_MAX_NAME_LEN + 80];
     snprintf(label, sizeof(label), "Import of %d rows into %s%s", info.rows, table, exists ? " (existing table)" : "");
     run_text(app, sql, 0, false, label);
     return true;
