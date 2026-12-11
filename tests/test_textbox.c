@@ -15,10 +15,17 @@ void platform_fill_rect(PlatformWindow* w, Rect r, Color c) { (void)w; (void)r; 
 void platform_fill_rect_rounded(PlatformWindow* w, Rect r, Color c, int rad) { (void)w; (void)r; (void)c; (void)rad; }
 void platform_set_clip(PlatformWindow* w, Rect r) { (void)w; (void)r; }
 void platform_reset_clip(PlatformWindow* w) { (void)w; }
+// i pezzi disegnati, registrati quando g_rec (testo e x) per controllare dove cade ogni carattere
+static int g_rec, g_nrec;
+static struct { char s[16]; int x; } g_drawn[64];
 int platform_draw_text_ex(PlatformWindow* w, const char* t, int len, Point p, Color c, int size, FontStyle st) {
-    (void)w; (void)p; (void)c; (void)size; (void)st;
-    return 8 * (len < 0 ? (int)strlen(t) : len);
+    (void)w; (void)c; (void)size; (void)st;
+    if (len < 0) len = (int)strlen(t);
+    if (g_rec && g_nrec < 64) { snprintf(g_drawn[g_nrec].s, sizeof(g_drawn[0].s), "%.*s", len, t); g_drawn[g_nrec++].x = p.x; }
+    return 8 * len;
 }
+static float g_scale = 1.0f;
+float platform_ui_scale(PlatformWindow* w) { (void)w; return g_scale; }
 int platform_measure_text_ex(PlatformWindow* w, const char* t, int len, int size, FontStyle st) {
     (void)w; (void)size; (void)st;
     return 8 * (len < 0 ? (int)strlen(t) : len);
@@ -118,6 +125,30 @@ int main(void) {
     textbox_set_text(tb, "SELECT 1;");
     textbox_replace_text(tb, 0, 6, "UPDATE", false);
     CHECK(!strcmp(textbox_get_text(tb), "UPDATE 1;"), "small edits: %s", textbox_get_text(tb));
+
+    // 6. scala 125 %: il font avanza di una larghezza che non è un multiplo di char_w; ogni carattere va disegnato
+    //    nella sua colonna (prima "(" e "," finivano dentro le lettere prima)
+    const char* T = "SELECT f(a,b);";
+    textbox_set_text(tb, T);
+    tb->scroll_x = tb->scroll_y = 0;
+    g_scale = 1.25f; g_rec = 1; g_nrec = 0;
+    tb->base.draw((Widget*)tb, win);
+    int xs = -1, bad = 0, one = 0;                      // xs = x della S iniziale; i numeri di riga non sono in T
+    for (int i = 0; i < g_nrec; i++) if (!strcmp(g_drawn[i].s, "S")) xs = g_drawn[i].x;
+    for (int i = 0; i < g_nrec; i++) {
+        const char* at = strstr(T, g_drawn[i].s);
+        if (!at || g_drawn[i].x < xs) continue;
+        if (strlen(g_drawn[i].s) != 1) { bad++; continue; }
+        one++;
+        if (g_drawn[i].s[0] != 'E' && g_drawn[i].x != xs + (int)(at - T) * tb->char_w) bad++;
+    }
+    CHECK(xs >= 0 && bad == 0 && one == 13, "at 125%% every character is drawn alone in its column: %d pieces, %d off", one, bad);
+    g_scale = 1.0f; g_nrec = 0;
+    tb->base.draw((Widget*)tb, win);
+    int pieces = 0;
+    for (int i = 0; i < g_nrec; i++) if (strstr(T, g_drawn[i].s)) pieces++;
+    CHECK(pieces > 0 && pieces < 13, "at 100%% a token is drawn in one piece: %d pieces", pieces);
+    g_rec = 0;
 
     free(huge);
     free(dump);
