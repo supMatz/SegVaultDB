@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **Barra dei menu anche nel pannello Server**: File, Server, Vista, Siti, Strumenti, Impostazioni e Aiuto (anche
+  con Alt+lettera). Avvio/arresto e riavvio, copia di indirizzo, indirizzo LAN, MySQL, token API e password di
+  root; apertura del sito (HTTP/HTTPS), del pannello di amministrazione, della posta, delle cartelle web e dati,
+  di `server.ini` e `php.ini`; schede e filtri del registro richieste; nuovo sito, importazione, strumenti per
+  sviluppatori con i link di download di PHP, Composer, Node.js, Git e VS Code. Le voci non disponibili sono
+  disattivate.
 - **Editor: selezione per parole e righe intere**: dopo un doppio clic, trascinando con il tasto premuto si
   selezionano parole intere; dopo un triplo clic (o un clic sul margine dei numeri di riga) righe intere, in
   entrambe le direzioni. Test in `tests/test_textbox.c`.

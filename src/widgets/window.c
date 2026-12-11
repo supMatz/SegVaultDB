@@ -1,5 +1,6 @@
 #include "../app/i18n.h"
 #include "window_int.h"
+#include "../app/devtools.h"
 
 void refresh_tree(AppWindow* app);
 Cell* grid_cell(AppWindow* app);
@@ -605,6 +606,9 @@ typedef enum {
     CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
     // Settings / Help
     CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_ABOUT,
+    // barra dei menu del pannello server: un comando del pannello per ogni ServerCmd
+    CTX_SV_BASE, CTX_SV_LAST = CTX_SV_BASE + SC_COUNT - 1,
+    CTX_SV_SQL_EDITOR, CTX_SV_DL_PHP, CTX_SV_DL_COMPOSER, CTX_SV_DL_NODE, CTX_SV_DL_GIT, CTX_SV_DL_VSCODE,
     CTX_ACTION_COUNT
 } CtxAction;
 
@@ -723,6 +727,44 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_SQL_REFERENCE] = { "Supported SQL",             NULL },
     [CTX_DOCS]          = { "Online documentation",      NULL },
     [CTX_ABOUT]         = { "About SegVault",            NULL },
+    [CTX_SV_BASE + SC_TOGGLE]      = { "Start server",              NULL },
+    [CTX_SV_BASE + SC_RESTART]     = { "Restart server",            NULL },
+    [CTX_SV_BASE + SC_COPY_URL]    = { "Copy address",              NULL },
+    [CTX_SV_BASE + SC_COPY_LAN]    = { "Copy LAN address",          NULL },
+    [CTX_SV_BASE + SC_COPY_MYSQL]  = { "Copy MySQL address",        NULL },
+    [CTX_SV_BASE + SC_COPY_TOKEN]  = { "Copy API token",            NULL },
+    [CTX_SV_BASE + SC_COPY_ROOTPW] = { "Copy root password",        NULL },
+    [CTX_SV_BASE + SC_OPEN_SITE]   = { "Open site in browser",      NULL },
+    [CTX_SV_BASE + SC_OPEN_HTTPS]  = { "Open HTTPS site",           NULL },
+    [CTX_SV_BASE + SC_OPEN_DASH]   = { "Admin dashboard",           NULL },
+    [CTX_SV_BASE + SC_OPEN_MAIL]   = { "Mail inbox",                NULL },
+    [CTX_SV_BASE + SC_EDIT_PHPINI] = { "Edit php.ini",              NULL },
+    [CTX_SV_BASE + SC_TRUST_CA]    = { "Trust HTTPS certificate",   NULL },
+    [CTX_SV_BASE + SC_OPEN_WEB_DIR]  = { "Open web folder",         NULL },
+    [CTX_SV_BASE + SC_OPEN_DATA_DIR] = { "Open data folder",        NULL },
+    [CTX_SV_BASE + SC_OPEN_SERVER_INI] = { "Open server.ini",       NULL },
+    [CTX_SV_BASE + SC_OPEN_IN_EDITOR]  = { "Open web folder in VS Code", NULL },
+    [CTX_SV_BASE + SC_TAB_SITES]   = { "Sites",                     NULL },
+    [CTX_SV_BASE + SC_TAB_REQ]     = { "Requests",                  NULL },
+    [CTX_SV_BASE + SC_TAB_MON]     = { "Monitor",                   NULL },
+    [CTX_SV_BASE + SC_LF_ALL]      = { "All requests",              NULL },
+    [CTX_SV_BASE + SC_LF_WEB]      = { "Web only",                  NULL },
+    [CTX_SV_BASE + SC_LF_PHP]      = { "PHP only",                  NULL },
+    [CTX_SV_BASE + SC_LF_API]      = { "API only",                  NULL },
+    [CTX_SV_BASE + SC_LF_MYSQL]    = { "MySQL only",                NULL },
+    [CTX_SV_BASE + SC_LF_MAIL]     = { "Mail only",                 NULL },
+    [CTX_SV_BASE + SC_CLEAR_LOG]   = { "Clear request log",         NULL },
+    [CTX_SV_BASE + SC_NEW_SITE]    = { "New site\xe2\x80\xa6",      NULL },
+    [CTX_SV_BASE + SC_IMPORT]      = { "Import from XAMPP / Laragon", NULL },
+    [CTX_SV_BASE + SC_TOOLS]       = { "Developer tools\xe2\x80\xa6", NULL },
+    [CTX_SV_BASE + SC_GET_PHP]     = { "Get PHP",                   NULL },
+    [CTX_SV_BASE + SC_RECHECK]     = { "Check tools again",         NULL },
+    [CTX_SV_SQL_EDITOR]  = { "Open SQL editor",          NULL },
+    [CTX_SV_DL_PHP]      = { "Download PHP",             NULL },
+    [CTX_SV_DL_COMPOSER] = { "Download Composer",        NULL },
+    [CTX_SV_DL_NODE]     = { "Download Node.js",         NULL },
+    [CTX_SV_DL_GIT]      = { "Download Git",             NULL },
+    [CTX_SV_DL_VSCODE]   = { "Download VS Code",         NULL },
 };
 
 #define CTX_ROW_H 28
@@ -760,7 +802,32 @@ static const MenuDef MENUS[] = {
     MENU("Import", M_IMPORT, 'i'), MENU("Export", M_EXPORT, 'x'), MENU("Settings", M_SETTINGS, 's'),
     MENU("Help", M_HELP, 'h'),
 };
-#define MENU_COUNT ((int)(sizeof(MENUS) / sizeof(MENUS[0])))
+
+// pannello server: comandi utili a chi sviluppa e fa debug di un sito
+#define SV(c) (CTX_SV_BASE + (c))
+static const int SM_FILE[] = { SV(SC_OPEN_WEB_DIR), SV(SC_OPEN_IN_EDITOR), SV(SC_OPEN_DATA_DIR), CTX_SEP,
+                               SV(SC_OPEN_SERVER_INI), SV(SC_EDIT_PHPINI), CTX_SEP, CTX_SV_SQL_EDITOR, CTX_SEP, CTX_QUIT };
+static const int SM_SERVER[] = { SV(SC_TOGGLE), SV(SC_RESTART), CTX_SEP,
+                                 SV(SC_OPEN_SITE), SV(SC_OPEN_HTTPS), SV(SC_OPEN_DASH), SV(SC_OPEN_MAIL), CTX_SEP,
+                                 SV(SC_COPY_URL), SV(SC_COPY_LAN), SV(SC_COPY_MYSQL), SV(SC_COPY_TOKEN), SV(SC_COPY_ROOTPW), CTX_SEP,
+                                 SV(SC_TRUST_CA) };
+static const int SM_VIEW[] = { SV(SC_TAB_REQ), SV(SC_TAB_MON), SV(SC_TAB_SITES), CTX_SEP,
+                               SV(SC_LF_ALL), SV(SC_LF_WEB), SV(SC_LF_PHP), SV(SC_LF_API), SV(SC_LF_MYSQL), SV(SC_LF_MAIL), CTX_SEP,
+                               SV(SC_CLEAR_LOG) };
+static const int SM_SITES[] = { SV(SC_NEW_SITE), SV(SC_IMPORT) };
+static const int SM_TOOLS[] = { SV(SC_TOOLS), SV(SC_GET_PHP), SV(SC_RECHECK), CTX_SEP,
+                                CTX_SV_DL_PHP, CTX_SV_DL_COMPOSER, CTX_SV_DL_NODE, CTX_SV_DL_GIT, CTX_SV_DL_VSCODE };
+static const int SM_SETTINGS[] = { CTX_SETTINGS, CTX_NEXT_THEME };
+static const int SM_HELP[] = { CTX_DOCS, CTX_SQL_REFERENCE, CTX_SEP, CTX_ABOUT };
+#undef SV
+static const MenuDef SMENUS[] = {
+    MENU("File", SM_FILE, 'f'), MENU("Server", SM_SERVER, 'r'), MENU("View", SM_VIEW, 'v'), MENU("Sites", SM_SITES, 'i'),
+    MENU("Tools", SM_TOOLS, 't'), MENU("Settings", SM_SETTINGS, 's'), MENU("Help", SM_HELP, 'h'),
+};
+#define MENU_COUNT_ED ((int)(sizeof(MENUS) / sizeof(MENUS[0])))
+#define MENU_COUNT_SV ((int)(sizeof(SMENUS) / sizeof(SMENUS[0])))
+#define MENU_COUNT (app->mode == APP_MODE_SERVER ? MENU_COUNT_SV : MENU_COUNT_ED)
+#define CUR_MENUS  (app->mode == APP_MODE_SERVER ? SMENUS : MENUS)
 
 // ── bersaglio del designer di tabelle ────────────────────────────
 
@@ -805,6 +872,8 @@ static bool design_table(AppWindow* app, char* db, size_t dn, char* table, size_
 static bool ctx_enabled(AppWindow* app, int a) {
     TableView* tv = app->results;
     bool idle = app->job == NULL;
+    if (a >= CTX_SV_BASE && a <= CTX_SV_LAST) { int chk; return server_panel_cmd_state(app->server, (ServerCmd)(a - CTX_SV_BASE), &chk); }
+    if (a >= CTX_SV_SQL_EDITOR && a <= CTX_SV_DL_VSCODE) return true;
     switch (a) {
         case CTX_SEP: return false;
         case CTX_VIEW: case CTX_COPY_VALUE: case CTX_COPY_LITERAL: case CTX_INSERT_VALUE:
@@ -854,6 +923,11 @@ static bool ctx_enabled(AppWindow* app, int a) {
 
 // voci con una spunta (interruttori): -1 = nessuna spunta
 static int ctx_checked(AppWindow* app, int a) {
+    if (a >= CTX_SV_BASE && a <= CTX_SV_LAST) {
+        int chk;
+        server_panel_cmd_state(app->server, (ServerCmd)(a - CTX_SV_BASE), &chk);
+        return chk;
+    }
     switch (a) {
         case CTX_TOGGLE_SIDEBAR:  return g_settings.show_sidebar;
         case CTX_TOGGLE_FOOTER:   return g_settings.show_footer;
@@ -868,6 +942,7 @@ static int ctx_checked(AppWindow* app, int a) {
 
 static const char* ctx_label(AppWindow* app, int a) {
     if (a == CTX_RUN && textbox_has_selection(app->editor)) return tr("Run selection");
+    if (a == CTX_SV_BASE + SC_TOGGLE && server_panel_running(app->server)) return tr("Stop server");
     if (a == CTX_EDIT_STRUCTURE && app->job == NULL) {     // il nome della tabella: si vede su cosa agisce
         static char lbl[120];
         char d[64], t[64];
@@ -938,7 +1013,7 @@ static void menu_open_at(AppWindow* app, int i) {
     if (i < 0 || i >= MENU_COUNT) return;
     app->menu_open = i;
     Rect t = app->menu_rects[i];
-    ctx_open_items(app, CTXK_MENU, MENUS[i].items, MENUS[i].n, t.x, MENUBAR_H - 1);
+    ctx_open_items(app, CTXK_MENU, CUR_MENUS[i].items, CUR_MENUS[i].n, t.x, MENUBAR_H - 1);
 }
 
 static void menu_close(AppWindow* app) {
@@ -998,17 +1073,19 @@ void draw_menubar(AppWindow* app) {
     platform_fill_rect(win, (Rect){0, MENUBAR_H - 1, W, 1}, TH_BORDER);
     int x = 8;
     for (int i = 0; i < MENU_COUNT; i++) {
-        int tw = platform_measure_text_ex(win, tr(MENUS[i].title), -1, TH_FONT_UI, FONT_UI);
+        int tw = platform_measure_text_ex(win, tr(CUR_MENUS[i].title), -1, TH_FONT_UI, FONT_UI);
         Rect t = {x, 3, tw + 20, MENUBAR_H - 6};
         app->menu_rects[i] = t;
         bool open = app->menu_open == i;
         bool hover = rect_has(t, app->mouse_x, app->mouse_y);
         if (open)       platform_fill_rect_rounded(win, t, TH_ACCENT_SOFT, 5);
         else if (hover) platform_fill_rect_rounded(win, t, TH_ELEVATED_HOVER, 5);
-        platform_draw_text_ex(win, tr(MENUS[i].title), -1, (Point){t.x + 10, ui_text_y(win, t, TH_FONT_UI, FONT_UI)},
+        platform_draw_text_ex(win, tr(CUR_MENUS[i].title), -1, (Point){t.x + 10, ui_text_y(win, t, TH_FONT_UI, FONT_UI)},
                               open ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
         x += t.w + 2;
     }
+    app->server_pill = (Rect){0, 0, 0, 0};
+    if (app->mode == APP_MODE_SERVER) return;      // il pannello server mostra già stato e indirizzi
     // a destra: file aperto e modifiche non salvate
     char name[300];
     snprintf(name, sizeof(name), "%.200s%s", app->file_path[0] ? base_name(app->file_path) : "untitled.sql",
@@ -1210,6 +1287,17 @@ static void schema_action(AppWindow* app, SchemaViewAction a) {
 // operazione della scheda dei siti (creazione, versione di PHP, rimozione) in un thread
 typedef struct { SitesView* v; bool ok; char err[400]; } SitesJob;
 static void sites_job(void* a) { SitesJob* j = a; j->ok = j->v && sites_view_apply(j->v, j->err, sizeof(j->err)); }
+
+// risultato di un evento o di un comando del pannello server
+static void server_view_action(AppWindow* app, ViewAction va) {
+    if (va == VIEW_OPEN_EDITOR) app_window_set_mode(app, APP_MODE_EDITOR);
+    else if (va == VIEW_SITES_APPLY) {             // scheda dei siti: file e database in un thread (ui_call)
+        SitesJob j = { server_panel_sites(app->server), false, "" };
+        ui_call(sites_job, &j);
+        sites_view_done(j.v, j.ok, j.err);
+        server_panel_after_sites(app->server);
+    }
+}
 
 // operazione del pannello utenti in un thread (un lock di un'altra sessione non ferma la finestra)
 typedef struct { UsersView* uv; bool ok; char err[400]; } UvJob;
@@ -1787,6 +1875,16 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
 static void ctx_run(AppWindow* app, int a) {
     TableView* tv = app->results;
     if (!ctx_enabled(app, a)) return;
+    if (a >= CTX_SV_BASE && a <= CTX_SV_LAST) {
+        server_view_action(app, server_panel_command(app->server, (ServerCmd)(a - CTX_SV_BASE)));
+        return;
+    }
+    if (a == CTX_SV_SQL_EDITOR) { app_window_set_mode(app, APP_MODE_EDITOR); return; }
+    if (a >= CTX_SV_DL_PHP && a <= CTX_SV_DL_VSCODE) {
+        const char* url = devtools_url(a - CTX_SV_DL_PHP);
+        if (url && !platform_open_url(url)) platform_set_clipboard(app->win, url);
+        return;
+    }
     if (ctx_run_grid_editor(app, a, tv) ||
         ctx_run_query_file_tree(app, a, tv) ||
         ctx_run_view_settings(app, a, tv)) return;
@@ -1864,7 +1962,7 @@ static bool menubar_handle_event(AppWindow* app, sEvent* evt) {
     if (evt->type == EVT_KEY_DOWN && evt->key == KEY_LETTER && (evt->modifiers & SV_MOD_ALT) &&
         !(evt->modifiers & SV_MOD_CTRL)) {
         for (int i = 0; i < MENU_COUNT; i++)
-            if (MENUS[i].key == (char)evt->character) {
+            if (CUR_MENUS[i].key == (char)evt->character) {
                 menu_open_at(app, i);
                 ctx_move_hover(app, +1);
                 return true;
@@ -1873,7 +1971,7 @@ static bool menubar_handle_event(AppWindow* app, sEvent* evt) {
     }
     if (evt->type != EVT_MOUSE_DOWN && evt->type != EVT_MOUSE_MOVE) return false;
     if (evt->mouse_y >= MENUBAR_H) return false;
-    if (evt->type == EVT_MOUSE_DOWN && app->menu_open < 0 && rect_has(app->server_pill, evt->mouse_x, evt->mouse_y)) {
+    if (evt->type == EVT_MOUSE_DOWN && app->menu_open < 0 && app->mode != APP_MODE_SERVER && rect_has(app->server_pill, evt->mouse_x, evt->mouse_y)) {
         app_window_set_mode(app, APP_MODE_SERVER);          // la pagina del server (che resta acceso)
         return true;
     }
@@ -2383,15 +2481,21 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         return;
     }
     if (app->mode == APP_MODE_SERVER) {
-        if (evt->type == EVT_MOUSE_MOVE) platform_set_cursor(app->win, CURSOR_ARROW);
-        ViewAction va = server_panel_event(app->server, evt);
-        if (va == VIEW_OPEN_EDITOR) app_window_set_mode(app, APP_MODE_EDITOR);
-        else if (va == VIEW_SITES_APPLY) {             // scheda dei siti: file e database in un thread (ui_call)
-            SitesJob j = { server_panel_sites(app->server), false, "" };
-            ui_call(sites_job, &j);
-            sites_view_done(j.v, j.ok, j.err);
-            server_panel_after_sites(app->server);
+        // pannelli modali aperti dalla barra dei menu: Settings, informazioni
+        if (app->settings_open && evt->type != EVT_MOUSE_UP) { settings_handle_event(app, evt); return; }
+        if (app->info_page && evt->type != EVT_MOUSE_UP) {
+            if (evt->type == EVT_MOUSE_WHEEL) app->info_scroll -= evt->wheel_delta * 3;
+            else if (evt->type == EVT_KEY_DOWN && evt->key == KEY_DOWN) app->info_scroll++;
+            else if (evt->type == EVT_KEY_DOWN && evt->key == KEY_UP) app->info_scroll--;
+            else if (evt->type == EVT_KEY_DOWN || evt->type == EVT_MOUSE_DOWN) app->info_page = 0;
+            if (app->info_scroll < 0) app->info_scroll = 0;
+            return;
         }
+        if (evt->type == EVT_MOUSE_MOVE) { app->mouse_x = evt->mouse_x; app->mouse_y = evt->mouse_y; }
+        if (menubar_handle_event(app, evt)) return;
+        if (ctx_handle_event(app, evt)) return;
+        if (evt->type == EVT_MOUSE_MOVE) platform_set_cursor(app->win, CURSOR_ARROW);
+        server_view_action(app, server_panel_event(app->server, evt));
         return;
     }
 
@@ -2788,6 +2892,10 @@ void app_window_set_mode(AppWindow* app, AppMode mode) {
             server_panel_start(app->server);  // un errore (es. porta occupata) resta visibile nel pannello
     } else if (mode == APP_MODE_EDITOR) {
         bool was_server = app->mode == APP_MODE_SERVER;
+        app->menu_open = -1;                  // menu e pannelli della barra del server
+        app->ctx_kind = 0;
+        app->settings_open = false;
+        app->info_page = 0;
         app->mode = APP_MODE_EDITOR;          // il server resta acceso (si ferma dalla sua pagina)
         update_session(app);                  // le app possono aver cambiato schema e dati
         refresh_tree(app);

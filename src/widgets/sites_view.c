@@ -1155,3 +1155,21 @@ bool sites_view_tick(SitesView* v, uint64_t now_ms) {
     LineEdit* f = v && v->wiz ? focused(v) : NULL;
     return f && line_edit_tick(f, now_ms);
 }
+
+SitesAction sites_view_command(SitesView* v, SitesCommand c) {
+    if (!v) return act(SA_NONE, NULL);
+    v->menu = MENU_NONE;
+    switch (c) {
+    case SVC_NEW_SITE: v->tools = false; wiz_open(v); return act(SA_REDRAW, NULL);
+    case SVC_IMPORT:   v->tools = false; v->wiz = false; v->pend = PEND_IMPORT; return act(SA_APPLY, NULL);
+    case SVC_TOOLS:    v->wiz = false; return tools_open(v);
+    case SVC_GET_PHP:
+        v->wiz = false;
+        tools_open(v);                                    // l'esito si legge nel pannello degli strumenti
+        v->get_ver[0] = '\0';
+        v->pend = PEND_GET_PHP;
+        return act(SA_APPLY, NULL);
+    case SVC_RECHECK:  v->wiz = false; tools_open(v); v->pend = PEND_PROBE; return act(SA_APPLY, NULL);
+    }
+    return act(SA_NONE, NULL);
+}

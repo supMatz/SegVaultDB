@@ -44,4 +44,18 @@ bool         server_panel_tick(ServerPanel* p, uint64_t now_ms);   // true se se
 struct SitesView* server_panel_sites(ServerPanel* p);
 void         server_panel_after_sites(ServerPanel* p);
 
+// barra dei menu della finestra in modalità server: il pannello si disegna sotto `top` pixel; i comandi fanno
+// quello che fanno i controlli del pannello
+void         server_panel_set_top(ServerPanel* p, int top);
+typedef enum {
+    SC_TOGGLE, SC_RESTART, SC_COPY_URL, SC_COPY_LAN, SC_COPY_MYSQL, SC_COPY_TOKEN, SC_COPY_ROOTPW,
+    SC_OPEN_SITE, SC_OPEN_HTTPS, SC_OPEN_DASH, SC_OPEN_MAIL, SC_EDIT_PHPINI, SC_TRUST_CA,
+    SC_OPEN_WEB_DIR, SC_OPEN_DATA_DIR, SC_OPEN_SERVER_INI, SC_OPEN_IN_EDITOR,
+    SC_TAB_SITES, SC_TAB_REQ, SC_TAB_MON, SC_LF_ALL, SC_LF_WEB, SC_LF_PHP, SC_LF_API, SC_LF_MYSQL, SC_LF_MAIL,
+    SC_CLEAR_LOG, SC_NEW_SITE, SC_IMPORT, SC_TOOLS, SC_GET_PHP, SC_RECHECK, SC_COUNT
+} ServerCmd;
+ViewAction   server_panel_command(ServerPanel* p, ServerCmd c);
+// voce attiva? *checked: 1 spuntata, 0 no, -1 senza segno di spunta
+bool         server_panel_cmd_state(const ServerPanel* p, ServerCmd c, int* checked);
+
 #endif

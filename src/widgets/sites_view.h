@@ -51,5 +51,8 @@ void        sites_view_done(SitesView* v, bool ok, const char* msg);
 void        sites_view_applied(const SitesView* v, SitesApplied* out);
 void        sites_view_status(SitesView* v, const char* msg, bool err);   // riga di stato sopra le schede
 bool        sites_view_tick(SitesView* v, uint64_t now_ms);
+// comandi dalla barra dei menu del pannello server
+typedef enum { SVC_NEW_SITE, SVC_IMPORT, SVC_TOOLS, SVC_GET_PHP, SVC_RECHECK } SitesCommand;
+SitesAction sites_view_command(SitesView* v, SitesCommand c);
 
 #endif
