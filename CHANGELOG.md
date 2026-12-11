@@ -5,8 +5,9 @@
 - **Passaggio da XAMPP, Laragon e UniServerZ (P4.13, prima parte):** se SegVault trova un'installazione nelle
   cartelle consuete, la scheda *Siti* mostra *Importa da XAMPP* (o Laragon, UniServerZ): i virtual host di Apache e le
   cartelle di `htdocs` / `www` diventano siti di SegVault per riferimento, senza copiare file. Il riepilogo, con i
-  motivi dei siti saltati e le impostazioni di `php.ini` trovate, va in `server.ini.import.txt`. I database per ora si
-  spostano con mysqldump e *Importa SQL*.
+  motivi dei siti saltati e le impostazioni di `php.ini` trovate, va in `server.ini.import.txt`. Lo stesso clic porta
+  nel `php.ini` del PHP in uso i limiti, la gestione degli errori, il fuso orario e le estensioni che esistono anche qui.
+  I database per ora si spostano con mysqldump e *Importa SQL*.
 - **Interfaccia in italiano (P4.15):** nuova voce *Impostazioni › Aspetto › Lingua* (Automatica, English,
   Italiano); in automatico segue la lingua del sistema. Tradotti menu, menu contestuale, impostazioni, barra di stato,
   pannelli Server e Siti. Le stringhe non ancora tradotte restano in inglese. `SEGVAULT_PSEUDO_L10N=1` allunga i testi

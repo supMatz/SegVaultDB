@@ -288,7 +288,7 @@ static void sites_reload(ServerPanel* p) {
     for (int i = 0; i < p->n_php_names; i++) names[i] = p->php_names[i];
     SitesEnv env = { p->web_dir, def, ini, g_settings.server_port, g_settings.server_https ? g_settings.server_https_port : 0,
                      g_settings.server_mysql_port, g_settings.server_php != 0, g_settings.server_mysql != 0, p->have_composer,
-                     names, p->n_php_names };
+                     names, p->n_php_names, p->php_cgi };
     sites_view_reload(p->sites_view, &env);
 }
 

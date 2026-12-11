@@ -26,6 +26,7 @@ typedef struct {                       // ambiente del pannello per elenco e pro
     bool               have_composer;  // composer nel PATH (modello Laravel)
     const char* const* php_versions;   // versioni installate oltre la predefinita
     int                n_php;
+    const char*        php_cgi;        // php-cgi scelto a mano ("" o NULL = cercato): l'import vi porta le impostazioni
 } SitesEnv;
 
 typedef struct {                       // cosa il pannello deve fare dopo sites_view_apply

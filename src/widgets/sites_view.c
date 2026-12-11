@@ -8,6 +8,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include "../app/sites.h"
 #include "../app/migrate.h"
 #include "../server/server.h"
+#include "../server/fastcgi.h"
 #include "../../include/common.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,10 +80,10 @@ struct SitesView {
     SitesApplied applied;
     // passaggio da XAMPP / Laragon / UniServerZ (P4.13)
     bool       mig_looked;
-    char       mig_root[1024];
+    char       mig_root[1024], php_cgi[1024];
     MigKind    mig_kind;
     Rect       import_btn;
-    int        mig_added, mig_skipped;
+    int        mig_added, mig_skipped, mig_php;   // mig_php: righe di php.ini cambiate (-1 = php-cgi non trovato)
 };
 
 static bool in_rect(Rect r, int x, int y) { return r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
@@ -161,6 +162,7 @@ void sites_view_reload(SitesView* v, const SitesEnv* e) {
     snprintf(v->web_dir, sizeof(v->web_dir), "%s", e->web_dir ? e->web_dir : "");
     snprintf(v->default_web, sizeof(v->default_web), "%s", e->default_web_dir ? e->default_web_dir : "");
     snprintf(v->ini_path, sizeof(v->ini_path), "%s", e->ini_path ? e->ini_path : "");
+    snprintf(v->php_cgi, sizeof(v->php_cgi), "%s", e->php_cgi ? e->php_cgi : "");
     v->port = e->port; v->https_port = e->https_port; v->mysql_port = e->mysql_port;
     v->php_on = e->php_on; v->mysql_on = e->mysql_on; v->have_composer = e->have_composer;
     v->nphp = 0;
@@ -862,12 +864,20 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
     } else if (v->pend == PEND_REMOVE) {
         ok = site_remove(v->ini_path, v->p_site.name, err, en);
         v->applied.restart = ok;
-    } else if (v->pend == PEND_IMPORT) {                 // siti per riferimento in server.ini; php.ini e database restano da fare
+    } else if (v->pend == PEND_IMPORT) {                 // siti per riferimento in server.ini, impostazioni nel php.ini in uso
         MigPlan p;
         v->mig_added = v->mig_skipped = 0;
+        v->mig_php = -1;
         if (!migrate_scan(v->mig_root, v->web_dir, v->ini_path, &p, err, en)) return false;
         for (int i = 0; i < p.n; i++) v->mig_skipped += p.sites[i].skip;
         int added = migrate_apply_sites(&p, v->ini_path, err, en);
+        char php[1024] = "", ini[1200], perr[256];
+        if (v->php_cgi[0]) snprintf(php, sizeof(php), "%s", v->php_cgi);
+        else if (!fcgi_find_php_cgi(php, sizeof(php))) php[0] = '\0';
+        if (added >= 0 && php[0] && p.nsettings > 0 && fcgi_php_ini(php, true, ini, sizeof(ini))) {
+            v->mig_php = migrate_apply_php_ini(&p, ini, perr, sizeof(perr));   // un errore qui non annulla i siti
+            if (v->mig_php > 0) v->applied.restart = true;
+        }
         char log[1120];
         snprintf(log, sizeof(log), "%s.import.txt", v->ini_path);   // riepilogo completo accanto a server.ini
         FILE* f = fopen(log, "w");
@@ -875,7 +885,7 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
         migrate_free(&p);
         ok = added >= 0;
         v->mig_added = ok ? added : 0;
-        v->applied.restart = added > 0;
+        if (added > 0) v->applied.restart = true;
     } else snprintf(err, en, "nothing to do");
     return ok;
 }
@@ -897,8 +907,8 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
             snprintf(v->done_msg, sizeof(v->done_msg), tr("Database %s created. The folder already had a .env: copy the password from the card into it."), v->res.db);
         else snprintf(v->done_msg, sizeof(v->done_msg), "%.399s", v->res.folder[0] ? v->res.folder : v->done_url);
     } else if (v->pend == PEND_IMPORT) {
-        if (ok) snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped); details in %.200s.import.txt. Databases: mysqldump there, then Import SQL here."),
-                         v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->ini_path);
+        if (ok) snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped), %d php.ini settings; details in %.200s.import.txt. Databases: mysqldump there, then Import SQL here."),
+                         v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->ini_path);
         else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : "The import failed");
         v->status_err = !ok;
     } else {
