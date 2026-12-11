@@ -70,6 +70,9 @@ bool site_set_php(const char* ini_path, const SiteInfo* s, const char* version, 
 bool site_remove(const char* ini_path, const char* name, char* err, size_t en);
 // composer è nel PATH? (modello Laravel)
 bool sites_composer_available(void);
+// esegue argv (cercato nel PATH; composer, code e npm su Windows tramite cmd /c) nella cartella cwd, uscita e errori
+// nel file log (NULL = scartati); il codice di uscita, -1 se non parte o supera timeout_s secondi
+int  sites_run_wait(const char* const* argv, const char* cwd, const char* log, int timeout_s);
 // P4.22: porta MySQL cambiata: DB_PORT dei .env (con DB_HOST locale) e DB_HOST di wp-config.php dei siti passano da
 // old_port a new_port. Il numero di file riscritti, -1 se manca la memoria
 int  sites_update_mysql_port(const char* web_dir, const char* ini_path, int old_port, int new_port);

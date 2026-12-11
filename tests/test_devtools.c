@@ -1,0 +1,116 @@
+// Strumenti di sviluppo (src/app/devtools.c): versione dalla prima riga di --version, gestore di pacchetti da
+// os-release, comandi d'installazione, tabella delle pagine di download, ricerca nel PATH e prova di un programma vero.
+#include "src/app/devtools.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "harness.h"
+
+// fastcgi.c non serve qui: PHP si prova con il percorso passato
+static const char* g_php = "";
+bool fcgi_find_php_cgi(char* out, size_t n) {
+    if (!g_php[0]) return false;
+    snprintf(out, n, "%s", g_php);
+    return true;
+}
+
+static void put(const char* path, const char* text, int mode) {
+    FILE* f = fopen(path, "wb");
+    if (f) { fputs(text, f); fclose(f); }
+    chmod(path, (mode_t)mode);
+}
+
+static bool ver_is(const char* line, const char* want) {
+    char v[32];
+    bool ok = devtools_parse_version(line, v, sizeof(v));
+    if (!want) return !ok;
+    return ok && !strcmp(v, want);
+}
+
+int main(void) {
+    test_enter_tmpdir();
+
+    // versioni
+    CHECK(ver_is("PHP 8.3.6 (cgi-fcgi) (built: Apr 10 2024 14:42:22)", "8.3.6"), "php -v");
+    CHECK(ver_is("v22.11.0\n", "22.11.0"), "node --version");
+    CHECK(ver_is("git version 2.47.1\n", "2.47.1"), "git --version");
+    CHECK(ver_is("Composer version 2.8.4 2024-12-11 11:57:47", "2.8.4"), "composer --version");
+    CHECK(ver_is("1.96.0\n", "1.96.0"), "code --version");
+    CHECK(ver_is("git version 2.45.2.windows.1", "2.45.2"), "the .windows suffix is not part of the version");
+    CHECK(ver_is("x86_64 build 2024, release 3.1", "3.1"), "a number without a dot and the digits in x86_64 are skipped");
+    CHECK(ver_is("no version here", NULL) && ver_is("", NULL) && ver_is("build 2024", NULL), "no version: false");
+    char small[4];
+    CHECK(devtools_parse_version("v22.11.0", small, sizeof(small)) && !strcmp(small, "22."), "truncated to the buffer: %s", small);
+
+    // gestore di pacchetti
+    CHECK(devtools_pkg_manager("NAME=\"Arch Linux\"\nID=arch\n") == PM_PACMAN, "arch");
+    CHECK(devtools_pkg_manager("ID=ubuntu\nID_LIKE=debian\n") == PM_APT, "ubuntu");
+    CHECK(devtools_pkg_manager("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n") == PM_APT, "mint by ID_LIKE");
+    CHECK(devtools_pkg_manager("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"\n") == PM_DNF, "rocky");
+    CHECK(devtools_pkg_manager("ID=fedora\n") == PM_DNF, "fedora");
+    CHECK(devtools_pkg_manager("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n") == PM_ZYPPER, "opensuse");
+    CHECK(devtools_pkg_manager("ID=garuda\nID_LIKE=arch\n") == PM_PACMAN, "an arch derivative");
+    CHECK(devtools_pkg_manager("ID=nixos\n") == PM_NONE && devtools_pkg_manager("") == PM_NONE && devtools_pkg_manager(NULL) == PM_NONE,
+          "unknown distribution");
+    CHECK(devtools_pkg_manager("ID=archlinuxarm\n") == PM_NONE, "a word inside another word does not count");
+    CHECK(devtools_pkg_manager("PRETTY_NAME=\"Debian\"\nVERSION_ID=12\nID=debian\n") == PM_APT, "ID after other keys ending in ID");
+
+    // comandi
+    char cmd[200];
+    CHECK(devtools_install_cmd(DT_COMPOSER, PM_APT, cmd, sizeof(cmd)) && !strcmp(cmd, "sudo apt install composer"), "%s", cmd);
+    CHECK(devtools_install_cmd(DT_PHP, PM_PACMAN, cmd, sizeof(cmd)) && !strcmp(cmd, "sudo pacman -S --needed php-cgi"), "%s", cmd);
+    CHECK(devtools_install_cmd(DT_NODE, PM_ZYPPER, cmd, sizeof(cmd)) && strstr(cmd, "sudo zypper install nodejs"), "%s", cmd);
+    CHECK(devtools_install_cmd(DT_PHP, PM_DNF, cmd, sizeof(cmd)) && strstr(cmd, "php-mysqlnd"), "%s", cmd);
+    CHECK(!devtools_install_cmd(DT_VSCODE, PM_APT, cmd, sizeof(cmd)) && !cmd[0], "VS Code is not in the Debian repositories");
+    CHECK(!devtools_install_cmd(DT_GIT, PM_NONE, cmd, sizeof(cmd)) && !devtools_install_cmd(DT_COUNT, PM_APT, cmd, sizeof(cmd)),
+          "no manager or no tool: false");
+
+    // tabella
+    for (int i = 0; i < DT_COUNT; i++) {
+        const DevTool* t = devtools_get(i);
+        CHECK(t && t->name && t->what && !strncmp(devtools_url(i), "https://", 8), "tool %d has a name and an https page", i);
+        CHECK(i == DT_PHP || (t && t->exe), "tool %d has a command", i);
+    }
+    CHECK(!devtools_get(-1) && !devtools_get(DT_COUNT) && !strcmp(devtools_url(99), ""), "out of range");
+
+    // PATH e prova di un programma finto
+    char cwd[1024];
+    CHECK(getcwd(cwd, sizeof(cwd)) != NULL, "cwd");
+    mkdir("bin", 0700);
+    put("bin/node", "#!/bin/sh\necho v21.7.3\n", 0700);
+    put("bin/composer", "#!/bin/sh\necho 'Do not run Composer as root/super user!'\necho 'Composer version 2.7.1 2024-02-09'\n", 0700);
+    put("bin/git", "#!/bin/sh\nexit 3\n", 0700);
+    put("bin/code", "not executable", 0600);
+    put("php-cgi", "#!/bin/sh\n[ \"$1\" = -v ] && echo 'PHP 8.4.2 (cgi-fcgi)'\n", 0700);
+    char path[1200];
+    snprintf(path, sizeof(path), "/nonexistent::%s/bin", cwd);
+    char* old_path = strdup(getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
+    setenv("PATH", path, 1);
+    CHECK(devtools_in_path("node") && devtools_in_path("composer"), "found in PATH");
+    CHECK(!devtools_in_path("code") && !devtools_in_path("ruby") && !devtools_in_path(""), "not executable or missing: not found");
+    char v[32];
+    CHECK(devtools_probe(DT_NODE, NULL, v, sizeof(v)) && !strcmp(v, "21.7.3"), "node probed: %s", v);
+    CHECK(devtools_probe(DT_COMPOSER, NULL, v, sizeof(v)) && !strcmp(v, "2.7.1"), "composer: the warning line is skipped: %s", v);
+    CHECK(!devtools_probe(DT_GIT, NULL, v, sizeof(v)) && !v[0], "a tool that fails without a version: not found");
+    CHECK(!devtools_probe(DT_VSCODE, NULL, v, sizeof(v)), "no editor");
+    char php[1100];
+    snprintf(php, sizeof(php), "%s/php-cgi", cwd);
+    CHECK(devtools_probe(DT_PHP, php, v, sizeof(v)) && !strcmp(v, "8.4.2"), "php-cgi given: %s", v);
+    CHECK(!devtools_probe(DT_PHP, NULL, v, sizeof(v)), "no php-cgi anywhere");
+    g_php = php;
+    CHECK(devtools_probe(DT_PHP, NULL, v, sizeof(v)) && !strcmp(v, "8.4.2"), "php-cgi from the search: %s", v);
+    CHECK(!devtools_open_in_editor("www"), "no editor: false");
+    setenv("PATH", old_path, 1);                         // la pulizia della cartella usa rm
+    free(old_path);
+
+    char dir[1024];
+    CHECK(devtools_exe_dir(dir, sizeof(dir)) && dir[0] == '/' && !strchr(dir + strlen(dir) - 1, '/'), "exe dir: %s", dir);
+    char err[300];
+    CHECK(!devtools_get_php(dir, err, sizeof(err)) && err[0], "Linux: no download, a hint: %s", err);
+
+    if (g_fail) { printf("devtools tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
+    printf("OK: %d/%d devtools checks passed\n", g_tests, g_tests);
+    return 0;
+}

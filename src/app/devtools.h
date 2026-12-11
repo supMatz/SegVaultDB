@@ -1,0 +1,59 @@
+/*
+SCOPO: strumenti di sviluppo attorno a SegVault (P4.24): PHP, Composer, Node.js, Git, VS Code. Per ognuno: se c'è
+       e quale versione, la pagina ufficiale da cui scaricarlo e, su Linux, il comando del gestore di pacchetti
+       della distribuzione (letto da /etc/os-release). Su Windows scarica PHP nella cartella php accanto a
+       segvault.exe (come packaging/windows/get-php.cmd) e apre una cartella in VS Code. Niente widget: lo usa la
+       scheda dei siti (pannello "Tools"), da un thread per le operazioni lente.
+*/
+#ifndef SV_DEVTOOLS_H
+#define SV_DEVTOOLS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+typedef enum { DT_PHP, DT_COMPOSER, DT_NODE, DT_GIT, DT_VSCODE, DT_COUNT } DevToolId;
+typedef enum { PM_NONE = -1, PM_APT, PM_DNF, PM_PACMAN, PM_ZYPPER, PM_COUNT } PkgManager;
+
+typedef struct {
+    const char* name;            // "Composer"
+    const char* what;            // a cosa serve, una riga (inglese, tradotta da tr())
+    const char* exe;             // comando da provare ("composer"); NULL per PHP (php-cgi cercato da fastcgi.c)
+    const char* url;             // pagina ufficiale di download
+    const char* url_win;         // su Windows, se diversa (NULL = url)
+    const char* pkg[PM_COUNT];   // pacchetti per apt, dnf, pacman, zypper (NULL = non nei repository)
+} DevTool;
+
+const DevTool* devtools_get(int id);                 // NULL se id non è valido
+const char*    devtools_url(int id);                 // la pagina giusta per questo sistema
+
+// "PHP 8.3.6 (cgi-fcgi) ...", "v22.1.0", "git version 2.47.1" -> "8.3.6", "22.1.0", "2.47.1"; false se non c'è
+bool devtools_parse_version(const char* line, char* out, size_t n);
+
+// gestore di pacchetti dal testo di /etc/os-release (ID e ID_LIKE); PM_NONE se non è noto
+PkgManager devtools_pkg_manager(const char* os_release);
+PkgManager devtools_local_pkg_manager(void);         // quello di questo computer (Linux), PM_NONE altrove
+
+// "sudo apt install composer"; false se lo strumento non è nei repository di quel gestore
+bool devtools_install_cmd(int id, PkgManager pm, char* out, size_t n);
+
+// esegue lo strumento con --version (PHP: php_cgi con -v) e ne legge la versione; false se non c'è o non risponde.
+// Lento (fino a qualche secondo): da un thread
+bool devtools_probe(int id, const char* php_cgi, char* ver, size_t n);
+
+// lo strumento è nel PATH (senza eseguirlo: per i menu)
+bool devtools_in_path(const char* exe);
+
+// VS Code (code, code-oss o codium) è nel PATH
+bool devtools_editor_available(void);
+
+// apre la cartella in VS Code (code, staccato dall'app); false se non parte
+bool devtools_open_in_editor(const char* folder);
+
+// cartella dell'eseguibile di SegVault (senza barra finale)
+bool devtools_exe_dir(char* out, size_t n);
+
+// Windows: scarica l'ultimo PHP Non Thread Safe x64 (8.5, poi 8.4, 8.3) da windows.php.net nella cartella php di
+// exe_dir, con curl e tar di Windows 10/11. Altrove false con il consiglio del gestore di pacchetti. Lento: da un thread
+bool devtools_get_php(const char* exe_dir, char* err, size_t en);
+
+#endif

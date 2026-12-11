@@ -13,6 +13,10 @@ collation modificabile, pannello dei siti con import da XAMPP / Laragon / UniSer
   più alle lettere precedenti; ogni carattere viene disegnato nella sua colonna.
 - Porte occupate (P4.22): se la porta la tiene un altro SegVault aperto, il pannello offre *Chiudi l'altro SegVault*
   e riavvia il servizio sulla stessa porta.
+- GUI senza terminale (P4.24): pannello *Strumenti* nella vista Siti. Per PHP, Composer, Node.js, Git e VS Code mostra
+  se ci sono e in che versione, la pagina di download e il comando del gestore di pacchetti da copiare. Su Windows
+  *Scarica PHP ora* mette PHP accanto all'eseguibile. Se PHP manca compare un avviso; le schede hanno *Apri in VS Code*;
+  i modelli che richiedono Composer aprono getcomposer.org. Ci sono anche i link a WordPress, Laragon e XAMPP.
 
 - **Passaggio da XAMPP, Laragon e UniServerZ (P4.13, prima parte):** se SegVault trova un'installazione nelle
   cartelle consuete, la scheda *Siti* mostra *Importa da XAMPP* (o Laragon, UniServerZ): i virtual host di Apache e le

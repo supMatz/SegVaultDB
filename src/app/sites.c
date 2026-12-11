@@ -252,7 +252,7 @@ static int run_wait(const char* const* argv, const char* cwd, const char* log, i
 #ifdef _WIN32
     char cmd[8192];
     size_t k = 0;
-    bool bat = !strcmp(argv[0], "composer");             // composer.bat: solo tramite cmd /c
+    bool bat = !strcmp(argv[0], "composer") || !strcmp(argv[0], "code") || !strcmp(argv[0], "npm");   // .bat / .cmd: solo tramite cmd /c
     if (bat) k += (size_t)snprintf(cmd, sizeof(cmd), "cmd.exe /c ");
     for (int i = 0; argv[i] && k < sizeof(cmd) - 4; i++)
         k += (size_t)snprintf(cmd + k, sizeof(cmd) - k, "%s\"%s\"", i ? " " : "", argv[i]);
@@ -299,6 +299,8 @@ static int run_wait(const char* const* argv, const char* cwd, const char* log, i
     }
 #endif
 }
+
+int sites_run_wait(const char* const* argv, const char* cwd, const char* log, int timeout_s) { return run_wait(argv, cwd, log, timeout_s); }
 
 bool sites_composer_available(void) {
     const char* argv[] = { "composer", "--version", NULL };

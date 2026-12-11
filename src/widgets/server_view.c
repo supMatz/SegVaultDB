@@ -6,6 +6,7 @@
 #include "button.h"
 #include "sites_view.h"
 #include "../app/sites.h"
+#include "../app/devtools.h"
 #include "../server/server.h"
 #include "../server/fastcgi.h"
 #include "../server/tls.h"
@@ -234,6 +235,8 @@ struct ServerPanel {
     char            php_names[8][24];// versioni di PHP trovate (per la scheda dei siti)
     int             n_php_names;
     bool            have_composer;   // composer nel PATH (modello Laravel della procedura)
+    bool            have_php;        // un php-cgi c'è (altrimenti la vista Siti lo dice e offre di prenderlo)
+    bool            have_editor;     // VS Code nel PATH: voce "Apri in VS Code" nelle schede
     uint64_t        last_sites;      // ultima lettura dei siti (nuove cartelle create fuori dall'app)
     SvBucket        series[MON_SECS];
     DbEngineStats   es;
@@ -289,7 +292,7 @@ static void sites_reload(ServerPanel* p) {
     for (int i = 0; i < p->n_php_names; i++) names[i] = p->php_names[i];
     SitesEnv env = { p->web_dir, def, ini, g_settings.server_port, g_settings.server_https ? g_settings.server_https_port : 0,
                      g_settings.server_mysql_port, g_settings.server_php != 0, g_settings.server_mysql != 0, p->have_composer,
-                     names, p->n_php_names, p->php_cgi };
+                     names, p->n_php_names, p->php_cgi, p->have_php, p->have_editor };
     sites_view_reload(p->sites_view, &env);
 }
 
@@ -298,6 +301,9 @@ static void php_names_load(ServerPanel* p) {
     p->n_php_names = fcgi_find_php_versions(found, 8);
     for (int i = 0; i < p->n_php_names; i++) snprintf(p->php_names[i], sizeof(p->php_names[0]), "%.23s", found[i].version);
     p->have_composer = sites_composer_available();
+    char tmp[1024];
+    p->have_php = p->php_cgi[0] || p->n_php_names > 0 || fcgi_find_php_cgi(tmp, sizeof(tmp));
+    p->have_editor = devtools_editor_available();
 }
 
 SitesView* server_panel_sites(ServerPanel* p) { return p ? p->sites_view : NULL; }
@@ -320,6 +326,7 @@ void server_panel_after_sites(ServerPanel* p) {
     web_load(p);
     if (changed) save_settings(p);
     if ((changed || ap.restart) && p->srv) { server_panel_stop(p); server_panel_start(p); }
+    if (ap.rescan) php_names_load(p);                    // PHP appena scaricato: versioni e avviso da rileggere
     sites_reload(p);
 }
 
@@ -1671,6 +1678,15 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
             snprintf(m, sizeof(m), tr("No browser could be opened: the address %.300s is in the clipboard"), a->arg);
             sites_view_status(p->sites_view, m, true);
         } else sites_view_status(p->sites_view, "", false);
+        return VIEW_REDRAW;
+    }
+    case SA_OPEN_LINK: {                                 // pagina esterna (download): il server non serve
+        if (!platform_open_url(a->arg)) {
+            char m[900];
+            platform_set_clipboard(p->win, a->arg);
+            snprintf(m, sizeof(m), tr("No browser could be opened: the address %.300s is in the clipboard"), a->arg);
+            sites_view_status(p->sites_view, m, true);
+        }
         return VIEW_REDRAW;
     }
     case SA_OPEN_FOLDER: platform_open_folder(a->arg); return VIEW_REDRAW;

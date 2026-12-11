@@ -7,6 +7,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include "line_edit.h"
 #include "../app/sites.h"
 #include "../app/migrate.h"
+#include "../app/devtools.h"
 #include "../server/server.h"
 #include "../server/fastcgi.h"
 #include "../../include/common.h"
@@ -21,9 +22,9 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #define PAD      20
 #define MAX_PHP  8
 
-enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT };
+enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP };
 enum { MENU_NONE, MENU_PHP, MENU_MORE };
-enum { MI_COPY_URL = 100, MI_COPY_PW, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
+enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
 
 typedef struct { Rect card, open, https, folder, req, php, more; } CardHit;
 
@@ -84,7 +85,21 @@ struct SitesView {
     MigKind    mig_kind;
     Rect       import_btn;
     int        mig_added, mig_skipped, mig_php;   // mig_php: righe di php.ini cambiate (-1 = php-cgi non trovato)
+    // strumenti di sviluppo (P4.24): cosa c'è, dove prenderlo
+    bool       have_php, have_editor;
+    bool       tools, probed;
+    bool       tfound[DT_COUNT];
+    char       tver[DT_COUNT][32], tcmd[DT_COUNT][160];
+    char       tools_msg[300];
+    bool       tools_err;
+    Rect       tools_btn, tools_panel, tools_close, tools_recheck, tools_done, t_link[DT_COUNT], t_cmd[DT_COUNT], t_get_php, x_link[3];
+    Rect       php_banner_btn, done_link;
 };
+
+// pagine utili anche se non sono strumenti da controllare
+static const char* const X_NAME[3] = { "WordPress", "Laragon", "XAMPP" };
+static const char* const X_URL[3] = { "https://wordpress.org/download/", "https://laragon.org/download/",
+                                      "https://www.apachefriends.org/download.html" };
 
 static bool in_rect(Rect r, int x, int y) { return r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
 
@@ -165,6 +180,7 @@ void sites_view_reload(SitesView* v, const SitesEnv* e) {
     snprintf(v->php_cgi, sizeof(v->php_cgi), "%s", e->php_cgi ? e->php_cgi : "");
     v->port = e->port; v->https_port = e->https_port; v->mysql_port = e->mysql_port;
     v->php_on = e->php_on; v->mysql_on = e->mysql_on; v->have_composer = e->have_composer;
+    v->have_php = e->have_php; v->have_editor = e->have_editor;
     v->nphp = 0;
     for (int i = 0; i < e->n_php && v->nphp < MAX_PHP; i++) snprintf(v->php[v->nphp++], sizeof(v->php[0]), "%s", e->php_versions[i]);
     SiteInfo* s = NULL;
@@ -267,15 +283,24 @@ void sites_view_draw(SitesView* v, Rect a) {
     if (!v) return;
     PlatformWindow* win = v->win;
     v->area = a;
-    v->new_card = v->empty_btn = v->import_btn = (Rect){0, 0, 0, 0};
+    v->new_card = v->empty_btn = v->import_btn = v->tools_btn = v->php_banner_btn = (Rect){0, 0, 0, 0};
     platform_fill_rect(win, a, TH_EDITOR_BG);
-    int head_w = a.w - 2 * PAD;
+    int head_w = a.w - 2 * PAD, hx = a.x + a.w - PAD;
     if (v->mig_root[0]) {                                // un'installazione di XAMPP / Laragon: si possono prendere i siti
         char lb[80];
         snprintf(lb, sizeof(lb), tr("Import from %s"), migrate_kind_name(v->mig_kind));
         int bw = text_w(v, lb, TH_FONT_SMALL + 1, FONT_UI) + 20;
-        v->import_btn = (Rect){a.x + a.w - PAD - bw, a.y + 8, bw, 26};
+        hx -= bw;
+        v->import_btn = (Rect){hx, a.y + 8, bw, 26};
         button(v, v->import_btn, lb, 3);
+        head_w -= bw + 12;
+        hx -= 6;
+    }
+    {                                                    // strumenti: PHP, Composer, Node.js, Git, VS Code
+        int bw = text_w(v, tr("Tools"), TH_FONT_SMALL + 1, FONT_UI) + 20;
+        hx -= bw;
+        v->tools_btn = (Rect){hx, a.y + 8, bw, 26};
+        button(v, v->tools_btn, "Tools", 3);
         head_w -= bw + 12;
     }
     // riga d'intestazione: quanti siti e dove
@@ -285,6 +310,15 @@ void sites_view_draw(SitesView* v, Rect a) {
     ui_text_clipped(win, head, a.x + PAD, a.y + 14, head_w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
     if (v->status[0])
         ui_text_clipped(win, v->status, a.x + PAD, a.y + 34, a.w - 2 * PAD, v->status_err ? TH_ERROR : TH_SUCCESS, TH_FONT_SMALL + 1, FONT_UI);
+    else if (!v->have_php) {                             // senza php-cgi i siti PHP non vanno: lo si dice, con il rimedio
+        const char* bl = tr("Get PHP");
+        int bw = text_w(v, bl, TH_FONT_SMALL + 1, FONT_UI) + 20;
+        const char* msg = tr("PHP is not installed: PHP sites will not run");
+        int mw = SV_MIN(text_w(v, msg, TH_FONT_SMALL + 1, FONT_UI), a.w - 2 * PAD - bw - 10);
+        ui_text_clipped(win, msg, a.x + PAD, a.y + 34, mw, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
+        v->php_banner_btn = (Rect){a.x + PAD + mw + 10, a.y + 30, bw, 24};
+        button(v, v->php_banner_btn, "Get PHP", 3);
+    }
     int top = a.y + 58;
     if (!v->n) {                                         // stato vuoto: un invito
         int cx = a.x + a.w / 2, cy = a.y + a.h / 2 - 40;
@@ -337,6 +371,7 @@ static void menu_open(SitesView* v, int kind, int site, Rect anchor) {
         menu_add(v, MI_COPY_URL, "Copy address");
         char tmp[8];
         if (s->has_env || wp_define(s, "DB_NAME", tmp, sizeof(tmp))) menu_add(v, MI_COPY_PW, "Copy database password");
+        if (v->have_editor && s->kind != SITE_PROXY) menu_add(v, MI_EDITOR, "Open in VS Code");
         if (s->kind != SITE_FOLDER) menu_add(v, MI_REMOVE, "Remove from the list");
     }
     int w = 230, h = v->menu_n * 30 + 8;
@@ -356,7 +391,7 @@ static void draw_menu(SitesView* v, int W, int H) {
         v->menu_item[i] = r;
         if (in_rect(r, v->mx, v->my)) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
         Color c = v->menu_id[i] == MI_REMOVE ? TH_ERROR : TH_TEXT;
-        platform_draw_text_ex(win, v->menu_label[i], -1, (Point){r.x + 12, ui_text_y(win, r, TH_FONT_UI, FONT_UI)}, c, TH_FONT_UI, FONT_UI);
+        platform_draw_text_ex(win, tr(v->menu_label[i]), -1, (Point){r.x + 12, ui_text_y(win, r, TH_FONT_UI, FONT_UI)}, c, TH_FONT_UI, FONT_UI);
     }
 }
 
@@ -508,14 +543,15 @@ static void draw_step1(SitesView* v, Rect P) {
     for (int i = 0; i < NTPL; i++) {
         Rect r = { P.x + 24 + (i % 3) * (tw + 14), y0 + (i / 3) * (th + 14), tw, th };
         v->tpl_rect[i] = r;
-        bool en = tpl_enabled(v, i), on = v->tpl == i, hov = en && in_rect(r, v->mx, v->my);
-        ui_round_box(v->win, r, on ? TH_ACCENT_SOFT : hov ? TH_HOVER : TH_EDITOR_BG, on ? TH_ACCENT : TH_BORDER, 10);
+        bool en = tpl_enabled(v, i), on = v->tpl == i, hov = in_rect(r, v->mx, v->my);
+        // senza Composer la scheda resta spenta, ma un clic apre la pagina per scaricarlo
+        ui_round_box(v->win, r, on ? TH_ACCENT_SOFT : hov ? TH_HOVER : TH_EDITOR_BG, on ? TH_ACCENT : !en && hov ? TH_WARNING : TH_BORDER, 10);
         platform_draw_text_ex(v->win, TPL_TITLE[i], -1, (Point){r.x + 16, r.y + 16}, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT,
                               TH_FONT_UI + 1, FONT_UI_BOLD);
         if (i >= TPL_WORDPRESS)                            // scaricati dalla rete: lo si dice subito
             platform_draw_text_ex(v->win, "download", -1, (Point){r.x + r.w - 16 - text_w(v, "download", TH_FONT_SMALL, FONT_UI), r.y + 19},
                                   TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
-        text_wrap(v->win, en ? TPL_TEXT[i] : "Needs Composer (getcomposer.org) in the PATH", r.x + 16, r.y + 46, r.w - 32,
+        text_wrap(v->win, en ? TPL_TEXT[i] : "Needs Composer: click to open getcomposer.org", r.x + 16, r.y + 46, r.w - 32,
                   en ? TH_TEXT_DIM : TH_WARNING, TH_FONT_SMALL + 1);
     }
 }
@@ -626,7 +662,7 @@ static void draw_step3(SitesView* v, Rect P) {
 
 static void draw_done(SitesView* v, Rect P) {
     int cx = P.x + P.w / 2, y = P.y + 120;
-    v->done_open = v->done_folder_btn = (Rect){0, 0, 0, 0};
+    v->done_open = v->done_folder_btn = v->done_link = (Rect){0, 0, 0, 0};
     ui_circle(v->win, cx, y, 24, v->done_ok ? TH_SUCCESS : TH_ERROR);
     if (v->done_ok) ui_icon_check(v->win, cx, y, 22, TH_ON_ACCENT);
     else ui_icon_cross(v->win, cx, y, 16, TH_ON_ACCENT);
@@ -642,6 +678,10 @@ static void draw_done(SitesView* v, Rect P) {
         v->done_open = (Rect){bx, by, w1, 38};
         button(v, v->done_open, "Open site", 1);
         if (v->done_folder[0]) { v->done_folder_btn = (Rect){bx + w1 + 10, by, w2, 38}; button(v, v->done_folder_btn, "Open folder", 0); }
+    } else if (v->req.tpl == TPL_WORDPRESS) {            // senza rete o con wordpress.org irraggiungibile: a mano
+        int w = text_w(v, tr("Download WordPress"), TH_FONT_UI, FONT_UI) + 40;
+        v->done_link = (Rect){cx - w / 2, by, w, 38};
+        button(v, v->done_link, "Download WordPress", 0);
     }
 }
 
@@ -680,13 +720,92 @@ static void draw_wizard(SitesView* v, int W, int H) {
     if (v->step > 0) { v->btn_back = (Rect){P.x + 24, P.y + P.h - 58, 90, 36}; button(v, v->btn_back, "Back", 0); }
 }
 
+// ── strumenti di sviluppo: cosa c'è, cosa manca e dove prenderlo ──
+
+static void draw_tools(SitesView* v, int W, int H) {
+    PlatformWindow* win = v->win;
+    platform_fill_rect(win, (Rect){0, 0, W, H}, ui_alpha(TH_BG, 170));
+    int pw = SV_MIN(720, W - 40), ph = SV_MIN(560, H - 40);
+    Rect P = { (W - pw) / 2, (H - ph) / 2, pw, ph };
+    v->tools_panel = P;
+    ui_round_box(win, P, TH_SURFACE, TH_BORDER_STRONG, 12);
+    platform_draw_text_ex(win, tr("Development tools"), -1, (Point){P.x + 24, P.y + 18}, TH_TEXT, 17, FONT_UI_BOLD);
+    ui_text_clipped(win, tr("What SegVault found on this computer, and where to get what is missing."), P.x + 24, P.y + 46, P.w - 80,
+                    TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
+    v->tools_close = (Rect){P.x + P.w - 44, P.y + 12, 30, 30};
+    if (in_rect(v->tools_close, v->mx, v->my)) platform_fill_rect_rounded(win, v->tools_close, TH_HOVER, 6);
+    ui_icon_cross(win, v->tools_close.x + 15, v->tools_close.y + 15, 10, TH_TEXT_MUTED);
+    memset(v->t_link, 0, sizeof(v->t_link));
+    memset(v->t_cmd, 0, sizeof(v->t_cmd));
+    memset(v->x_link, 0, sizeof(v->x_link));
+    v->t_get_php = (Rect){0, 0, 0, 0};
+    int rh = SV_MIN(64, (P.h - 210) / DT_COUNT), y = P.y + 78;
+    for (int i = 0; i < DT_COUNT; i++, y += rh) {
+        const DevTool* t = devtools_get((DevToolId)i);
+        Rect row = { P.x + 16, y, P.w - 32, rh - 6 };
+        if (in_rect(row, v->mx, v->my)) platform_fill_rect_rounded(win, row, TH_HOVER, 8);
+        int ty = row.y + (rh - 6) / 2 - 18;
+        platform_draw_text_ex(win, t->name, -1, (Point){row.x + 12, ty}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+        int cx = row.x + 12 + text_w(v, t->name, TH_FONT_UI, FONT_UI_BOLD) + 10;
+        if (!v->probed) chip(v, &cx, ty - 1, "\xe2\x80\xa6", TH_TEXT_FAINT, TH_SURFACE_2);
+        else if (v->tfound[i]) chip(v, &cx, ty - 1, v->tver[i][0] ? v->tver[i] : tr("Found"), TH_SUCCESS, ui_alpha(TH_SUCCESS, 40));
+        else chip(v, &cx, ty - 1, tr("Not found"), TH_WARNING, ui_alpha(TH_WARNING, 40));
+        // bottoni a destra, da destra verso sinistra
+        int bx = row.x + row.w - 8;
+        const char* lb = "Download page";
+        int bw = text_w(v, tr(lb), TH_FONT_SMALL + 1, FONT_UI) + 24;
+        bx -= bw;
+        v->t_link[i] = (Rect){bx, row.y + (rh - 6 - 28) / 2, bw, 28};
+        button(v, v->t_link[i], lb, v->probed && !v->tfound[i] ? 0 : 3);
+#ifdef _WIN32
+        if (i == DT_PHP && v->probed && !v->tfound[i]) {   // su Windows lo si scarica e lo si mette accanto all'eseguibile
+            lb = "Download PHP now";
+            bw = text_w(v, tr(lb), TH_FONT_SMALL + 1, FONT_UI_BOLD) + 24;
+            bx -= bw + 8;
+            v->t_get_php = (Rect){bx, row.y + (rh - 6 - 28) / 2, bw, 28};
+            button(v, v->t_get_php, lb, 1);
+        }
+#else
+        if (v->probed && !v->tfound[i] && v->tcmd[i][0]) {  // il comando del gestore di pacchetti, da incollare in un terminale
+            lb = "Copy install command";
+            bw = text_w(v, tr(lb), TH_FONT_SMALL + 1, FONT_UI) + 24;
+            bx -= bw + 8;
+            v->t_cmd[i] = (Rect){bx, row.y + (rh - 6 - 28) / 2, bw, 28};
+            button(v, v->t_cmd[i], lb, 0);
+        }
+#endif
+        ui_text_clipped(win, tr(t->what), row.x + 12, ty + 22, SV_MAX(40, bx - row.x - 24), TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+    }
+    // altre pagine utili: pacchetti completi e WordPress da installare a mano
+    y += 6;
+    platform_draw_text_ex(win, tr("Also useful:"), -1, (Point){P.x + 28, y}, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
+    int lx = P.x + 28 + text_w(v, tr("Also useful:"), TH_FONT_SMALL + 1, FONT_UI) + 14;
+    for (int k = 0; k < 3; k++) {
+        int lw = text_w(v, X_NAME[k], TH_FONT_SMALL + 1, FONT_UI);
+        v->x_link[k] = (Rect){lx - 4, y - 4, lw + 8, 24};
+        bool h = in_rect(v->x_link[k], v->mx, v->my);
+        platform_draw_text_ex(win, X_NAME[k], -1, (Point){lx, y}, h ? TH_ACCENT_HOVER : TH_ACCENT_TEXT, TH_FONT_SMALL + 1, FONT_UI);
+        if (h) platform_fill_rect(win, (Rect){lx, y + platform_text_height(win, TH_FONT_SMALL + 1, FONT_UI) + 1, lw, 1}, TH_ACCENT_HOVER);
+        lx += lw + 18;
+    }
+    if (v->tools_msg[0])
+        ui_text_clipped(win, v->tools_msg, P.x + 24, P.y + P.h - 86, P.w - 48, v->tools_err ? TH_ERROR : TH_SUCCESS, TH_FONT_SMALL + 1, FONT_UI);
+    int w = text_w(v, tr("Close"), TH_FONT_UI, FONT_UI) + 36;
+    v->tools_done = (Rect){P.x + P.w - 24 - w, P.y + P.h - 58, w, 36};
+    button(v, v->tools_done, "Close", 0);
+    w = text_w(v, tr("Check again"), TH_FONT_UI, FONT_UI) + 36;
+    v->tools_recheck = (Rect){P.x + 24, P.y + P.h - 58, w, 36};
+    button(v, v->tools_recheck, "Check again", 0);
+}
+
 void sites_view_draw_overlay(SitesView* v, int W, int H) {
     if (!v) return;
     draw_menu(v, W, H);
     if (v->wiz) draw_wizard(v, W, H);
+    if (v->tools) draw_tools(v, W, H);
 }
 
-bool sites_view_modal(const SitesView* v) { return v && (v->wiz || v->menu != MENU_NONE); }
+bool sites_view_modal(const SitesView* v) { return v && (v->wiz || v->tools || v->menu != MENU_NONE); }
 
 // ── eventi ──────────────────────────────────────────────────────
 
@@ -694,6 +813,40 @@ static SitesAction act(SitesActionKind k, const char* arg) {
     SitesAction a = { k, "" };
     if (arg) snprintf(a.arg, sizeof(a.arg), "%s", arg);
     return a;
+}
+
+static SitesAction tools_open(SitesView* v) {
+    v->tools = true;
+    v->menu = MENU_NONE;
+    PkgManager pm = devtools_local_pkg_manager();
+    for (int i = 0; i < DT_COUNT; i++)
+        if (!devtools_install_cmd((DevToolId)i, pm, v->tcmd[i], sizeof(v->tcmd[i]))) v->tcmd[i][0] = '\0';
+    if (v->probed) return act(SA_REDRAW, NULL);
+    v->pend = PEND_PROBE;                                 // la prima volta si guarda subito cosa c'è
+    return act(SA_APPLY, NULL);
+}
+
+static SitesAction tools_event(SitesView* v, sEvent* evt) {
+    if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) { v->tools = false; return act(SA_REDRAW, NULL); }
+    if (evt->type != EVT_MOUSE_DOWN) return act(evt->type == EVT_MOUSE_MOVE ? SA_REDRAW : SA_NONE, NULL);
+    if (evt->mouse_button != SV_MOUSE_LEFT) return act(SA_NONE, NULL);
+    int x = evt->mouse_x, y = evt->mouse_y;
+    if (!in_rect(v->tools_panel, x, y) || in_rect(v->tools_close, x, y) || in_rect(v->tools_done, x, y)) {
+        v->tools = false; return act(SA_REDRAW, NULL);
+    }
+    if (in_rect(v->tools_recheck, x, y)) { v->pend = PEND_PROBE; return act(SA_APPLY, NULL); }
+    if (in_rect(v->t_get_php, x, y)) { v->pend = PEND_GET_PHP; return act(SA_APPLY, NULL); }
+    for (int i = 0; i < DT_COUNT; i++) {
+        if (in_rect(v->t_link[i], x, y)) return act(SA_OPEN_LINK, devtools_url((DevToolId)i));
+        if (in_rect(v->t_cmd[i], x, y)) {
+            snprintf(v->tools_msg, sizeof(v->tools_msg), tr("Copied: paste it into a terminal (%.200s)"), v->tcmd[i]);
+            v->tools_err = false;
+            return act(SA_COPY, v->tcmd[i]);
+        }
+    }
+    for (int k = 0; k < 3; k++)
+        if (in_rect(v->x_link[k], x, y)) return act(SA_OPEN_LINK, X_URL[k]);
+    return act(SA_REDRAW, NULL);
 }
 
 static SitesAction wiz_next(SitesView* v) {
@@ -750,6 +903,7 @@ static SitesAction wiz_event(SitesView* v, sEvent* evt) {
     if (v->done) {
         if (in_rect(v->done_open, x, y)) { v->wiz = false; return act(SA_OPEN_URL, v->done_url); }
         if (in_rect(v->done_folder_btn, x, y)) return act(SA_OPEN_FOLDER, v->done_folder);
+        if (in_rect(v->done_link, x, y)) return act(SA_OPEN_LINK, "https://wordpress.org/download/");
         if (in_rect(v->btn_back, x, y)) { v->done = false; v->step = 1; return act(SA_REDRAW, NULL); }
         return act(SA_NONE, NULL);
     }
@@ -761,7 +915,10 @@ static SitesAction wiz_event(SitesView* v, sEvent* evt) {
             return act(SA_REDRAW, NULL);
         }
     for (int i = 0; i < NTPL && v->step == 0; i++)
-        if (in_rect(v->tpl_rect[i], x, y) && tpl_enabled(v, i)) { v->tpl = i; v->wiz_err[0] = '\0'; return act(SA_REDRAW, NULL); }
+        if (in_rect(v->tpl_rect[i], x, y)) {
+            if (!tpl_enabled(v, i)) return act(SA_OPEN_LINK, devtools_url(DT_COMPOSER));
+            v->tpl = i; v->wiz_err[0] = '\0'; return act(SA_REDRAW, NULL);
+        }
     for (int i = 0; i <= v->nphp && v->step == 1; i++)
         if (in_rect(v->php_chip[i], x, y)) { v->php_sel = i - 1; return act(SA_REDRAW, NULL); }
     if (in_rect(v->db_box, x, y)) { v->make_db = !v->make_db; return act(SA_REDRAW, NULL); }
@@ -788,6 +945,10 @@ static SitesAction menu_event(SitesView* v, sEvent* evt) {
             if (!env_password(s, pw, sizeof(pw))) { snprintf(v->status, sizeof(v->status), tr("No DB_PASSWORD in %.250s/.env"), s->target); v->status_err = true; return act(SA_REDRAW, NULL); }
             return act(SA_COPY, pw);
         }
+        if (id == MI_EDITOR) {
+            if (!devtools_open_in_editor(s->target)) { snprintf(v->status, sizeof(v->status), "%s", tr("VS Code could not be started")); v->status_err = true; }
+            return act(SA_REDRAW, NULL);
+        }
         v->p_site = *s;
         if (id == MI_REMOVE) { v->pend = PEND_REMOVE; return act(SA_APPLY, NULL); }
         if (id >= MI_PHP_DEFAULT) {
@@ -803,6 +964,7 @@ static SitesAction menu_event(SitesView* v, sEvent* evt) {
 SitesAction sites_view_event(SitesView* v, sEvent* evt) {
     if (!v) return act(SA_NONE, NULL);
     if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) { v->mx = evt->mouse_x; v->my = evt->mouse_y; }
+    if (v->tools) return tools_event(v, evt);
     if (v->wiz) return wiz_event(v, evt);
     if (v->menu != MENU_NONE) return menu_event(v, evt);
     if (evt->type == EVT_MOUSE_MOVE) return act(SA_REDRAW, NULL);
@@ -813,6 +975,7 @@ SitesAction sites_view_event(SitesView* v, sEvent* evt) {
     if (evt->type != EVT_MOUSE_DOWN || evt->mouse_button != SV_MOUSE_LEFT) return act(SA_NONE, NULL);
     int x = evt->mouse_x, y = evt->mouse_y;
     if (in_rect(v->new_card, x, y) || in_rect(v->empty_btn, x, y)) { wiz_open(v); return act(SA_REDRAW, NULL); }
+    if (in_rect(v->tools_btn, x, y) || in_rect(v->php_banner_btn, x, y)) return tools_open(v);
     if (in_rect(v->import_btn, x, y)) { v->pend = PEND_IMPORT; return act(SA_APPLY, NULL); }
     for (int i = 0; i < v->n; i++) {
         CardHit* h = &v->hits[i];
@@ -886,6 +1049,22 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
         ok = added >= 0;
         v->mig_added = ok ? added : 0;
         if (added > 0) v->applied.restart = true;
+    } else if (v->pend == PEND_PROBE) {                  // lanciare --version di cinque programmi: qui, non nel disegno
+        for (int i = 0; i < DT_COUNT; i++)
+            v->tfound[i] = devtools_probe((DevToolId)i, v->php_cgi[0] ? v->php_cgi : NULL, v->tver[i], sizeof(v->tver[i]));
+        v->probed = true;
+        ok = true;
+    } else if (v->pend == PEND_GET_PHP) {
+        char dir[1024];
+        if (!devtools_exe_dir(dir, sizeof(dir))) { snprintf(err, en, "%s", tr("cannot find the folder of SegVault")); return false; }
+        ok = devtools_get_php(dir, err, en);
+        if (ok) {
+            v->applied.php_on = !v->php_on;
+            v->applied.restart = true;
+            v->applied.rescan = true;
+            v->have_php = true;
+            v->tfound[DT_PHP] = devtools_probe(DT_PHP, NULL, v->tver[DT_PHP], sizeof(v->tver[DT_PHP]));
+        }
     } else snprintf(err, en, "nothing to do");
     return ok;
 }
@@ -911,6 +1090,11 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
                          v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->ini_path);
         else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : "The import failed");
         v->status_err = !ok;
+    } else if (v->pend == PEND_PROBE || v->pend == PEND_GET_PHP) {
+        if (!ok) snprintf(v->tools_msg, sizeof(v->tools_msg), "%.299s", msg && msg[0] ? msg : tr("The download failed"));
+        else if (v->pend == PEND_PROBE) snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("Tools checked"));
+        else snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("PHP downloaded next to SegVault; it is now in use"));
+        v->tools_err = !ok;
     } else {
         snprintf(v->status, sizeof(v->status), "%s", ok ? (v->pend == PEND_REMOVE ? "Removed from the list (the folder is untouched)" : "PHP version saved")
                                                          : (msg && msg[0] ? msg : "The change was refused"));
@@ -925,6 +1109,7 @@ void sites_view_status(SitesView* v, const char* msg, bool err) {
     if (!v) return;
     snprintf(v->status, sizeof(v->status), "%s", msg ? msg : "");
     v->status_err = err;
+    if (v->tools && msg && msg[0]) { snprintf(v->tools_msg, sizeof(v->tools_msg), "%.299s", msg); v->tools_err = err; }
 }
 
 bool sites_view_tick(SitesView* v, uint64_t now_ms) {

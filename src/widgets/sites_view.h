@@ -14,7 +14,8 @@ SCOPO: scheda "Sites" del pannello Server: una scheda grafica per sito (aprire n
 
 typedef struct SitesView SitesView;
 
-typedef enum { SA_NONE, SA_REDRAW, SA_OPEN_URL, SA_OPEN_FOLDER, SA_SHOW_REQUESTS, SA_COPY, SA_APPLY } SitesActionKind;
+typedef enum { SA_NONE, SA_REDRAW, SA_OPEN_URL, SA_OPEN_FOLDER, SA_SHOW_REQUESTS, SA_COPY, SA_APPLY,
+               SA_OPEN_LINK } SitesActionKind;   // SA_OPEN_LINK: pagina esterna (download), senza avviare il server
 typedef struct { SitesActionKind kind; char arg[1100]; } SitesAction;   // arg: URL, cartella, nome del sito, testo
 
 typedef struct {                       // ambiente del pannello per elenco e procedura
@@ -27,12 +28,15 @@ typedef struct {                       // ambiente del pannello per elenco e pro
     const char* const* php_versions;   // versioni installate oltre la predefinita
     int                n_php;
     const char*        php_cgi;        // php-cgi scelto a mano ("" o NULL = cercato): l'import vi porta le impostazioni
+    bool               have_php;       // un php-cgi c'è (altrimenti la scheda lo dice e propone di prenderlo)
+    bool               have_editor;    // VS Code (o VSCodium) nel PATH: voce "Open in VS Code"
 } SitesEnv;
 
 typedef struct {                       // cosa il pannello deve fare dopo sites_view_apply
     bool restart;                      // server.ini cambiato (o PHP / MySQL da accendere)
     bool php_on, mysql_on;             // da accendere
     char web_dir[1024];                // cartella web da impostare ("" = invariata)
+    bool rescan;                       // PHP appena scaricato: rileggere le versioni installate
 } SitesApplied;
 
 SitesView*  sites_view_create(PlatformWindow* win);
