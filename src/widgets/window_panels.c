@@ -20,6 +20,7 @@ static int settings_rows(int section, int* out, int max) {
 
 void apply_settings(AppWindow* app) {
     Settings* s = &g_settings;
+    i18n_set(s->language);
     g_ui_font = SV_CLAMP(s->ui_font_size, 11, 16);
     if (app->win) platform_set_ui_scale(app->win, settings_ui_scale());   // EVT_RESIZE se cambia
     unsigned char rgb[3];
@@ -99,14 +100,14 @@ void draw_settings(AppWindow* app) {
     // navigazione delle sezioni
     int nav_w = SV_MIN(190, pw / 4);
     platform_fill_rect(win, (Rect){r.x + nav_w, r.y, 1, r.h}, TH_BORDER);
-    platform_draw_text_ex(win, "Settings", -1, (Point){r.x + 20, r.y + 20}, TH_TEXT, 17, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("Settings"), -1, (Point){r.x + 20, r.y + 20}, TH_TEXT, 17, FONT_UI_BOLD);
     for (int i = 0; i < SETTINGS_NSECT; i++) {
         Rect sr = {r.x + 10, r.y + 64 + i * 36, nav_w - 20, 32};
         g_set_sect[i] = sr;
         bool cur = i == app->settings_section;
         if (cur) platform_fill_rect_rounded(win, sr, TH_ACCENT_SOFT, 6);
         else if (rect_has(sr, app->mouse_x, app->mouse_y)) platform_fill_rect_rounded(win, sr, TH_ELEVATED_HOVER, 6);
-        platform_draw_text_ex(win, SETTINGS_SECTIONS[i], -1, (Point){sr.x + 12, ui_text_y(win, sr, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI)},
+        platform_draw_text_ex(win, tr(SETTINGS_SECTIONS[i]), -1, (Point){sr.x + 12, ui_text_y(win, sr, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI)},
                               cur ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI);
     }
 
@@ -120,7 +121,7 @@ void draw_settings(AppWindow* app) {
     if (app->settings_sel < g_set_first) g_set_first = app->settings_sel;
     if (app->settings_sel >= g_set_first + vis) g_set_first = app->settings_sel - vis + 1;
     g_set_first = SV_CLAMP(g_set_first, 0, SV_MAX(0, n - vis));
-    platform_draw_text_ex(win, SETTINGS_SECTIONS[app->settings_section], -1, (Point){cx, r.y + 24},
+    platform_draw_text_ex(win, tr(SETTINGS_SECTIONS[app->settings_section]), -1, (Point){cx, r.y + 24},
                           TH_TEXT, 15, FONT_UI_BOLD);
     for (int k = 0; k < 32; k++) g_set_rows[k] = g_set_ctrl[k] = (Rect){0, 0, 0, 0};
     for (int k = g_set_first; k < n && k < g_set_first + vis; k++) {
@@ -129,8 +130,8 @@ void draw_settings(AppWindow* app) {
         g_set_rows[k] = row;
         if (k == app->settings_sel) platform_fill_rect_rounded(win, row, TH_ELEVATED, 8);
         int ctrl_w = SV_MIN(240, cw / 2);
-        platform_draw_text_ex(win, d->label, -1, (Point){cx, row.y + 9}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
-        ui_text_clipped(win, d->help, cx, row.y + 29, cw - ctrl_w - 24, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+        platform_draw_text_ex(win, tr(d->label), -1, (Point){cx, row.y + 9}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+        ui_text_clipped(win, tr(d->help), cx, row.y + 29, cw - ctrl_w - 24, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
         char vb[32];
         if (d->kind == SET_BOOL) {
             Rect sw = {cx + cw - 46, row.y + (row.h - 24) / 2, 46, 24};
@@ -140,7 +141,7 @@ void draw_settings(AppWindow* app) {
             Rect box = {cx + cw - ctrl_w, row.y + (row.h - 30) / 2, ctrl_w, 30};
             g_set_ctrl[k] = box;
             ui_round_box(win, box, TH_SURFACE, TH_BORDER_STRONG, 6);
-            const char* v = settings_value_text(rows[k], vb, sizeof(vb));
+            const char* v = tr(settings_value_text(rows[k], vb, sizeof(vb)));
             bool accent = d->value == &g_settings.accent && *d->value > 0;
             int tw = platform_measure_text_ex(win, v, -1, TH_FONT_UI, FONT_UI);
             int tx = box.x + (box.w - tw) / 2 + (accent ? 9 : 0);
@@ -163,12 +164,13 @@ void draw_settings(AppWindow* app) {
     g_set_done  = (Rect){fr.x + fr.w - 80, fr.y, 80, fr.h};
     g_set_reset = (Rect){g_set_done.x - 10 - 120, fr.y, 120, fr.h};
     char where[1200];
-    snprintf(where, sizeof(where), "Saved automatically \xc2\xb7 %s", app->settings_path[0] ? app->settings_path : "(no data directory)");
+    snprintf(where, sizeof(where), tr("Saved automatically \xc2\xb7 %s"), app->settings_path[0] ? app->settings_path : tr("(no data directory)"));
     ui_text_clipped(win, where, fr.x, ui_text_y(win, fr, TH_FONT_SMALL, FONT_UI), g_set_reset.x - fr.x - 12,
                     TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     draw_bar_button(app, g_set_reset, "Reset section", false);
     draw_bar_button(app, g_set_done, "Done", true);
     const char* hint = "\xe2\x86\x91\xe2\x86\x93 choose  \xc2\xb7  \xe2\x86\x90\xe2\x86\x92 change  \xc2\xb7  Tab section  \xc2\xb7  Esc close";
+    hint = tr(hint);
     ui_text_clipped(win, hint, r.x + 20, r.y + r.h - 34, nav_w - 24, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     platform_reset_clip(win);
 }
@@ -397,7 +399,7 @@ void draw_help(AppWindow* app) {
     ui_round_box(win, r, TH_SURFACE_2, TH_BORDER_STRONG, 10);
     platform_set_clip(win, r);
 
-    platform_draw_text_ex(win, "Keyboard shortcuts", -1, (Point){r.x + 24, r.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("Keyboard shortcuts"), -1, (Point){r.x + 24, r.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);
     const char* close = "F1 or Esc to close";
     int cw = platform_measure_text_ex(win, close, -1, TH_FONT_SMALL + 1, FONT_UI);
     platform_draw_text_ex(win, close, -1, (Point){r.x + r.w - 24 - cw, r.y + 22}, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);

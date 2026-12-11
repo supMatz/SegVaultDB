@@ -79,7 +79,7 @@ parallelo, C alla fine.
 ### Fase C — distribuzione
 - [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
 - [ ] **P4.19** aggiornamenti automatici (motore, GUI, runtime PHP)
-- [ ] **P4.15** GUI in italiano, poi **P4.16** accessibilità (lettori di schermo)
+- [~] **P4.15** GUI in italiano (catalogo + impostazione Lingua + pannello server tradotti; restano testi d'aiuto lunghi e viste griglia/designer/utenti/schema), poi **P4.16** accessibilità (lettori di schermo)
 - [x] **P4.23** zero telemetria dimostrata da un test (fatto il 2026-12-11: anche la GUI)
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
@@ -1313,7 +1313,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DX — one-click apps | ✗ (P4.9) | ✗ | ✗ | ✓ WordPress / Laravel / Symfony / Drupal |
 | DX — migration from another stack | ✗ (P4.13) | — | — | — |
 | DX — updates | ✗ (P4.19) | n/d | n/d | Partial: paid tiers only |
-| DX — GUI language | English only (P4.15) | n/d | n/d | n/d |
+| DX — GUI language | ✓ English / Italian, follows the OS (P4.15) | n/d | n/d | n/d |
 | DX — accessibility / HiDPI | ✗ screen readers (P4.16) / ✓ per-monitor DPI v2 + UI scale | n/d / n/d | n/d / n/d | n/d / ✓ "full High DPI" |
 | **Security — network exposure** | ✓ 127.0.0.1; LAN refused without token; DNS-rebinding and Origin checks | n/d | n/d | n/d |
 | Security — DB login by default | ✓ root password for new data dirs, same-OS-user peer login (P4.21) | ✗ security console to set passwords | n/d (users report no root password) | ✗ empty root password |
@@ -1566,11 +1566,12 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     anche nel testo semplice), `http:` in chiaro, `<script>`, `<form>`. Test in `tests/test_mail.c` (messaggio pieno di
     errori, messaggio pulito senza segnalazioni, 404, 405). **Restano:** pannello nella GUI, casella per sito (sopra).
 
-- [ ] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [~] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).
   - **Why:** the README and every release note are Italian and the users include Italian schools, but menus, dialogs and errors are English. Laragon, XAMPP and UniServerZ localisation was not verified [not-verified].
   - **Do:** a string table with IDs (`tr(S_SERVER_START)`), Italian and English catalogs compiled in (no gettext dependency, single binary), language from the OS locale with an override in Settings; CI check that draw / status calls receive `tr()` results, plus a pseudo-localised build (+40 % length) to catch truncation in the hand-made layouts.
   - **Done when:** every visible string comes from the table; the Italian build passes a screenshot walk-through of all panels without truncation.
+  - **Status (2026-12-11):** done — `src/app/i18n.c` + `i18n_it.inc` (≈515 entries, keyed by the English text so an untranslated string shows in English instead of an ID), FNV hash lookup, language from the OS (`GetUserDefaultUILanguage` / `LC_ALL`·`LC_MESSAGES`·`LANG`) with a **Language** choice in Settings › Appearance; `tr()` at the choke points (button, label, bar buttons, menu bar, context menu, settings panel, status meta, server and sites panels); `SEGVAULT_PSEUDO_L10N=1` gives the +40 % pseudo-locale; `test_i18n` checks no duplicates and that every Italian entry keeps the English printf specs in order. Italian screenshots of the start screen, editor and server panel checked (section headings, tabs, stats line and footer translated; the "Required (forced)" segment shortened to fit). Open: the long help paragraphs in the server panel, a pseudo-locale walk-through, the remaining literals in the grid / designer / users / schema views, and a CI grep for untranslated draw literals.
 
 - [ ] **P4.16 `[UX]` No accessibility layer: screen readers see an empty window** — `[code]` · **Size:** `L` · **Deps:** `P4.15`
   - **Where:** custom-drawn widgets (`src/widgets/*`, `src/platform/xlib.c`, `src/platform/win32.c`); no UI Automation / MSAA / AT-SPI code (grep `UIAutomation`, `IAccessible`, `at-spi`: none).

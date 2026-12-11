@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **Interfaccia in italiano (P4.15):** nuova voce *Impostazioni › Aspetto › Lingua* (Automatica, English,
+  Italiano); in automatico segue la lingua del sistema. Tradotti menu, menu contestuale, impostazioni, barra di stato,
+  pannelli Server e Siti. Le stringhe non ancora tradotte restano in inglese. `SEGVAULT_PSEUDO_L10N=1` allunga i testi
+  del 40 % per trovare i tagli nell'impaginazione.
 - **Indice `SPATIAL` (P4.2, secondo passo):** `SPATIAL KEY` / `SPATIAL INDEX` in `CREATE TABLE` e
   `CREATE SPATIAL INDEX` sono un R-tree in memoria, costruito al primo uso e aggiornato a ogni INSERT/UPDATE/DELETE
   (anche dentro le transazioni, ROLLBACK compreso). Il planner lo usa per `MBRContains`/`MBRWithin`/`MBRIntersects`/

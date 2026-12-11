@@ -6,6 +6,7 @@ SCOPO: Implementazione del widget bottone.
 #include "button.h"
 #include "widget.h"
 #include "theme.h"
+#include "../app/i18n.h"
 #include <string.h>
 
 #define BTN_PAD     12
@@ -63,7 +64,7 @@ static void button_draw(Widget* self, PlatformWindow* win) {
 
     // contenuto centrato: [icona] [testo] [hint]
     FontStyle fs = (btn->style == BUTTON_STYLE_PRIMARY) ? FONT_UI_BOLD : FONT_UI;
-    int text_w = btn->label[0] ? platform_measure_text_ex(win, btn->label, -1, btn->font_size, fs) : 0;
+    int text_w = btn->label[0] ? platform_measure_text_ex(win, tr(btn->label), -1, btn->font_size, fs) : 0;
     int icon_w = btn->icon ? BTN_ICON + (text_w ? BTN_GAP : 0) : 0;
     int hint_w = hint_width(win, btn);
     int content = icon_w + text_w + (hint_w ? BTN_GAP + hint_w : 0);
@@ -78,7 +79,7 @@ static void button_draw(Widget* self, PlatformWindow* win) {
     }
     if (text_w) {
         int ty = ui_text_y(win, (Rect){b.x, b.y + (pressed ? 1 : 0), b.w, b.h}, btn->font_size, fs);
-        platform_draw_text_ex(win, btn->label, -1, (Point){x, ty}, text, btn->font_size, fs);
+        platform_draw_text_ex(win, tr(btn->label), -1, (Point){x, ty}, text, btn->font_size, fs);
         x += text_w;
     }
     if (hint_w) {
@@ -200,7 +201,7 @@ void button_set_hint(Button* btn, const char* hint) {
 
 int button_preferred_width(Button* btn, PlatformWindow* win) {
     FontStyle fs = (btn->style == BUTTON_STYLE_PRIMARY) ? FONT_UI_BOLD : FONT_UI;
-    int text_w = btn->label[0] ? platform_measure_text_ex(win, btn->label, -1, btn->font_size, fs) : 0;
+    int text_w = btn->label[0] ? platform_measure_text_ex(win, tr(btn->label), -1, btn->font_size, fs) : 0;
     int icon_w = btn->icon ? BTN_ICON + (text_w ? BTN_GAP : 0) : 0;
     int hint_w = hint_width(win, btn);
     int w = BTN_PAD * 2 + icon_w + text_w + (hint_w ? BTN_GAP + hint_w : 0);

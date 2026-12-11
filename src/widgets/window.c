@@ -1,3 +1,4 @@
+#include "../app/i18n.h"
 #include "window_int.h"
 
 void refresh_tree(AppWindow* app);
@@ -219,7 +220,7 @@ static void on_editor_change(const char* text, void* ud) {
 // una modifica che porterebbe il testo oltre il limite dell'editor è stata rifiutata: si dice perché
 static void on_editor_limit(void* ud) {
     char msg[160];
-    snprintf(msg, sizeof(msg), "The editor holds up to %d MB of text: that change was not made", TEXTBOX_MAX_LEN >> 20);
+    snprintf(msg, sizeof(msg), tr("The editor holds up to %d MB of text: that change was not made"), TEXTBOX_MAX_LEN >> 20);
     set_status((AppWindow*)ud, STATUS_ERROR, msg, "File > Run SQL file runs a bigger script without opening it");
 }
 
@@ -419,13 +420,13 @@ static void ui_wait_draw(AppWindow* app, int win_w, int win_h, uint64_t since, b
     char msg[96];
     unsigned secs = (unsigned)((platform_time_ms() - since) / 1000);
     long long pd = atomic_load(&s_prog_done), pt = atomic_load(&s_prog_total);
-    if (cancelling) snprintf(msg, sizeof(msg), "Cancelling\xe2\x80\xa6");
-    else if (pt > 0) snprintf(msg, sizeof(msg), "Importing\xe2\x80\xa6 %lld / %lld MB (%d%%) %us", pd >> 20, pt >> 20,
+    if (cancelling) snprintf(msg, sizeof(msg), "%s", tr("Cancelling\xe2\x80\xa6"));
+    else if (pt > 0) snprintf(msg, sizeof(msg), tr("Importing\xe2\x80\xa6 %lld / %lld MB (%d%%) %us"), pd >> 20, pt >> 20,
                               (int)(pd * 100 / pt), secs);
-    else snprintf(msg, sizeof(msg), "Waiting for the database\xe2\x80\xa6 %us", secs);
+    else snprintf(msg, sizeof(msg), tr("Waiting for the database\xe2\x80\xa6 %us"), secs);
     int fs = TH_FONT_UI;
     platform_draw_text_ex(win, msg, -1, (Point){box.x + 18, box.y + 14}, TH_TEXT, fs, FONT_UI_BOLD);
-    platform_draw_text_ex(win, "Another session may hold a lock \xc2\xb7 Esc cancels", -1,
+    platform_draw_text_ex(win, tr("Another session may hold a lock \xc2\xb7 Esc cancels"), -1,
                           (Point){box.x + 18, box.y + 36}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
     ui_round_box(win, cb, cancelling ? TH_ELEVATED_PRESS : TH_ELEVATED_HOVER, TH_BORDER_STRONG, 6);
     int tw = platform_measure_text_ex(win, "Cancel", -1, fs, FONT_UI);
@@ -560,12 +561,12 @@ void preview_table(AppWindow* app, const char* db, const char* table) {
     app->page = PAGE_SQL;
     if (r && r->success) {
         show_result(app, r);
-        snprintf(msg, sizeof(msg), "Preview of %.120s", table);
+        snprintf(msg, sizeof(msg), tr("Preview of %.120s"), table);
         snprintf(meta, sizeof(meta), "%d rows  \xc2\xb7  %d columns  \xc2\xb7  %.1f ms",
                  r->num_rows, r->num_cols, r->exec_time_ms);
         set_status(app, STATUS_OK, msg, meta);
     } else {
-        snprintf(msg, sizeof(msg), "Error: %.240s", r ? r->error : "no response");
+        snprintf(msg, sizeof(msg), tr("Error: %.240s"), r ? r->error : "no response");
         table_view_set_message(app->results, TABLE_MSG_ERROR, "Preview failed", r ? r->error : "");
         set_status(app, STATUS_ERROR, msg, "");
         if (r) db_result_free(r);
@@ -866,18 +867,18 @@ static int ctx_checked(AppWindow* app, int a) {
 }
 
 static const char* ctx_label(AppWindow* app, int a) {
-    if (a == CTX_RUN && textbox_has_selection(app->editor)) return "Run selection";
+    if (a == CTX_RUN && textbox_has_selection(app->editor)) return tr("Run selection");
     if (a == CTX_EDIT_STRUCTURE && app->job == NULL) {     // il nome della tabella: si vede su cosa agisce
         static char lbl[120];
         char d[64], t[64];
-        if (design_table(app, d, sizeof(d), t, sizeof(t))) { snprintf(lbl, sizeof(lbl), "Structure of %.60s\xe2\x80\xa6", t); return lbl; }
+        if (design_table(app, d, sizeof(d), t, sizeof(t))) { snprintf(lbl, sizeof(lbl), tr("Structure of %.60s\xe2\x80\xa6"), t); return lbl; }
     }
     if (a == CTX_NEW_TABLE && app->job == NULL && app->ctx_kind != CTXK_TREE) {
         static char lbl[120];
         char d[64];
-        if (design_db(app, d, sizeof(d))) { snprintf(lbl, sizeof(lbl), "New table in %.60s\xe2\x80\xa6", d); return lbl; }
+        if (design_db(app, d, sizeof(d))) { snprintf(lbl, sizeof(lbl), tr("New table in %.60s\xe2\x80\xa6"), d); return lbl; }
     }
-    return CTX_INFO[a].label;
+    return tr(CTX_INFO[a].label);
 }
 
 static void ctx_open_items(AppWindow* app, int kind, const int* items, int n, int x, int y) {
@@ -997,14 +998,14 @@ void draw_menubar(AppWindow* app) {
     platform_fill_rect(win, (Rect){0, MENUBAR_H - 1, W, 1}, TH_BORDER);
     int x = 8;
     for (int i = 0; i < MENU_COUNT; i++) {
-        int tw = platform_measure_text_ex(win, MENUS[i].title, -1, TH_FONT_UI, FONT_UI);
+        int tw = platform_measure_text_ex(win, tr(MENUS[i].title), -1, TH_FONT_UI, FONT_UI);
         Rect t = {x, 3, tw + 20, MENUBAR_H - 6};
         app->menu_rects[i] = t;
         bool open = app->menu_open == i;
         bool hover = rect_has(t, app->mouse_x, app->mouse_y);
         if (open)       platform_fill_rect_rounded(win, t, TH_ACCENT_SOFT, 5);
         else if (hover) platform_fill_rect_rounded(win, t, TH_ELEVATED_HOVER, 5);
-        platform_draw_text_ex(win, MENUS[i].title, -1, (Point){t.x + 10, ui_text_y(win, t, TH_FONT_UI, FONT_UI)},
+        platform_draw_text_ex(win, tr(MENUS[i].title), -1, (Point){t.x + 10, ui_text_y(win, t, TH_FONT_UI, FONT_UI)},
                               open ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
         x += t.w + 2;
     }
@@ -1156,7 +1157,7 @@ static void schema_sync_db(AppWindow* app) {
     snprintf(name, sizeof(name), "%s", sdb);
     snprintf(tried, sizeof(tried), "%s", name);
     if (use_database(app, name)) {
-        snprintf(msg, sizeof(msg), "Using database %s", name);
+        snprintf(msg, sizeof(msg), tr("Using database %s"), name);
         set_status(app, STATUS_OK, msg, "");
     }
 }
@@ -1193,7 +1194,7 @@ static void schema_action(AppWindow* app, SchemaViewAction a) {
                 set_status(app, STATUS_OK, "Schema updated", sql);
             } else {
                 char full[460];
-                if (done > 0) snprintf(full, sizeof(full), "Statement %d of %d failed (the previous ones were applied): %.380s", done + 1, total, err);
+                if (done > 0) snprintf(full, sizeof(full), tr("Statement %d of %d failed (the previous ones were applied): %.380s"), done + 1, total, err);
                 else snprintf(full, sizeof(full), "%.450s", err);
                 schema_view_exec_done(sv, false, full);
                 set_status(app, STATUS_ERROR, full, "");
@@ -1276,10 +1277,10 @@ static void confirm_table_action(AppWindow* app, const char* db, const char* tab
         char q[SQL_IDENT_MAX];
         sql = sql_ident(q, sizeof(q), table) ? malloc(SQL_IDENT_MAX + 32) : NULL;
         if (sql) snprintf(sql, SQL_IDENT_MAX + 32, "TRUNCATE TABLE %s", q);
-        snprintf(app->conf_title, sizeof(app->conf_title), "Empty table %.60s?", table);
-        snprintf(app->conf_text, sizeof(app->conf_text), "All its %s are deleted; the structure stays.", rows);
-        snprintf(app->conf_btn, sizeof(app->conf_btn), "Empty");
-        snprintf(app->conf_done, sizeof(app->conf_done), "Table %.60s emptied", table);
+        snprintf(app->conf_title, sizeof(app->conf_title), tr("Empty table %.60s?"), table);
+        snprintf(app->conf_text, sizeof(app->conf_text), tr("All its %s are deleted; the structure stays."), rows);
+        snprintf(app->conf_btn, sizeof(app->conf_btn), "%s", tr("Empty"));
+        snprintf(app->conf_done, sizeof(app->conf_done), tr("Table %.60s emptied"), table);
     }
     confirm_open(app, db, sql, false);
 }
@@ -1288,10 +1289,10 @@ static void confirm_drop_db(AppWindow* app, const char* db) {
     NameList* t = db_list_tables(db);
     int n = t ? t->count : 0;
     if (t) db_namelist_free(t);
-    snprintf(app->conf_title, sizeof(app->conf_title), "Drop database %.60s?", db);
+    snprintf(app->conf_title, sizeof(app->conf_title), tr("Drop database %.60s?"), db);
     snprintf(app->conf_text, sizeof(app->conf_text), "Its %d table%s and all their data are deleted. This cannot be undone.", n, n == 1 ? "" : "s");
-    snprintf(app->conf_btn, sizeof(app->conf_btn), "Drop database");
-    snprintf(app->conf_done, sizeof(app->conf_done), "Database %.60s dropped", db);
+    snprintf(app->conf_btn, sizeof(app->conf_btn), "%s", tr("Drop database"));
+    snprintf(app->conf_done, sizeof(app->conf_done), tr("Database %.60s dropped"), db);
     confirm_open(app, db, NULL, true);                          // db_drop_database: nessun SQL composto qui
 }
 
@@ -1414,7 +1415,7 @@ static void designer_apply(AppWindow* app) {
     }
     if (done > 0) {     // una parte è stata applicata: il modulo riparte dalla struttura attuale
         char full[460];
-        snprintf(full, sizeof(full), "Statement %d of %d failed (the previous ones were applied): %.380s", done + 1, total, err);
+        snprintf(full, sizeof(full), tr("Statement %d of %d failed (the previous ones were applied): %.380s"), done + 1, total, err);
         if (!is_new) td_open(app->td, db, orig);
         td_set_error(app->td, full);
         return;
@@ -1678,7 +1679,7 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
             set_page(app, PAGE_SQL);
             show_result(app, r);
             char msg[160], meta[64];
-            snprintf(msg, sizeof(msg), "Overview of %.60s: rows, keys, relationships and space of every table", d);
+            snprintf(msg, sizeof(msg), tr("Overview of %.60s: rows, keys, relationships and space of every table"), d);
             snprintf(meta, sizeof(meta), "%d tables", r && r->num_rows ? r->num_rows - 1 : 0);
             set_status(app, STATUS_OK, msg, meta);
             break;
@@ -2661,10 +2662,10 @@ bool app_window_tick(AppWindow* app, uint64_t now_ms) {
             app->job_last_status = now_ms;
             char msg[96], meta[48];
             int cur = atomic_load(&app->job->current);
-            if (atomic_load(&app->job->cancel))  snprintf(msg, sizeof(msg), "Cancelling\xe2\x80\xa6");
-            else if (app->job->total_code > 1)   snprintf(msg, sizeof(msg), "Running statement %d of %d\xe2\x80\xa6",
+            if (atomic_load(&app->job->cancel))  snprintf(msg, sizeof(msg), "%s", tr("Cancelling\xe2\x80\xa6"));
+            else if (app->job->total_code > 1)   snprintf(msg, sizeof(msg), tr("Running statement %d of %d\xe2\x80\xa6"),
                                                           SV_MAX(cur, 1), app->job->total_code);
-            else                                 snprintf(msg, sizeof(msg), "Running\xe2\x80\xa6");
+            else                                 snprintf(msg, sizeof(msg), "%s", tr("Running\xe2\x80\xa6"));
             snprintf(meta, sizeof(meta), "%.1f s", (now_ms - app->job_started) / 1000.0);
             set_status(app, STATUS_INFO, msg, meta);
             return true;
@@ -2766,7 +2767,7 @@ void app_window_set_data_dir(AppWindow* app, const char* dir) {
     app->modified = modified != 0;
     if (!have_settings) settings_store(app);   // prima esecuzione con Settings: crea il file
     char note[300];
-    snprintf(note, sizeof(note), "Previous session restored%s", restore_note);
+    snprintf(note, sizeof(note), tr("Previous session restored%s"), restore_note);
     set_status(app, restore_note[0] ? STATUS_INFO : STATUS_IDLE, note, "");
 }
 

@@ -1,3 +1,4 @@
+#include "../app/i18n.h"
 #include "server_view.h"
 #include "theme.h"
 #include "settings.h"
@@ -31,6 +32,7 @@ static void text_center(PlatformWindow* win, Rect r, const char* t, Color c, int
 
 // testo su più righe nella larghezza w (a capo sulle parole); ritorna l'altezza usata
 static int text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color c, int size) {
+    t = tr(t);
     int lh = platform_text_height(win, size, FONT_UI) + 3, used = 0;
     while (*t) {
         int n = 0, last_space = -1;
@@ -85,7 +87,7 @@ void start_screen_draw(StartScreen* s, PlatformWindow* win, int w, int h, const 
 
     ui_icon_logo(win, x0 + 18, y + 18, 34);
     platform_draw_text_ex(win, SV_NAME, -1, (Point){x0 + 46, y + 2}, TH_TEXT, 22, FONT_UI_BOLD);
-    platform_draw_text_ex(win, "How do you want to use SegVault?", -1, (Point){x0 + 46, y + 34}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
+    platform_draw_text_ex(win, tr("How do you want to use SegVault?"), -1, (Point){x0 + 46, y + 34}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
     y += 96;
 
     for (int k = 0; k < 2; k++) {
@@ -96,7 +98,7 @@ void start_screen_draw(StartScreen* s, PlatformWindow* win, int w, int h, const 
         Rect ic = { r.x + 20, r.y + 20, 52, 52 };
         platform_fill_rect_rounded(win, ic, hot ? TH_ACCENT_SOFT : TH_ELEVATED, 10);
         draw_start_icon(win, k, ic.x + 26, ic.y + 26, hot ? TH_ACCENT_TEXT : TH_TEXT_MUTED, hot ? TH_ACCENT_SOFT : TH_ELEVATED);
-        platform_draw_text_ex(win, START_TITLE[k], -1, (Point){r.x + 20, r.y + 88}, TH_TEXT, 17, FONT_UI_BOLD);
+        platform_draw_text_ex(win, tr(START_TITLE[k]), -1, (Point){r.x + 20, r.y + 88}, TH_TEXT, 17, FONT_UI_BOLD);
         text_wrap(win, START_TEXT[k], r.x + 20, r.y + 116, r.w - 40, TH_TEXT_MUTED, TH_FONT_SMALL + 1);
         char key[8];
         snprintf(key, sizeof(key), "%d", k + 1);
@@ -111,11 +113,11 @@ void start_screen_draw(StartScreen* s, PlatformWindow* win, int w, int h, const 
     s->remember_box = (Rect){x0, y - 4, 340, 24};
     ui_round_box(win, cb, s->remember ? TH_ACCENT : TH_SURFACE, s->remember ? TH_ACCENT : TH_BORDER_STRONG, 4);
     if (s->remember) ui_icon_check(win, cb.x + 8, cb.y + 8, 11, TH_ON_ACCENT);
-    platform_draw_text_ex(win, "Remember my choice (change it in Settings \xe2\x80\xba Server)", -1,
+    platform_draw_text_ex(win, tr("Remember my choice (change it in Settings \xe2\x80\xba Server)"), -1,
                           (Point){x0 + 26, ui_text_y(win, cb, TH_FONT_UI, FONT_UI)}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
-    ui_text_clipped(win, "Keys: 1 / 2, or arrows and Enter", x0, y + 32, cw, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+    ui_text_clipped(win, tr("Keys: 1 / 2, or arrows and Enter"), x0, y + 32, cw, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     char dd[600];
-    snprintf(dd, sizeof(dd), "Data: %s", data_dir && data_dir[0] ? data_dir : "./data");
+    snprintf(dd, sizeof(dd), tr("Data: %s"), data_dir && data_dir[0] ? data_dir : "./data");
     ui_text_clipped(win, dd, x0, y + 50, cw, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
 }
 
@@ -523,7 +525,7 @@ static void apps_follow_mysql_port(ServerPanel* p, const char* web) {
     web_save(p);
     if (n > 0 && p->sites_view) {
         char msg[160];
-        snprintf(msg, sizeof(msg), "MySQL moved from port %d to %d: %d site config file%s updated", old, now, n, n == 1 ? "" : "s");
+        snprintf(msg, sizeof(msg), tr("MySQL moved from port %d to %d: %d site config file%s updated"), old, now, n, n == 1 ? "" : "s");
         sites_view_status(p->sites_view, msg, false);
     }
 }
@@ -558,7 +560,7 @@ static void service_switch(ServerPanel* p, int* setting, bool on, SvService svc)
     if (!sv_server_service(p->srv, svc, on, e, sizeof(e))) {
         if (strstr(e, "no php-cgi configured")) {
             if (!p->web_dir[0] && p->n_sites == 0) {     // nessuna cartella web: niente da eseguire, il server resta com'è
-                snprintf(p->error, sizeof(p->error), "PHP runs the files of the web folder: choose a web folder below, then turn PHP on");
+                snprintf(p->error, sizeof(p->error), "%s", tr("PHP runs the files of the web folder: choose a web folder below, then turn PHP on"));
                 *setting = 0;
                 save_settings(p);
                 return;
@@ -581,7 +583,7 @@ bool server_panel_start(ServerPanel* p) {
     p->error[0] = '\0';
     p->fix_port = 0;
     if (token_required() && !p->token[0] && !token_load(p, false)) {
-        snprintf(p->error, sizeof(p->error), "Cannot generate a token");
+        snprintf(p->error, sizeof(p->error), "%s", tr("Cannot generate a token"));
         return false;
     }
     // cartella del sito: "~" = home; deve esistere
@@ -593,7 +595,7 @@ bool server_panel_start(ServerPanel* p) {
         else snprintf(web, sizeof(web), "%s", p->web_dir);
         struct stat st;
         if (stat(web, &st) != 0 || (st.st_mode & S_IFMT) != S_IFDIR) {
-            snprintf(p->error, sizeof(p->error), "Web folder not found: %.200s", web);
+            snprintf(p->error, sizeof(p->error), tr("Web folder not found: %.200s"), web);
             return false;
         }
     }
@@ -608,7 +610,7 @@ bool server_panel_start(ServerPanel* p) {
     char php_note[400] = "";
     if (g_settings.server_php && ((!web[0] && p->n_sites == 0) || !php[0])) {
         if (!web[0] && p->n_sites == 0)
-            snprintf(php_note, sizeof(php_note), "PHP is off: it runs the files of the web folder. Choose a web folder below, then turn PHP on");
+            snprintf(php_note, sizeof(php_note), "%s", tr("PHP is off: it runs the files of the web folder. Choose a web folder below, then turn PHP on"));
         else
             snprintf(php_note, sizeof(php_note), "PHP is off: php-cgi not found. Put PHP in a php folder next to SegVault, install it "
                      "(e.g. XAMPP, or php-cgi on Linux), or write php_cgi=PATH in server.ini");
@@ -666,7 +668,7 @@ bool server_panel_start(ServerPanel* p) {
     if (!p->thread) {
         sv_server_free(p->srv);
         p->srv = NULL;
-        snprintf(p->error, sizeof(p->error), "Cannot start the server thread");
+        snprintf(p->error, sizeof(p->error), "%s", tr("Cannot start the server thread"));
         return false;
     }
     snprintf(p->url, sizeof(p->url), "http://127.0.0.1:%d%s", sv_server_port(p->srv), sv_server_api_prefix(p->srv));
@@ -762,13 +764,13 @@ static void link_btn(ServerPanel* p, int id, Rect r, const char* label, bool ena
     p->hit[id] = enabled ? r : (Rect){0, 0, 0, 0};
     bool hov = enabled && in_rect(r, p->mx, p->my);
     if (hov) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
-    const char* l = p->flash_hit == id ? p->flash : label;
+    const char* l = p->flash_hit == id ? p->flash : tr(label);
     Color c = !enabled ? TH_TEXT_FAINT : p->flash_hit == id ? TH_SUCCESS : hov ? TH_TEXT : TH_TEXT_MUTED;
     text_center(win, r, l, c, TH_FONT_SMALL + 1, FONT_UI);
 }
 
 static int link_w(ServerPanel* p, const char* label) {
-    return platform_measure_text_ex(p->win, label, -1, TH_FONT_SMALL + 1, FONT_UI) + 16;
+    return platform_measure_text_ex(p->win, tr(label), -1, TH_FONT_SMALL + 1, FONT_UI) + 16;
 }
 
 // controllo a due posizioni (stesso stile delle schede dei risultati)
@@ -783,7 +785,7 @@ static void segmented(ServerPanel* p, int id0, Rect r, const char* a, const char
         else if (hov) platform_fill_rect_rounded(win, h, TH_HOVER, 5);
         // bloccato (es. token obbligatorio in rete): la scelta attiva resta leggibile
         Color tc = on ? (enabled ? TH_ACCENT_TEXT : TH_TEXT_MUTED) : (enabled ? TH_TEXT_MUTED : TH_TEXT_FAINT);
-        text_center(win, h, k ? b : a, tc, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI);
+        text_center(win, h, tr(k ? b : a), tc, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI);
     }
 }
 
@@ -809,7 +811,7 @@ static void stepper(ServerPanel* p, int id_minus, int id_plus, Rect r, const cha
 
 // etichetta di sezione della sidebar (come "EXPLORER")
 static int section_label(PlatformWindow* win, const char* t, int x, int y) {
-    platform_draw_text_ex(win, t, -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr(t), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     return y + platform_text_height(win, TH_FONT_SMALL, FONT_UI_BOLD) + 6;
 }
 
@@ -890,8 +892,8 @@ static void draw_toolbar(ServerPanel* p, int W) {
         right -= 10;
     }
     char st[96];
-    if (running) snprintf(st, sizeof(st), "%s \xc2\xb7 port %d", p->stats.busy ? "Busy" : "Running", g_settings.server_port);
-    else snprintf(st, sizeof(st), "%s", p->error[0] ? "Not running" : "Stopped");
+    if (running) snprintf(st, sizeof(st), tr("%s \xc2\xb7 port %d"), tr(p->stats.busy ? "Busy" : "Running"), g_settings.server_port);
+    else snprintf(st, sizeof(st), "%s", tr(p->error[0] ? "Not running" : "Stopped"));
     int sw = platform_measure_text_ex(win, st, -1, TH_FONT_UI, FONT_UI_BOLD);
     Rect pill = { right - (sw + 40), cy - 15, sw + 40, 30 };
     if (pill.x > x + 16) {
@@ -917,7 +919,7 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     int top = SP_TOOLBAR_H, bottom = H - SP_FOOTER_H;
     platform_fill_rect(win, (Rect){0, top, SW, bottom - top}, TH_SURFACE);
     Rect hdr = { 0, top, SW - 1, SP_HEADER_H };
-    platform_draw_text_ex(win, "SERVER", -1, (Point){18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("SERVER"), -1, (Point){18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     platform_fill_rect(win, (Rect){SW - 1, top, 1, bottom - top}, TH_BORDER);
     // le opzioni scorrono sotto l'intestazione "SERVER" quando la finestra è bassa
     p->side_view = (Rect){ 0, top + SP_HEADER_H, SW - 1, SV_MAX(0, bottom - top - SP_HEADER_H) };
@@ -953,7 +955,7 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     }
     if (p->error[0] && p->fix_port) {                   // P4.22: la porta occupata si cambia con un clic
         char lb[48];
-        snprintf(lb, sizeof(lb), "Use port %d instead", p->fix_port);
+        snprintf(lb, sizeof(lb), tr("Use port %d instead"), p->fix_port);
         link_btn(p, HIT_USE_PORT, (Rect){x - 8, y + 2, link_w(p, lb), 24}, lb, true);
         y += 28;
     }
@@ -1011,7 +1013,7 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
 
     y = section_label(win, "MYSQL PROTOCOL", x, y);
     char lb[200];
-    snprintf(lb, sizeof(lb), "Port %d", g_settings.server_mysql_port);
+    snprintf(lb, sizeof(lb), tr("Port %d"), g_settings.server_mysql_port);
     segmented(p, HIT_MYSQL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mysql ? 1 : 0, true);
     y += 28 + 4;
     if (g_settings.server_mysql) {
@@ -1044,11 +1046,11 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
         if (running) {
             link_btn(p, HIT_OPEN_SITE, (Rect){x - 8, y, ow, 24}, "Open site", true);
             ui_text_clipped(win, p->site_url, x + ow, y + 5, w - ow - cw2 - 8, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
-        } else platform_draw_text_ex(win, "Served at / when running", -1, (Point){x, y + 5}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+        } else platform_draw_text_ex(win, tr("Served at / when running"), -1, (Point){x, y + 5}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
         link_btn(p, HIT_CLEAR_WEB, (Rect){x + w - cw2, y, cw2, 24}, "Clear", true);
         y += 26;
     } else {
-        platform_draw_text_ex(win, "Enter a folder to serve a website", -1, (Point){x, y + 3}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+        platform_draw_text_ex(win, tr("Enter a folder to serve a website"), -1, (Point){x, y + 3}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
         y += 22;
     }
     y += 12;
@@ -1088,7 +1090,7 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
 
     // HTTPS con la CA locale (come Laragon / mkcert)
     y = section_label(win, "HTTPS", x, y);
-    snprintf(lb, sizeof(lb), "Port %d + HTTP/2", g_settings.server_https_port);
+    snprintf(lb, sizeof(lb), tr("Port %d + HTTP/2"), g_settings.server_https_port);
     segmented(p, HIT_HTTPS_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_https ? 1 : 0, true);
     y += 28 + 4;
     if (g_settings.server_https) {
@@ -1108,13 +1110,13 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
 
     // cattura delle email (come Mailpit)
     y = section_label(win, "MAIL CATCHER", x, y);
-    snprintf(lb, sizeof(lb), "SMTP port %d", g_settings.server_mail_port);
+    snprintf(lb, sizeof(lb), tr("SMTP port %d"), g_settings.server_mail_port);
     segmented(p, HIT_MAIL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mail ? 1 : 0, true);
     y += 28 + 4;
     if (g_settings.server_mail) {
         if (running && p->mail_url[0]) {
             char lbl[48];
-            snprintf(lbl, sizeof(lbl), "Open inbox (%d)", p->mail_count);
+            snprintf(lbl, sizeof(lbl), tr("Open inbox (%d)"), p->mail_count);
             int mw = link_w(p, lbl);
             link_btn(p, HIT_OPEN_MAIL, (Rect){x - 8, y, mw, 24}, lbl, true);
             y += 26;
@@ -1167,12 +1169,12 @@ static int draw_tabs(ServerPanel* p, int x0, Rect st) {
     static const int TAB[3] = { 2, 0, 1 }, HIT[3] = { HIT_TAB_SITES, HIT_TAB_REQ, HIT_TAB_MON };
     int x = x0 + 10;
     for (int i = 0; i < 3; i++) {
-        int w = platform_measure_text_ex(win, T[i], -1, TH_FONT_SMALL, FONT_UI_BOLD) + 20;
+        int w = platform_measure_text_ex(win, tr(T[i]), -1, TH_FONT_SMALL, FONT_UI_BOLD) + 20;
         Rect r = { x, st.y + 7, w, st.h - 14 };
         p->hit[HIT[i]] = r;
         bool on = p->tab == TAB[i], hov = in_rect(r, p->mx, p->my);
         if (on || hov) platform_fill_rect_rounded(win, r, on ? TH_ACCENT_SOFT : TH_HOVER, 6);
-        platform_draw_text_ex(win, T[i], -1, (Point){r.x + 10, ui_text_y(win, r, TH_FONT_SMALL, FONT_UI_BOLD)},
+        platform_draw_text_ex(win, tr(T[i]), -1, (Point){r.x + 10, ui_text_y(win, r, TH_FONT_SMALL, FONT_UI_BOLD)},
                               on ? TH_ACCENT_TEXT : TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
         x += w + 4;
     }
@@ -1306,7 +1308,7 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
     int remain = bottom - y - pad;
     int ch = SV_MAX(110, SV_MIN(200, (remain - 230) / 2));
     // 1. richieste al secondo (errori in rosso nella stessa barra)
-    platform_draw_text_ex(win, "Requests per second", -1, (Point){x, y}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("Requests per second"), -1, (Point){x, y}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
     int lx = x + w - 160;
     legend_item(win, &lx, y + 2, TH_ACCENT, "ok", false);
     legend_item(win, &lx, y + 2, TH_ERROR, "errors", false);
@@ -1328,7 +1330,7 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
     }
     y += ch + 30;
     // 2. tempo di risposta: media (linea) e massimo (punti) per secondo
-    platform_draw_text_ex(win, "Response time", -1, (Point){x, y}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("Response time"), -1, (Point){x, y}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
     lx = x + w - 170;
     legend_item(win, &lx, y + 2, TH_ACCENT, "average", false);
     legend_item(win, &lx, y + 2, TH_TEXT_DIM, "slowest", true);
@@ -1359,7 +1361,7 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
         // richieste più lente (dal registro)
         Rect a = { x, by, colw, bh };
         ui_round_box(win, a, TH_SURFACE, TH_BORDER, 8);
-        platform_draw_text_ex(win, "SLOWEST RECENT REQUESTS", -1, (Point){a.x + 14, a.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        platform_draw_text_ex(win, tr("SLOWEST RECENT REQUESTS"), -1, (Point){a.x + 14, a.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
         int idx[SV_LOG_MAX], n = 0;
         for (int i = 0; i < p->nlog; i++) idx[n++] = i;
         for (int i = 1; i < n; i++) for (int k = i; k > 0 && p->log[idx[k]].ms > p->log[idx[k - 1]].ms; k--) { int t = idx[k]; idx[k] = idx[k - 1]; idx[k - 1] = t; }
@@ -1373,7 +1375,7 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
             ui_text_clipped(win, who, a.x + 92, rowy, 90, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
             ui_text_clipped(win, e->detail[0] ? e->detail : e->path, a.x + 190, rowy, a.w - 204, TH_CELL_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
         }
-        if (!n) platform_draw_text_ex(win, "No requests yet", -1, (Point){a.x + 14, a.y + 36}, TH_TEXT_FAINT, TH_FONT_UI, FONT_UI);
+        if (!n) platform_draw_text_ex(win, tr("No requests yet"), -1, (Point){a.x + 14, a.y + 36}, TH_TEXT_FAINT, TH_FONT_UI, FONT_UI);
         // motore
         Rect e = { x + colw + 16, by, w - colw - 16, bh };
         ui_round_box(win, e, TH_SURFACE, TH_BORDER, 8);
@@ -1383,13 +1385,13 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
             int nr = 0;
             char t1[32], t2[32];
             fmt_bytes((double)p->es.db_pages * p->es.page_size, t1, sizeof(t1));
-            snprintf(rows[nr][0], 64, "Data file"); snprintf(rows[nr++][1], 64, "%s (%lld pages)", t1, p->es.db_pages);
-            snprintf(rows[nr][0], 64, "Page cache"); snprintf(rows[nr++][1], 64, "%d of %d pages used", p->es.pool_used, p->es.pool_frames);
-            snprintf(rows[nr][0], 64, "Disk reads"); snprintf(rows[nr++][1], 64, "%llu pages (%llu evicted)", p->es.pool_misses, p->es.pool_evictions);
+            snprintf(rows[nr][0], 64, "%s", tr("Data file")); snprintf(rows[nr++][1], 64, "%s (%lld pages)", t1, p->es.db_pages);
+            snprintf(rows[nr][0], 64, "%s", tr("Page cache")); snprintf(rows[nr++][1], 64, "%d of %d pages used", p->es.pool_used, p->es.pool_frames);
+            snprintf(rows[nr][0], 64, "%s", tr("Disk reads")); snprintf(rows[nr++][1], 64, "%llu pages (%llu evicted)", p->es.pool_misses, p->es.pool_evictions);
             fmt_bytes((double)p->es.wal_bytes, t2, sizeof(t2));
-            snprintf(rows[nr][0], 64, "Write-ahead log"); snprintf(rows[nr++][1], 64, "%s, %llu checkpoints", t2, p->es.checkpoints);
-            snprintf(rows[nr][0], 64, "Databases"); snprintf(rows[nr++][1], 64, "%d (%d tables)", p->es.databases, p->es.tables);
-            snprintf(rows[nr][0], 64, "Transaction"); snprintf(rows[nr++][1], 64, "%s", p->es.in_transaction ? "open" : "none");
+            snprintf(rows[nr][0], 64, "%s", tr("Write-ahead log")); snprintf(rows[nr++][1], 64, "%s, %llu checkpoints", t2, p->es.checkpoints);
+            snprintf(rows[nr][0], 64, "%s", tr("Databases")); snprintf(rows[nr++][1], 64, "%d (%d tables)", p->es.databases, p->es.tables);
+            snprintf(rows[nr][0], 64, "%s", tr("Transaction")); snprintf(rows[nr++][1], 64, "%s", p->es.in_transaction ? "open" : "none");
             int ry = e.y + 34;
             for (int i = 0; i < nr && ry + 20 <= e.y + e.h - 6; i++, ry += 22) {
                 platform_draw_text_ex(win, rows[i][0], -1, (Point){e.x + 14, ry}, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
@@ -1452,10 +1454,10 @@ static void draw_requests(ServerPanel* p, int SW, int W, int H) {
     char msg[200], up[32];
     if (running) {
         format_uptime(p->stats.uptime_s, up, sizeof(up));
-        snprintf(msg, sizeof(msg), "%lld request%s \xc2\xb7 %lld error%s \xc2\xb7 %lld rows sent \xc2\xb7 %d open \xc2\xb7 up %s",
+        snprintf(msg, sizeof(msg), tr("%lld request%s \xc2\xb7 %lld error%s \xc2\xb7 %lld rows sent \xc2\xb7 %d open \xc2\xb7 up %s"),
                  p->stats.requests, p->stats.requests == 1 ? "" : "s", p->stats.errors, p->stats.errors == 1 ? "" : "s",
                  p->stats.rows_sent, p->stats.connections, up);
-    } else snprintf(msg, sizeof(msg), "Server stopped");
+    } else snprintf(msg, sizeof(msg), "%s", tr("Server stopped"));
     int clw = link_w(p, "Clear");
     int shown = 0;
     for (int i = 0; i < p->nlog; i++) if (p->log[i].seq > p->log_cleared && log_match(p, &p->log[i])) shown++;
@@ -1578,10 +1580,10 @@ static void draw_footer(ServerPanel* p, int W, int H) {
     ui_circle(win, x + 3, cy, 3, running ? TH_SUCCESS : TH_TEXT_FAINT);
     x += 12;
     x += platform_draw_text_ex(win, buf, -1, (Point){x, ty}, TH_TEXT_DIM, fs, FONT_UI) + 18;
-    snprintf(buf, sizeof(buf), "API server %s", running ? "running" : "stopped");
+    snprintf(buf, sizeof(buf), tr("API server %s"), tr(running ? "running" : "stopped"));
     x += platform_draw_text_ex(win, buf, -1, (Point){x, ty}, running ? TH_TEXT_MUTED : TH_TEXT_DIM, fs, FONT_UI) + 18;
-    snprintf(buf, sizeof(buf), "%s%s%s", g_settings.server_lan ? "local network" : "this computer only",
-             token_required() ? " \xc2\xb7 token required" : "", g_settings.server_cors ? " \xc2\xb7 CORS any origin" : "");
+    snprintf(buf, sizeof(buf), "%s%s%s", tr(g_settings.server_lan ? "local network" : "this computer only"),
+             token_required() ? tr(" \xc2\xb7 token required") : "", g_settings.server_cors ? tr(" \xc2\xb7 CORS any origin") : "");
     ui_text_clipped(win, buf, x, ty, W - 16 - hw - 18 - x, TH_TEXT_DIM, fs, FONT_UI);
 }
 
@@ -1601,7 +1603,7 @@ void server_panel_draw(ServerPanel* p, int W, int H) {
 
 static void copy_text(ServerPanel* p, int id, const char* text) {
     platform_set_clipboard(p->win, text);
-    snprintf(p->flash, sizeof(p->flash), "Copied");
+    snprintf(p->flash, sizeof(p->flash), "%s", tr("Copied"));
     p->flash_hit = id;
     p->flash_until = platform_time_ms() + 1200;
 }
@@ -1652,13 +1654,13 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
     case SA_OPEN_URL: {
         char m[900];
         if (!p->srv && !server_panel_start(p)) {         // Open a server fermo: prima lo avvia; se non parte, niente browser
-            snprintf(m, sizeof(m), "The server did not start: %.700s", p->error[0] ? p->error : "see the left column");
+            snprintf(m, sizeof(m), tr("The server did not start: %.700s"), p->error[0] ? p->error : "see the left column");
             sites_view_status(p->sites_view, m, true);
             return VIEW_REDRAW;
         }
         if (!platform_open_url(a->arg)) {
             platform_set_clipboard(p->win, a->arg);
-            snprintf(m, sizeof(m), "No browser could be opened: the address %.300s is in the clipboard", a->arg);
+            snprintf(m, sizeof(m), tr("No browser could be opened: the address %.300s is in the clipboard"), a->arg);
             sites_view_status(p->sites_view, m, true);
         } else sites_view_status(p->sites_view, "", false);
         return VIEW_REDRAW;
@@ -1823,7 +1825,7 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
         case HIT_NEW_TOKEN:
             token_load(p, true);                        // le app con il token vecchio ricevono 401
             config_changed(p);
-            snprintf(p->flash, sizeof(p->flash), "Done");
+            snprintf(p->flash, sizeof(p->flash), "%s", tr("Done"));
             p->flash_hit = hit;
             p->flash_until = platform_time_ms() + 1200;
             break;
@@ -1852,10 +1854,10 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
             if (p->php_cgi[0]) snprintf(php, sizeof(php), "%s", p->php_cgi);
             else if (!fcgi_find_php_cgi(php, sizeof(php))) { snprintf(p->error, sizeof(p->error), "php-cgi not found"); break; }
             if (!fcgi_php_ini(php, true, ini, sizeof(ini)) || !platform_open_file(ini)) {
-                snprintf(p->error, sizeof(p->error), "Cannot open %.200s", ini);
+                snprintf(p->error, sizeof(p->error), tr("Cannot open %.200s"), ini);
                 break;
             }
-            snprintf(p->flash, sizeof(p->flash), "Restart the server after saving");
+            snprintf(p->flash, sizeof(p->flash), "%s", tr("Restart the server after saving"));
             break;
         }
         case HIT_AUTO_OFF: case HIT_AUTO_ON: {
@@ -1873,7 +1875,7 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
             snprintf(cmd, sizeof(cmd), "\"%s\" --server --tray \"%s\"", exe, data);
             bool on = hit == HIT_AUTO_ON;
             if (!exe[0] || !data[0] || !platform_autostart_set(on, cmd))
-                snprintf(p->error, sizeof(p->error), "Cannot change the start at login setting");
+                snprintf(p->error, sizeof(p->error), "%s", tr("Cannot change the start at login setting"));
             break;
         }
         case HIT_HTTPS_OFF: case HIT_HTTPS_ON:
