@@ -879,6 +879,12 @@ static ASTExpr* jo_and(ASTExpr* a, ASTExpr* b) {
     return e;
 }
 
+static int jo_count(const ASTExpr* e) {
+    if (!e) return 0;
+    if (e->type == EXPR_BINARY && e->op == OP_AND) return jo_count(e->left) + jo_count(e->right);
+    return 1;
+}
+
 static void jo_conj(ASTExpr* e, ASTExpr** out, int* n, int max) {
     if (!e) return;
     if (e->type == EXPR_BINARY && e->op == OP_AND) { jo_conj(e->left, out, n, max); jo_conj(e->right, out, n, max); return; }
@@ -886,6 +892,7 @@ static void jo_conj(ASTExpr* e, ASTExpr** out, int* n, int max) {
 }
 
 #define JO_MAX 16                                // tabelle che il riordino considera (P3.12: erano 8)
+static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj, ASTExpr** conj, int64_t* refs, int nc);
 static void join_reorder(ExecCtx* x, ASTNode* n, const CteScope* scope) {
     int nj = n->select_stmt.num_joins, ns = nj + 1;
     if (nj < 2 || ns > JO_MAX || scope || n->select_stmt.set_next || n->select_stmt.from_sub || n->select_stmt.from_tf ||
@@ -906,13 +913,27 @@ static void join_reorder(ExecCtx* x, ASTNode* n, const CteScope* scope) {
         S[i] = (JoSrc){ al[0] ? al : tn, tn, db, ts };
     }
     // condizioni: WHERE + tutte le ON
-    ASTExpr* conj[128];
+    // (P3.12 #7: erano array da 128 e oltre 128 congiunti il riordino si saltava; ora quanti ce ne sono)
+    int cap = jo_count(n->select_stmt.where);
+    for (int j = 0; j < nj; j++) cap += jo_count(n->select_stmt.joins[j].condition);
+    ASTExpr* conj_stack[128];
+    int64_t refs_stack[128];
+    ASTExpr** conj = conj_stack;
+    int64_t* refs = refs_stack;
+    if (cap > 128) {
+        conj = sv_malloc(sizeof(ASTExpr*) * (size_t)cap);
+        refs = sv_malloc(sizeof(int64_t) * (size_t)cap);
+        if (!conj || !refs) { free(conj); free(refs); return; }
+    }
     int nc = 0;
-    jo_conj(n->select_stmt.where, conj, &nc, 128);
-    for (int j = 0; j < nj; j++) jo_conj(n->select_stmt.joins[j].condition, conj, &nc, 128);
-    if (nc >= 128) return;
-    int64_t refs[128];
+    jo_conj(n->select_stmt.where, conj, &nc, cap);
+    for (int j = 0; j < nj; j++) jo_conj(n->select_stmt.joins[j].condition, conj, &nc, cap);
     for (int i = 0; i < nc; i++) { refs[i] = jo_refs(S, ns, conj[i], 0); }
+    join_reorder_apply(x, n, S, ns, nj, conj, refs, nc);
+    if (conj != conj_stack) { free(conj); free(refs); }
+}
+
+static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj, ASTExpr** conj, int64_t* refs, int nc) {
     // righe di ogni tabella dopo le sue condizioni
     double base[JO_MAX];
     for (int i = 0; i < ns; i++) {

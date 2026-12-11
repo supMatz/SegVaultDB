@@ -2164,6 +2164,19 @@ int main(void) {
         t("ANALYZE TABLE rb, rm, rs", "#3");
         t("SELECT * FROM rb JOIN rm ON rm.b1 = rb.a1 JOIN rs ON rs.c1 = rm.b1 WHERE rs.id = 1",
           "7|7|NULL|NULL|NULL|NULL|NULL|7|7|NULL|NULL|NULL|NULL|NULL|1|7|NULL|NULL|NULL|NULL|NULL");
+        {   // P3.12 #7: con 128+ congiunti il riordino si saltava (risultato giusto, piano peggiore): ora rs resta prima
+            static char big[20000];
+            int k = snprintf(big, sizeof(big), "EXPLAIN SELECT COUNT(*) FROM rb JOIN rm ON rm.b1 = rb.a1 JOIN rs ON rs.c1 = rm.b1 WHERE rs.id = 1");
+            for (int i = 0; i < 150; i++) k += snprintf(big + k, sizeof(big) - (size_t)k, " AND rb.id > %d", -1 - i);
+            tests++;
+            QueryResult* r = db_execute(big);
+            char got[8192] = "";
+            if (r && r->success) render(r, got, sizeof(got));
+            if (strncmp(got, "1|Index lookup|rs ", 18)) { failed++; printf("FAIL %d: join reorder with 150 conjuncts\n   got: %.200s\n", tests, got); }
+            db_result_free(r);
+            memset(big, ' ', 7);                     // "EXPLAIN" -> spazi: la stessa query eseguita
+            t(big, "1");
+        }
         t("DROP TABLE rb", "OK:0"); t("DROP TABLE rm", "OK:0"); t("DROP TABLE rs", "OK:0");
     }
     {   // P3.12: più di 8 JOIN (WordPress meta_query, EAV di Magento); 61 tabelle come MySQL, la 62ª è un errore
