@@ -2,6 +2,14 @@
 
 ## Non rilasciato
 
+- **Collation modificabile dopo la creazione (P3.13):** `ALTER TABLE ... MODIFY / CHANGE` con `COLLATE` o
+  `CHARACTER SET` cambia davvero il confronto della colonna (prima era ignorato, anche su una colonna UNIQUE con 'x' e
+  'X'); come in MySQL una ridefinizione senza COLLATE torna al default della tabella. `ALTER TABLE t COLLATE x` cambia
+  solo il default delle colonne nuove, `CONVERT TO CHARACTER SET x [COLLATE y]` tutte le colonne di testo. Se la nuova
+  collation rende uguali due valori di una chiave PRIMARY o UNIQUE, l'ALTER si ferma con l'errore di chiave doppia.
+  SHOW CREATE TABLE, SHOW FULL COLUMNS e information_schema riportano il set di caratteri della tabella (una tabella
+  `DEFAULT CHARSET=latin1` risultava utf8mb4) e `SHOW DATABASES` elenca anche information_schema, per ogni utente.
+
 - **Import di `.sql.gz` e ripresa dopo un errore (P4.6):** `--import` e la finestra file leggono i dump compressi
   con gzip senza zlib: un decompressore interno (blocchi stored, Huffman fisso e dinamico, più membri concatenati,
   controllo di CRC-32 e lunghezza) che segnala file troncati o corrotti invece di importare dati sbagliati. Se

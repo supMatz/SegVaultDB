@@ -194,7 +194,7 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         int k = 0;
         for (int i = 0; i < result->num_rows; i++) {
             const Cell* c = &result->rows[i].cells[0];
-            if (!c->is_null && auth_can_see_db(g_session_user, c->value)) result->rows[k++] = result->rows[i];
+            if (!c->is_null && (!strcmp(c->value, "information_schema") || auth_can_see_db(g_session_user, c->value))) result->rows[k++] = result->rows[i];
             else free(result->rows[i].cells);
         }
         result->num_rows = k;

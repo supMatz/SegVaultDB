@@ -1176,11 +1176,15 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `SHOW INDEX` (+ `FROM t FROM db`), `SHOW BINLOG / RELAYLOG EVENTS`, `BINARY / MASTER LOGS`, `REPLICA / SLAVE STATUS`,
     `REPLICAS` vuoti, `SHOW CREATE PROCEDURE db.nome` nel database indicato, colonne di una vista calcolate nel suo
     database anche nelle letture in parallelo, opzioni di tabella in `ALTER TABLE` (`AUTO_INCREMENT = n`, `COMMENT`
-    applicate; ENGINE / CHARSET / COLLATE / CONVERT TO / ROW_FORMAT / ALGORITHM / LOCK accettate senza effetto) e
-    `MODIFY ... AUTO_INCREMENT` (prima ogni dump di phpMyAdmin perdeva AUTO_INCREMENT). **Restano:** `SHOW DATABASES`
-    senza filtro non elenca information_schema; `ALTER TABLE ... COLLATE / CONVERT TO` non cambiano la collation; test di
-    phpMyAdmin e Adminer nella CI. **Resta:** phpMyAdmin, Java, un test di Adminer nella
-    CI; nomi automatici oltre 63 byte (restano il testo ricostruito).
+    applicate; ENGINE / ROW_FORMAT / ALGORITHM / LOCK accettate senza effetto) e
+    `MODIFY ... AUTO_INCREMENT` (prima ogni dump di phpMyAdmin perdeva AUTO_INCREMENT).
+  - **Fatto (2026-12-11):** collation dopo la creazione come MySQL: `MODIFY / CHANGE ... COLLATE / CHARACTER SET`
+    (ridefinizione completa: senza COLLATE torna al default della tabella), `ALTER TABLE t [DEFAULT] COLLATE / CHARSET`
+    (solo il default delle colonne nuove: le esistenti tengono il comportamento), `CONVERT TO CHARACTER SET x [COLLATE y]`
+    (tutte le colonne di testo); i doppioni che la nuova collation creerebbe in una chiave PRIMARY / UNIQUE fermano
+    l'ALTER. Set di caratteri coerente con la collation in SHOW CREATE TABLE e information_schema (una tabella latin1
+    risultava utf8mb4); `SHOW DATABASES` elenca information_schema (per tutti gli utenti).
+    **Resta:** test di phpMyAdmin e Adminer nella CI, Java; nomi automatici oltre 63 byte (restano il testo ricostruito).
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
   - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario

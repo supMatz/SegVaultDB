@@ -127,7 +127,7 @@ int main(void) {
     CHECK(denied("SELECT nome FROM prodotto WHERE id IN (SELECT id FROM hr.stipendio)"), "cross-database subquery");
     CHECK(denied("INSERT INTO ordine SELECT id, id, euro FROM hr.stipendio"), "cross-database INSERT ... SELECT");
     CHECK(rows("SELECT p.nome FROM shop.prodotto p JOIN ordine o ON o.prodotto = p.id") == 2, "qualified own database: %s", g_err);
-    CHECK(rows("SHOW DATABASES") == 1 && has_row("SHOW DATABASES", "shop"), "SHOW DATABASES lists only allowed databases");
+    CHECK(rows("SHOW DATABASES") == 2 && has_row("SHOW DATABASES", "shop") && has_row("SHOW DATABASES", "information_schema"), "SHOW DATABASES lists only allowed databases (and information_schema)");
     CHECK(ok("USE shop") && ok("BEGIN") && ok("ROLLBACK"), "use, transactions");
 
     // ── P4.1: eventi. Servono CREATE / DROP; il corpo gira coi permessi di chi l'ha creato, non di root ──

@@ -63,6 +63,30 @@ typedef struct {
     char        buf[EV_STR_MAX + 1];
 } EvalVal;
 
+// set di caratteri di una tabella, ricavato dalla sua collation (latin1_swedish_ci -> latin1; senza: utf8mb4)
+static inline void tab_charset(const TableSchema* ts, char* out, size_t n) {
+    const char* c = ts->collation[0] ? ts->collation : "utf8mb4_bin";
+    size_t k = strcspn(c, "_");
+    if (k >= n) k = n - 1;
+    memcpy(out, c, k);
+    out[k] = '\0';
+}
+// collation effettiva di una colonna di testo, nel set di caratteri della tabella: la COLLATE della colonna
+// (COLF_CI / COLF_BIN) diventa <charset>_general_ci (latin1_swedish_ci) o <charset>_bin
+static inline const char* col_collation(const TableSchema* ts, const Column* col, char* out, size_t n) {
+    size_t l = strlen(ts->collation);
+    bool tci = l > 3 && !strcmp(ts->collation + l - 3, "_ci");
+    const char* tc = ts->collation[0] ? ts->collation : "utf8mb4_bin";
+    bool want_ci = (col->flags & COLF_CI) ? true : (col->flags & COLF_BIN) ? false : tci;
+    if (want_ci == tci) return tc;
+    char cs[32];
+    tab_charset(ts, cs, sizeof(cs));
+    if (!strcmp(cs, "binary")) snprintf(cs, sizeof(cs), "utf8mb4");
+    if (!want_ci) snprintf(out, n, "%s_bin", cs);
+    else if (!strcmp(cs, "latin1")) snprintf(out, n, "latin1_swedish_ci");
+    else snprintf(out, n, "%s_general_ci", cs);
+    return out;
+}
 // valore tipizzato conservato (risultati, chiavi di ordinamento, funzioni finestra)
 typedef struct SortKey { bool null, is_num, is_int, ci, is_dec, is_unsigned; int64_t inum; double num; char* str; } SortKey;
 

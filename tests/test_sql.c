@@ -771,6 +771,40 @@ int main(void) {
       "varchar(5)|utf8mb4_general_ci;tinyint|NULL;int unsigned|NULL");
     t("DROP TABLE ccol2", "OK:0");
     t("DROP TABLE ccol", "OK:0");
+    // collation cambiata dopo la creazione (P3.13): MODIFY ... COLLATE, ALTER TABLE ... COLLATE, CONVERT TO
+    t("CREATE TABLE cm (id INT PRIMARY KEY, a VARCHAR(10) UNIQUE)", "OK:0");
+    t("INSERT INTO cm VALUES (1, 'x'), (2, 'X')", "OK:2");
+    t("ALTER TABLE cm MODIFY a VARCHAR(10) COLLATE utf8mb4_general_ci", "ERR:Duplicate entry");
+    t("DELETE FROM cm WHERE id = 2", "OK:1");
+    t("ALTER TABLE cm MODIFY a VARCHAR(10) COLLATE utf8mb4_general_ci", "OK:0");
+    t("INSERT INTO cm VALUES (3, 'X')", "ERR:Duplicate entry");
+    t("SELECT COUNT(*) FROM cm WHERE a = 'X'", "1");
+    t("ALTER TABLE cm MODIFY a VARCHAR(10)", "OK:0");                       // ridefinizione completa: torna al default
+    t("INSERT INTO cm VALUES (3, 'X')", "OK:1");
+    t("CREATE TABLE cu (id INT, b VARCHAR(5))", "OK:0");
+    t("INSERT INTO cu VALUES (1, 'q')", "OK:1");
+    t("ALTER TABLE cu COLLATE utf8mb4_unicode_ci", "OK:0");                  // solo il default delle colonne nuove
+    t("ALTER TABLE cu ADD c VARCHAR(5)", "OK:0");
+    t("UPDATE cu SET c = 'q'", "OK:1");
+    t("SELECT COUNT(*) FROM cu WHERE b = 'Q'", "0");
+    t("SELECT COUNT(*) FROM cu WHERE c = 'Q'", "1");
+    t("SELECT column_name, collation_name FROM information_schema.columns WHERE table_name = 'cu' AND column_name <> 'id' ORDER BY ordinal_position",
+      "b|utf8mb4_bin;c|utf8mb4_unicode_ci");
+    t("CREATE TABLE cw (k VARCHAR(5) PRIMARY KEY)", "OK:0");
+    t("INSERT INTO cw VALUES ('a'), ('A')", "OK:2");
+    t("ALTER TABLE cw CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci", "ERR:Cannot change the collation");
+    t("DELETE FROM cw WHERE k = 'A'", "OK:1");
+    t("ALTER TABLE cw CONVERT TO CHARACTER SET utf8mb4", "OK:0");
+    t("SELECT COUNT(*) FROM cw WHERE k = 'A'", "1");
+    t("SELECT table_collation FROM information_schema.tables WHERE table_name = 'cw'", "utf8mb4_general_ci");
+    // set di caratteri coerente con la collation (prima una tabella latin1 risultava utf8mb4)
+    t("CREATE TABLE cl (a VARCHAR(5), b VARCHAR(5) COLLATE latin1_bin) DEFAULT CHARSET=latin1", "OK:0");
+    t("SELECT column_name, character_set_name, collation_name FROM information_schema.columns WHERE table_name = 'cl' ORDER BY ordinal_position",
+      "a|latin1|latin1_swedish_ci;b|latin1|latin1_bin");
+    t("DROP TABLE cm", "OK:0");
+    t("DROP TABLE cu", "OK:0");
+    t("DROP TABLE cw", "OK:0");
+    t("DROP TABLE cl", "OK:0");
     // limiti dei tipi interi su ogni percorso di scrittura (prima INSERT ... VALUES li saltava)
     t("CREATE TABLE ir (n TINYINT, s SMALLINT UNSIGNED, u INT UNSIGNED)", "OK:0");
     t("INSERT INTO ir (n) VALUES (200)", "ERR:out of range");
