@@ -1717,6 +1717,11 @@ int main(void) {
         tl("INSERT INTO nota VALUES (1, '%s')", M, NULL, "OK:1");
         t("SELECT LENGTH(s), RIGHT(s, 2) FROM nota", "3006|-M");
         free(M);
+        // assegnazione su sé stessa: il testo nuovo punta dentro quello vecchio (heap-use-after-free trovato dal fuzz)
+        t("CREATE TABLE stesso (id INT, s VARCHAR(20), c CHAR(5))", "OK:0");
+        t("CREATE TRIGGER stesso_t BEFORE INSERT ON stesso FOR EACH ROW BEGIN SET NEW.s = NEW.s; SET NEW.c = NEW.c; END", "OK:0");
+        t("INSERT INTO stesso VALUES (1, 'ab', 'xy')", "OK:1");
+        t("SELECT s, c FROM stesso", "ab|xy");
         // riga più grande di una pagina: va nelle pagine di overflow e si rilegge intera
         tl("INSERT INTO nota VALUES (2, CONCAT('%s', '%s'))", L, L, "OK:1");
         t("SELECT COUNT(*) FROM nota", "2");
