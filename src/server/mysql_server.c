@@ -89,15 +89,22 @@ static bool my_send(Conn* c, MwOut* o) {
 }
 
 // righe di una SELECT a blocchi verso il client (P1.14): pacchetti nel buffer, oltre 4 MB su file temporaneo
-typedef struct { MwOut* o; const char* db; unsigned st; } MySink;
+// binary: risposta a COM_STMT_EXECUTE (righe in formato binario, tipi delle colonne dal primo blocco)
+typedef struct { MwOut* o; const char* db; unsigned st; bool binary; unsigned* types; } MySink;
 static bool my_sink_begin(void* ud, const QueryResult* r) {
     MySink* m = ud;
-    mw_resultset_head(m->o, r, m->db, m->st);
+    if (m->binary) {
+        free(m->types);
+        m->types = mw_binary_types(r, m->db);
+        if (!m->types) { m->o->oom = true; return false; }
+        mw_resultset_binary_head(m->o, r, m->db, m->st);
+    } else mw_resultset_head(m->o, r, m->db, m->st);
     return !m->o->oom;
 }
 static bool my_sink_rows(void* ud, const QueryResult* r) {
     MySink* m = ud;
-    mw_resultset_rows(m->o, r);
+    if (m->binary) mw_resultset_binary_rows(m->o, r, m->types);
+    else mw_resultset_rows(m->o, r);
     return !m->o->oom && mw_spill(m->o, (size_t)4 << 20);
 }
 
@@ -831,14 +838,22 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
             break;
         }
         double q0 = now_ms();
-        // un solo statement già analizzato (COM_STMT_EXECUTE): l'albero coi valori, senza rianalizzare il testo
-        QueryResult* r = prep && nst == 1 ? db_prepared_exec(prep, (const char* const*)lits, nlits) : NULL;
         char sink_db[128];
         const char* cdb0 = db_current_database();
         snprintf(sink_db, sizeof(sink_db), "%s", cdb0 ? cdb0 : "");
-        MySink msink = { o, sink_db, my_status(*autocommit) | more };
+        MySink msink = { o, sink_db, my_status(*autocommit) | more, binary, NULL };
         DbRowSink dsink = { &msink, my_sink_begin, my_sink_rows };
-        if (!r) r = !binary && !cursor ? db_execute_stream(one, &dsink) : db_execute(one);
+        // un solo statement già analizzato (COM_STMT_EXECUTE): l'albero coi valori, senza rianalizzare il testo.
+        // Le righe a blocchi anche in formato binario (P1.14), non con un cursore (restano per COM_STMT_FETCH)
+        MwMark mk;
+        mw_mark(o, &mk);
+        QueryResult* r = prep && nst == 1 ? (cursor ? db_prepared_exec(prep, (const char* const*)lits, nlits)
+                                                    : db_prepared_exec_stream(prep, (const char* const*)lits, nlits, &dsink)) : NULL;
+        if (!r) {
+            mw_rewind(o, &mk);                               // via del testo: niente di quanto già scritto
+            r = !cursor ? db_execute_stream(one, &dsink) : db_execute(one);
+        }
+        free(msink.types);
         audit_stmt(s, &rs, user, one, r);
         {                                       // registro: le query dell'app, una per riga
             char det[160];
@@ -897,17 +912,20 @@ static bool my_query_ro(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
     if (mw_client_noise(o, sql, st)) return true;           // SELECT @@variabili; azzera anche gli avvisi dei SET
     char dbn[128];
     db_session_db(ds, dbn, sizeof(dbn));
-    MySink msink = { o, dbn, st };
-    DbRowSink dsink = { &msink, my_sink_begin, my_sink_rows };   // (protocollo binario: risultato intero)
+    MySink msink = { o, dbn, st, binary, NULL };
+    DbRowSink dsink = { &msink, my_sink_begin, my_sink_rows };   // anche in formato binario (P1.14)
     bool refused = false;
     double q0 = now_ms();
     QueryResult* r = NULL;
+    MwMark mk;
+    mw_mark(o, &mk);
     if (prep) {                                               // l'albero già analizzato (P2.2), poi il testo
-        r = db_session_read_prepared(ds, prep, (const char* const*)lits, nlits, user, s->cfg.timeout_ms, &refused);
-        if (refused) { db_result_free(r); r = NULL; refused = false; prep = NULL; }
+        r = db_session_read_prepared(ds, prep, (const char* const*)lits, nlits, user, s->cfg.timeout_ms, &dsink, &refused);
+        if (refused) { db_result_free(r); r = NULL; refused = false; prep = NULL; mw_rewind(o, &mk); }
     }
-    if (!prep) r = db_session_read(ds, sql, user, s->cfg.timeout_ms, binary ? NULL : &dsink, &refused);
-    if (refused) { db_result_free(r); o->n = 0; return false; }
+    if (!prep) r = db_session_read(ds, sql, user, s->cfg.timeout_ms, &dsink, &refused);
+    free(msink.types);
+    if (refused) { db_result_free(r); mw_rewind(o, &mk); return false; }
     if (!r || !r->success) {                                  // le letture riuscite non vanno nel registro di audit
         Response rs = {0};
         snprintf(rs.client, sizeof(rs.client), "%s", c->client);

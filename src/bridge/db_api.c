@@ -1629,6 +1629,13 @@ static bool prep_bind(ASTExpr* e, const char* lit) {
     return ok;
 }
 
+QueryResult* db_prepared_exec_stream(DbPrepared* p, const char* const* lits, int n, DbRowSink* sink) {
+    g_row_sink = sink;
+    QueryResult* r = db_prepared_exec(p, lits, n);
+    g_row_sink = NULL;
+    return r;
+}
+
 QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
     if (!p || p->broken) return NULL;
     DB_LOCK_SAFE();                               // (lo statement si controlla sotto: passo B)
@@ -2303,7 +2310,7 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
 // valori dei '?' (P2.2): l'albero è della connessione, che lo usa da un solo thread. Albero da rifare (lo schema è
 // cambiato), statement non adatto, un '?' rianalizzato dal testo: *refused, e la via normale (db_prepared_exec)
 QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* const* lits, int n, const char* user,
-                                      int timeout_ms, bool* refused) {
+                                      int timeout_ms, DbRowSink* sink, bool* refused) {
     *refused = true;
     if (!s || !p || p->broken || !g_db.initialized || g_lock_depth || g_rd_depth) return NULL;
     double t0 = get_time_ms();
@@ -2321,7 +2328,7 @@ QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* c
         executor_session_state(&saved);
         executor_set_session_state(&s->ex);
         *refused = false;
-        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 && s->cur_db != CATALOG_DB_INFOSCHEMA ? -1 : s->cur_db, user, timeout_ms, NULL, refused, t0, s);
+        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 && s->cur_db != CATALOG_DB_INFOSCHEMA ? -1 : s->cur_db, user, timeout_ms, sink, refused, t0, s);
         if (r && !r->success && strstr(r->error, "placeholders work only in prepared statements")) {   // via normale
             db_result_free(r);
             r = NULL;
