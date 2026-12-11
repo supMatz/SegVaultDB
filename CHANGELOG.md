@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Scritture concorrenti un po' più veloci** (P1.23, primo passo): lexer e parser di `INSERT`, `UPDATE`,
+  `DELETE`, `SELECT` e `REPLACE` lavorano fuori dal lock esclusivo del motore, così più connessioni analizzano le
+  query insieme. Con un solo scrittore 145 k → 163 k scritture/s, con quattro 123 k → 134 k.
 - **`ORDER BY` senza `LIMIT` a memoria costante** (P1.14): un `SELECT … ORDER BY` su una tabella grande non
   costruisce più tutto il risultato in memoria. Le righe si ordinano a pezzi da 32 MB versati in file temporanei e
   fusi alla fine, poi partono al client a blocchi. Su un milione di righe il picco di memoria scende da +371 MB a

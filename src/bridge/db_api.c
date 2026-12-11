@@ -754,25 +754,56 @@ QueryResult* exec_tracked(ASTNode* st) {
     return r;
 }
 
+static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseResult* parsed, double t_start);
 static QueryResult* db_execute_impl(const char* sql) {
     if (!g_db.initialized) return result_error("DB non inizializzato");
     if (!sql || !sql[0])   return result_error("Query vuota");
-
     double t_start = get_time_ms();
+    return db_execute_parsed(sql, lexer_tokenize(sql), NULL, t_start);
+}
 
+// P1.23: lexer e parser non toccano il motore (nessuno stato globale, niente che dipenda dalla sessione): per uno
+// statement DML si fanno prima di prendere il lock esclusivo, così gli scrittori in coda analizzano mentre un altro
+// esegue. Gli altri statement (PREPARE, utenti, DDL, ...) restano come prima. NULL = da fare sotto il lock
+static bool parse_outside(const char* sql, TokenList** tk, ParseResult** pr) {
+    *tk = NULL;
+    *pr = NULL;
+    if (!sql || !sql[0]) return false;
+    const char* p = sql;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    static const char* const kw[] = { "INSERT", "UPDATE", "DELETE", "SELECT", "REPLACE" };
+    bool dml = false;
+    for (size_t i = 0; i < sizeof(kw) / sizeof(kw[0]) && !dml; i++) {
+        size_t l = strlen(kw[i]);
+        dml = !strncasecmp(p, kw[i], l) && (p[l] == ' ' || p[l] == '\t' || p[l] == '\n' || p[l] == '\r');
+    }
+    if (!dml) return false;
+    *tk = lexer_tokenize(sql);
+    if (!*tk) return false;
+    *pr = parser_parse(*tk);
+    if (!*pr) { lexer_free(*tk); *tk = NULL; return false; }
+    return true;
+}
+
+static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseResult* parsed, double t_start) {
+    if (!g_db.initialized) {
+        if (parsed) parse_result_free(parsed);
+        if (tokens) lexer_free(tokens);
+        return result_error("DB non inizializzato");
+    }
     // Pipeline: tokenize → parse → execute
-    TokenList*   tokens = lexer_tokenize(sql);
     QueryResult* prep = tokens ? prepared_statement(tokens) : NULL;
-    if (prep) { lexer_free(tokens); prep->exec_time_ms = get_time_ms() - t_start; return prep; }
+    if (prep) { if (parsed) parse_result_free(parsed); lexer_free(tokens); prep->exec_time_ms = get_time_ms() - t_start; return prep; }
     void* admin = NULL;               // CREATE USER, GRANT, SHOW GRANTS, ...: gestiti da auth.c
     if (tokens && tokens->count && maybe_account_stmt(tokens)) stmt_gate();   // (prudente: prima di auth.c)
     if (tokens && auth_statement(tokens, g_session_user, cur_db_name(), &admin)) {
+        if (parsed) parse_result_free(parsed);
         lexer_free(tokens);
         QueryResult* r = admin ? (QueryResult*)admin : result_error("Out of memory");
         r->exec_time_ms = get_time_ms() - t_start;
         return r;
     }
-    ParseResult* parsed = parser_parse(tokens);
+    if (!parsed) parsed = parser_parse(tokens);
 
     if (!parsed->success) {
         QueryResult* r = result_error(parsed->error);
@@ -1502,8 +1533,12 @@ QueryResult* db_execute_stream(const char* sql, DbRowSink* sink) {
 }
 
 QueryResult* db_execute(const char* sql) {
+    double t_start = get_time_ms();
+    TokenList* tk;
+    ParseResult* pr;
+    bool pre = g_lock_depth == 0 && parse_outside(sql, &tk, &pr);
     DB_LOCK_SAFE();
-    QueryResult* r = db_execute_impl(sql);
+    QueryResult* r = pre ? db_execute_parsed(sql, tk, pr, t_start) : db_execute_impl(sql);
     db_unlock();
     return r;
 }
