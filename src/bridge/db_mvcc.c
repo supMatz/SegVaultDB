@@ -27,6 +27,7 @@ bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 3; }
 
 QueryResult* exec_one_in(ASTNode* stmt) {
     QueryResult* result = NULL;
+    int64_t log0 = g_db.wal && wal_archive_dir() ? wal_size(g_db.wal) : -1;   // (P4.4) vedi sotto
     // dopo un errore di I/O: nessuno statement (nemmeno le letture, che vedrebbero pagine non salvate);
     // ROLLBACK libera comunque la transazione in memoria
     if (io_failed()) {
@@ -98,6 +99,15 @@ QueryResult* exec_one_in(ASTNode* stmt) {
                             : g_session_user[0] && !auth_is_admin(g_session_user) ? "Access denied: only administrators can change event_scheduler" : NULL;
             if (why) { db_result_free(result); result = result_error(why); }
             else executor_set_event_scheduler(stmt->set_evsched == 1);
+        }
+        if (stmt->set_walarch != -1 && result && result->success) {           // P4.4: SET GLOBAL wal_archive
+            char why[200] = "";
+            if (stmt->set_walarch == -2) snprintf(why, sizeof(why), "wal_archive must be ON or OFF");
+            else if (g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change wal_archive");
+            else if (!db_wal_archive_set(stmt->set_walarch == 1, why, sizeof(why)) && !why[0])
+                snprintf(why, sizeof(why), "cannot change wal_archive");
+            if (why[0]) { db_result_free(result); result = result_error(why); }
         }
         if (stmt->set_iso != -1 && result && result->success) {                // livello di isolamento (P1.19)
             char why[160] = "";
@@ -173,6 +183,12 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN && stmt->type != NODE_SAVEPOINT &&
         stmt->type != NODE_ROLLBACK_TO && stmt->type != NODE_BEGIN && stmt->type != NODE_USE &&
         stmt->type != NODE_LOAD_DATA) g_tx_ddl = true;
+    // (P4.4) i record di uno statement in autocommit non hanno un COMMIT: l'istante alla fine dice al ripristino
+    // a un istante fin dove arriva lo statement (solo con l'archivio del log acceso)
+    if (log0 >= 0 && !g_db.exec_ctx.tx_id && g_db.wal && !io_failed() && wal_size(g_db.wal) != log0) {
+        int64_t now_us = db_now_us();
+        wal_write(g_db.wal, LOG_TIME, 0, 0, (SVRID){0, 0}, (const uint8_t*)&now_us, 8, NULL, 0);
+    }
     // scrittura in autocommit: su disco secondo synchronous
     if (result && result->success && !g_db.exec_ctx.tx_id && g_db.wal && g_db.wal->unsynced && !io_failed() &&
         stmt->type != NODE_SELECT && stmt->type != NODE_SHOW && stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN) {

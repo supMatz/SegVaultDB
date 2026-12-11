@@ -1333,7 +1333,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | ✓ `ST_*` functions (WKT / WKB / GeoJSON, distances, MBR), in-memory R-tree SPATIAL index (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
 | DB — EVENT scheduler | ✓ `CREATE` / `ALTER` / `DROP EVENT`, `event_scheduler`, `SHOW EVENTS`, dump / import (P4.1) | ✓ | ✓ | ✓ |
-| DB — binlog / point-in-time recovery | ✗ (P4.4) | ✓ | ✓ | ✓ |
+| DB — binlog / point-in-time recovery | Partial: restore to a point in time from `BACKUP TO` + archived WAL (C API); no binlog / replication (P4.4) | ✓ | ✓ | ✓ |
 | DB — MySQL-size limits | Partial: 61 joins / 64 indexes / 16 key parts ✓; 32 function args ✓, 64-character names ✓ (P3.12) | ✓ | ✓ | ✓ |
 | DB — default connection budget | 64 shared with HTTP + SMTP (P2.16) | 151 [not-verified] | 151 [not-verified] | 151 [not-verified] |
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | phpMyAdmin 5.2.3 | phpMyAdmin / Adminer | n/d on pages read |
@@ -1444,6 +1444,17 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     aggiornate insieme); `SHOW MASTER STATUS` / `SHOW BINARY LOG STATUS` e `SHOW BINARY LOGS` restano insiemi
     vuoti con le colonne di MySQL, come con il binlog spento. Test in `tests/test_sql.c`, `tests/test_mysql.c` e
     `tests/test_server.c`. **Restano le fasi 2 e 3** (WAL archiviato + ripristino a un istante, flusso di righe).
+  - **Fase 2 fatta (2026-12-11), lato motore:** `SET GLOBAL wal_archive = ON | OFF` (persistente: la cartella
+    `<dati>/wal-archive` con il file `max_mb`, 1 GB predefinito, i segmenti più vecchi si scartano oltre il limite).
+    Con l'archivio acceso il log non si butta a checkpoint, troncamento, ripristino dopo un crash e chiusura pulita:
+    si copia in `wal-archive/<lsn>.wal`. I `COMMIT` portano l'istante (µs), e un record `LOG_TIME` chiude ogni
+    statement in autocommit e ogni DDL (i loro record non hanno un COMMIT). `BACKUP TO` scrive `wal-start.lsn`;
+    `db_restore_at(cartella, 'AAAA-MM-GG HH:MM:SS')` ripristina il backup, ricostruisce un log dai segmenti fino
+    all'ultimo istante ≤ quello chiesto e lo fa rigiocare al ripristino dopo un crash (le transazioni non chiuse si
+    annullano); gli alberi degli indici su disco si ricostruiscono (non sono nel log). I dati di prima vanno in
+    `before-restore`. Test in `tests/test_backup.c` (istante tra due gruppi di scritture, errori: istante non
+    valido, prima del backup, archivio di un altro backup, backup senza `wal-start.lsn`). **Resta:** la sintassi SQL
+    `RESTORE FROM '…' TO '…'`, il pulsante nella GUI, `max_mb` da SQL; fase 3 (`COM_BINLOG_DUMP`).
   - **Where:** missing — `src/query/parser.c:5100` rejects `SHOW BINARY LOGS` / `SHOW MASTER STATUS`; `@@log_bin`, `@@server_id`, `@@binlog_format` unknown (`executor.c:2772-2790`); the WAL (`src/tx/wal.c`) is physical (page / row images by RID), not a logical change stream.
   - **Why:** probe `eng.c`: all three statements error. MariaDB's binary log "contains a record of all changes to the databases" and is used "for replication and point-in-time recovery" (mariadb.com/kb/en/binary-log/). For a local stack the realistic needs are (a) point-in-time restore after a bad migration ("undo the last 10 minutes"), (b) CDC feeds for local dev of Debezium-style consumers, (c) tools that probe `@@log_bin` before dumping [not-verified which ones abort].
   - **Do:** phase 1 — answer the variables (`log_bin = OFF`, `server_id = 1`) and `SHOW MASTER STATUS` empty, so tools proceed; phase 2 — keep archived WAL segments after checkpoints (opt-in, size-capped) + `RESTORE … TO '2026-11-24 10:00'` replaying from the last `BACKUP TO`; phase 3 — a logical row-event stream (ROW format) over the MySQL replication protocol (`COM_BINLOG_DUMP`). Rejected: statement-based binlog (non-deterministic functions, diverges).

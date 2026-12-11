@@ -39,6 +39,9 @@
 // tx = 0, page = 0. Il recupero li rifà in ordine sul catalogo letto dal file e lo salva prima di eliminare il log;
 // un checkpoint salva il catalogo intero e non li porta nel log nuovo
 #define LOG_CATALOG    13
+// (P4.4) istante (data = int64, microsecondi UTC), tx = 0: dopo un LOG_CATALOG, per il ripristino a un istante.
+// Anche LOG_COMMIT porta il suo istante nei data (8 byte; vuoto nei log vecchi). Il recupero li ignora
+#define LOG_TIME       14
 
 typedef struct {
     uint32_t page_id;
@@ -120,5 +123,18 @@ int64_t wal_recovery_end_lsn(void);
 struct Page;
 int  wal_log_page_image(WAL* wal, const void* page);
 void wal_destroy(WAL* wal);
+
+// ── archivio del log (P4.4) ──
+// cartella dell'archivio (NULL o "" = spento) e limite in byte (0 = nessuno; i segmenti più vecchi vanno via)
+void wal_set_archive(const char* dir, int64_t max_bytes);
+const char* wal_archive_dir(void);           // NULL = spento
+// copia nell'archivio i record del log in path (prima di eliminarlo: arresto pulito)
+void wal_archive_file(const char* path);
+typedef struct { int64_t base, size; } WalSeg;
+// segmenti dell'archivio in ordine di LSN (malloc'd), quanti sono; -1 = cartella non leggibile
+int  wal_archive_list(const char* dir, WalSeg** out);
+// log unico da LSN from (un backup) fino all'ultimo COMMIT / LOG_TIME con istante <= until_us, in out_path:
+// il recupero lo rifà sopra i file del backup. SV_OK, oppure un errore in err (out_path rimosso)
+int  wal_archive_build(const char* dir, int64_t from, int64_t until_us, const char* out_path, char* err, size_t errn);
 
 #endif

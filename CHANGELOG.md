@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **Ripristino a un istante** (P4.4, fase 2): con `SET GLOBAL wal_archive = ON` il log delle scritture non si
+  cancella più ai checkpoint ma si archivia in `wal-archive` (fino a 1 GB, poi si scartano i pezzi più vecchi).
+  Partendo dall'ultimo `BACKUP TO` si può tornare a un istante preciso (`'2026-12-11 10:00:00'`), per esempio
+  subito prima di una migrazione sbagliata: le transazioni confermate fino a quell'istante restano, le successive
+  spariscono, e i dati di prima finiscono in `before-restore`. Per ora dall'API C (`db_restore_at`); comando SQL e
+  pulsante nella GUI arriveranno dopo.
 - **Intervalli e `ORDER BY … LIMIT` veloci anche dopo le scritture** (P1.15): dopo la prima scrittura su una
   tabella, gli intervalli (`BETWEEN`, `>`, `<`), `ORDER BY … LIMIT` e `MIN` / `MAX` sulle colonne intere
   indicizzate leggevano tutta la tabella fino al checkpoint successivo. Ora uniscono in ordine l'albero su disco e le
