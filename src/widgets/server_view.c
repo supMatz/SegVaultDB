@@ -243,6 +243,7 @@ struct ServerPanel {
     bool            have_es;
     uint64_t        last_mon;
     Rect            chart_req, chart_lat;   // aree dei grafici (per il tooltip)
+    int             top;             // altezza della barra dei menu della finestra sopra il pannello
 };
 
 static void on_toggle(void* ud) { ((ServerPanel*)ud)->pending = ACT_TOGGLE; }
@@ -846,11 +847,11 @@ static void example_text(ServerPanel* p, char* out, size_t n, bool masked) {
 static void draw_toolbar(ServerPanel* p, int W) {
     PlatformWindow* win = p->win;
     bool running = p->srv != NULL;
-    platform_fill_rect(win, (Rect){0, 0, W, SP_TOOLBAR_H}, TH_SURFACE_2);
-    platform_fill_rect(win, (Rect){0, SP_TOOLBAR_H - 1, W, 1}, TH_BORDER);
-    int cy = SP_TOOLBAR_H / 2;
+    platform_fill_rect(win, (Rect){0, p->top, W, SP_TOOLBAR_H}, TH_SURFACE_2);
+    platform_fill_rect(win, (Rect){0, p->top + SP_TOOLBAR_H - 1, W, 1}, TH_BORDER);
+    int cy = p->top + SP_TOOLBAR_H / 2;
     ui_icon_logo(win, 30, cy, 26);
-    int ty = ui_text_y(win, (Rect){0, 0, 0, SP_TOOLBAR_H}, 16, FONT_UI_BOLD);
+    int ty = ui_text_y(win, (Rect){0, p->top, 0, SP_TOOLBAR_H}, 16, FONT_UI_BOLD);
     int nw = platform_draw_text_ex(win, SV_NAME, -1, (Point){52, ty}, TH_TEXT, 16, FONT_UI_BOLD);
     char ver[32];
     snprintf(ver, sizeof(ver), "v%s", SV_VERSION_STR);
@@ -926,7 +927,7 @@ static bool side_hidden(const ServerPanel* p, int x, int y) {
 
 static void draw_sidebar(ServerPanel* p, int SW, int H) {
     PlatformWindow* win = p->win;
-    int top = SP_TOOLBAR_H, bottom = H - SP_FOOTER_H;
+    int top = p->top + SP_TOOLBAR_H, bottom = H - SP_FOOTER_H;
     platform_fill_rect(win, (Rect){0, top, SW, bottom - top}, TH_SURFACE);
     Rect hdr = { 0, top, SW - 1, SP_HEADER_H };
     platform_draw_text_ex(win, tr("SERVER"), -1, (Point){18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
@@ -1456,7 +1457,7 @@ static bool log_match(const ServerPanel* p, const SvLogEntry* e) {
 static void draw_requests(ServerPanel* p, int SW, int W, int H) {
     PlatformWindow* win = p->win;
     bool running = p->srv != NULL;
-    int x0 = SW, cw = W - SW, top = SP_TOOLBAR_H, bottom = H - SP_FOOTER_H;
+    int x0 = SW, cw = W - SW, top = p->top + SP_TOOLBAR_H, bottom = H - SP_FOOTER_H;
     platform_fill_rect(win, (Rect){x0, top, cw, bottom - top}, TH_EDITOR_BG);
 
     // intestazione (come RESULTS)
@@ -1702,99 +1703,9 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
     }
 }
 
-ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
-    if (!p) return VIEW_NONE;
-    if (p->tab == 2 && p->sites_view) {                  // scheda dei siti: procedura e menu prendono tutto
-        bool modal = sites_view_modal(p->sites_view);
-        bool mouse = evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP || evt->type == EVT_MOUSE_WHEEL;
-        bool inside = mouse && in_rect(p->sites_area, evt->mouse_x, evt->mouse_y);
-        if (modal || inside || evt->type == EVT_MOUSE_MOVE) {
-            SitesAction a = sites_view_event(p->sites_view, evt);
-            ViewAction r = sites_action(p, &a);
-            if (modal || inside) return r;
-        }
-    }
-    LineEdit* pe = p->port_edit;
-    Widget* btns[4] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_editor, (Widget*)p->btn_admin };
-
-    // pulsanti della toolbar (stesso widget dell'editor: hover, pressione, click al rilascio)
-    if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) {
-        p->pending = ACT_NONE;
-        for (int i = 0; i < 4; i++) if (btns[i]) widget_handle_event(btns[i], evt);
-        int act = p->pending;
-        p->pending = ACT_NONE;
-        if (act == ACT_EDITOR) return VIEW_OPEN_EDITOR;
-        if (act == ACT_TOGGLE) { toggle(p); return VIEW_REDRAW; }
-        if (act == ACT_COPY && p->srv) { copy_text(p, HIT_COPY_URL, p->url); return VIEW_REDRAW; }
-        if (act == ACT_ADMIN && p->srv) { open_admin(p, HIT_OPEN_DASH, NULL); return VIEW_REDRAW; }
-    }
-    if (evt->type == EVT_MOUSE_MOVE) {
-        p->mx = evt->mouse_x; p->my = evt->mouse_y;
-        if (pe) widget_handle_event((Widget*)pe, evt);
-        if (p->web_edit) widget_handle_event((Widget*)p->web_edit, evt);
-        return VIEW_REDRAW;
-    }
-    if (evt->type == EVT_MOUSE_WHEEL) {
-        if (in_rect(p->log_rect, evt->mouse_x, evt->mouse_y)) { p->log_scroll -= evt->wheel_delta * 3; if (p->log_scroll < 0) p->log_scroll = 0; }
-        else if (in_rect(p->side_view, evt->mouse_x, evt->mouse_y)) {
-            p->side_scroll = SV_CLAMP(p->side_scroll - evt->wheel_delta * 48, 0, SV_MAX(0, p->side_content - p->side_view.h));
-        }
-        return VIEW_REDRAW;
-    }
-    // cartella web: Invio conferma (e riavvia il server), Esc annulla
+// un controllo del pannello (o la stessa voce dalla barra dei menu)
+static ViewAction hit_action(ServerPanel* p, int hit) {
     LineEdit* we = p->web_edit;
-    if (we && line_edit_focused(we) && (evt->type == EVT_KEY_DOWN || evt->type == EVT_CHAR)) {
-        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ENTER) { web_commit(p); return VIEW_REDRAW; }
-        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) { line_edit_set_text(we, p->web_dir); line_edit_focus(we, false); return VIEW_REDRAW; }
-        widget_handle_event((Widget*)we, evt);
-        return VIEW_REDRAW;
-    }
-    // campo della porta: tastiera mentre ha il focus, Invio conferma, Esc annulla
-    if (pe && line_edit_focused(pe) && (evt->type == EVT_KEY_DOWN || evt->type == EVT_CHAR)) {
-        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ENTER) { commit_port(p); return VIEW_REDRAW; }
-        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) { line_edit_focus(pe, false); return VIEW_REDRAW; }
-        if (evt->type == EVT_CHAR && (evt->character < '0' || evt->character > '9')) return VIEW_NONE;
-        widget_handle_event((Widget*)pe, evt);
-        return VIEW_REDRAW;
-    }
-    if (evt->type == EVT_MOUSE_UP) {
-        if (pe) widget_handle_event((Widget*)pe, evt);
-        if (p->web_edit) widget_handle_event((Widget*)p->web_edit, evt);
-        return VIEW_REDRAW;
-    }
-    if (evt->type == EVT_KEY_DOWN) {
-        if (evt->key == KEY_F5) { toggle(p); return VIEW_REDRAW; }
-        if (evt->key == KEY_DOWN) { p->log_scroll++; return VIEW_REDRAW; }
-        if (evt->key == KEY_UP && p->log_scroll > 0) { p->log_scroll--; return VIEW_REDRAW; }
-        if (evt->key == KEY_PAGEDOWN) { p->log_scroll += 10; return VIEW_REDRAW; }
-        if (evt->key == KEY_PAGEUP) { p->log_scroll = SV_MAX(0, p->log_scroll - 10); return VIEW_REDRAW; }
-        if (evt->key == KEY_HOME) { p->log_scroll = 0; return VIEW_REDRAW; }
-        return VIEW_NONE;
-    }
-    if (evt->type != EVT_MOUSE_DOWN || evt->mouse_button != SV_MOUSE_LEFT) return VIEW_NONE;
-
-    int x = evt->mouse_x, y = evt->mouse_y;
-    if (we) {
-        if (we->base.visible && in_rect(we->base.bounds, x, y) && !side_hidden(p, x, y)) {
-            if (pe && line_edit_focused(pe)) commit_port(p);
-            if (!line_edit_focused(we)) line_edit_focus(we, true);
-            widget_handle_event((Widget*)we, evt);
-            return VIEW_REDRAW;
-        }
-        if (line_edit_focused(we)) web_commit(p);
-    }
-    if (pe) {
-        if (pe->base.visible && in_rect(pe->base.bounds, x, y) && !side_hidden(p, x, y)) {
-            if (!line_edit_focused(pe)) { line_edit_focus(pe, true); line_edit_select_all(pe); }
-            else widget_handle_event((Widget*)pe, evt);
-            return VIEW_REDRAW;
-        }
-        if (line_edit_focused(pe)) commit_port(p);
-    }
-    int hit = -1;
-    for (int i = 0; i < HIT_COUNT && hit < 0; i++) if (in_rect(p->hit[i], x, y)) hit = i;
-    if (hit >= 0 && hit != HIT_TAB_REQ && hit != HIT_TAB_MON && hit != HIT_TAB_SITES && hit != HIT_CLEAR_SITE && hit != HIT_CLEAR_LOG &&
-        (hit < HIT_LF0 || hit > HIT_LF5) && side_hidden(p, x, y)) hit = -1;
     char ex[400];
     switch (hit) {
         case HIT_COPY_URL: copy_text(p, hit, p->url); break;
@@ -1943,4 +1854,195 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
         default: return VIEW_NONE;
     }
     return VIEW_REDRAW;
+}
+
+ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
+    if (!p) return VIEW_NONE;
+    if (p->tab == 2 && p->sites_view) {                  // scheda dei siti: procedura e menu prendono tutto
+        bool modal = sites_view_modal(p->sites_view);
+        bool mouse = evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP || evt->type == EVT_MOUSE_WHEEL;
+        bool inside = mouse && in_rect(p->sites_area, evt->mouse_x, evt->mouse_y);
+        if (modal || inside || evt->type == EVT_MOUSE_MOVE) {
+            SitesAction a = sites_view_event(p->sites_view, evt);
+            ViewAction r = sites_action(p, &a);
+            if (modal || inside) return r;
+        }
+    }
+    LineEdit* pe = p->port_edit;
+    Widget* btns[4] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_editor, (Widget*)p->btn_admin };
+
+    // pulsanti della toolbar (stesso widget dell'editor: hover, pressione, click al rilascio)
+    if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) {
+        p->pending = ACT_NONE;
+        for (int i = 0; i < 4; i++) if (btns[i]) widget_handle_event(btns[i], evt);
+        int act = p->pending;
+        p->pending = ACT_NONE;
+        if (act == ACT_EDITOR) return VIEW_OPEN_EDITOR;
+        if (act == ACT_TOGGLE) { toggle(p); return VIEW_REDRAW; }
+        if (act == ACT_COPY && p->srv) { copy_text(p, HIT_COPY_URL, p->url); return VIEW_REDRAW; }
+        if (act == ACT_ADMIN && p->srv) { open_admin(p, HIT_OPEN_DASH, NULL); return VIEW_REDRAW; }
+    }
+    if (evt->type == EVT_MOUSE_MOVE) {
+        p->mx = evt->mouse_x; p->my = evt->mouse_y;
+        if (pe) widget_handle_event((Widget*)pe, evt);
+        if (p->web_edit) widget_handle_event((Widget*)p->web_edit, evt);
+        return VIEW_REDRAW;
+    }
+    if (evt->type == EVT_MOUSE_WHEEL) {
+        if (in_rect(p->log_rect, evt->mouse_x, evt->mouse_y)) { p->log_scroll -= evt->wheel_delta * 3; if (p->log_scroll < 0) p->log_scroll = 0; }
+        else if (in_rect(p->side_view, evt->mouse_x, evt->mouse_y)) {
+            p->side_scroll = SV_CLAMP(p->side_scroll - evt->wheel_delta * 48, 0, SV_MAX(0, p->side_content - p->side_view.h));
+        }
+        return VIEW_REDRAW;
+    }
+    // cartella web: Invio conferma (e riavvia il server), Esc annulla
+    LineEdit* we = p->web_edit;
+    if (we && line_edit_focused(we) && (evt->type == EVT_KEY_DOWN || evt->type == EVT_CHAR)) {
+        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ENTER) { web_commit(p); return VIEW_REDRAW; }
+        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) { line_edit_set_text(we, p->web_dir); line_edit_focus(we, false); return VIEW_REDRAW; }
+        widget_handle_event((Widget*)we, evt);
+        return VIEW_REDRAW;
+    }
+    // campo della porta: tastiera mentre ha il focus, Invio conferma, Esc annulla
+    if (pe && line_edit_focused(pe) && (evt->type == EVT_KEY_DOWN || evt->type == EVT_CHAR)) {
+        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ENTER) { commit_port(p); return VIEW_REDRAW; }
+        if (evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) { line_edit_focus(pe, false); return VIEW_REDRAW; }
+        if (evt->type == EVT_CHAR && (evt->character < '0' || evt->character > '9')) return VIEW_NONE;
+        widget_handle_event((Widget*)pe, evt);
+        return VIEW_REDRAW;
+    }
+    if (evt->type == EVT_MOUSE_UP) {
+        if (pe) widget_handle_event((Widget*)pe, evt);
+        if (p->web_edit) widget_handle_event((Widget*)p->web_edit, evt);
+        return VIEW_REDRAW;
+    }
+    if (evt->type == EVT_KEY_DOWN) {
+        if (evt->key == KEY_F5) { toggle(p); return VIEW_REDRAW; }
+        if (evt->key == KEY_DOWN) { p->log_scroll++; return VIEW_REDRAW; }
+        if (evt->key == KEY_UP && p->log_scroll > 0) { p->log_scroll--; return VIEW_REDRAW; }
+        if (evt->key == KEY_PAGEDOWN) { p->log_scroll += 10; return VIEW_REDRAW; }
+        if (evt->key == KEY_PAGEUP) { p->log_scroll = SV_MAX(0, p->log_scroll - 10); return VIEW_REDRAW; }
+        if (evt->key == KEY_HOME) { p->log_scroll = 0; return VIEW_REDRAW; }
+        return VIEW_NONE;
+    }
+    if (evt->type != EVT_MOUSE_DOWN || evt->mouse_button != SV_MOUSE_LEFT) return VIEW_NONE;
+
+    int x = evt->mouse_x, y = evt->mouse_y;
+    if (we) {
+        if (we->base.visible && in_rect(we->base.bounds, x, y) && !side_hidden(p, x, y)) {
+            if (pe && line_edit_focused(pe)) commit_port(p);
+            if (!line_edit_focused(we)) line_edit_focus(we, true);
+            widget_handle_event((Widget*)we, evt);
+            return VIEW_REDRAW;
+        }
+        if (line_edit_focused(we)) web_commit(p);
+    }
+    if (pe) {
+        if (pe->base.visible && in_rect(pe->base.bounds, x, y) && !side_hidden(p, x, y)) {
+            if (!line_edit_focused(pe)) { line_edit_focus(pe, true); line_edit_select_all(pe); }
+            else widget_handle_event((Widget*)pe, evt);
+            return VIEW_REDRAW;
+        }
+        if (line_edit_focused(pe)) commit_port(p);
+    }
+    int hit = -1;
+    for (int i = 0; i < HIT_COUNT && hit < 0; i++) if (in_rect(p->hit[i], x, y)) hit = i;
+    if (hit >= 0 && hit != HIT_TAB_REQ && hit != HIT_TAB_MON && hit != HIT_TAB_SITES && hit != HIT_CLEAR_SITE && hit != HIT_CLEAR_LOG &&
+        (hit < HIT_LF0 || hit > HIT_LF5) && side_hidden(p, x, y)) hit = -1;
+    return hit_action(p, hit);
+}
+
+// ── barra dei menu ──────────────────────────────────────────────
+
+void server_panel_set_top(ServerPanel* p, int top) { if (p) p->top = top; }
+
+static void show_tab(ServerPanel* p, int tab) {
+    if (p->tab == tab) return;
+    p->tab = tab;
+    p->last_mon = 0;
+    if (tab == 2) sites_reload(p);
+}
+
+static void open_path(ServerPanel* p, const char* path, bool folder) {
+    if (!path[0] || !(folder ? platform_open_folder(path) : platform_open_file(path)))
+        snprintf(p->error, sizeof(p->error), tr("Cannot open %.200s"), path[0] ? path : "-");
+}
+
+ViewAction server_panel_command(ServerPanel* p, ServerCmd c) {
+    if (!p) return VIEW_NONE;
+    int checked;
+    if (!server_panel_cmd_state(p, c, &checked)) return VIEW_NONE;
+    switch (c) {
+    case SC_TOGGLE:  toggle(p); return VIEW_REDRAW;
+    case SC_RESTART: server_panel_stop(p); server_panel_start(p); return VIEW_REDRAW;
+    case SC_COPY_URL:    return hit_action(p, HIT_COPY_URL);
+    case SC_COPY_LAN:    return hit_action(p, HIT_COPY_LAN);
+    case SC_COPY_MYSQL:  return hit_action(p, HIT_COPY_MYSQL);
+    case SC_COPY_TOKEN:  return hit_action(p, HIT_COPY_TOKEN);
+    case SC_COPY_ROOTPW: return hit_action(p, HIT_COPY_ROOTPW);
+    case SC_OPEN_SITE:   return hit_action(p, HIT_OPEN_SITE);
+    case SC_OPEN_HTTPS:  return hit_action(p, HIT_OPEN_HTTPS);
+    case SC_OPEN_DASH:   return hit_action(p, HIT_OPEN_DASH);
+    case SC_OPEN_MAIL:   return hit_action(p, HIT_OPEN_MAIL);
+    case SC_EDIT_PHPINI: return hit_action(p, HIT_EDIT_PHPINI);
+    case SC_TRUST_CA:    return hit_action(p, HIT_TRUST_CA);
+    case SC_OPEN_WEB_DIR:  open_path(p, p->web_dir, true); return VIEW_REDRAW;
+    case SC_OPEN_DATA_DIR: open_path(p, p->data_dir[0] ? p->data_dir : ".", true); return VIEW_REDRAW;
+    case SC_OPEN_SERVER_INI: {
+        char ini[1100];
+        web_path(p, ini, sizeof(ini));
+        FILE* f = fopen(ini, "a");                        // lo crea vuoto se manca: c'è sempre qualcosa da aprire
+        if (f) fclose(f);
+        open_path(p, ini, false);
+        return VIEW_REDRAW;
+    }
+    case SC_OPEN_IN_EDITOR:
+        if (!devtools_open_in_editor(p->web_dir)) snprintf(p->error, sizeof(p->error), "%s", tr("VS Code could not be started"));
+        return VIEW_REDRAW;
+    case SC_TAB_SITES: show_tab(p, 2); return VIEW_REDRAW;
+    case SC_TAB_REQ:   show_tab(p, 0); return VIEW_REDRAW;
+    case SC_TAB_MON:   show_tab(p, 1); return VIEW_REDRAW;
+    case SC_LF_ALL: case SC_LF_WEB: case SC_LF_PHP: case SC_LF_API: case SC_LF_MYSQL: case SC_LF_MAIL:
+        show_tab(p, 0);
+        p->log_filter = (int)(c - SC_LF_ALL);
+        p->log_scroll = 0;
+        return VIEW_REDRAW;
+    case SC_CLEAR_LOG: show_tab(p, 0); return hit_action(p, HIT_CLEAR_LOG);
+    case SC_NEW_SITE: case SC_IMPORT: case SC_TOOLS: case SC_GET_PHP: case SC_RECHECK: {
+        show_tab(p, 2);                                   // procedura e strumenti stanno nella scheda dei siti
+        static const SitesCommand MAP[] = { SVC_NEW_SITE, SVC_IMPORT, SVC_TOOLS, SVC_GET_PHP, SVC_RECHECK };
+        SitesAction a = sites_view_command(p->sites_view, MAP[c - SC_NEW_SITE]);
+        return sites_action(p, &a);
+    }
+    default: return VIEW_NONE;
+    }
+}
+
+bool server_panel_cmd_state(const ServerPanel* p, ServerCmd c, int* checked) {
+    *checked = -1;
+    if (!p) return false;
+    bool run = p->srv != NULL;
+    switch (c) {
+    case SC_RESTART: case SC_COPY_URL: case SC_OPEN_DASH: return run;
+    case SC_COPY_LAN:    return run && p->lan_url[0];
+    case SC_COPY_MYSQL:  return run && g_settings.server_mysql && p->mysql_addr[0];
+    case SC_COPY_TOKEN:  return run && token_required() && p->token[0];
+    case SC_COPY_ROOTPW: return p->root_pw[0] != '\0';
+    case SC_OPEN_SITE:   return run && p->site_url[0];
+    case SC_OPEN_HTTPS:  return run && g_settings.server_https && p->https_url[0];
+    case SC_OPEN_MAIL:   return run && g_settings.server_mail;
+    case SC_EDIT_PHPINI: return p->have_php || p->php_cgi[0];
+    case SC_TRUST_CA:    return g_settings.server_https;
+    case SC_OPEN_WEB_DIR: return p->web_dir[0] != '\0';
+    case SC_OPEN_IN_EDITOR: return p->web_dir[0] && p->have_editor;
+    case SC_TAB_SITES: *checked = p->tab == 2; return true;
+    case SC_TAB_REQ:   *checked = p->tab == 0; return true;
+    case SC_TAB_MON:   *checked = p->tab == 1; return true;
+    case SC_LF_ALL: case SC_LF_WEB: case SC_LF_PHP: case SC_LF_API: case SC_LF_MYSQL: case SC_LF_MAIL:
+        *checked = p->tab == 0 && p->log_filter == (int)(c - SC_LF_ALL);
+        return true;
+    case SC_CLEAR_LOG: return p->nlog > 0;
+    case SC_NEW_SITE: case SC_IMPORT: case SC_TOOLS: case SC_GET_PHP: case SC_RECHECK: return p->sites_view != NULL;
+    default: return true;
+    }
 }

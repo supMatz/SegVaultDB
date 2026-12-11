@@ -598,7 +598,12 @@ void app_window_draw(AppWindow* app) {
         return;
     }
     if (app->mode == APP_MODE_SERVER) {
+        server_panel_set_top(app->server, MENUBAR_H);   // sopra il pannello, la barra dei menu
         server_panel_draw(app->server, app->win_w, app->win_h);
+        draw_menubar(app);
+        draw_ctx_menu(app);
+        draw_settings(app);
+        draw_info(app);
         platform_present(win);
         return;
     }
