@@ -546,8 +546,7 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
         if (!fail) fail = fire_cascaded(ctx, db, &cs, true, msg, sizeof(msg));
         if (!fail) fail = cs_validate(&cs, msg, sizeof(msg));
         if (!fail && heap_damage(msg, sizeof(msg))) fail = msg;
-        if (!fail && heap_damage(msg, sizeof(msg))) fail = msg;
-    if (!fail) affected = cs_apply(&cs, msg, sizeof(msg), &fail);
+        if (!fail) affected = cs_apply(&cs, msg, sizeof(msg), &fail);
         for (int i = 0; i < cs.n && !fail; i++)
             if (cs.v[i].direct)
                 fail = fire_triggers(ctx, db, ts, "UPDATE", false, true, cs.v[i].old, cs.v[i].nt, set_ci, n->update_stmt.num_sets, msg, sizeof(msg));
