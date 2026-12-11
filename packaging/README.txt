@@ -17,8 +17,10 @@ What runs
   http://localhost:8484/.segvault  dashboard: services and sites
 
 PHP
-  Windows : run get-php.cmd once (downloads PHP into the php folder; extensions are turned on by
-            themselves). Any other PHP in a php folder next to segvault.exe works too.
+  Windows : run get-php.cmd once (downloads PHP into the php folder and checks its published SHA-256;
+            extensions are turned on by themselves). "get-php.cmd 8.3" adds PHP 8.3 in php\8.3, which
+            then appears in the PHP menu of every site (the Tools panel of the app does the same).
+            Any other PHP in a php folder next to segvault.exe works too.
   Linux   : install php-cgi with the package manager.
 
 Dev servers (Vite, Next.js, Django, Rails, ...)

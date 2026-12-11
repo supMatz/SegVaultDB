@@ -52,8 +52,21 @@ bool devtools_open_in_editor(const char* folder);
 // cartella dell'eseguibile di SegVault (senza barra finale)
 bool devtools_exe_dir(char* out, size_t n);
 
-// Windows: scarica l'ultimo PHP Non Thread Safe x64 (8.5, poi 8.4, 8.3) da windows.php.net nella cartella php di
-// exe_dir, con curl e tar di Windows 10/11. Altrove false con il consiglio del gestore di pacchetti. Lento: da un thread
-bool devtools_get_php(const char* exe_dir, char* err, size_t en);
+// da releases.json di windows.php.net, per la versione "8.4": lo zip Non Thread Safe x64 ("php-8.4.28-nts-Win32-vs17-x64.zip";
+// il compilatore cambia da una versione all'altra), il suo SHA-256 (64 cifre esadecimali minuscole) e la versione
+// completa ("8.4.28"). false se la versione manca o se nome e hash non sono puliti
+bool devtools_php_release(const char* json, size_t len, const char* ver, char* zip, size_t zn, char sha[65], char* full, size_t fn);
+
+// SHA-256 di un file, in esadecimale minuscolo; false se non si legge
+bool devtools_file_sha256(const char* path, char hex[65]);
+
+// il file ha quell'hash; se no lo cancella (un download alterato non si apre) e lo dice in err
+bool devtools_verify_file(const char* path, const char* sha, char* err, size_t en);
+
+// Windows: scarica PHP Non Thread Safe x64 da windows.php.net con curl, ne controlla lo SHA-256 pubblicato in
+// releases.json e lo estrae con tar (Windows 10/11). ver NULL: il più recente fra 8.5, 8.4 e 8.3 nella cartella php
+// accanto all'eseguibile; ver "8.3": in php\8.3, una versione in più per il menu dei siti. Altrove false con il
+// consiglio del gestore di pacchetti. Lento: da un thread
+bool devtools_get_php(const char* exe_dir, const char* ver, char* err, size_t en);
 
 #endif

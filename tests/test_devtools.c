@@ -108,7 +108,45 @@ int main(void) {
     char dir[1024];
     CHECK(devtools_exe_dir(dir, sizeof(dir)) && dir[0] == '/' && !strchr(dir + strlen(dir) - 1, '/'), "exe dir: %s", dir);
     char err[300];
-    CHECK(!devtools_get_php(dir, err, sizeof(err)) && err[0], "Linux: no download, a hint: %s", err);
+    CHECK(!devtools_get_php(dir, NULL, err, sizeof(err)) && err[0], "Linux: no download, a hint: %s", err);
+    CHECK(!devtools_get_php(dir, "8.3", err, sizeof(err)) && err[0], "Linux: no versioned download either");
+
+    // releases.json di windows.php.net (ridotto): il compilatore cambia con la versione, ts e x86 non servono
+    static const char REL[] =
+        "{\"8.3\":{\"version\":\"8.3.37\","
+        "\"ts-vs16-x64\":{\"zip\":{\"path\":\"php-8.3.37-Win32-vs16-x64.zip\",\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\"}},"
+        "\"nts-vs16-x86\":{\"zip\":{\"path\":\"php-8.3.37-nts-Win32-vs16-x86.zip\",\"sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\"}},"
+        "\"nts-vs16-x64\":{\"mtime\":\"x\",\"zip\":{\"path\":\"php-8.3.37-nts-Win32-vs16-x64.zip\",\"size\":\"31MB\",\"sha256\":\"ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}}},"
+        "\"8.4\":{\"version\":\"8.4.28\",\"nts-vs17-x64\":{\"zip\":{\"path\":\"php-8.4.28-nts-Win32-vs17-x64.zip\",\"sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\"}}},"
+        "\"8.5\":{\"version\":\"8.5.1\",\"nts-vs17-x64\":{\"zip\":{\"path\":\"../../evil.zip\",\"sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\"}}},"
+        "\"8.6\":{\"version\":\"8.6.0\",\"nts-vs18-x64\":{\"zip\":{\"path\":\"php-8.6.0-nts-Win32-vs18-x64.zip\",\"sha256\":\"66\"}}}}";
+    char zip[128], sha[65], full[24];
+    CHECK(devtools_php_release(REL, strlen(REL), "8.3", zip, sizeof(zip), sha, full, sizeof(full)) &&
+          !strcmp(zip, "php-8.3.37-nts-Win32-vs16-x64.zip") && !strcmp(full, "8.3.37") &&
+          !strcmp(sha, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"), "8.3: nts x64 vs16, hash in lowercase: %s %s", zip, sha);
+    CHECK(devtools_php_release(REL, strlen(REL), "8.4", zip, sizeof(zip), sha, full, sizeof(full)) &&
+          !strcmp(zip, "php-8.4.28-nts-Win32-vs17-x64.zip") && !strcmp(full, "8.4.28"), "8.4: vs17 %s", zip);
+    CHECK(!devtools_php_release(REL, strlen(REL), "8.5", zip, sizeof(zip), sha, full, sizeof(full)) && !zip[0] && !sha[0],
+          "a path that leaves the folder is refused");
+    CHECK(!devtools_php_release(REL, strlen(REL), "8.6", zip, sizeof(zip), sha, full, sizeof(full)), "a short hash is refused");
+    CHECK(!devtools_php_release(REL, strlen(REL), "7.0", zip, sizeof(zip), sha, full, sizeof(full)), "a missing version");
+    CHECK(!devtools_php_release("<html>302</html>", 16, "8.4", zip, sizeof(zip), sha, full, sizeof(full)), "not JSON (a redirect page)");
+    CHECK(!devtools_php_release(REL, strlen(REL), "8.4", zip, 10, sha, full, sizeof(full)), "a name that does not fit is refused");
+
+    // SHA-256 di un file e un download alterato
+    put("dl.zip", "abc", 0644);
+    char hex[65];
+    CHECK(devtools_file_sha256("dl.zip", hex) && !strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "sha256(abc) = %s", hex);
+    CHECK(!devtools_file_sha256("missing.zip", hex) && !hex[0], "a missing file");
+    CHECK(devtools_verify_file("dl.zip", "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD", err, sizeof(err)), "the published hash matches (any case)");
+    struct stat st;
+    CHECK(stat("dl.zip", &st) == 0, "a good download stays");
+    put("dl.zip", "abd", 0644);                          // una lettera cambiata
+    CHECK(!devtools_verify_file("dl.zip", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", err, sizeof(err)) &&
+          strstr(err, "tampered"), "a tampered download is refused: %s", err);
+    CHECK(stat("dl.zip", &st) != 0, "and deleted, so it is never extracted");
+    put("dl.zip", "abc", 0644);
+    CHECK(!devtools_verify_file("dl.zip", "", err, sizeof(err)) && stat("dl.zip", &st) != 0, "no hash: refused too");
 
     if (g_fail) { printf("devtools tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
     printf("OK: %d/%d devtools checks passed\n", g_tests, g_tests);

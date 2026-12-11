@@ -70,7 +70,7 @@ parallelo, C alla fine.
 - [x] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
 - [x] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
 - [x] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
-- [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
+- [x] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
       `get-php.cmd` con hash
 - [x] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
 - [x] **P4.12** tunnel pubblico per webhook e telefono
@@ -1300,7 +1300,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | phpMyAdmin 5.2.3 | phpMyAdmin / Adminer | n/d on pages read |
 | DB — backup / restore | ✓ `BACKUP TO`, scheduled, GUI buttons | n/d | ✓ MySQLAutoBackup | ✓ MySQL auto backup |
 | DB — large dump import / export | ✓ streaming, any size, `--import` / `--dump` (P4.6; `LOAD DATA [LOCAL] INFILE`, `.sql.gz`, `--from-statement`) | ✓ server-side tools | ✓ | ✓ |
-| **Web — PHP versions** | ✓ side by side (found in `php/` and on the PATH), no installer yet (P4.7) | 1 per installer | 7.0–8.3, global switch | global switch, newest auto-added |
+| **Web — PHP versions** | ✓ side by side (found in `php/` and on the PATH), verified installer from `releases.json` (P4.7) | 1 per installer | 7.0–8.3, global switch | global switch, newest auto-added |
 | Web — per-site PHP version | ✓ `.php-version` / `--site-php`, lazy pools (P4.7, 2026-12-03) | ✗ | ✗ | n/d |
 | Web — Xdebug toggle | ✗ (P4.8) | n/d | n/d | n/d |
 | Web — automatic virtual hosts | ✓ `NAME.localhost` / `NAME.test`, no hosts file | ✗ manual `httpd-vhosts` | n/d | ✓ `*.test` |
@@ -1452,7 +1452,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `.gz` vanno sempre a flusso, filtro `*.gz`. Test in `tests/test_mysql_import.c` (76), ASan/UBSan, fuzz di 6000
     file corrotti. **Resta:** la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
     un import grande (alberi degli indici costruiti in memoria, P1.21).
-- [~] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
+- [x] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
   - **Where:** `src/server/server.h:48-49` (one `php_cgi` or one `php_fcgi` per server), `:17-23` (`SvSite` = name + target only), `src/server/fastcgi.c:452` (silent cap of 36 `-d` overrides per pool), `:714-716` (auto-detection knows `C:\xampp\php` and `C:\UniServerZ\core\php83`, not Laragon), `packaging/windows/get-php.cmd:10-13` (first of 8.5 / 8.4 / 8.3 that downloads, `…-latest.zip`, no SHA-256 check); documented limit `README.md:229-230`.
   - **Why:** XAMPP ships one PHP per installer (8.3.37, 8.4.28, 8.5.13 are separate downloads, apachefriends.org/download.html); UniServerZ switches 7.0–8.3 globally (SourceForge feature list); Laragon switches globally from "Menu > PHP > Version" and auto-adds the newest PHP (laragon.org/docs/multi-version; release 8.0.0). None documents a per-project version — real projects need it (a legacy WordPress on 8.2/8.3 next to a Laravel 12 app on 8.5; PHP 8.2 security support ends 31 Dec 2026 [not-verified: third-party guide forgekit.tools]).
   - **Do:** `php/<version>/` directories; one FastCGI pool per installed version, started lazily by the first request that needs it; per-site choice (`site.NAME.php = 8.3` in `server.ini`, a `.php-version` file in the site folder, a dropdown in the GUI); a runtime manager that downloads official builds (windows.php.net zips verified against the SHA-256 in `releases.json`; on Linux, distro `php-cgi` binaries found on `PATH` per version) and refuses unverified files; per-version `php.ini` generated with the usual extensions. Rejected: a single global switch (restart, breaks parallel projects).
@@ -1468,6 +1468,14 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     riacceso, versione che non parte. **Resta:** download verificato delle versioni (Windows `releases.json`),
     `php.ini` per versione in `DATA/`, menu della versione per sito nella GUI, `get-php.cmd` con hash. Piano in
     `docs/rfc-servizi-e-php.md`.
+  - **Fatto, seconda metà (2026-12-11):** menu della versione per sito nella GUI (1.9.0); download verificato
+    (`devtools_get_php`): legge `releases.json` di windows.php.net, sceglie lo zip `nts-*-x64` (nome controllato:
+    `php-*.zip`, niente `..`), lo scarica, ne calcola lo SHA-256 (`devtools_file_sha256`) e lo confronta con quello
+    pubblicato; se non coincide lo cancella e si ferma ("tampered"). Pannello Strumenti: pulsanti "+ PHP 8.5/8.4/8.3"
+    per le versioni mancanti, estratte in `php\<versione>` e subito nel menu dei siti. `get-php.cmd [versione]` fa lo
+    stesso controllo con `Get-FileHash`. Ogni versione usa le impostazioni della predefinita (`php_ini_build`), quindi
+    un `php.ini` per versione non serve. Test (`tests/test_devtools.c`): scelta per versione e compilatore, nomi e
+    hash non validi rifiutati, SHA-256 noto, file manomesso rifiutato e cancellato.
 
 - [x] **P4.8 `[PHP]` No Xdebug integration: no toggle, no IDE configuration** — `[code]` · **Size:** `S` · **Deps:** `P4.7`
   - **Where:** missing (no `xdebug` anywhere in `src/`); pools already pass `-d` options (`src/server/fastcgi.c:452-463`).
@@ -1486,7 +1494,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     Xdebug (la richiesta risponde, una riga nel log). Restano: la copia del `launch.json` di VS Code / del path
     mapping di PhpStorm e il download della DLL giusta (con P4.7 seconda metà), il campo in un POST.
 
-- [ ] **P4.9 `[UX]` No "Quick App": WordPress / Laravel / Symfony / Drupal must be installed by hand** — `[competitor: laragon.org/docs/quick-app]` · **Size:** `M` · **Deps:** `P4.7`, `P4.21`
+- [x] **P4.9 `[UX]` No "Quick App": WordPress / Laravel / Symfony / Drupal must be installed by hand** — `[competitor: laragon.org/docs/quick-app]` · **Size:** `M` · **Deps:** `P4.7`, `P4.21`
   - **Where:** missing (no scaffolding code in `src/widgets/` or `src/server/`).
   - **Why:** Laragon's Quick app creates WordPress, Laravel (composer and zip), Symfony, Drupal or a blank project, the database and a pretty URL in one click, with user-defined recipes in `usr/sites.conf` (laragon.org/docs/quick-app); XAMPP and UniServerZ document nothing comparable. SegVault already has the pieces (folder sites on `NAME.localhost`, HTTPS, PHP pools, SQL engine) but not the workflow.
   - **Do:** recipes in a JSON file (download URL + checksum source, post-steps): WordPress (`latest.tar.gz` + checksum from the official API, `wp-config.php` with a dedicated DB user and random salts), Laravel / Symfony (`composer create-project` when Composer is present, else a verified `composer.phar`), Drupal, blank; create database + user (strong random password), write `.env`, open `https://NAME.localhost`; progress and log in the GUI. Rejected: bundling the applications (package size, stale versions).

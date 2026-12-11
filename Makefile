@@ -244,8 +244,8 @@ test_sites: $(TEST_SITES_SRCS) src/app/sites.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_sites $(filter-out $(ENGINE_SRCS),$(TEST_SITES_SRCS)) libsegvault.a -lm -pthread
 
 # strumenti di sviluppo: versioni, gestore di pacchetti, comandi d'installazione
-test_devtools: tests/test_devtools.c src/app/devtools.c src/app/devtools.h src/app/sites.c src/app/sites.h libsegvault.a
-	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_devtools tests/test_devtools.c src/app/devtools.c src/app/sites.c libsegvault.a -lm -pthread
+test_devtools: tests/test_devtools.c src/app/devtools.c src/app/devtools.h src/app/sites.c src/app/sites.h src/server/json.c libsegvault.a
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_devtools tests/test_devtools.c src/app/devtools.c src/app/sites.c src/server/json.c libsegvault.a -lm -pthread
 
 TEST_TOOLS_SRCS = tests/test_db_tools.c src/app/db_tools.c $(ENGINE_SRCS)
 

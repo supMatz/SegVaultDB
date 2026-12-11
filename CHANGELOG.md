@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **Versioni di PHP scaricate e verificate (P4.7, fine)**: su Windows il pannello Strumenti aggiunge PHP 8.5, 8.4 o
+  8.3 con un clic (`php\<versione>`, subito nel menu PHP dei siti); lo zip viene da `releases.json` di
+  windows.php.net e viene confrontato con lo SHA-256 pubblicato: se non coincide è cancellato e non usato.
+  `get-php.cmd` fa lo stesso controllo e accetta una versione (`get-php.cmd 8.3`).
+
 ## 1.9.0 — 2026-12-11
 
 Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Interfaccia in italiano, funzioni
