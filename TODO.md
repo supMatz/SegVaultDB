@@ -80,7 +80,7 @@ parallelo, C alla fine.
 - [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
 - [ ] **P4.19** aggiornamenti automatici (motore, GUI, runtime PHP)
 - [ ] **P4.15** GUI in italiano, poi **P4.16** accessibilità (lettori di schermo)
-- [~] **P4.23** zero telemetria dimostrata da un test
+- [x] **P4.23** zero telemetria dimostrata da un test (fatto il 2026-12-11: anche la GUI)
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
 ### Dopo (nicchia o qualità del codice)
@@ -1318,7 +1318,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | **Security — network exposure** | ✓ 127.0.0.1; LAN refused without token; DNS-rebinding and Origin checks | n/d | n/d | n/d |
 | Security — DB login by default | ✓ root password for new data dirs, same-OS-user peer login (P4.21) | ✗ security console to set passwords | n/d (users report no root password) | ✗ empty root password |
 | Security — signed binaries / SBOM | ✗ (P4.18) | n/d (FAQ on antivirus false positives) | ✗ SHA1 sums only | ✓ code-signed since 8.0 |
-| Security — telemetry | ✓ none in code; not yet verifiable (P4.23) | n/d | n/d | n/d |
+| Security — telemetry | ✓ none, checked in CI: server suites and GUI under a network guard (P4.23) | n/d | n/d | n/d |
 | **Ops — crash / power-loss safety** | ✓ WAL v2, page CRC, double write, fault-injection suite | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | Ops — platforms | Windows, Linux | Windows, Linux x64, macOS arm64 | Windows 64-bit | Windows |
 | Ops — licence / price | ✓ licence file (P4.20) | free | free | free non-commercial; commercial $49 / year or $149 lifetime |
@@ -1624,12 +1624,13 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     non 8484 / 3306 che sul computer di sviluppo o in CI possono essere già usate). **Non visto sullo schermo** (niente
     Xvfb qui). **Restano:** indirizzi delle app generate, "fermare il vecchio SegVault" se è lui a tenere la porta.
 
-- [~] **P4.23 `[SECURITY]` Zero telemetry is true but not verifiable: no test or published statement proves it** — `[code]` · **Size:** `S` · **Deps:** `P4.19` (the update check must stay opt-in)
+- [x] **P4.23 `[SECURITY]` Zero telemetry is true but not verifiable: no test or published statement proves it** — `[code]` · **Size:** `S` · **Deps:** `P4.19` (the update check must stay opt-in)
   - **Where:** `src/` contains no outbound URL except XML namespace URIs (`src/widgets/export_bin.c:143-149`, `src/server/service.c:181`); the only outbound connections are user-configured proxy targets (`src/server/proxy.c`) and `get-php.cmd` (`packaging/windows/get-php.cmd:12`); no privacy statement in `README.md`.
   - **Why:** "no telemetry" is a selling point for schools and companies (GDPR, data-protection officers) only if it can be checked; competitors publish no such guarantee on the pages read [competitor: not documented].
   - **Do:** a CI job that runs `segvault-server` and the GUI (Xvfb) through the test suites under `strace -f -e trace=connect,sendto` (Linux) and fails on any non-loopback address that the test did not configure; a short privacy statement (what is never sent; what the opt-in update check of P4.19 sends: nothing but the GET); `--offline` switch that disables every outbound feature at once.
   - **Done when:** the CI job is green and the README states the guarantee with a link to the job.
   - **Partly fixed (2026-11-28):** no `strace` needed: `tests/netguard.c` is an `LD_PRELOAD` shim that refuses and logs every `connect` / `sendto` / `sendmsg` to a non-loopback, non-Unix address (child processes such as php-cgi inherit it); `make test-offline` (`tests/check_offline.sh`) runs test_server, test_web, test_mail, test_tls, test_h2, test_php, test_sessions and test_mysql under it and fails on any entry; green locally, checked to catch a connect to 192.0.2.1; added to `.github/workflows/ci.yml`. README "Nessuna telemetria" states the guarantee. **Still open:** the GUI under Xvfb in the same job, `--offline` (nothing to switch off yet: the only outbound features are user-configured proxy / FastCGI targets and `get-php.cmd`).
+  - **Fixed (2026-12-11):** the GUI runs in the same job (`xvfb-run` in CI, the current display locally): server, editor (a query) and start screens through `SEGVAULT_UI_SCRIPT`, under the shim; the job fails if the script does not finish. The shim now lets a UDP `connect` to a remote address through (it sends nothing: `sv_local_ip` uses it to learn the LAN address) but marks the socket and refuses and logs any `send` / `write` / `writev` / `sendto` / `sendmsg` from it. `--offline` is left for P4.19: it is the first outbound feature SegVault would start on its own.
 
 ---
 

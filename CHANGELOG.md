@@ -10,6 +10,11 @@
   riga, quindi il risultato è identico alla scansione. `EXPLAIN` mostra "Spatial index scan". SRID diversi danno
   l'errore di MySQL. Test in `tests/test_sql.c` (indice contro scansione dopo scritture e ROLLBACK).
 
+- **Nessuna telemetria, anche per la GUI (P4.23)**: `make test-offline` (e la CI, con Xvfb) avvia anche la GUI sotto il
+  controllo di rete e le fa aprire server, editor (con una query) e avvio; ogni connessione o invio fuori dalla macchina
+  fa fallire il test. Il controllo ora distingue la `connect` UDP che serve solo a leggere l'indirizzo di rete (nessun
+  pacchetto) da un invio vero.
+
 ## 1.9.0 — 2026-12-11
 
 Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Funzioni spaziali, `LOAD DATA INFILE`,

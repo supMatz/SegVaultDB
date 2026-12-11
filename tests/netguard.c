@@ -1,7 +1,9 @@
 // Guardia di rete per i test (P4.23, "nessuna telemetria" verificabile): libreria da caricare con LD_PRELOAD che
 // intercetta connect() / sendto() / sendmsg() di tutto il processo (e dei processi figli, che ereditano LD_PRELOAD).
 // Ogni destinazione che non è loopback (127.0.0.0/8, ::1, ::ffff:127.x) né un socket Unix viene rifiutata
-// (ECONNREFUSED) e scritta nel file indicato da SV_NETGUARD_LOG. tests/check_offline.sh esegue le suite del server
+// (ECONNREFUSED) e scritta nel file indicato da SV_NETGUARD_LOG. Eccezione: connect() di un socket UDP verso fuori è
+// permessa perché non invia nulla (sv_local_ip la usa per sapere l'indirizzo di rete della macchina), ma il socket
+// resta segnato e ogni invio da lì (send / sendto / sendmsg / write / writev) è rifiutato e registrato. tests/check_offline.sh esegue le suite del server
 // così e fallisce se il file non è vuoto.
 //   cc -shared -fPIC -o libnetguard.so tests/netguard.c -ldl
 #define _GNU_SOURCE
@@ -15,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -58,12 +61,67 @@ static void record(const char* what, const char* addr) {
     close(fd);
 }
 
+#define NG_FDS 65536
+static char g_udp_out[NG_FDS];          // 1 = socket UDP collegato a una destinazione fuori dalla macchina
+
+static bool udp_out(int fd) { return fd >= 0 && fd < NG_FDS && __atomic_load_n(&g_udp_out[fd], __ATOMIC_RELAXED); }
+static void udp_mark(int fd, char v) { if (fd >= 0 && fd < NG_FDS) __atomic_store_n(&g_udp_out[fd], v, __ATOMIC_RELAXED); }
+
+static bool refuse_udp(const char* what, int fd) {
+    if (!udp_out(fd)) return false;
+    char a[64];
+    snprintf(a, sizeof(a), "udp fd %d (destination outside the machine)", fd);
+    record(what, a);
+    errno = ECONNREFUSED;
+    return true;
+}
+
 int connect(int fd, const struct sockaddr* a, socklen_t len) {
     static int (*real)(int, const struct sockaddr*, socklen_t);
     if (!real) real = (int (*)(int, const struct sockaddr*, socklen_t))dlsym(RTLD_NEXT, "connect");
     char addr[128];
-    if (!allowed(a, len, addr, sizeof(addr))) { record("connect", addr); errno = ECONNREFUSED; return -1; }
+    if (!allowed(a, len, addr, sizeof(addr))) {
+        int type = 0;
+        socklen_t tl = sizeof(type);
+        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tl) == 0 && type == SOCK_DGRAM) {
+            int r = real(fd, a, len);              // UDP: nessun pacchetto, solo la scelta dell'interfaccia
+            if (r == 0) udp_mark(fd, 1);
+            return r;
+        }
+        record("connect", addr);
+        errno = ECONNREFUSED;
+        return -1;
+    }
+    udp_mark(fd, 0);
     return real(fd, a, len);
+}
+
+int close(int fd) {
+    static int (*real)(int);
+    if (!real) real = (int (*)(int))dlsym(RTLD_NEXT, "close");
+    udp_mark(fd, 0);
+    return real(fd);
+}
+
+ssize_t send(int fd, const void* buf, size_t n, int flags) {
+    static ssize_t (*real)(int, const void*, size_t, int);
+    if (!real) real = (ssize_t (*)(int, const void*, size_t, int))dlsym(RTLD_NEXT, "send");
+    if (refuse_udp("send", fd)) return -1;
+    return real(fd, buf, n, flags);
+}
+
+ssize_t write(int fd, const void* buf, size_t n) {
+    static ssize_t (*real)(int, const void*, size_t);
+    if (!real) real = (ssize_t (*)(int, const void*, size_t))dlsym(RTLD_NEXT, "write");
+    if (refuse_udp("write", fd)) return -1;
+    return real(fd, buf, n);
+}
+
+ssize_t writev(int fd, const struct iovec* v, int cnt) {
+    static ssize_t (*real)(int, const struct iovec*, int);
+    if (!real) real = (ssize_t (*)(int, const struct iovec*, int))dlsym(RTLD_NEXT, "writev");
+    if (refuse_udp("writev", fd)) return -1;
+    return real(fd, v, cnt);
 }
 
 ssize_t sendto(int fd, const void* buf, size_t n, int flags, const struct sockaddr* a, socklen_t len) {
@@ -71,6 +129,7 @@ ssize_t sendto(int fd, const void* buf, size_t n, int flags, const struct sockad
     if (!real) real = (ssize_t (*)(int, const void*, size_t, int, const struct sockaddr*, socklen_t))dlsym(RTLD_NEXT, "sendto");
     char addr[128];
     if (a && !allowed(a, len, addr, sizeof(addr))) { record("sendto", addr); errno = ECONNREFUSED; return -1; }
+    if (!a && refuse_udp("sendto", fd)) return -1;
     return real(fd, buf, n, flags, a, len);
 }
 
@@ -83,5 +142,6 @@ ssize_t sendmsg(int fd, const struct msghdr* m, int flags) {
         errno = ECONNREFUSED;
         return -1;
     }
+    if ((!m || !m->msg_name) && refuse_udp("sendmsg", fd)) return -1;
     return real(fd, m, flags);
 }
