@@ -58,7 +58,8 @@ parallelo, C alla fine.
 - [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati;
       2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
-- [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
+- [~] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio; dal 2026-12-11
+      intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano l'albero anche dopo le scritture)
 - [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
       LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
@@ -333,6 +334,15 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     Catalog v8 is not readable by builds with catalog v7 (unreleased 1.5 development builds and 1.4.x).
     Still open in P1.15: the tree itself maintained by writes (overlay is in memory), composite / range scans
     from the disk tree.
+  - **2026-12-11, ordered reads after writes:** after the first write to a table its trees become lazy indexes
+    (tree + in-memory overlay) and `mi_range` refused them, so ranges, `ORDER BY … LIMIT` and `MIN` / `MAX` fell
+    back to a full scan until the next checkpoint (300 000 rows: range of 1 000 ids 0.11 → 13.85 ms, `ORDER BY id
+    DESC LIMIT` 0.01 → 17.98 ms). `mi_tree_walk` (`memindex.c`) walks the on-disk tree with `bpt_range` and merges
+    the overlay keys in order (asc or desc, one entry per row for duplicate-key trees, empty lists hide base keys);
+    `range_rids` and the ORDER BY / MIN-MAX path in `select.c` use it. Now 0.08 / 0.01 ms after writes. Tests in
+    `tests/test_durability.c` ("dopo le scritture intervalli"): new, deleted and moved keys, DESC, negative keys,
+    duplicate-key tree, 8 pages for all the reads. Still open: the tree itself rewritten inside the transaction
+    (overlay RSS), composite and text keys in order.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
 
 - [~] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**

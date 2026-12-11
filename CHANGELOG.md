@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **Intervalli e `ORDER BY … LIMIT` veloci anche dopo le scritture** (P1.15): dopo la prima scrittura su una
+  tabella, gli intervalli (`BETWEEN`, `>`, `<`), `ORDER BY … LIMIT` e `MIN` / `MAX` sulle colonne intere
+  indicizzate leggevano tutta la tabella fino al checkpoint successivo. Ora uniscono in ordine l'albero su disco e le
+  modifiche in memoria: su 300 000 righe un intervallo di 1 000 id passa da 13,9 ms a 0,08 ms, `ORDER BY id DESC
+  LIMIT` da 18 ms a 0,01 ms.
 - **Trigger con `SET NEW.c = NEW.c`**: assegnare a una colonna il suo stesso valore in un trigger `BEFORE` leggeva
   memoria già liberata (trovato dal fuzz notturno). Ora il testo vecchio si libera solo dopo la copia.
 - **Scritture concorrenti un po' più veloci** (P1.23, primo passo): lexer e parser di `INSERT`, `UPDATE`,
