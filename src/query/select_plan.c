@@ -132,6 +132,7 @@ void gaggs_free(struct GroupAggs* g) {
 void plan_free(SelectPlan* p) {
     while (p) {
         SelectPlan* nx = p->next_arm;
+        join_stream_free(p);
         gaggs_free(p->gaggs);
         p->gaggs = NULL;
         for (int s = 0; s < p->cap_src; s++) free(p->using_left[s]);

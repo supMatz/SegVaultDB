@@ -111,6 +111,7 @@ ENGINE_SRCS = \
 	src/query/select_plan.c \
 	src/query/select_window.c \
 	src/query/select_sort.c \
+	src/query/select_stream.c \
 	src/query/explain.c \
 	src/query/select_lateral.c \
 	src/query/sqljson.c \

@@ -2022,6 +2022,39 @@ int main(void) {
             }
         }
         xsort_set_budget(0);
+        // ── 13. P1.14: JOIN in streaming (sorgente 0 a blocchi, tabelle hash a destra tenute fra i blocchi): stesse
+        //        righe, stesso ordine del join tutto insieme, anche con le righe mai unite di RIGHT / FULL in fondo ──
+        ok("CREATE TABLE t (k INT, name TEXT)");
+        ok("INSERT INTO t VALUES (0, 'zero'), (1, 'one'), (3, 'three'), (3, 'tre'), (7, 'seven'), (12, 'twelve'), "
+           "(40, 'forty'), (NULL, 'none'), (99, 'ninetynine')");
+        ok("CREATE TABLE u (name TEXT, tag TEXT)");
+        ok("INSERT INTO u VALUES ('one', 'odd'), ('three', 'odd'), ('twelve', 'even'), ('nobody', 'x')");
+        static const char* js[] = {
+            "SELECT s.id, t.name FROM s JOIN t ON s.a = t.k",
+            "SELECT s.id, t.name FROM s LEFT JOIN t ON s.a = t.k",
+            "SELECT s.id, t.k, t.name FROM s RIGHT JOIN t ON s.a = t.k",
+            "SELECT s.id, t.k FROM s FULL JOIN t ON s.a = t.k",
+            "SELECT s.id, t.name, u.tag FROM s LEFT JOIN t ON s.a = t.k RIGHT JOIN u ON u.name = t.name",
+            "SELECT s.id, t.name, u.tag FROM s JOIN t ON s.a = t.k JOIN u ON u.name = t.name WHERE s.id % 3 = 0",
+            "SELECT s.id, t.k FROM s JOIN t ON s.a < t.k AND t.k < 4",
+            "SELECT s.id, u.tag FROM s CROSS JOIN u WHERE s.id < 3000",
+            "SELECT s.id, t.name FROM s LEFT JOIN t ON s.a = t.k ORDER BY t.name DESC, s.id",
+            "SELECT s.id, t.k FROM s FULL JOIN t ON s.a = t.k ORDER BY t.k, s.id",
+            "SELECT t.name, s.id FROM t JOIN s ON s.a = t.k",
+        };
+        for (size_t qi = 0; qi < sizeof(js) / sizeof(js[0]); qi++) {
+            QueryResult* mr = db_execute(js[qi]);
+            RowText want = { 0 }, got = { 0 };
+            if (mr && mr->success) rt_add(&want, mr);
+            DbRowSink sk = { &got, rt_begin, rt_rows };
+            QueryResult* sr = db_execute_stream(js[qi], &sk);
+            bool same = mr && mr->success && mr->num_rows > 0 && sr && sr->success && sr->streamed &&
+                        got.cols == mr->num_cols && sr->streamed_rows == mr->num_rows && want.len == got.len &&
+                        (want.len == 0 || memcmp(want.buf, got.buf, want.len) == 0);
+            CHECK(same, "streamed JOIN matches the normal result (%ld rows): %s", mr && mr->success ? (long)mr->num_rows : -1L, js[qi]);
+            db_result_free(mr); db_result_free(sr);
+            free(want.buf); free(got.buf);
+        }
         db_shutdown();
         sh("rm -rf " TO);
         #undef TO

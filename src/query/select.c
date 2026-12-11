@@ -1028,7 +1028,7 @@ static bool plan_load(SelectPlan* p) {
             !n->select_stmt.calc_found && !p->grouped && !n->select_stmt.num_order && !n->select_stmt.distinct && !p->nwins &&
             !p->resid.n && !p->pre_dyn[0].n && !p->compound && !p->next_arm && !p->correlated && !p->src[0].lateral)
             scan_max = (long)n->select_stmt.offset + n->select_stmt.limit;
-        if (p->batch > 0) scan_max = p->batch;            // a blocchi (mai insieme a LIMIT: vedi plan_streamable)
+        if (p->batch > 0) scan_max = p->batch;            // a blocchi (mai insieme a LIMIT: vedi plan_streamable in select_stream.c)
     }
     // P1.15: ORDER BY colonna intera o di testo indicizzata [DESC] LIMIT n su una tabella: le righe nell'ordine dell'albero su
     // disco finché OFFSET + LIMIT passano i filtri (l'ordinamento di dopo le rimette in fila: stesso risultato). Prima
@@ -1150,6 +1150,7 @@ static bool plan_load(SelectPlan* p) {
     for (int s = 0; s < p->nsrc; s++) {
         Source* S = &p->src[s];
         ExprVec* f = &p->pre_static[s];
+        if (s > 0 && p->stream_next) continue;                 // streaming: le altre sorgenti sono già pronte
         if (S->loaded) {                                       // vista / WITH / derivata: filtro sulle righe
             if (f->n) {
                 int w = 0;
@@ -1385,8 +1386,8 @@ static bool plan_load(SelectPlan* p) {
                 HeapScan* scan = heap_scan_open(hf, S->ts);
                 if (p->may_yield) heap_scan_allow_yield(scan);
                 bool ended = true;
-                bool ok = scan && scan_rows(p, s, scan, scan_max, &ec, cur, &cap, &ended, s == 0 ? top_need : 0);
-                if (ok && p->batch > 0 && !ended) {           // lettura a blocchi: la scansione continua dopo
+                bool ok = scan && scan_rows(p, s, scan, s == 0 ? scan_max : -1, &ec, cur, &cap, &ended, s == 0 ? top_need : 0);
+                if (ok && s == 0 && p->batch > 0 && !ended) {           // lettura a blocchi: la scansione continua dopo
                     S->bscan = scan;
                     S->bhf = hf;
                     S->bmore = true;
@@ -1555,7 +1556,7 @@ typedef struct {
     long    out;                                          // combinazioni prodotte dal passo (EXPLAIN ANALYZE)
 } JStep;
 
-typedef struct {
+typedef struct JPipe {
     EvalCtx* ec;
     JStep    st[MAX_SOURCES];
     int      nsteps, w;                                   // passi 1..nsteps (sorgenti 1..nsteps)
@@ -1647,28 +1648,58 @@ static void jpipe_feed(JPipe* jp, int k, Tuple** base) {
     if (jp->rc > 0 && !matched && S->keep_left) { base[k] = NULL; S->out++; jpipe_feed(jp, k + 1, base); }
 }
 
-// esegue il join di p dalle righe frows (dopo i filtri) verso il pozzo. NULL = finito (anche fermato dal pozzo)
-static const char* jpipe_run(SelectPlan* p, EvalCtx* ec, Tuple*** frows, const int* fn, JoinSink* sink) {
-    JPipe jp;
-    if (!jpipe_init(&jp, ec, p, frows, fn, sink)) { jpipe_free(&jp); return "Out of memory"; }
+// righe rows0 della sorgente 0 attraverso i passi; tails: poi le righe a destra mai unite (RIGHT / FULL) di ogni passo,
+// in ordine. NULL = finito (anche fermato dal pozzo)
+static const char* jpipe_drive(JPipe* jp, SelectPlan* p, Tuple** rows0, int n0, bool tails) {
     Tuple* base[MAX_SOURCES];
     memset(base, 0, sizeof(base));
-    for (int i = 0; jp.rc > 0 && i < fn[0]; i++) { base[0] = frows[0][i]; jpipe_feed(&jp, 1, base); base[0] = NULL; }
-    for (int k = 1; jp.rc > 0 && k <= jp.nsteps; k++) {   // RIGHT / FULL: le righe del passo k mai unite, in ordine
-        JStep* S = &jp.st[k];
-        for (int r = 0; S->right_hit && jp.rc > 0 && r < S->nrows; r++) {
+    for (int i = 0; jp->rc > 0 && i < n0; i++) { base[0] = rows0[i]; jpipe_feed(jp, 1, base); base[0] = NULL; }
+    for (int k = 1; tails && jp->rc > 0 && k <= jp->nsteps; k++) {
+        JStep* S = &jp->st[k];
+        for (int r = 0; S->right_hit && jp->rc > 0 && r < S->nrows; r++) {
             if (S->right_hit[r]) continue;
             memset(base, 0, sizeof(base));
             base[k] = S->rows[r];
             S->out++;
-            jpipe_feed(&jp, k + 1, base);
+            jpipe_feed(jp, k + 1, base);
         }
     }
-    for (int k = 1; k <= jp.nsteps; k++) p->st_join[k] += jp.st[k].out;
-    const char* f = jp.rc < 0 ? (jp.fail ? jp.fail : ec->err[0] ? NULL : "Out of memory") : NULL;
+    for (int k = 1; k <= jp->nsteps; k++) { p->st_join[k] += jp->st[k].out; jp->st[k].out = 0; }
+    jp->ec->cur = NULL;
+    return jp->rc < 0 ? (jp->fail ? jp->fail : jp->ec->err[0] ? NULL : "Out of memory") : NULL;
+}
+
+// esegue il join di p dalle righe frows (dopo i filtri) verso il pozzo. NULL = finito (anche fermato dal pozzo)
+static const char* jpipe_run(SelectPlan* p, EvalCtx* ec, Tuple*** frows, const int* fn, JoinSink* sink) {
+    JPipe jp;
+    if (!jpipe_init(&jp, ec, p, frows, fn, sink)) { jpipe_free(&jp); return "Out of memory"; }
+    const char* f = jpipe_drive(&jp, p, frows[0], fn[0], true);
     jpipe_free(&jp);
-    ec->cur = NULL;
     return f;
+}
+
+// join a blocchi della sorgente 0 (risultati in streaming): le sorgenti 1.. restano caricate fra un blocco e l'altro,
+// così le loro tabelle hash si costruiscono al primo blocco e restano in p->jstream (prima: ricostruite a ogni blocco
+// sarebbero costate una lettura della tabella a destra ogni 2048 righe). Le righe a destra mai unite (RIGHT / FULL)
+// escono dopo l'ultimo blocco: stesso ordine del join tutto insieme
+static const char* jpipe_block(SelectPlan* p, EvalCtx* ec, Tuple*** frows, const int* fn, JoinSink* sink, bool last) {
+    JPipe* jp = p->jstream;
+    if (!jp) {
+        jp = sv_malloc(sizeof(*jp));
+        if (!jp) return "Out of memory";
+        if (!jpipe_init(jp, ec, p, frows, fn, sink)) { jpipe_free(jp); free(jp); return "Out of memory"; }
+        p->jstream = jp;
+    }
+    jp->ec = ec;                                          // (contesto e pozzo di questa esecuzione)
+    jp->sink = sink;
+    return jpipe_drive(jp, p, frows[0], fn[0], last);
+}
+
+void join_stream_free(SelectPlan* p) {
+    if (!p->jstream) return;
+    jpipe_free(p->jstream);
+    free(p->jstream);
+    p->jstream = NULL;
 }
 
 // pozzo con LIMIT (o EXISTS): il resto della WHERE, poi le combinazioni fino a need
@@ -1948,6 +1979,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         bool lat = false;
         for (int s = 0; s < p->nsrc; s++) if (p->src[s].lateral) lat = true;
         if (lat) {}
+        else if (p->batch > 0) sink_mode = 5;                  // risultati in streaming: un blocco della sorgente 0
         else if (n->select_stmt.distinct) {
             // SELECT DISTINCT senza raggruppamenti: una combinazione per riga d'output (espressioni pure: la firma si
             // ricalcola dopo e deve essere la stessa)
@@ -1986,6 +2018,12 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
     else if (sink_mode == 1) {
         LimitSink ls = { { limit_emit, NULL }, &ec, &p->resid, &st.combos, sink_need };
         const char* f = jpipe_run(p, &ec, st.frows, st.fn, &ls.k);
+        if (f) AFAIL("%s", f);
+        if (ec.err[0]) AFAIL("%s", ec.err);
+        resid_done = true;
+    } else if (sink_mode == 5) {
+        LimitSink ls = { { limit_emit, NULL }, &ec, &p->resid, &st.combos, LONG_MAX };
+        const char* f = jpipe_block(p, &ec, st.frows, st.fn, &ls.k, !p->src[0].bmore);
         if (f) AFAIL("%s", f);
         if (ec.err[0]) AFAIL("%s", ec.err);
         resid_done = true;
@@ -2586,11 +2624,10 @@ void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out) {
 // righe calcolate -> QueryResult (nomi, tipi, origine delle colonne, testi); NULL senza memoria
 // one_block: celle e testi di tutte le righe in due allocazioni (blocchi in streaming: create e liberate qui dentro,
 // prima una malloc e una free per riga: un intervallo di 1 000 righe sul protocollo passava il 12 % lì)
-static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
 static QueryResult* rows_result(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows) {
     return rows_result_ex(ctx, p, n, depth, rows, true);
 }
-static QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block) {
+QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block) {
     int nout = p->nout;
     QueryResult* r = sv_calloc(1, sizeof(QueryResult));
     bool ok = r != NULL;
@@ -2767,98 +2804,6 @@ static bool count_scan(SelectPlan* p, long long* out) {
     return true;
 }
 
-// ── risultati in streaming (P1.14) ──
-// Una SELECT di primo livello su una tabella sola, senza ordinamento, raggruppamenti, DISTINCT, finestre, LIMIT né
-// correlazioni, si esegue a blocchi di STREAM_BATCH righe lette: ogni blocco passa per la stessa pipeline e va al
-// sink, poi le sue righe si liberano. La memoria resta quella di un blocco qualunque sia la tabella.
-#define STREAM_BATCH 2048
-
-static _Thread_local ExecRowSink* g_stream_sink;
-void executor_set_stream_sink(ExecRowSink* sink) { g_stream_sink = sink; }
-
-// ordered: ORDER BY senza LIMIT, con l'ordinamento esterno di select_sort.c (le chiavi escono in coda alle righe)
-static bool plan_streamable(const SelectPlan* p, bool ordered) {
-    const ASTNode* n = p->n;
-    return p->nsrc == 1 && !p->src[0].is_view && !p->src[0].lateral && !p->grouped && !p->compound && !p->next_arm &&
-           !p->correlated && (n->select_stmt.num_order > 0) == ordered && !n->select_stmt.distinct && !p->nwins &&
-           !n->select_stmt.has_limit && !n->select_stmt.calc_found && !p->pre_dyn[0].n;
-}
-
-// un blocco di righe al sink (first: prima manda le colonne)
-static bool stream_block(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink, ORows* rows, bool* first,
-                         long long* total, char* err, size_t errsz) {
-    QueryResult* r = rows_result_ex(ctx, p, n, 0, rows, true);
-    orows_free(rows);
-    if (!r) { snprintf(err, errsz, "Out of memory"); return false; }
-    bool go = (!*first || sink->begin(sink->ud, r)) && sink->rows(sink->ud, r);
-    *first = false;
-    *total += r->num_rows;
-    db_result_free(r);
-    if (!go) snprintf(err, errsz, "The result could not be sent");
-    return go;
-}
-
-static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink, bool ordered) {
-    p->batch = STREAM_BATCH;
-    long long total = 0;
-    bool first = true;
-    char err[300] = "";
-    XSort* xs = NULL;
-    if (ordered) {
-        p->sort_keys_out = true;
-        xs = xsort_new(p->nout, n->select_stmt.num_order, n->select_stmt.order_desc, n->select_stmt.order_nulls);
-        if (!xs) snprintf(err, sizeof(err), "Out of memory");
-    }
-    while (!err[0]) {
-        ORows rows = {0};
-        if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
-            sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
-            orows_free(&rows);
-            break;
-        }
-        if (xs) {
-            bool ok = xsort_add(xs, &rows);
-            orows_free(&rows);
-            if (!ok) { sv_strlcpy(err, sizeof(err), xsort_error(xs)); break; }
-        } else if (!stream_block(ctx, p, n, sink, &rows, &first, &total, err, sizeof(err))) break;
-        Source* S = &p->src[0];
-        if (!S->bmore) break;
-        arena_free(&S->arena);                      // il blocco successivo: le righe di questo non servono più
-        free(S->rows);
-        free(S->rids);
-        S->rows = NULL;
-        S->rids = NULL;
-        S->n = 0;
-        S->arena_rows = false;
-        S->loaded = false;
-        p->loaded = false;
-    }
-    if (xs && !err[0]) {                            // righe ordinate, a blocchi
-        if (!xsort_finish(xs)) sv_strlcpy(err, sizeof(err), xsort_error(xs));
-        while (!err[0]) {
-            ORows rows = {0};
-            int got = xsort_next(xs, &rows, STREAM_BATCH);
-            if (got < 0) { sv_strlcpy(err, sizeof(err), xsort_error(xs)); orows_free(&rows); break; }
-            if (got == 0 && !first) { orows_free(&rows); break; }
-            if (!stream_block(ctx, p, n, sink, &rows, &first, &total, err, sizeof(err)) || got < STREAM_BATCH) break;
-            if (sv_scan_cancelled()) snprintf(err, sizeof(err), "Query cancelled");
-        }
-    }
-    xsort_free(xs);
-    plan_free(p);
-    if (err[0]) {
-        QueryResult* e = result_error_msg(err);
-        if (e && !first) e->streamed = true;        // righe già mandate: chi chiama chiude il resultset con l'errore
-        return e;
-    }
-    QueryResult* res = sv_calloc(1, sizeof(QueryResult));
-    if (!res) return result_error_msg("Out of memory");
-    res->success = true;
-    res->streamed = true;
-    res->streamed_rows = total;                     // colonne e righe già consegnate al sink (num_cols resta 0)
-    return res;
-}
-
 QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bool analyze) {
     char err[300] = "";
     SelectPlan* p = plan_prepare(ctx, n, depth, ctx->trig_bind, NULL, err, sizeof(err));
@@ -2880,10 +2825,8 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
         plan_free(p);
         return r ? r : result_error_msg("Out of memory");
     }
-    ExecRowSink* sink = depth == 0 ? g_stream_sink : NULL;
-    g_stream_sink = NULL;                               // solo per lo statement principale
-    if (sink && plan_streamable(p, false)) return stream_select(ctx, p, n, sink, false);
-    if (sink && plan_streamable(p, true)) return stream_select(ctx, p, n, sink, true);
+    QueryResult* sr = stream_select_try(ctx, p, n, depth);   // al client a blocchi (select_stream.c)
+    if (sr) return sr;
     if (plan_count_only(p)) {
         long long cnt = 0;
         if (!count_scan(p, &cnt)) {

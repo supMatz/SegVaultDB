@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **I risultati dei JOIN arrivano al client a blocchi** (P1.14): un `SELECT` con JOIN (INNER, LEFT, RIGHT, FULL, CROSS,
+  anche fra più tabelle e con condizioni non di uguaglianza) senza `GROUP BY` / `DISTINCT` / `LIMIT` legge la prima
+  tabella 2 048 righe alla volta e manda ogni blocco appena unito, invece di costruire tutto il risultato in memoria;
+  le tabelle di hash delle altre si costruiscono una volta sola. Con `ORDER BY` i blocchi vanno all'ordinamento su
+  disco. L'ordine delle righe e le righe senza corrispondenza di RIGHT / FULL JOIN sono gli stessi di prima.
 - **Ripristino a un istante** (P4.4, fase 2): con `SET GLOBAL wal_archive = ON` il log delle scritture non si
   cancella più ai checkpoint ma si archivia in `wal-archive` (fino a 1 GB, poi si scartano i pezzi più vecchi).
   Partendo dall'ultimo `BACKUP TO` si può tornare a un istante preciso (`'2026-12-11 10:00:00'`), per esempio
