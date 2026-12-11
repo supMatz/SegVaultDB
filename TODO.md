@@ -31,7 +31,7 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
    `.test` (serve il file hosts).
 5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), ~~P3.12
-   (limiti)~~ fatto il 2026-12-11, CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale).
+   (limiti)~~ fatto il 2026-12-11, CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale: funzioni fatte il 2026-12-11, resta l'R-tree).
 6. Poi: `REPEATABLE READ` predefinito, pipeline di firma (P4.18) e aggiornamenti (P4.19), resto del motore (P1.14,
    P1.15, CR-M5 → P1.23, P4.4), GUI in italiano e accessibilità, macOS.
 
@@ -1291,7 +1291,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — isolation | ✓ REPEATABLE READ default (snapshot, InnoDB-like), READ COMMITTED on request, SERIALIZABLE with locks (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
 | DB — FK cascades / triggers / routines / CTE / window / JSON | ✓ (probed: cascades, trigger recursion guard, CTE guard) | ✓ | ✓ | ✓ |
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
-| DB — spatial | ✗ type accepted, no `ST_*` (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
+| DB — spatial | ~ `ST_*` functions (WKT / WKB / GeoJSON, distances, MBR), no SPATIAL index yet (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
 | DB — EVENT scheduler | ✓ `CREATE` / `ALTER` / `DROP EVENT`, `event_scheduler`, `SHOW EVENTS`, dump / import (P4.1) | ✓ | ✓ | ✓ |
 | DB — binlog / point-in-time recovery | ✗ (P4.4) | ✓ | ✓ | ✓ |
 | DB — MySQL-size limits | Partial: 61 joins / 64 indexes / 16 key parts ✓; 32 function args ✓, 64-character names ✓ (P3.12) | ✓ | ✓ | ✓ |
@@ -1366,11 +1366,22 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     trigger; destinazione qualificata con sorgenti non qualificate (`INSERT INTO altro.t SELECT … FROM qui`) dà lo stesso
     errore "different databases" delle istruzioni normali.
 
-- [ ] **P4.2 `[COMPAT]` Spatial types are accepted but have no functions or indexes (`POINT` column OK, `ST_*` unknown, `SPATIAL KEY` dropped)** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
+- [~] **P4.2 `[COMPAT]` Spatial types are accepted but have no functions or indexes (`POINT` column OK, `ST_*` unknown, `SPATIAL KEY` dropped)** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
   - **Where:** `src/query/parser.c:4270` (`SPATIAL` keys discarded: "SPATIAL: ignorato"); no geometry type or `ST_*` function in `src/query/executor.c`.
   - **Why:** probe `eng.c`: `CREATE TABLE g (id INT PRIMARY KEY, p POINT NOT NULL, SPATIAL KEY (p))` → OK, then `SELECT ST_AsText(ST_GeomFromText('POINT(1 2)'))` → "Unknown function 'ST_ASTEXT'", `ST_Distance_Sphere(POINT(…), POINT(…))` → unknown function. MariaDB provides geometry types and constructors such as `POINT`, `ST_BUFFER`, `ST_AsGeoJSON` (mariadb.com/docs/server/reference/sql-statements/geometry-constructors/geometry-constructors.md); `ST_Distance_Sphere` and SPATIAL indexes on MariaDB [not-verified: page not fetched]. Store-locator / delivery-zone plugins and Laravel spatial packages need at least points, WKT / WKB I/O, distance and bounding-box search.
   - **Do:** a `GEOMETRY` family stored as MySQL internal WKB (4-byte SRID + WKB) so the wire protocol returns the same bytes as MySQL; functions in two steps: (a) `ST_GeomFromText` / `ST_AsText` / `ST_AsGeoJSON` / `ST_X` / `ST_Y` / `ST_SRID` / `ST_Distance` / `ST_Distance_Sphere` / `MBRContains` / `ST_Within` for points and polygons; (b) an R-tree (or quadtree over the existing B+tree code) for `SPATIAL` indexes. Rejected: linking GEOS (C++ runtime, breaks the zero-dependency single binary).
   - **Done when:** `tests/test_sql.c` covers WKT round trips, `ST_Distance_Sphere` against known city distances (±0.1 %), and a 100 000-point bounding-box query that reads < 1 % of the rows with an `EXPLAIN` showing the spatial index.
+  - **Fatto, passo (a) (2026-12-11):** `src/query/eval_geo.c`, valori nel formato interno di MySQL (SRID 4 byte LE + WKB)
+    come BLOB, stessi byte di MySQL sul protocollo. Lettura WKT (tutti i 7 tipi, EMPTY, SRID, `axis-order`), WKB,
+    `POINT(x,y)`; scrittura `ST_AsText`/`ST_AsWKT`/`ST_AsBinary`/`ST_AsGeoJSON` (decimali massimi); `ST_X`/`ST_Y`/
+    `ST_Latitude`/`ST_Longitude`/`ST_SRID` (anche a 2 argomenti)/`ST_GeometryType`; `ST_Distance` (piana, Vincenty
+    su WGS84 per due punti in SRID 4326), `ST_Distance_Sphere` (raggio 6370986 come MySQL), le 9 `MBR*`,
+    `ST_Contains`/`ST_Within`/`ST_Intersects`/`ST_Disjoint`/`ST_Equals`, `ST_Area`, `ST_Length`; SRID 4326 in ordine
+    lat lon come MySQL 8 con il controllo degli intervalli; errori con i testi di MySQL ("Invalid GIS data provided to
+    function …", SRID diversi). Colonne `GEOMETRY ... SRID n` accettate. Test in `tests/test_sql.c` (Roma-Milano
+    476884 m come MySQL). **Limiti:** `ST_Contains` & co. sono un'approssimazione (vertici e punti medi dei lati,
+    esatta per punti in poligoni); i metadati della colonna dicono BLOB e non GEOMETRY; mancano `ST_Buffer`,
+    `ST_Union` e le altre operazioni insiemistiche. **Resta il passo (b):** l'R-tree per `SPATIAL KEY`.
 
 - [~] **P4.3 `[COMPAT]` `FULLTEXT` is a per-row filter: full table scan and a relevance that is always 1** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.15` (index persistence)
   - **Where:** `src/query/executor.c:4779-4800` (`MATCH_AGAINST` evaluated per row), `:3211` (`ft_score`: term matching without document frequencies); `FULLTEXT KEY` parsed but builds no inverted index.

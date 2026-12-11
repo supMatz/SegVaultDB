@@ -2179,6 +2179,55 @@ int main(void) {
         }
         t("DROP TABLE rb", "OK:0"); t("DROP TABLE rm", "OK:0"); t("DROP TABLE rs", "OK:0");
     }
+    {   // P4.2 (a): funzioni spaziali, valori nel formato interno di MySQL (SRID + WKB)
+        t("SELECT HEX(POINT(1,2))", "000000000101000000000000000000F03F0000000000000040");
+        t("SELECT ST_AsText(POINT(1.5,-2))", "POINT(1.5 -2)");
+        t("SELECT ST_AsText(ST_GeomFromText('linestring( 0 0 , 1 1,2 0.5)'))", "LINESTRING(0 0,1 1,2 0.5)");
+        t("SELECT ST_AsText(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,4 2,4 4,2 2))'))",
+          "POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,4 2,4 4,2 2))");
+        t("SELECT ST_AsText(ST_GeomFromText('MULTIPOINT(1 1, (2 2))'))", "MULTIPOINT((1 1),(2 2))");
+        t("SELECT ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))'))",
+          "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))");
+        t("SELECT ST_AsText(ST_GeomFromText('GEOMETRYCOLLECTION EMPTY'))", "GEOMETRYCOLLECTION EMPTY");
+        t("SELECT ST_GeometryType(ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 0)))'))", "MULTIPOLYGON");
+        t("SELECT ST_X(POINT(3,4)), ST_Y(POINT(3,4)), ST_SRID(POINT(3,4))", "3|4|0");
+        t("SELECT ST_SRID(ST_GeomFromText('POINT(45 9)', 4326))", "4326");
+        // SRID 4326: WKT in ordine lat lon; dentro x = longitudine
+        t("SELECT ST_X(ST_GeomFromText('POINT(45 9)', 4326)), ST_Longitude(ST_GeomFromText('POINT(45 9)', 4326))", "45|9");
+        t("SELECT ST_AsText(ST_GeomFromText('POINT(45 9)', 4326))", "POINT(45 9)");
+        t("SELECT ST_AsGeoJSON(ST_GeomFromText('POINT(45 9)', 4326))", "{\"type\": \"Point\", \"coordinates\": [9.0, 45.0]}");
+        t("SELECT ST_GeomFromText('POINT(95 9)', 4326)", "ERR:Latitude 95.000000 is out of range");
+        t("SELECT ST_AsGeoJSON(ST_GeomFromText('LINESTRING(0 0,1.23456 2)'), 2)",
+          "{\"type\": \"LineString\", \"coordinates\": [[0.0, 0.0], [1.23, 2.0]]}");
+        t("SELECT ST_AsText(ST_GeomFromWKB(ST_AsBinary(POINT(7,8))))", "POINT(7 8)");
+        t("SELECT ST_Distance(POINT(0,0), POINT(3,4))", "5");
+        t("SELECT ST_Distance(POINT(5,5), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'))", "0");
+        t("SELECT ST_Distance(POINT(0,13), ST_GeomFromText('LINESTRING(-5 10,5 10)'))", "3");
+        t("SELECT ROUND(ST_Distance_Sphere(POINT(12.4964,41.9028), POINT(9.19,45.4642)))", "476884");
+        t("SELECT ROUND(ST_Distance(ST_GeomFromText('POINT(0 0)', 4326), ST_GeomFromText('POINT(1 0)', 4326)))", "110574");
+        t("SELECT ST_Distance(POINT(0,0), ST_GeomFromText('POINT(0 0)', 4326))", "ERR:different srids");
+        t("SELECT MBRContains(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'), POINT(5,5)), "
+          "MBRWithin(POINT(5,5), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))')), "
+          "MBRIntersects(POINT(20,20), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))')), "
+          "MBRDisjoint(POINT(20,20), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'))", "1|1|0|1");
+        t("SELECT ST_Contains(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,4 2,4 4,2 4,2 2))'), POINT(3,3)), "
+          "ST_Contains(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,4 2,4 4,2 4,2 2))'), POINT(6,6)), "
+          "ST_Within(POINT(10,5), ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0))'))", "0|1|0");
+        t("SELECT ST_Area(ST_GeomFromText('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,4 2,4 4,2 4,2 2))')), "
+          "ST_Length(ST_GeomFromText('LINESTRING(0 0,3 4,3 10)'))", "96|11");
+        t("SELECT ST_GeomFromText('POINT(1)')", "ERR:Invalid GIS data provided to function st_geomfromtext.");
+        t("SELECT ST_GeomFromText('POLYGON((0 0,1 0,1 1,0 0.5))')", "ERR:Invalid GIS data");
+        t("SELECT ST_PointFromText('LINESTRING(0 0,1 1)')", "ERR:Invalid GIS data");
+        t("SELECT ST_AsText('abc')", "ERR:Invalid GIS data provided to function st_astext.");
+        t("SELECT ST_AsText(NULL), ST_X(NULL)", "NULL|NULL");
+        t("CREATE TABLE gpl (id INT PRIMARY KEY, g GEOMETRY NOT NULL SRID 0, p POINT)", "OK:0");
+        t("INSERT INTO gpl VALUES (1, ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))'), POINT(1,1)), "
+          "(2, ST_GeomFromText('POINT(9 9)'), POINT(2,0))", "OK:2");
+        t("SELECT id, ST_AsText(p), ST_Area(g) FROM gpl WHERE ST_Contains(g, POINT(2,2)) ORDER BY id", "1|POINT(1 1)|16");
+        t("SELECT id FROM gpl ORDER BY ST_Distance(p, POINT(2,1)), id", "1;2");
+        t("SELECT HEX(p) FROM gpl WHERE id = 2", "00000000010100000000000000000000400000000000000000");
+        t("DROP TABLE gpl", "OK:0");
+    }
     {   // P3.12: più di 8 JOIN (WordPress meta_query, EAV di Magento); 61 tabelle come MySQL, la 62ª è un errore
         static char q[20000];
         t("CREATE TABLE jm (id INT PRIMARY KEY, k INT, v INT)", "OK:0");
