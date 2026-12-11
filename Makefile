@@ -101,6 +101,7 @@ ENGINE_SRCS = \
 	src/query/routine.c \
 	src/query/show.c \
 	src/query/memindex.c \
+	src/query/spatial_index.c \
 	src/query/infoschema.c \
 	src/query/select.c \
 	src/query/select_plan.c \

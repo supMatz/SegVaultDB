@@ -449,6 +449,7 @@ bool geo_srid(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 bool geo_type(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 bool geo_distance(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 bool geo_distance_sphere(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
+bool geo_blob_mbr(const char* s, size_t l, double m[4], uint32_t* srid);
 bool geo_mbr_rel(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 bool geo_contains(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
 bool geo_measure(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na);
@@ -750,6 +751,11 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
 MemIndex* mi_peek(const char* db, const char* table, const char* col);
 bool mi_range(MemIndex* ix, bool numeric, const EvalVal* lo, const EvalVal* hi, RID** out, int* nout);
 bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n);
+bool col_is_spatial(const TableSchema* ts, int ci);
+bool sp_query(ExecCtx* ctx, const char* db, TableSchema* ts, int ci, const double q[4], uint32_t srid, RID** out, int* nout);
+void sp_invalidate_all(void);
+void sp_invalidate_table(const char* db, const char* table);
+void sp_on_write(const char* db, TableSchema* ts, const Tuple* old, RID orid, const Tuple* nt, RID nrid);
 int tree_for(const TableSchema* ts, int col);
 void tree_mark_bad(uint32_t root);
 int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, const char* key, RID** r, int* n);
@@ -815,6 +821,7 @@ struct SelectPlan {
     int* range_col;
     ASTExpr** range_lo;
     ASTExpr** range_hi;
+    ASTExpr** spat_key;      // P4.2: range_col è una colonna con indice SPATIAL e questa la geometria costante
     long* range_rows;   // righe trovate con l'indice (-1 = indice non usato)
     long* probe_rows;   // righe trovate dalla ricerca per chiave nell'indice (-1 = non fatta)
     StrMap* pmap;

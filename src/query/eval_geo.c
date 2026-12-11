@@ -519,6 +519,28 @@ static void geo_mbr(const Geo* g, double m[4]) {
     }
 }
 
+// MBR (minx,miny,maxx,maxy) e SRID di un valore salvato, per l'indice spaziale; false se non è una geometria
+// valida, è vuota o ha coordinate non finite (righe che l'indice tiene sempre come candidate)
+bool geo_blob_mbr(const char* s, size_t l, double m[4], uint32_t* srid) {
+    uint8_t* b = sv_try_malloc(l + 1);
+    if (!b) return false;
+    size_t n = sv_bin_decode(s, l, (char*)b);
+    Geo g;
+    memset(&g, 0, sizeof(g));
+    GR r = { b, n, 4, true, false };
+    bool ok = false;
+    if (n >= 9) {
+        *srid = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+        geo_read(&r, &g, 0, 0);
+        ok = !r.bad && r.i == n && g.np > 0;
+        for (int i = 0; ok && i < g.np; i++) ok = isfinite(PX(&g, i)) && isfinite(PY(&g, i));
+        if (ok) geo_mbr(&g, m);
+    }
+    geo_free(&g);
+    free(b);
+    return ok;
+}
+
 static double ring_area(const Geo* g, const GRing* r) {
     double s = 0;
     for (int i = 0; i + 1 < r->np; i++) s += PX(g, r->p0 + i) * PY(g, r->p0 + i + 1) - PX(g, r->p0 + i + 1) * PY(g, r->p0 + i);

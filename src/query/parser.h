@@ -158,7 +158,7 @@ typedef struct {
     char     name[SV_MAX_NAME_LEN];
     int      ncols;
     char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
-    bool     fulltext;
+    uint8_t  fulltext;               // 1 FULLTEXT, 2 SPATIAL
 } TableKeyDef;
 #define SV_MAX_KEY_DEFS SV_MAX_INDEXES       // KEY / INDEX in CREATE TABLE (lista dinamica, P3.12)
 
@@ -426,6 +426,7 @@ typedef struct ASTNode {
             char       col_name[SV_MAX_NAME_LEN];              // la prima colonna (quella con cui si cerca)
             char     (*cols)[SV_MAX_NAME_LEN];             // ncols colonne (heap; AUD-5: prima al più 8, le altre perse)
             int        ncols;
+            uint8_t    fulltext;              // 1 FULLTEXT, 2 SPATIAL
         } create_index;
         struct {
             char       index_name[SV_MAX_NAME_LEN];

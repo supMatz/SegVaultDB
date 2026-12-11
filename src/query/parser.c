@@ -2016,8 +2016,13 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         }
         if (or_replace && sub.type != TOK_VIEW) { parse_fail(ps, "OR REPLACE is only supported for views", sub); break; }
         bool unique_index = false;                          // CREATE UNIQUE INDEX
+        uint8_t index_kind = 0;                             // CREATE FULLTEXT / SPATIAL INDEX
         if (sub.type == TOK_IDENTIFIER && sub.text && !strcasecmp(sub.text, "UNIQUE") && peek(ps).type == TOK_INDEX) {
             unique_index = true;
+            sub = consume(ps);
+        } else if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "FULLTEXT") || !strcasecmp(sub.text, "SPATIAL")) &&
+                   peek(ps).type == TOK_INDEX) {
+            index_kind = !strcasecmp(sub.text, "FULLTEXT") ? 1 : 2;
             sub = consume(ps);
         }
         if (ident_is(ps, "IF")) {                            // CREATE ... IF NOT EXISTS
@@ -2072,6 +2077,7 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                 else for (int k = 0; k < ncols; k++) sv_strlcpy(n->create_index.cols[k], sizeof(n->create_index.cols[k]), cols[k]);
             }
             n->create_index.ncols = n->create_index.cols ? ncols : 0;
+            n->create_index.fulltext = index_kind;
             if (unique_index && ps->result->success) {
                 // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
                 char table[SV_MAX_NAME_LEN], name[SV_MAX_NAME_LEN];
