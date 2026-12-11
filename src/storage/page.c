@@ -392,6 +392,17 @@ int page_revive_slot(Page* p, uint16_t slot_id, const void* data, uint16_t len) 
     return SV_OK;
 }
 
+int page_overwrite_slot(Page* p, uint16_t slot_id, const void* data, uint16_t len) {
+    if (slot_id >= p->num_slots || len == 0) return SV_NOT_FOUND;
+    SlotEntry* entry = (SlotEntry*)(p->data) + slot_id;
+    if (entry->length == 0) return SV_NOT_FOUND;
+    if (len > entry->length || (uint32_t)entry->offset + entry->length > sizeof(p->data)) return SV_FULL;
+    memmove(p->data + entry->offset, data, len);
+    entry->length = len;                                         // i byte in più restano un buco (page_compact)
+    p->flags |= PAGE_FLAG_DIRTY;
+    return SV_OK;
+}
+
 const void* page_get_slot(Page* p, uint16_t slot_id,
                            uint16_t* out_len) {
     if (slot_id >= p->num_slots || slot_id >= SV_MAX_SLOTS) return NULL;

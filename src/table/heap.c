@@ -674,8 +674,13 @@ int heap_update(HeapFile* hf, RID rid, Tuple* t, TableSchema* schema, RID* out_n
                 if (!page_get_slot(p, rid.slot_id, &olen)) { bp_unpin(hf->bp, rid.page_id, false); free(nd); return SV_NOT_FOUND; }
                 put = stubb;
             }
-            page_delete_slot(p, rid.slot_id);
-            if (page_revive_slot(p, rid.slot_id, put, (uint16_t)need) == SV_OK) {
+            // non più lunga: agli stessi byte; altrimenti lo slot rinasce nello spazio libero (compattando se serve)
+            if (need <= olen) rc = page_overwrite_slot(p, rid.slot_id, put, (uint16_t)need);
+            else {
+                page_delete_slot(p, rid.slot_id);
+                rc = page_revive_slot(p, rid.slot_id, put, (uint16_t)need);
+            }
+            if (rc == SV_OK) {
                 if (was_stub) heap_chain_abandoned(ovfirst, ovtotal);
                 if (hf->meta) {
                     int64_t idx = meta_index(hf->meta, rid.page_id);
