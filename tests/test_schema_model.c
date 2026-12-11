@@ -85,7 +85,7 @@ int main(void) {
     int i0 = sm_find(&m2, m.t[0].name);
     CHECK(m2.t[i0].placed && m2.t[i0].x == 777 && m2.t[i0].y == 333, "position restored");
     char moved[64];
-    snprintf(moved, sizeof(moved), "%s", m.t[0].name);
+    snprintf(moved, sizeof(moved), "%.63s", m.t[0].name);
     sm_free(&m2);
 
     // tabella nuova: posizionata accanto alle altre senza spostarle

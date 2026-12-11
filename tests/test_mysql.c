@@ -518,6 +518,9 @@ int main(void) {
     {
         char p[400];
         t("SELECT @@local_infile", "ON");
+        // query d'avvio di Connector/J: passa dal motore perché chiede @@transaction_isolation
+        t("SELECT @@init_connect, @@transaction_isolation, @@net_buffer_length, @@query_cache_type, @@tx_read_only",
+          "|REPEATABLE-READ|16384|OFF|0");
         t("CREATE TABLE lt (id INT PRIMARY KEY, nome VARCHAR(20), n INT)", "OK:0");
         snprintf(p, sizeof(p), "%s/load1.tsv", dir);
         write_file(p, "1\tAda\t\\N\n2\tBob\t42\n");

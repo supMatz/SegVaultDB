@@ -20,7 +20,8 @@ public class Jdbc {
         boolean maria = args[1].equals("mariadb");
         tag = maria ? "MariaDB Connector/J" : "MySQL Connector/J";
         String base = maria ? "jdbc:mariadb://127.0.0.1:" + port + "/" : "jdbc:mysql://127.0.0.1:" + port + "/";
-        String opts = maria ? "?user=root&password=" : "?user=root&password=&useSSL=false&allowPublicKeyRetrieval=true";
+        // MariaDB Connector/J 4 rifiuta il certificato della CA locale di SegVault senza sslMode=trust (o disable)
+        String opts = maria ? "?user=root&password=&sslMode=trust" : "?user=root&password=&useSSL=false&allowPublicKeyRetrieval=true";
         String db = maria ? "compat_jdbc_maria" : "compat_jdbc_mysql";
         try (Connection c = DriverManager.getConnection(base + opts)) {
             try (Statement s = c.createStatement()) {

@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- **Java (Connector/J) nella CI**: le variabili di sistema che il driver MySQL legge alla connessione
+  (`@@init_connect`, `@@net_buffer_length`, `@@query_cache_type`, `@@tx_read_only` e altre) ora esistono anche
+  per il motore. MariaDB Connector/J 4 rifiuta la CA locale del server: con lui serve `sslMode=trust` (o
+  `sslMode=disable`) nell'URL, spiegato in `docs/API.md`.
+- **CI di nuovo verde**: corretti due avvisi di GCC 13 nel pacchetto di rilascio e divisi i file troppo
+  lunghi per `make check-sizes` (`port_owner.c` da `server.c`, `parse_load.c` con LOAD DATA e MERGE da
+  `parser.c`).
 - **Il server non parte più da solo aprendo la sua pagina**: entrare nel pannello Server (dal menu, dalla scelta
   iniziale o da *At startup open*) lo lascia spento finché non si preme *Start server*, così un clic per
   sbaglio non espone porte. Lo accendono solo i comandi espliciti: pulsante o menu *Server*, `--server`,
