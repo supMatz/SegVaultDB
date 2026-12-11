@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **`ORDER BY` senza `LIMIT` a memoria costante** (P1.14): un `SELECT … ORDER BY` su una tabella grande non
+  costruisce più tutto il risultato in memoria. Le righe si ordinano a pezzi da 32 MB versati in file temporanei e
+  fusi alla fine, poi partono al client a blocchi. Su un milione di righe il picco di memoria scende da +371 MB a
+  +35 MB; l'ordine è identico a prima, pareggi compresi.
 - **Query preparate a blocchi** (P1.14): i risultati delle query preparate (mysqli, PDO senza emulazione,
   Connector/J) non vengono più costruiti interi in memoria prima dell'invio: partono a blocchi di 2 048 righe come
   quelli delle query testuali, quindi un `SELECT` grande via `prepare()` non fa più crescere la memoria del server.

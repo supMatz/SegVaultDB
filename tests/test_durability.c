@@ -198,6 +198,22 @@ static bool stream_begin(void* ud, const QueryResult* r) { (void)ud; return r->n
 static bool stream_rows(void* ud, const QueryResult* r) { *(long*)ud += r->num_rows; return true; }
 static void sh(const char* cmd) { if (system(cmd) != 0) { printf("command failed: %s\n", cmd); exit(1); } }
 
+// P1.14: le righe di un risultato in un testo (una riga per riga), per confrontare streaming e risultato normale
+typedef struct { char* buf; size_t len, cap; int cols; bool fail; } RowText;
+static void rt_add(RowText* t, const QueryResult* r) {
+    for (int i = 0; i < r->num_rows; i++)
+        for (int c = 0; c < r->rows[i].num_cells; c++) {
+            const Cell* ce = &r->rows[i].cells[c];
+            const char* v = ce->is_null ? "\\N" : ce->value;
+            size_t n = strlen(v) + 2;
+            if (t->len + n + 1 > t->cap) { t->cap = (t->len + n + 1) * 2; t->buf = realloc(t->buf, t->cap); }
+            t->len += (size_t)snprintf(t->buf + t->len, t->cap - t->len, "%s%c", v, c + 1 == r->rows[i].num_cells ? '\n' : '|');
+        }
+}
+static bool rt_begin(void* ud, const QueryResult* r) { ((RowText*)ud)->cols = r->num_cols; return true; }   // le righe arrivano a rows
+static bool rt_rows(void* ud, const QueryResult* r) { rt_add(ud, r); return true; }
+void xsort_set_budget(size_t bytes);
+
 #define BASE  "sv_dur_base"
 #define WORK  "sv_dur_work"
 #define CRASH "sv_dur_crash"
@@ -1763,6 +1779,55 @@ int main(void) {
         printf("COUNT(*) of the same table: +%ld MB\n", peak_kb[2] >> 10);
         sh("rm -rf " TS);
         #undef TS
+    }
+
+    // ── 12. P1.14: ORDER BY senza LIMIT in streaming (ordinamento esterno): stesse righe, stesso ordine del
+    //        risultato normale, anche con run minuscoli (molti file temporanei, più passate di fusione) ──
+    {
+        #define TO BASE "_sort"
+        sh("rm -rf " TO " && mkdir -p " TO);
+        CHECK(db_init(TO), "init for the external sort test");
+        ok("CREATE DATABASE d"); ok("USE d");
+        ok("CREATE TABLE s (id INT PRIMARY KEY, a INT, b TEXT, c DOUBLE)");
+        ok("INSERT INTO s VALUES (1, 3, 'kiwi', 1.5), (2, NULL, 'apple', NULL), (3, 3, NULL, -2.25), (4, 1, 'pear', 0)");
+        for (int k = 0; k < 11; k++) {
+            char q2[200];
+            snprintf(q2, sizeof(q2), "INSERT INTO s SELECT id + %d, (a * 7 + id) %% 13, CONCAT(b, id %% 5), c * 3 - id FROM s", 4 << k);
+            ok(q2);
+        }
+        static const char* qs[] = {
+            "SELECT * FROM s ORDER BY a",
+            "SELECT id, a FROM s ORDER BY a DESC",
+            "SELECT id FROM s ORDER BY a, b DESC",
+            "SELECT b, id FROM s ORDER BY b NULLS FIRST, id",
+            "SELECT b, id FROM s ORDER BY b DESC NULLS LAST, id DESC",
+            "SELECT id, c FROM s ORDER BY c",
+            "SELECT id, a + 1 AS x FROM s ORDER BY x, id",
+            "SELECT id FROM s WHERE a = 5 ORDER BY b, id",
+            "SELECT id FROM s WHERE a > 100 ORDER BY a",
+            "SELECT id, b FROM s ORDER BY LENGTH(b), b, id",
+        };
+        static const size_t budgets[] = { 0, 4096, 64 };
+        for (size_t bi = 0; bi < sizeof(budgets) / sizeof(budgets[0]); bi++) {
+            xsort_set_budget(budgets[bi]);
+            for (size_t qi = 0; qi < sizeof(qs) / sizeof(qs[0]); qi++) {
+                QueryResult* mr = db_execute(qs[qi]);
+                RowText want = { 0 }, got = { 0 };
+                if (mr && mr->success) rt_add(&want, mr);
+                DbRowSink sk = { &got, rt_begin, rt_rows };
+                QueryResult* sr = db_execute_stream(qs[qi], &sk);
+                bool same = mr && mr->success && sr && sr->success && sr->streamed && got.cols == mr->num_cols
+                         && sr->streamed_rows == mr->num_rows && want.len == got.len
+                         && (want.len == 0 || memcmp(want.buf, got.buf, want.len) == 0);
+                CHECK(same, "streamed ORDER BY (budget %ld) matches the normal result: %s", (long)budgets[bi], qs[qi]);
+                db_result_free(mr); db_result_free(sr);
+                free(want.buf); free(got.buf);
+            }
+        }
+        xsort_set_budget(0);
+        db_shutdown();
+        sh("rm -rf " TO);
+        #undef TO
     }
 
     sh("rm -rf " BASE " " WORK " " CRASH);

@@ -60,7 +60,7 @@ parallelo, C alla fine.
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
 - [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
-      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05)
+      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [~] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova;
@@ -350,6 +350,15 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     testo. Vale anche per le letture parallele (`db_session_read_prepared`). Se il motore rifiuta la preparata e si
     ripiega sul testo, l'uscita già scritta si annulla (`mw_mark` / `mw_rewind`). Test: 131 071 righe da 1 KB lette
     in binario, conteggio e somma degli id controllati.
+  - **2026-12-11, `ORDER BY` senza LIMIT in streaming (ordinamento esterno):** le SELECT su una tabella che prima
+    erano escluse dallo streaming solo per l'ordinamento ora passano a blocchi da 2 048 righe con le chiavi di ORDER BY
+    in coda come colonne nascoste (`sort_keys_out`, calcolate una volta come prima: alias di `RAND()` compresi). Nuovo
+    `select_sort.c`: run in memoria fino a 32 MB, ordinato e versato su un file temporaneo già cancellato; alla fine
+    fusione a heap (64 run per passata, più passate se servono), stabile come l'ordinamento in memoria. Con un run solo
+    non si scrive nulla. 1 M righe: `SELECT * … ORDER BY v` 471 ms / +371 MB → 688 ms / +35 MB (in memoria 506 ms:
+    il resto è il disco), `SELECT id … ORDER BY v` +202 → +36 MB. Test in `test_durability` (12): dieci query (DESC,
+    NULLS FIRST/LAST, più chiavi, testo, espressioni, risultato vuoto) uguali al risultato normale con budget
+    predefinito, 4 KB e 64 byte (8 192 run da una riga, tre passate).
   - **2026-12-05, `ORDER BY … LIMIT` senza indice su una tabella:** la lettura tiene un max-heap delle OFFSET + LIMIT
     righe migliori (`TopGate` in `select.c`): la chiave si calcola sulla vista della pagina e una riga che non batte la
     peggiore non viene copiata; le righe uscite dall'heap si tolgono ogni need + 32 768. Stesso spareggio di prima
@@ -371,8 +380,8 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     vanno con la lettura che aggrega e con il pozzo dei join: 1 M righe, `COUNT(DISTINCT g)` 206 → 54 MB e 166 → 104 ms,
     `GROUP_CONCAT` per gruppo 206 → 63 MB (136 → 165 ms); `COUNT(DISTINCT)` per gruppo più lento (139 → 225 ms: mille
     insiemi vivi insieme) per un quarto della memoria. Fuzzer: SQLite più un confronto con la strada vecchia
-    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. **Resta:** `ORDER BY` senza LIMIT su
-    tabelle grandi (ordinamento esterno), `GROUP_CONCAT … ORDER BY` /
+    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. **Resta:** `ORDER BY` senza LIMIT sui
+    join e con GROUP BY / DISTINCT (quello su una tabella fatto il 2026-12-11), `GROUP_CONCAT … ORDER BY` /
     finestre su join grandi, le sorgenti stesse caricate intere prima del join.
   - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
     un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o
