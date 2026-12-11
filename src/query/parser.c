@@ -2098,7 +2098,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         consume(ps);
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
@@ -2226,6 +2226,13 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                                      !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") || !strcasecmp(vt, "DISABLED") ? 0 : -2;
                     continue;
                 }
+                if (!strcasecmp(nm, "wal_archive") && match(ps, TOK_EQ)) {       // P4.4: archivio del log
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    n->set_walarch = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
+                                     !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") ? 0 : -2;
+                    continue;
+                }
                 if (!strcasecmp(nm, "synchronous") && match(ps, TOK_EQ)) {
                     Token v = consume(ps);
                     const char* vt = v.text ? v.text : "";
@@ -2348,7 +2355,7 @@ static ASTNode* ps_table(ParserState* ps, ASTNode* n, Token t) {
 static ASTNode* ps_flush(ParserState* ps, ASTNode* n, Token t) {
     n->type = NODE_SET;
     n->set_fk_checks = -1;
-    n->set_sync = -1; n->set_evsched = -1;
+    n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1;
     n->set_cache_mb = -1;
     n->set_iso = -1;
     while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
@@ -2488,7 +2495,7 @@ ASTNode* parse_statement(ParserState* ps) {
         ((ident_is(ps, "LOCK") || ident_is(ps, "UNLOCK")) && (peek2_ident(ps, "TABLES") || peek2_ident(ps, "TABLE")))) {
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);

@@ -284,6 +284,9 @@ bool db_backup(const char* dir, char* err, size_t errn);
 void db_backup_protect(const char* dir, bool on);
 // sostituisce i dati con quelli di un backup; i dati di prima restano in <dati>/before-restore
 bool db_restore(const char* dir, char* err, size_t errn);
+// P4.4: i dati com'erano all'istante when ('YYYY-MM-DD HH:MM:SS[.ffffff]', ora locale): backup in dir fatto con
+// SET GLOBAL wal_archive = ON, più l'archivio del log. Utenti e sequenze restano gli attuali; i dati di prima in <dati>/before-restore
+bool db_restore_at(const char* dir, const char* when, char* err, size_t errn);
 
 void db_free_string(char* s); // libera una stringa allocata dal DB engine 
 

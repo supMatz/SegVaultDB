@@ -549,7 +549,9 @@ int ddl_durable(void) {
     uint8_t* rec = g_db.wal ? catalog_delta(engine_state_default()->catalog, &n) : NULL;
     if (!rec && n == 0 && g_db.wal) return 1;                    // niente di cambiato nel catalogo
     if (rec) {
-        bool ok = wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0) == SV_OK;
+        int64_t now_us = db_now_us();      // (P4.4) istante della modifica, per il ripristino a un istante
+        bool ok = wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0) == SV_OK &&
+                  wal_write(g_db.wal, LOG_TIME, 0, 0, (SVRID){0, 0}, (const uint8_t*)&now_us, 8, NULL, 0) == SV_OK;
         free(rec);
         if (ok) {
             double now = get_time_ms();

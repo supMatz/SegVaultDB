@@ -382,6 +382,9 @@ void db_lock_api(void);
 void db_lock(void);
 bool db_init_impl(const char* data_directory);
 bool db_backup_impl(const char* dir, char* err, size_t errn);
+int64_t db_now_us(void);          // microsecondi UTC dall'epoca (istanti di COMMIT e DDL nel log, P4.4)
+bool db_wal_archive_set(bool on, char* err, size_t errn);   // SET GLOBAL wal_archive (P4.4)
+void db_wal_archive_load(const char* data_dir);               // archivio acceso se c'è <dati>/wal-archive/max_mb
 const char* cur_db_name(void);
 int ctab_id(const char* db, const char* table, bool create);
 uint64_t chg_seq_now(void);

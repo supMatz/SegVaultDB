@@ -331,6 +331,7 @@ bool db_init_impl(const char* data_directory) {
     // il log resta com'è e nessuna scrittura nuova può peggiorare le cose
     {
         char rerr[400] = "";
+        db_wal_archive_load(data_directory);              // P4.4: anche il log recuperato va nell'archivio
         if (wal_recovery(g_db.log_path, g_db.db_path, g_db.cat_path, rerr, sizeof(rerr)) != SV_OK) {
             snprintf(g_init_error, sizeof(g_init_error), "crash recovery failed: %.300s", rerr[0] ? rerr : "I/O error");
             sv_close(g_db.db_fd);
@@ -434,6 +435,8 @@ static void on_trees_dropped(void) {
     uint8_t* rec = catalog_delta(engine_state_default()->catalog, &n);
     if (rec) {
         wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0);
+        int64_t now_us = db_now_us();      // (P4.4) istante della modifica, per il ripristino a un istante
+        wal_write(g_db.wal, LOG_TIME, 0, 0, (SVRID){0, 0}, (const uint8_t*)&now_us, 8, NULL, 0);
         free(rec);
     } else if (n == 1 && cat_save() == SV_OK) catalog_mark_logged(engine_state_default()->catalog);
 }
@@ -1165,8 +1168,9 @@ static bool db_commit_impl(void) {
         tx_end(false);
         return false;
     }
+    int64_t now_us = db_now_us();          // (P4.4) istante del COMMIT: il ripristino a un istante si ferma qui
     if (g_sync_mode == 0) {                // synchronous = OFF: il COMMIT resta nel log, senza fsync
-        bool w = wal_write(g_db.wal, LOG_COMMIT, g_db.exec_ctx.tx_id, 0, (SVRID){0,0}, NULL, 0, NULL, 0) == SV_OK &&
+        bool w = wal_write(g_db.wal, LOG_COMMIT, g_db.exec_ctx.tx_id, 0, (SVRID){0,0}, (const uint8_t*)&now_us, 8, NULL, 0) == SV_OK &&
                  wal_write_buffer(g_db.wal) == SV_OK;
         if (!w) { snprintf(g_tx_err, sizeof(g_tx_err), "COMMIT failed, the transaction was not saved: %.300s", io_failed_msg()); g_chg_losses++; tx_end(false); return false; }
         tx_end(true);
@@ -1181,7 +1185,7 @@ static bool db_commit_impl(void) {
     uint64_t ep0 = gc_note_written(0), ep1 = ep0;
     bool ok = wal_write_buffer(g_db.wal) == SV_OK;
     if (ok) before = sv_lseek(g_db.wal->fd, 0, SEEK_END);
-    ok = ok && wal_write(g_db.wal, LOG_COMMIT, g_db.exec_ctx.tx_id, 0, (SVRID){0,0}, NULL, 0, NULL, 0) == SV_OK &&
+    ok = ok && wal_write(g_db.wal, LOG_COMMIT, g_db.exec_ctx.tx_id, 0, (SVRID){0,0}, (const uint8_t*)&now_us, 8, NULL, 0) == SV_OK &&
          log_durable(&ep1);
     if (!ok) {
         g_db.wal->failed = true;
@@ -1482,7 +1486,7 @@ void db_shutdown_impl(void) {
     wal_destroy(g_db.wal);
     // checkpoint: tutte le modifiche sono su disco, il log non serve più.
     // Al prossimo avvio il recovery lavora solo dopo un arresto anomalo.
-    if (clean) remove(g_db.log_path);
+    if (clean) { wal_archive_file(g_db.log_path); remove(g_db.log_path); }   // (P4.4: prima nell'archivio)
     // le transazioni delle altre sessioni finiscono qui (il recupero al prossimo avvio le annulla):
     // niente contatori, modifiche in sospeso o lock che sopravvivono al riavvio
     g_open_tx = 0;

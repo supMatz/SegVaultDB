@@ -7,6 +7,8 @@
 #include "platform_compat.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <dirent.h>
 #include "sv_alloc.h"
 
 #define WAL_MAGIC   "SVWAL2\0\0"
@@ -999,6 +1001,202 @@ static void fsync_dir_of(const char* path) {
 #endif
 }
 
+// ── archivio del log (P4.4: ripristino a un istante) ─────────────
+// Prima di svuotare o eliminare il log, i suoi record contigui [contig, fine) vanno in <archivio>/<base>.wal
+// (intestazione v2 con contig = WAL_HDR, poi gli stessi byte): i segmenti sono contigui (base + byte = base del
+// seguente), così da un backup (LSN di partenza) si ricostruisce un log unico fino a un istante. Un errore
+// dell'archivio non ferma il motore: lo dice e basta (il ripristino troverà il buco)
+static char    g_arch_dir[600];
+static int64_t g_arch_max;
+
+void wal_set_archive(const char* dir, int64_t max_bytes) {
+    if (!dir || !dir[0]) { g_arch_dir[0] = '\0'; g_arch_max = 0; return; }
+    sv_strlcpy(g_arch_dir, sizeof(g_arch_dir), dir);
+    g_arch_max = max_bytes;
+}
+const char* wal_archive_dir(void) { return g_arch_dir[0] ? g_arch_dir : NULL; }
+
+static bool arch_name(const char* n, int64_t* base) {
+    if (strlen(n) != 20 || strcmp(n + 16, ".wal") != 0) return false;
+    uint64_t v = 0;
+    for (int i = 0; i < 16; i++) {
+        char c = n[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (d < 0) return false;
+        v = v << 4 | (uint64_t)d;
+    }
+    *base = (int64_t)v;
+    return true;
+}
+
+static int seg_cmp(const void* a, const void* b) {
+    int64_t x = ((const WalSeg*)a)->base, y = ((const WalSeg*)b)->base;
+    return x < y ? -1 : x > y;
+}
+
+int wal_archive_list(const char* dir, WalSeg** out) {
+    *out = NULL;
+    DIR* d = opendir(dir);
+    if (!d) return -1;
+    WalSeg* v = NULL;
+    int n = 0, cap = 0;
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL) {
+        int64_t b;
+        if (!arch_name(de->d_name, &b)) continue;
+        char p[700];
+        snprintf(p, sizeof(p), "%s/%s", dir, de->d_name);
+        int fd = sv_open(p, SV_O_RDONLY, 0);
+        if (fd < 0) continue;
+        int64_t sz = sv_lseek(fd, 0, SEEK_END);
+        sv_close(fd);
+        if (sz < WAL_HDR) continue;
+        if (n == cap) {
+            int nc = cap ? cap * 2 : 32;
+            WalSeg* nv = sv_try_realloc(v, sizeof(WalSeg) * (size_t)nc);
+            if (!nv) { free(v); closedir(d); return -1; }
+            v = nv;
+            cap = nc;
+        }
+        v[n++] = (WalSeg){ b, sz };
+    }
+    closedir(d);
+    if (n > 1) qsort(v, (size_t)n, sizeof(WalSeg), seg_cmp);
+    *out = v;
+    return n;
+}
+
+// segmenti più vecchi via finché l'archivio supera il limite (il più recente resta sempre)
+static void archive_trim(void) {
+    if (g_arch_max <= 0) return;
+    WalSeg* v;
+    int n = wal_archive_list(g_arch_dir, &v);
+    if (n <= 1) { free(v); return; }
+    int64_t total = 0;
+    for (int i = 0; i < n; i++) total += v[i].size;
+    for (int i = 0; i < n - 1 && total > g_arch_max; i++) {
+        char p[700];
+        snprintf(p, sizeof(p), "%s/%016llx.wal", g_arch_dir, (unsigned long long)v[i].base);
+        if (remove(p) == 0) total -= v[i].size;
+    }
+    free(v);
+}
+
+// copia i record contigui del log in path (scritto e con fsync) nell'archivio. Il log non deve avere una coda
+// interrotta (il recupero la taglia prima): i byte si copiano come sono, ogni record ha già il suo CRC
+static void archive_log(const char* path) {
+    if (!g_arch_dir[0]) return;
+    LogFile lf;
+    char why[200] = "";
+    if (lf_open_ex(path, &lf, false, false, why, sizeof(why)) != SV_OK) return;
+    if (lf.ver != 2 || lf.fsize <= lf.contig) { lf_close(&lf); return; }
+    char dst[700], tmp[720];
+    snprintf(dst, sizeof(dst), "%s/%016llx.wal", g_arch_dir, (unsigned long long)lf.base);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", dst);
+    int out = sv_open(tmp, SV_O_RDWR | SV_O_CREAT | SV_O_TRUNC, 0600);
+    uint8_t h[WAL_HDR];
+    make_header(h, lf.base, WAL_HDR);
+    bool ok = out >= 0 && sv_write_full(out, h, WAL_HDR);
+    size_t cap = 1u << 20;
+    uint8_t* buf = ok ? sv_try_malloc(cap) : NULL;
+    if (!buf) ok = false;
+    for (int64_t pos = lf.contig; ok && pos < lf.fsize; ) {
+        size_t want = (size_t)(lf.fsize - pos < (int64_t)cap ? lf.fsize - pos : (int64_t)cap);
+        ssize_t r = sv_pread(lf.fd, buf, want, pos);
+        if (r <= 0) { ok = false; break; }
+        ok = sv_write_full(out, buf, (size_t)r);
+        pos += r;
+    }
+    free(buf);
+    lf_close(&lf);
+    if (ok) ok = sv_fsync(out) == 0;
+    if (out >= 0) sv_close(out);
+    if (ok) ok = sv_replace_file(tmp, dst) == 0;
+    if (!ok) {
+        remove(tmp);
+        fprintf(stderr, "[SegVault] cannot archive the transaction log in %s: point-in-time restore will stop before this point\n", g_arch_dir);
+        return;
+    }
+    fsync_dir_of(dst);
+    archive_trim();
+}
+
+void wal_archive_file(const char* path) { archive_log(path); }
+
+int wal_archive_build(const char* dir, int64_t from, int64_t until_us, const char* out_path, char* err, size_t errn) {
+    err[0] = '\0';
+    WalSeg* v;
+    int n = wal_archive_list(dir, &v);
+    if (n < 0) { snprintf(err, errn, "cannot read the WAL archive"); return SV_IO_ERROR; }
+    int i = 0;
+    while (i < n && v[i].base != from) i++;
+    if (i == n) { free(v); snprintf(err, errn, "the WAL archive does not start at this backup (LSN %lld)", (long long)from); return SV_NOT_FOUND; }
+    int out = sv_open(out_path, SV_O_RDWR | SV_O_CREAT | SV_O_TRUNC, 0600);
+    if (out < 0) { free(v); snprintf(err, errn, "cannot create the rebuilt transaction log"); return SV_IO_ERROR; }
+    uint8_t h[WAL_HDR];
+    make_header(h, from, WAL_HDR);
+    bool ok = sv_write_full(out, h, WAL_HDR), stop = false;
+    int64_t written = WAL_HDR, cut = WAL_HDR, expect = from;
+    uint8_t* buf = NULL;
+    size_t bcap = 0;
+    int rc = SV_OK;
+    for (; ok && !stop && i < n; i++) {
+        if (v[i].base != expect) {                      // un buco: si sa solo che l'istante non è prima
+            snprintf(err, errn, "the WAL archive has a gap at LSN %lld", (long long)expect);
+            rc = SV_NOT_FOUND;
+            break;
+        }
+        char p[700], why[200] = "";
+        snprintf(p, sizeof(p), "%s/%016llx.wal", dir, (unsigned long long)v[i].base);
+        LogFile lf;
+        if (lf_open_ex(p, &lf, false, false, why, sizeof(why)) != SV_OK || lf.ver != 2) {
+            if (lf.fd >= 0) lf_close(&lf);
+            snprintf(err, errn, "cannot read the archived log %s", p);
+            rc = SV_IO_ERROR;
+            break;
+        }
+        int64_t pos = lf.contig;
+        while (ok && pos < lf.fsize) {
+            Rec e;
+            int64_t nx = 0;
+            int r = lf_read_pos(&lf, pos, &e, true, &nx);
+            if (r != 1) {
+                snprintf(err, errn, "the archived log %s is damaged (byte %lld)", p, (long long)pos);
+                rc = SV_ERR;
+                ok = false;
+                break;
+            }
+            if ((e.type == LOG_COMMIT || e.type == LOG_TIME) && e.dlen >= 8) {
+                int64_t t;
+                memcpy(&t, e.data, 8);
+                if (t > until_us) { rec_clear(&e); stop = true; break; }
+            }
+            bool timed = (e.type == LOG_COMMIT || e.type == LOG_TIME) && e.dlen >= 8;
+            rec_clear(&e);
+            size_t len = (size_t)(nx - pos);
+            if (len > bcap) {
+                uint8_t* nb = sv_try_realloc(buf, len);
+                if (!nb) { snprintf(err, errn, "out of memory"); rc = SV_ERR; ok = false; break; }
+                buf = nb;
+                bcap = len;
+            }
+            ok = lf_pread(&lf, buf, len, pos) == (ssize_t)len && sv_write_full(out, buf, len);
+            if (!ok) { snprintf(err, errn, "cannot copy the archived log %s", p); rc = SV_IO_ERROR; break; }
+            written += (int64_t)len;
+            if (timed) cut = written;
+            pos = nx;
+        }
+        expect = v[i].base + (lf.fsize - lf.contig);
+        lf_close(&lf);
+    }
+    free(buf);
+    free(v);
+    if (rc == SV_OK && (sv_ftruncate(out, cut) != 0 || sv_fsync(out) != 0)) { rc = SV_IO_ERROR; snprintf(err, errn, "cannot write the rebuilt transaction log"); }
+    sv_close(out);
+    if (rc != SV_OK) remove(out_path);
+    return rc;
+}
+
 static int off_desc(const void* a, const void* b) {
     int64_t x = *(const int64_t*)a, y = *(const int64_t*)b;
     return x > y ? -1 : x < y;
@@ -1203,6 +1401,7 @@ int wal_recovery(const char* log_path, const char* db_path, const char* cat_path
     if (rc == SV_OK && cat && catalog_save(cat, cat_path) != SV_OK) { rc = SV_IO_ERROR; snprintf(err, errn, "cannot write the recovered catalog"); }
     catalog_free(cat);
     if (rc != SV_OK) return rc;
+    archive_log(log_path);                             // (con i CLR del recupero)
     if (remove(log_path) != 0) { snprintf(err, errn, "cannot remove the recovered transaction log"); return SV_IO_ERROR; }
     fsync_dir_of(log_path);
     return SV_OK;
@@ -1211,6 +1410,11 @@ int wal_recovery(const char* log_path, const char* db_path, const char* cat_path
 int wal_truncate(WAL* wal) {
     if (!wal) return SV_ERR;
     if (wal->failed) return SV_IO_ERROR;
+    // con l'archivio i record nel buffer servono (l'archivio non deve avere buchi): prima nel file, poi copiati
+    if (g_arch_dir[0]) {
+        if (wal_write_buffer(wal) != SV_OK) return SV_IO_ERROR;
+        archive_log(wal->path);
+    }
     int64_t next = wal_size(wal);                      // l'LSN continua
     wal->blen = 0;
     // prima via i record, poi l'intestazione nuova: una caduta in mezzo lascia un log vuoto
@@ -1240,6 +1444,7 @@ int wal_checkpoint_keep(WAL* wal, const uint64_t* active, int n) {
     if (n <= 0) return wal_truncate(wal);
     if (wal->failed || wal->ver != 2) return SV_IO_ERROR;
     if (wal_write_buffer(wal) != SV_OK) return SV_IO_ERROR;
+    archive_log(wal->path);
     int64_t next = wal_size(wal);
     char tmp[600], why[200];
     snprintf(tmp, sizeof(tmp), "%s.ckpt", wal->path);
