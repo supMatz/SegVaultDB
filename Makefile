@@ -76,7 +76,7 @@ WIDGET_SRCS = \
 	src/widgets/window_history.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
-NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
+NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
 
 # ── DB engine source files ──
 ENGINE_SRCS = \
@@ -93,6 +93,7 @@ ENGINE_SRCS = \
 	src/query/parser.c \
 	src/query/parse_expr.c \
 	src/query/parse_routine.c \
+	src/query/parse_load.c \
 	src/query/parse_ddl.c \
 	src/query/executor.c \
 	src/query/alter.c \
@@ -317,7 +318,7 @@ test-win: tests/test_win.c $(ENGINE_SRCS)
 FUZZ_TARGET ?= all
 FUZZ_SECS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c \
-            src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c \
+            src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c \
             src/app/sql_text.c src/app/csv_import.c $(ENGINE_SRCS)
 fuzz_sv: $(FUZZ_SRCS)
 	$(CC) -std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I. $(BASE_INCLUDES) -o fuzz_sv $(FUZZ_SRCS) -lsqlite3 -lm -pthread -ldl
@@ -351,19 +352,19 @@ TEST_GRID_SRCS = tests/test_grid_edit.c src/app/grid_edit.c $(ENGINE_SRCS)
 test_grid_edit: $(TEST_GRID_SRCS) src/app/grid_edit.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_grid_edit $(filter-out $(ENGINE_SRCS),$(TEST_GRID_SRCS)) libsegvault.a -lm -pthread
 
-TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # il server HTTP: richieste reali su un socket locale
 test_server: $(TEST_SERVER_SRCS) src/server/server.h src/server/json.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_server $(filter-out $(ENGINE_SRCS),$(TEST_SERVER_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_WEB_SRCS = tests/test_web.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_WEB_SRCS = tests/test_web.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # siti per nome, cruscotto, elenco dei file, reverse proxy (anche WebSocket)
 test_web: $(TEST_WEB_SRCS) src/server/server.h src/server/proxy.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_web $(filter-out $(ENGINE_SRCS),$(TEST_WEB_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_MAIL_SRCS = tests/test_mail.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_MAIL_SRCS = tests/test_mail.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # Redis compatibile (P4.11): tipi, scadenze, pipeline, BLPOP, MULTI / WATCH, pub/sub, tetto di memoria
 TEST_REDIS_SRCS = $(subst tests/test_mail.c,tests/test_redis.c,$(TEST_MAIL_SRCS))
@@ -374,13 +375,13 @@ test_redis: $(TEST_REDIS_SRCS) src/server/server.h src/server/resp.h libsegvault
 test_mail: $(TEST_MAIL_SRCS) src/server/server.h src/server/mail.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_mail $(filter-out $(ENGINE_SRCS),$(TEST_MAIL_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_TLS_SRCS = tests/test_tls.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_TLS_SRCS = tests/test_tls.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # HTTPS e HTTP/2 (client: curl; saltato senza curl o OpenSSL)
 test_tls: $(TEST_TLS_SRCS) src/server/server.h src/server/tls.h src/server/h2.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_tls $(filter-out $(ENGINE_SRCS),$(TEST_TLS_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_PHP_SRCS = tests/test_php.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_PHP_SRCS = tests/test_php.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # PHP via FastCGI: il test fa anche da php-cgi finto (e prova quello vero se è installato)
 test_php: $(TEST_PHP_SRCS) src/server/server.h src/server/fastcgi.h src/server/json.h libsegvault.a

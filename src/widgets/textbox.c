@@ -802,7 +802,7 @@ static bool resolve_table_alias(const TextBox* tb, const char* qual, char* out, 
             for (int k = 0; table[0] && k < tb->comp_count; k++)
                 if ((tb->comp_items[k].kind == COMP_TABLE || tb->comp_items[k].kind == COMP_VIEW) &&
                     ieq(tb->comp_items[k].name, table)) {
-                    snprintf(out, out_cap, "%s", tb->comp_items[k].name);
+                    snprintf(out, out_cap, "%.*s", (int)out_cap - 1, tb->comp_items[k].name);
                     return true;
                 }
         }

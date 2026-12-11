@@ -191,6 +191,11 @@ const char* const SYSVARS[][2] = {
         { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
         { "net_write_timeout", "60" }, { "information_schema_stats_expiry", "86400" }, { "innodb_lock_wait_timeout", "50" },
         { "local_infile", "ON" },
+        // lette da Connector/J all'apertura insieme a @@transaction_isolation: senza, la connessione fallisce con
+        // "Unknown system variable" (stessi valori della risposta rapida di mysql_wire.c)
+        { "init_connect", "" }, { "character_set_system", "utf8mb3" }, { "net_buffer_length", "16384" },
+        { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" },
+        { "tx_read_only", "0" }, { "innodb_version", "" },
         { NULL, NULL },
 };
 // sql_mode che descrive i controlli che il motore fa davvero (P4.5; prima ''): errori sui valori fuori tipo
@@ -1660,6 +1665,40 @@ static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     return true;
 }
 
+// MATCH(colonne) AGAINST('parole'): punteggio di pertinenza (0 = nessuna corrispondenza)
+static void eval_match_against(ASTExpr* e, EvalCtx* c, EvalVal* out) {
+    int nc = e->nargs - 2;
+    EvalVal q, m;
+    eval_expr(e->args[nc], c, &q);
+    eval_expr(e->args[nc + 1], c, &m);
+    if (q.null) { ev_null(out); return; }
+    char* qs = sv_strdup(ev_s(&q));
+    char** docs = sv_calloc((size_t)nc, sizeof(char*));
+    bool oom = !qs || !docs;
+    for (int i = 0; !oom && i < nc; i++) {
+        EvalVal v;
+        eval_expr(e->args[i], c, &v);
+        if (!v.null && !(docs[i] = sv_strdup(ev_s(&v)))) oom = true;
+    }
+    if (oom) ctx_error(c, "%s", "Out of memory");
+    bool boolean = m.is_int && m.inum == 1;
+    FtQuery* fq = &g_ftq;
+    if (!oom && (!fq->ready || fq->e != e || fq->gen != g_stmt_gen || fq->boolean != boolean || strncmp(fq->q, qs, sizeof(fq->q) - 1))) {
+        memset(fq, 0, sizeof(*fq));                // ricerca nuova (o statement nuovo): analisi e statistiche
+        fq->e = e; fq->gen = g_stmt_gen; fq->boolean = boolean;
+        snprintf(fq->q, sizeof(fq->q), "%s", qs);
+        ft_parse(fq);
+        snprintf(fq->q, sizeof(fq->q), "%s", qs);   // (ft_parse l'ha resa minuscola: la chiave resta quella data)
+        ft_stats(fq, e, c, nc);
+        fq->ready = true;
+    }
+    double sc = oom ? 0 : ft_rank(fq, (const char* const*)docs, nc);
+    for (int i = 0; docs && i < nc; i++) free(docs[i]);
+    free(docs);
+    free(qs);
+    ev_num(out, sc);
+}
+
 static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     const char* f = e->func;
     const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
@@ -1673,40 +1712,7 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
 
     if (eval_mysql(e, c, out)) return;
 
-    // MATCH(colonne) AGAINST('parole'): punteggio di pertinenza (0 = nessuna corrispondenza)
-    if (FIS("MATCH_AGAINST")) {
-        int nc = e->nargs - 2;
-        EvalVal q, m;
-        eval_expr(e->args[nc], c, &q);
-        eval_expr(e->args[nc + 1], c, &m);
-        if (q.null) { ev_null(out); return; }
-        char* qs = sv_strdup(ev_s(&q));
-        char** docs = sv_calloc((size_t)nc, sizeof(char*));
-        bool oom = !qs || !docs;
-        for (int i = 0; !oom && i < nc; i++) {
-            EvalVal v;
-            eval_expr(e->args[i], c, &v);
-            if (!v.null && !(docs[i] = sv_strdup(ev_s(&v)))) oom = true;
-        }
-        if (oom) ctx_error(c, "%s", "Out of memory");
-        bool boolean = m.is_int && m.inum == 1;
-        FtQuery* fq = &g_ftq;
-        if (!oom && (!fq->ready || fq->e != e || fq->gen != g_stmt_gen || fq->boolean != boolean || strncmp(fq->q, qs, sizeof(fq->q) - 1))) {
-            memset(fq, 0, sizeof(*fq));                // ricerca nuova (o statement nuovo): analisi e statistiche
-            fq->e = e; fq->gen = g_stmt_gen; fq->boolean = boolean;
-            snprintf(fq->q, sizeof(fq->q), "%s", qs);
-            ft_parse(fq);
-            snprintf(fq->q, sizeof(fq->q), "%s", qs);   // (ft_parse l'ha resa minuscola: la chiave resta quella data)
-            ft_stats(fq, e, c, nc);
-            fq->ready = true;
-        }
-        double sc = oom ? 0 : ft_rank(fq, (const char* const*)docs, nc);
-        for (int i = 0; docs && i < nc; i++) free(docs[i]);
-        free(docs);
-        free(qs);
-        ev_num(out, sc);
-        return;
-    }
+    if (FIS("MATCH_AGAINST")) { eval_match_against(e, c, out); return; }
 
     // JSON_OBJECT / JSON_ARRAY: tutti gli argomenti (anche oltre 3); numeri così come sono, NULL -> null
     if (FIS("JSON_OBJECT") || FIS("JSON_ARRAY")) {

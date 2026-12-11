@@ -85,7 +85,7 @@ static bool run_line(AppWindow* app, PlatformWindow* win, char* line, bool* quit
         }
         e.key = key_code(a);
         if (e.key == KEY_NONE && strlen(a) == 1) { e.key = KEY_LETTER; e.character = (unsigned char)a[0]; }
-        if (e.key == KEY_NONE) { snprintf(err, en, "unknown key %s", a); return false; }
+        if (e.key == KEY_NONE) { snprintf(err, en, "unknown key %.200s", a); return false; }
         send(app, e);
         e.type = EVT_KEY_UP; send(app, e);
         return true;

@@ -353,7 +353,12 @@ e `COMMIT`, errore di chiave duplicata (1062 / `23000`), `insertId` e righe tocc
 
 `SHOW CREATE TABLE` restituisce il testo come lo scrive MySQL (`) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=...`),
 e le colonne `TINYINT` / `SMALLINT` / `MEDIUMINT` arrivano ai driver col loro tipo (`TINYINT(1)` come booleano per
-Connector/J). Mancano ancora Java (Connector/J, MariaDB Connector/J), Adminer e phpMyAdmin (P3.13).
+Connector/J). Mancano ancora Adminer e phpMyAdmin (P3.13).
+
+Java: MySQL Connector/J e MariaDB Connector/J sono nella CI (`tests/compat/Jdbc.java`). Quando OpenSSL c'è, il
+protocollo MySQL offre TLS con la CA locale di SegVault: MariaDB Connector/J 4 rifiuta quel certificato e si collega
+solo con `sslMode=trust` (connessione cifrata) o `sslMode=disable` nell'URL, per esempio
+`jdbc:mariadb://127.0.0.1:3306/shop?user=root&password=&sslMode=trust`.
 
 ## Utenti e permessi
 
