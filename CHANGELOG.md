@@ -1,6 +1,10 @@
 # Changelog
 
-## Non rilasciato
+## 1.9.0 — 2026-12-11
+
+Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Funzioni spaziali, `LOAD DATA INFILE`,
+avvisi e aritmetica `UNSIGNED` come MySQL, nomi di 64 caratteri, collation modificabile, pannello dei siti e
+`REPEATABLE READ` predefinito. Il catalogo passa al formato v9: una cartella della 1.8.x si apre e viene aggiornata.
 
 - **Funzioni spaziali (P4.2, primo passo):** `ST_GeomFromText`, `ST_GeomFromWKB`, `POINT()`, `ST_AsText`,
   `ST_AsBinary`, `ST_AsGeoJSON`, `ST_X`/`ST_Y`/`ST_Latitude`/`ST_Longitude`, `ST_SRID`, `ST_GeometryType`,
