@@ -592,7 +592,7 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     int ti = ncols == 1 ? tree_for(ts, cols[0]) : -1;
     if (ti >= 0) {                                              // P1.15: l'albero su disco fa da base, niente lettura
         ix->base_root = ts->tree_root[ti];
-        ix->base_fl = ts->tree_ci[ti] & (TREE_ORD | TREE_DUPS);
+        ix->base_fl = ts->tree_ci[ti];                      // (con il segno della piegatura, come mi_to_lazy)
         ix->has_max = ts->tree_hasmax[ti] != 0;
         ix->max_int = ts->tree_max[ti];
         ix->next = g_mem_indexes;
@@ -913,7 +913,7 @@ static uint8_t tree_ci_mark(const TableSchema* ts, int col) { return col_is_ci(t
 int tree_for(const TableSchema* ts, int col) {
     for (int i = 0; i < ts->ntrees; i++)
         if (ts->tree_col[i] == col && ts->tree_root[i] && ts->tree_tabroot[i] == ts->root_page_id && !tree_is_bad(ts->tree_root[i]) &&
-            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~(TREE_ORD | TREE_DUPS)) == tree_ci_mark(ts, col)) return i;
+            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~(TREE_ORD | TREE_DUPS | TREE_TXT)) == tree_ci_mark(ts, col)) return i;
     return -1;
 }
 
@@ -1177,12 +1177,30 @@ static int ts_merge(BufferPool* bp, uint64_t lsn, TsBlock* mem, TsRun* runs, int
     return bpt_builder_finish(bb, root, NULL);
 }
 
+// P1.15: una chiave di testo nell'ordine dei byte è nell'ordine di ORDER BY? Senza piegatura sempre (strcmp, come key_cmp);
+// piegata (_ci) solo se è UTF-8 ben formato: allora strcmp sulle chiavi piegate = u8_ci_cmp sui valori (u8case.h:
+// un byte fuori posto conta come "grezzo", dopo ogni carattere, mentre nei byte può venire prima)
+bool tkey_txt_ok(const char* k, bool ci) {
+    if (!ci) return true;
+    const unsigned char* p = (const unsigned char*)k;
+    while (*p) {
+        int n = *p < 0x80 ? 0 : *p >= 0xC2 && *p <= 0xDF ? 1 : *p >= 0xE0 && *p <= 0xEF ? 2 : *p >= 0xF0 && *p <= 0xF4 ? 3 : -1;
+        if (n < 0) return false;
+        p++;
+        for (int j = 0; j < n; j++, p++) if ((*p & 0xC0) != 0x80) return false;
+    }
+    return true;
+}
+// colonne con chiavi di testo nell'ordine dei byte (DATE e DATETIME compresi: testo anche per key_cmp)
+static bool tkey_txt_col(const TableSchema* ts, int col) { return is_text_type(ts->columns[col].type); }
+
 // albero della colonna col di ts letto dalla tabella. SV_OK: *root, *fl (TREE_ORD / TREE_DUPS), massimo intero;
 // SV_FULL: niente albero (chiave lunga, NULL soltanto...); SV_ERR: lettura o memoria
 static int tree_from_table(ExecCtx* ctx, TableSchema* ts, int col, uint64_t lsn, uint32_t* root, uint8_t* fl, bool* hasmax, int64_t* maxv) {
     *root = 0; *fl = 0; *hasmax = false; *maxv = 0;
     DataType ty = ts->columns[col].type;
     bool ordk = (ty == SV_TYPE_INT || ty == SV_TYPE_BIGINT) && !col_is_ci(ts, col);
+    bool txtk = tkey_txt_col(ts, col), ci = col_is_ci(ts, col);
     HeapFile* hf = heap_open(ctx->bp, ts->root_page_id, ts->num_pages);
     HeapScan* scan = hf ? heap_scan_open(hf, ts) : NULL;
     if (!scan) { free(hf); return SV_ERR; }
@@ -1208,6 +1226,7 @@ static int tree_from_table(ExecCtx* ctx, TableSchema* ts, int col, uint64_t lsn,
         size_t kl = strlen(kt);
         if (kl > BPT_MAX_KEY) { rc = SV_FULL; break; }
         for (size_t j = 0; j < kl && !nodups; j++) if ((unsigned char)kt[j] < 0x02) nodups = true;
+        if (txtk && !tkey_txt_ok(kt, ci)) txtk = false;
         if (k.n + kl + 8 > g_ts_block && k.noff && !ts_spill(&k, &runs, &nruns)) rc = SV_ERR;
         if (rc == SV_OK && !ts_add(&k, kt, kl, rid)) rc = SV_ERR;
     }
@@ -1223,6 +1242,7 @@ static int tree_from_table(ExecCtx* ctx, TableSchema* ts, int col, uint64_t lsn,
         }
     }
     if (rc == SV_OK && ordk) *fl |= TREE_ORD;
+    if (rc == SV_OK && txtk) *fl |= TREE_TXT;
     for (int i = 0; i < nruns; i++) fclose(runs[i].f);
     free(runs);
     free(k.b);
@@ -1357,7 +1377,10 @@ static int ovkey_cmp_desc(const void* a, const void* b) { return -ovkey_cmp(a, b
 // false: memoria esaurita o albero illeggibile (segnato: il prossimo statement ricostruisce l'indice)
 bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
                   bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx) {
-    if (!ix->base_root || !(ix->base_fl & TREE_ORD) || tree_is_bad(ix->base_root)) return false;
+    bool txt = (ix->base_fl & TREE_TXT) != 0;
+    if (!ix->base_root || !(ix->base_fl & (TREE_ORD | TREE_TXT)) || tree_is_bad(ix->base_root) || ix->has_long) return false;
+    bool ci = txt && (ix->base_fl & ~(TREE_ORD | TREE_DUPS | TREE_TXT));   // (segno della piegatura, tree_ci_mark)
+    for (int i = 0; ci && i < ix->nlists; i++) if (ix->lists[i].n > 0 && !tkey_txt_ok(ix->lkeys[i], true)) return false;
     LazyWalk w;
     memset(&w, 0, sizeof(w));
     w.ix = ix;
@@ -1368,11 +1391,11 @@ bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
     char (*enc)[17] = NULL;
     if (ix->nlists) {
         w.ov = sv_try_malloc(sizeof(OvKey) * (size_t)ix->nlists);
-        enc = sv_try_malloc(sizeof(*enc) * (size_t)ix->nlists);
-        if (!w.ov || !enc) { free(w.ov); free(enc); return false; }
+        enc = txt ? NULL : sv_try_malloc(sizeof(*enc) * (size_t)ix->nlists);
+        if (!w.ov || (!txt && !enc)) { free(w.ov); free(enc); return false; }
     }
     for (int i = 0; i < ix->nlists; i++) {                   // anche le liste vuote: nascondono la chiave della base
-        const char* k = tkey_enc(ix->lkeys[i], enc[w.nov]);
+        const char* k = txt ? ix->lkeys[i] : tkey_enc(ix->lkeys[i], enc[w.nov]);
         if (!k || (lo && strcmp(k, lo) < 0) || (hi && strcmp(k, hi) > 0)) continue;
         w.ov[w.nov++] = (OvKey){ k, i };
     }
@@ -1455,13 +1478,15 @@ static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size
         bool ordk = (ts->columns[col].type == SV_TYPE_INT || ts->columns[col].type == SV_TYPE_BIGINT) && !col_is_ci(ts, col);
         bool was_lazy = ix->base_root != 0;
         uint32_t root = 0;
-        bool dups = false;
+        bool dups = false, txt = tkey_txt_col(ts, col), ci = col_is_ci(ts, col);   // (txt: anche le chiavi in memoria)
+        for (int i = 0; txt && i < ix->nlists; i++) if (ix->lists[i].n > 0 && !tkey_txt_ok(ix->lkeys[i], ci)) txt = false;
         int rc = SV_FULL;
         if (was_lazy) {                                      // pigro con modifiche: albero base + modifiche in streaming
             uint8_t bfl = ix->base_fl;
             rc = tree_from_lazy(ctx->bp, ix, ordk, lsn, &root);
-            if (rc == SV_OK) dups = (bfl & TREE_DUPS) != 0;
+            if (rc == SV_OK) { dups = (bfl & TREE_DUPS) != 0; txt = txt && (bfl & TREE_TXT); }
             else if (!mi_materialize(ix)) continue;         // (non riuscito: come prima, base + modifiche in memoria)
+            else txt = tkey_txt_col(ts, col);               // materializzato: si controllano tutte le chiavi qui sotto
         }
         if (rc == SV_OK) goto install;
         TreeKey* tk = sv_try_malloc(sizeof(TreeKey) * (size_t)(ix->nlists ? ix->nlists : 1));
@@ -1475,6 +1500,7 @@ static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size
             if (ix->lists[i].n <= 0) continue;
             const char* k = ix->lkeys[i];
             if (ordk && !(k = tkey_enc(k, enc[n]))) bad = true;
+            if (txt && !tkey_txt_ok(k, ci)) txt = false;
             tk[n++] = (TreeKey){ k, i };
         }
         if (bad) { free(enc); free(tk); free(e); continue; }
@@ -1494,7 +1520,7 @@ static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size
         else { tree_garbage_add(root); continue; }
         ts->tree_col[slot] = (uint16_t)col;
         ts->tree_type[slot] = (uint8_t)ts->columns[col].type;
-        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0) | (dups ? TREE_DUPS : 0));
+        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0) | (dups ? TREE_DUPS : 0) | (txt ? TREE_TXT : 0));
         ts->tree_root[slot] = root;
         ts->tree_tabroot[slot] = ts->root_page_id;
         ts->tree_hasmax[slot] = ix->has_max;

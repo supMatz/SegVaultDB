@@ -59,7 +59,7 @@ parallelo, C alla fine.
       2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [~] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio; dal 2026-12-11
-      intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano l'albero anche dopo le scritture)
+      intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano l'albero anche dopo le scritture, anche su testi e date)
 - [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
       LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
@@ -343,6 +343,16 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `tests/test_durability.c` ("dopo le scritture intervalli"): new, deleted and moved keys, DESC, negative keys,
     duplicate-key tree, 8 pages for all the reads. Still open: the tree itself rewritten inside the transaction
     (overlay RSS), composite and text keys in order.
+  - **2026-12-11, text keys in order:** a tree whose text keys all sort like `ORDER BY` gets the new flag
+    `TREE_TXT` (0x20; builds before it ignore the tree because `tree_for` masks only ORD / DUPS). Text, `DATE` and
+    `DATETIME` columns qualify when no key takes the long hashed form; on a case-insensitive column every folded
+    key must be valid UTF-8 (`tkey_txt_ok`), so byte order equals `ci_cmp`. `ORDER BY … LIMIT`, `MIN` / `MAX` and
+    ranges (`range_rids`: raw bounds, `TREE_DUPS_HI` after the upper one) read these trees, on disk or lazy with
+    the overlay; text ranges are still re-filtered row by row. `BIGINT UNSIGNED` is excluded from integer order
+    (`int_signed_order`): values from 2^63 are stored negative, so DESC / MAX / ranges were wrong. Tests:
+    `tests/test_durability.c` `txk_checks` (DATE, DATETIME with NULL, binary and ci text with accents and `''`,
+    unsigned above 2^63) compare every result with the plain sort / scan, after restart (~16 pages instead of
+    ~130) and after writes. Still open: composite keys, the tree rewritten inside the transaction.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
 
 - [~] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**

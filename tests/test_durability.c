@@ -233,6 +233,97 @@ static void check_committed(const char* what, int k) {
     CHECK(c == N && d == N && s == (long long)N * (N + 1) / 2, "%s (k=%d): count %lld, distinct %lld, sum %lld", what, k, c, d, s);
 }
 
+
+// P1.15: valori della colonna 0 uniti da '|', per confrontare la lettura dall'albero con quella normale
+static void col0(const char* sql, char* out, size_t cap) {
+    QueryResult* r = q(sql);
+    size_t o = 0;
+    out[0] = 0;
+    if (!r || !r->success) { snprintf(out, cap, "ERR %s", r ? r->error : "null"); db_result_free(r); return; }
+    for (int i = 0; i < r->num_rows && o + 64 < cap; i++)
+        o += (size_t)snprintf(out + o, cap - o, "%s%s", i ? "|" : "", r->rows[i].cells[0].is_null ? "N" : r->rows[i].cells[0].value);
+    db_result_free(r);
+}
+// i valori da from (contato da 0) per n, dal testo di col0
+static void slice(const char* all, int from, int n, char* out, size_t cap) {
+    const char* p = all;
+    for (int i = 0; i < from && p; i++) { p = strchr(p, '|'); if (p) p++; }
+    out[0] = 0;
+    if (!p) return;
+    const char* e = p;
+    for (int i = 0; i < n && e; i++) { e = strchr(e, '|'); if (e && i + 1 < n) e++; }
+    size_t l = e ? (size_t)(e - p) : strlen(p);
+    if (l >= cap) l = cap - 1;
+    memcpy(out, p, l);
+    out[l] = 0;
+}
+// ORDER BY ... LIMIT dall'albero contro l'ordinamento di tutta la tabella (senza LIMIT: niente albero)
+static void txk_order(const char* col, const char* dir, int off, int lim, const char* where) {
+    static char got[4096], all[1 << 18], want[4096];
+    char sql[300];
+    snprintf(sql, sizeof(sql), "SELECT %s FROM txk%s%s ORDER BY %s %s LIMIT %d OFFSET %d", col, where ? " WHERE " : "", where ? where : "", col, dir, lim, off);
+    col0(sql, got, sizeof(got));
+    snprintf(sql, sizeof(sql), "SELECT %s FROM txk%s%s ORDER BY %s %s", col, where ? " WHERE " : "", where ? where : "", col, dir);
+    col0(sql, all, sizeof(all));
+    slice(all, off, lim, want, sizeof(want));
+    CHECK(!strcmp(got, want), "ORDER BY %s %s LIMIT %d OFFSET %d%s%s: %s (want %s)", col, dir, lim, off, where ? " WHERE " : "", where ? where : "", got, want);
+}
+// intervallo (e MIN / MAX) con l'indice contro la stessa condizione letta senza (OR id < 0: niente intervallo)
+static void txk_range(const char* cond) {
+    char sql[400], got[256], want[256];
+    snprintf(sql, sizeof(sql), "SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id), 0)) FROM txk WHERE %s", cond);
+    col0(sql, got, sizeof(got));
+    snprintf(sql, sizeof(sql), "SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id), 0)) FROM txk WHERE (%s) OR id < 0", cond);
+    col0(sql, want, sizeof(want));
+    CHECK(!strcmp(got, want) && strcmp(got, "0:0"), "range %s: %s (want %s)", cond, got, want);
+}
+static void txk_minmax(const char* col, const char* where) {
+    char sql[300], got[256], want[256];
+    static char all[1 << 18];
+    for (int m = 0; m < 2; m++) {
+        snprintf(sql, sizeof(sql), "SELECT %s(%s) FROM txk%s%s", m ? "MAX" : "MIN", col, where ? " WHERE " : "", where ? where : "");
+        col0(sql, got, sizeof(got));
+        snprintf(sql, sizeof(sql), "SELECT %s FROM txk WHERE %s IS NOT NULL%s%s ORDER BY %s %s", col, col, where ? " AND " : "", where ? where : "", col, m ? "DESC" : "");
+        col0(sql, all, sizeof(all));                          // tutta la colonna ordinata: niente albero
+        slice(all, 0, 1, want, sizeof(want));
+        CHECK(!strcmp(got, want), "%s(%s)%s%s: %s (want %s)", m ? "MAX" : "MIN", col, where ? " WHERE " : "", where ? where : "", got, want);
+    }
+}
+// tutti i controlli sulle chiavi di testo e su BIGINT UNSIGNED (dopo il riavvio e dopo le scritture)
+static void txk_checks(bool base) {
+    static const char* cols[] = { "d", "t", "s", "c" };
+    for (int i = 0; i < 4; i++) {
+        txk_order(cols[i], "DESC", 0, 5, NULL);
+        txk_order(cols[i], "DESC", 7, 3, "id % 3 = 0");
+        txk_minmax(cols[i], NULL);
+        txk_minmax(cols[i], "id % 7 = 0");
+    }
+    for (int i = 0; i < 4; i++) if (i != 1) { txk_order(cols[i], "", 0, 4, NULL); txk_order(cols[i], "", 11, 3, NULL); }   // t ha NULL
+    txk_range("d >= '2005-03-01' AND d <= '2010-06-15'");
+    txk_range("d BETWEEN '2003-01-01' AND '2003-12-31'");
+    txk_range("t > '2010-01-01 00:00:00' AND t < '2012-06-01 12:00:00'");
+    txk_range("s >= 'B' AND s < 'c'");
+    txk_range("s BETWEEN 'D0100' AND 'Z'");
+    txk_range("c >= 'abete' AND c <= 'élan2000'");
+    txk_range("c BETWEEN 'ZETA' AND 'zz'");
+    txk_range("c > ''");
+    txk_range("c < 'b'");
+    txk_minmax("u", NULL);
+    txk_minmax("u", "id % 7 = 0");
+    txk_order("u", "DESC", 0, 4, NULL);
+    txk_range("u > 9223372036854775807");
+    txk_range("u BETWEEN 1000 AND 30000");
+    if (!base) return;                                       // i valori fissi qui sotto: solo prima delle scritture
+    char got[256];
+    col0("SELECT u FROM txk ORDER BY u DESC LIMIT 3", got, sizeof(got));
+    CHECK(!strcmp(got, "18446744073709551615|10000000000000000000|9223372036854775808"), "BIGINT UNSIGNED DESC LIMIT: %s", got);
+    col0("SELECT MAX(u) FROM txk", got, sizeof(got));
+    CHECK(!strcmp(got, "18446744073709551615"), "BIGINT UNSIGNED MAX: %s", got);
+    col0("SELECT MIN(u) FROM txk WHERE u > 9000000000000000000", got, sizeof(got));
+    CHECK(!strcmp(got, "9223372036854775808"), "BIGINT UNSIGNED MIN with a filter: %s", got);
+    CHECK(num("SELECT COUNT(*) FROM txk WHERE u > 9223372036854775807") == 3 && num("SELECT COUNT(*) FROM txk WHERE u BETWEEN 1000 AND 3000") == 3 &&
+          num("SELECT COUNT(*) FROM txk WHERE u >= 9223372036854775808 AND u < 18446744073709551615") == 2, "BIGINT UNSIGNED ranges");
+}
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1348,6 +1439,32 @@ int main(void) {
         ok("COMMIT");
         ok("CREATE INDEX dupt_st ON dupt (st)");
         ok("CREATE INDEX dupt_g ON dupt (g)");
+        // P1.15: chiavi di testo in ordine (DATE, DATETIME, testo binario e senza maiuscole con accenti) e BIGINT UNSIGNED
+        ok("CREATE TABLE txk (id INT PRIMARY KEY, d DATE NOT NULL, t DATETIME, s VARCHAR(40) COLLATE utf8mb4_bin NOT NULL, "
+           "c VARCHAR(40) COLLATE utf8mb4_general_ci NOT NULL, u BIGINT UNSIGNED, pad VARCHAR(200))");
+        ok("BEGIN");
+        for (int i = 1; i <= 3000; i++) {
+            static const char* sp[] = { "a", "B", "c", "D", "é", "Z", "b", "É" };
+            static const char* cp[] = { "àbaco", "Abete", "ÉLAN", "elmo", "Zeta", "zucca", "Ølga", "ÿ", "abete" };
+            char q2[600], tv[40], uv[32];
+            if (i % 10 == 0) snprintf(tv, sizeof(tv), "NULL");
+            else snprintf(tv, sizeof(tv), "'%04d-%02d-%02d %02d:%02d:00'", 2000 + i % 25, 1 + i % 12, 1 + i % 28, i % 24, i % 60);
+            if (i == 1500) snprintf(uv, sizeof(uv), "18446744073709551615");
+            else if (i == 1501) snprintf(uv, sizeof(uv), "9223372036854775808");
+            else if (i == 1502) snprintf(uv, sizeof(uv), "10000000000000000000");
+            else if (i % 9 == 0) snprintf(uv, sizeof(uv), "NULL");
+            else snprintf(uv, sizeof(uv), "%d", i * 1000);
+            if (i == 77) snprintf(q2, sizeof(q2), "INSERT INTO txk VALUES (%d, '2000-01-01', %s, '', '', %s, '%0150d')", i, tv, uv, 0);
+            else snprintf(q2, sizeof(q2), "INSERT INTO txk VALUES (%d, '%04d-%02d-%02d', %s, '%s%04d', '%s%04d', %s, '%0150d')", i,
+                          2000 + (i * 7) % 25, 1 + (i * 5) % 12, 1 + (i * 3) % 28, tv, sp[i % 8], (i * 13) % 997, cp[i % 9], i, uv, i);
+            ok(q2);
+        }
+        ok("COMMIT");
+        ok("CREATE INDEX txk_d ON txk (d)");
+        ok("CREATE INDEX txk_t ON txk (t)");
+        ok("CREATE INDEX txk_s ON txk (s)");
+        ok("CREATE INDEX txk_c ON txk (c)");
+        ok("CREATE INDEX txk_u ON txk (u)");
         db_shutdown();
         CHECK(db_init(TB), "reopen after import + CREATE INDEX");
         ok("USE d");
@@ -1423,6 +1540,17 @@ int main(void) {
             QueryResult* asc = q("SELECT v FROM ordn ORDER BY v LIMIT 1");
             CHECK(asc && asc->success && asc->num_rows == 1 && asc->rows[0].cells[0].is_null, "ASC on a nullable column: NULL first");
             db_result_free(asc);
+            // chiavi di testo: prima solo le letture dall'albero (pagine contate), poi i confronti con la lettura normale
+            long long x0 = stat_num("buffer_misses");
+            TXT("SELECT c FROM txk ORDER BY c DESC LIMIT 3", got);
+            TXT("SELECT s FROM txk ORDER BY s LIMIT 3", got);
+            TXT("SELECT MAX(d) FROM txk", got);
+            TXT("SELECT MIN(t) FROM txk", got);
+            TXT("SELECT COUNT(*) FROM txk WHERE c BETWEEN 'elmo0100' AND 'elmo0200'", got);
+            long long x1 = stat_num("buffer_misses");
+            CHECK(x1 - x0 < 60 && stat_num("in_memory_indexes") == 0, "text keys read through the trees: %lld pages (table ~130), %lld in-memory indexes",
+                  x1 - x0, stat_num("in_memory_indexes"));
+            txk_checks(true);
             #undef TXT
         }
         // una scrittura invalida gli alberi: i valori nuovi si trovano
@@ -1525,6 +1653,30 @@ int main(void) {
             TXT("SELECT g FROM dupt ORDER BY g DESC LIMIT 3", got);
             CHECK(!strcmp(got, "9,3,3"), "duplicate-key tree: DESC LIMIT after writes: %s", got);
             CHECK(num("SELECT MIN(g) FROM dupt") == 0 && num("SELECT MAX(g) FROM dupt") == 9, "duplicate-key tree: MIN / MAX after writes");
+            // chiavi di testo dopo le scritture: l'albero e le modifiche in memoria insieme
+            ok("INSERT INTO txk VALUES (4001, '2030-12-31', '2031-01-01 00:00:00', 'zzz', 'Zzzz', 18446744073709551614, 'x')");
+            ok("INSERT INTO txk VALUES (4002, '1999-01-01', '1999-01-01 00:00:00', '', 'ÀAA', 1, 'x')");
+            ok("INSERT INTO txk VALUES (4003, '2010-05-05', NULL, 'B0500', 'elmo0150x', NULL, 'x')");
+            ok("DELETE FROM txk WHERE id IN (77, 1500, 2000, 2001)");
+            ok("UPDATE txk SET c = 'Abete0000', s = 'c0000', d = '2005-03-01' WHERE id = 5");
+            ok("UPDATE txk SET u = 9223372036854775807 WHERE id = 1501");
+            long long y0 = stat_num("buffer_misses");
+            TXT("SELECT c FROM txk ORDER BY c DESC LIMIT 2", got);
+            CHECK(!strcmp(got, "Zzzz,zucca2993"), "text key after writes, DESC LIMIT: %s", got);
+            CHECK(num("SELECT COUNT(*) FROM txk WHERE c BETWEEN 'elmo0100' AND 'elmo0200'") == 12, "text range after writes: %lld",
+                  num("SELECT COUNT(*) FROM txk WHERE c BETWEEN 'elmo0100' AND 'elmo0200'"));
+            long long y1 = stat_num("buffer_misses");
+            printf("on-disk index: text keys after writes read %lld pages\n", y1 - y0);
+            CHECK(y1 - y0 < 60, "text keys after writes without a full scan (%lld pages)", y1 - y0);
+            // BIGINT UNSIGNED: valori da 2^63 salvati negativi, niente ordine dall'albero (lettura normale, risultato giusto)
+            TXT("SELECT u FROM txk ORDER BY u DESC LIMIT 3", got);
+            CHECK(!strcmp(got, "18446744073709551614,10000000000000000000,9223372036854775807"), "BIGINT UNSIGNED after writes: %s", got);
+            {   // stessi controlli del riavvio, con i valori nuovi (MAX(u) diverso: quelli fissi non valgono più)
+                char gb[256];
+                col0("SELECT MAX(u) FROM txk", gb, sizeof(gb));
+                CHECK(!strcmp(gb, "18446744073709551614"), "BIGINT UNSIGNED MAX after writes: %s", gb);
+            }
+            txk_checks(false);
             #undef TXT
         }
         db_shutdown();

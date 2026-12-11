@@ -701,7 +701,7 @@ typedef struct MemIndex {
     // all'ultimo checkpoint); in map ci sono solo le chiavi lette o cambiate da allora, con la lista intera dei RID
     // (una lista vuota nasconde la chiave della base). Niente lettura della tabella per costruirlo
     uint32_t  base_root;
-    uint8_t   base_fl;      // forma delle chiavi della base (TREE_ORD, TREE_DUPS del descrittore dell'albero)
+    uint8_t   base_fl;      // forma delle chiavi della base: tree_ci del descrittore dell'albero (TREE_ORD, TREE_DUPS, TREE_TXT, piegatura)
     BufferPool* bp;
     int       pkcol;        // colonna della chiave primaria intera di una colonna sola (-1: nessuna; vedi RidList)
     long      nrids;        // RID nelle liste (stima della memoria senza scorrerle: executor_index_bytes)
@@ -730,6 +730,8 @@ bool text_row(QueryResult* r, int* cap, const char* const* vals);
 typedef struct KeyChecks KeyChecks;
 #define TREE_ORD 0x80
 #define TREE_DUPS 0x40
+#define TREE_TXT 0x20                                         // chiavi di testo: ordine dei byte = ordine di ORDER BY
+bool tkey_txt_ok(const char* k, bool ci);                    // chiave di testo (piegata se ci) nell'ordine dei byte = ORDER BY
 #define TREE_DUPS_HI "\x01zzzzzzzzzzzz"                       // dopo ogni suffisso (cifre esadecimali < 'z')
 typedef struct { RID* r; int n, cap; bool oom; } RidAcc;
 struct KeyChecks { int n; struct { int cols[SV_MAX_KEY_COLS]; int ncols; bool pk; const char* name; StrMap seen; } k[]; };
@@ -872,6 +874,10 @@ void collect_conj(ASTExpr* e, ExprVec* out);
 bool expr_has_agg(const ASTExpr* e);
 void expr_refs(const ASTExpr* e, uint64_t* mask, bool* outer, bool* opaque);
 static inline bool is_int_type(DataType t) { return t == SV_TYPE_INT || t == SV_TYPE_BIGINT; }
+// intero il cui ordine è quello di un int64 con segno: BIGINT UNSIGNED no (da 2^63 i valori sono salvati negativi)
+static inline bool int_signed_order(const Column* c) {
+    return is_int_type(c->type) && !(c->type == SV_TYPE_BIGINT && (c->flags & COLF_UNSIGNED));
+}
 void need_minus(uint8_t* need, int s, const struct ASTExpr* e);
 static inline OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (size_t)(r->ncols > 0 ? r->ncols : 1); }
 void orows_free(ORows* r);
