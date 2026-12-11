@@ -916,6 +916,7 @@ const char* gen_compute(ExecCtx* ctx, TableSchema* ts, Tuple* t, char* msg, size
 QueryResult* exec_update(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_select_into(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n);
+QueryResult* exec_load_data(ExecCtx* ctx, ASTNode* n);   // P4.6
 QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_dml_multi(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n);

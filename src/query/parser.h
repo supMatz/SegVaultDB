@@ -22,6 +22,7 @@ typedef enum {
     NODE_SEQUENCE,     // CREATE / ALTER / DROP SEQUENCE
     NODE_SET,          // SET @x = ..., SET NAMES ..., SET FOREIGN_KEY_CHECKS = 0, ... (variabili di MySQL)
     NODE_EVENT,        // P4.1: CREATE / ALTER / DROP EVENT (event.op)
+    NODE_LOAD_DATA,    // P4.6: LOAD DATA [LOCAL] INFILE ... INTO TABLE (CSV/TSV, come MySQL)
 } StmtType;
 
 typedef enum { JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_CROSS, JOIN_FULL } JoinType;
@@ -318,6 +319,26 @@ typedef struct ASTNode {
             int        num_dup, cap_dup;
             char       row_alias[64];  // VALUES (...) AS nuovo: nuovo.col = il valore proposto
         } insert_stmt;
+        // P4.6: LOAD DATA [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t [FIELDS ...] [LINES ...]
+        //        [IGNORE n LINES] [(colonne)] [SET colonna = espressione, ...]
+        struct {
+            char       table_name[64];
+            char*      path;            // il file (malloc)
+            bool       local;           // LOCAL: sul protocollo MySQL il file arriva dal client; nel motore il percorso è del server
+            int        mode;            // INS_NORMAL / INS_IGNORE / INS_REPLACE
+            char*      fields_term;     // FIELDS TERMINATED BY (default "\t")
+            char*      fields_encl;     // [OPTIONALLY] ENCLOSED BY (NULL = nessuno)
+            char*      fields_esc;      // ESCAPED BY (default "\\"; "" = nessuna sequenza di escape)
+            char*      lines_term;      // LINES TERMINATED BY (default "\n")
+            char*      lines_start;     // LINES STARTING BY (default "")
+            long long  ignore_lines;    // IGNORE n LINES
+            char*      charset;         // CHARACTER SET (accettato; i byte si leggono come sono)
+            char     (*columns)[64];    // colonne del file, nell'ordine dei campi (NULL = tutte, nell'ordine della tabella)
+            int        num_cols, cap_cols;
+            ASTExpr**  set_exprs;       // SET colonna = espressione (senza colonne del file), dopo i campi
+            char     (*set_cols)[64];
+            int        num_sets, cap_sets;
+        } load_stmt;
         struct {
             char       table_name[64];
             char     (*set_cols)[64];  // num_sets colonne (cap_sets allocate, come set_exprs / set_tables / set_texts)

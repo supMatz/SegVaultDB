@@ -408,6 +408,7 @@ static const Var VARS[] = {
     { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" }, { "have_ssl", g_have_ssl }, { "have_openssl", g_have_ssl },
     { "default_storage_engine", "InnoDB" }, { "storage_engine", "InnoDB" }, { "sql_auto_is_null", "0" },
     { "sql_select_limit", "18446744073709551615" }, { "max_connections", g_max_conn }, { "innodb_version", "" },
+    { "local_infile", "ON" },
     // P4.4 fase 1: come un MySQL con il binlog spento (stessi valori della tabella dell'executor, eval.c)
     { "log_bin", "0" }, { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" },
     { "log_bin_index", "" }, { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
@@ -1092,7 +1093,7 @@ int mw_stmt_kind(const char* sql) {
     if (word(&p, "COMMIT")) return MW_KIND_COMMIT;
     p = sql;
     if (word(&p, "ROLLBACK")) { word(&p, "WORK"); return word(&p, "TO") ? MW_KIND_OTHER : MW_KIND_ROLLBACK; }
-    static const char* const DML[] = { "INSERT", "UPDATE", "DELETE", "REPLACE", "CALL" };
+    static const char* const DML[] = { "INSERT", "UPDATE", "DELETE", "REPLACE", "CALL", "LOAD" };
     for (size_t i = 0; i < sizeof(DML) / sizeof(DML[0]); i++) { p = sql; if (word(&p, DML[i])) return MW_KIND_DML; }
     return MW_KIND_OTHER;
 }

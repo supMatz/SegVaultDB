@@ -94,6 +94,7 @@ static size_t my_scramble(const char* plugin, const char* pw, const uint8_t nonc
 }
 
 static const char* g_my_plugin = "mysql_native_password";   // plugin della prima risposta
+static bool g_my_local_files;                                // il login chiede CLIENT_LOCAL_FILES (LOAD DATA LOCAL INFILE)
 static bool g_my_full_auth;                                  // l'ultimo login ha chiesto la password in chiaro?
 static int  g_my_switches;                                   // cambi di plugin chiesti dal server nell'ultimo login
 
@@ -155,7 +156,7 @@ static bool my_login_fd(My* m, const char* user, const char* pw, const char* db,
     size_t tl = my_scramble(g_my_plugin, pw, scr, tokn);
     uint8_t lg[300];
     size_t k = 0;
-    uint32_t caps = 0x200 | 0x8000 | 0x80000 | (db ? 8 : 0) | 0x10000 | 0x20000;
+    uint32_t caps = 0x200 | 0x8000 | 0x80000 | (db ? 8 : 0) | 0x10000 | 0x20000 | (g_my_local_files ? 0x80 : 0);
     lg[k++] = (uint8_t)caps; lg[k++] = (uint8_t)(caps >> 8); lg[k++] = (uint8_t)(caps >> 16); lg[k++] = (uint8_t)(caps >> 24);
     memset(lg + k, 0, 4); k += 4;
     lg[k++] = 45;
@@ -299,6 +300,47 @@ static void my_query(My* m, const char* sql, char* out, size_t on) {
             free(p);
         }
     }
+}
+
+// LOAD DATA LOCAL INFILE: il server chiede il file (0xFB + nome), il client manda i byte a pezzi e un pacchetto vuoto
+static void my_query_local(My* m, const char* sql, const char* want, const char* data, size_t len, char* out, size_t on) {
+    out[0] = '\0';
+    size_t sl = strlen(sql);
+    uint8_t* q = malloc(sl + 1);
+    if (!q) { snprintf(out, on, "out of memory"); return; }
+    q[0] = 3;
+    memcpy(q + 1, sql, sl);
+    m->seq = 0;
+    bool sent = my_wr(m, q, sl + 1);
+    free(q);
+    if (!sent) { snprintf(out, on, "send failed"); return; }
+    uint8_t* p; size_t n;
+    if (!my_rd(m, &p, &n)) { snprintf(out, on, "read failed"); return; }
+    if (p[0] != 0xfb) {                                     // di solito un errore (per esempio 1148 senza il flag)
+        if (p[0] == 0xff && n > 9) snprintf(out, on, "ERR:%u %s", (unsigned)(p[1] | p[2] << 8), (char*)p + 9);
+        else if (p[0] == 0) snprintf(out, on, "OK");
+        else snprintf(out, on, "unexpected packet");
+        free(p);
+        return;
+    }
+    char got[512];
+    snprintf(got, sizeof(got), "%.*s", (int)(n > 511 ? 511 : n - 1), (char*)p + 1);
+    free(p);
+    if (strcmp(got, want)) { snprintf(out, on, "FILE:%s", got); return; }
+    size_t half = len > 1 ? len / 2 : len;                  // due pacchetti (o uno), poi quello vuoto
+    bool ok = my_wr(m, (const uint8_t*)data, half);
+    if (ok && len > half) ok = my_wr(m, (const uint8_t*)data + half, len - half);
+    if (ok) ok = my_wr(m, (const uint8_t*)"", 0);
+    if (!ok) { snprintf(out, on, "send data failed"); return; }
+    if (!my_rd(m, &p, &n)) { snprintf(out, on, "read failed"); return; }
+    if (p[0] == 0) {
+        size_t pos = 1;
+        uint64_t aff = my_lenenc(p, &pos);
+        snprintf(out, on, "OK:%llu", (unsigned long long)aff);
+    } else if (p[0] == 0xff && n > 9) {
+        snprintf(out, on, "ERR:%u %s", (unsigned)(p[1] | p[2] << 8), (char*)p + 9);
+    } else snprintf(out, on, "unexpected response");
+    free(p);
 }
 
 // SELECT -> flag delle definizioni di colonna (P2.8), restituisce il numero di colonne (-1 = errore)
@@ -1459,6 +1501,8 @@ int main(void) {
         q = db_execute("GRANT SELECT ON t.* TO nat"); db_result_free(q);
         q = db_execute("GRANT SELECT ON t.* TO rsa"); db_result_free(q);
         q = db_execute("GRANT SELECT ON t.* TO lock"); db_result_free(q);
+        // P4.6: tabella per LOAD DATA LOCAL INFILE sul protocollo (mia ha INSERT su t.*)
+        q = db_execute("CREATE TABLE t.lnet (id INT PRIMARY KEY, nome VARCHAR(20), n INT)"); db_result_free(q);
         db_shutdown();
         CHECK(db_init(dir), "restart before the MySQL login tests: %s", db_init_error());
         SvServerConfig cfg4 = { .port = 0, .token = "tok4", .quiet = true, .require_login = true, .mysql = true, .mysql_port = 0,
@@ -1566,6 +1610,21 @@ int main(void) {
         CHECK(my_connect(&m, mp, "mia", "mia-pass", "t", e, sizeof(e)), "login: %s", e);
         my_query(&m, "SELECT COUNT(*) FROM p", out, sizeof(out));
         CHECK(!strcmp(out, "3"), "select: %s", out);
+        // P4.6: LOAD DATA LOCAL INFILE sul protocollo: senza CLIENT_LOCAL_FILES il server rifiuta (1148),
+        // con il flag chiede il file (0xFB) e carica i byte mandati dal client
+        my_query(&m, "LOAD DATA LOCAL INFILE 'client.csv' INTO TABLE lnet FIELDS TERMINATED BY ','", out, sizeof(out));
+        CHECK(!strncmp(out, "ERR:1148", 8), "LOCAL INFILE without CLIENT_LOCAL_FILES: %s", out);
+        close(m.fd);
+        g_my_local_files = true;
+        CHECK(my_connect(&m, mp, "mia", "mia-pass", "t", e, sizeof(e)), "login for LOCAL INFILE: %s", e);
+        my_query_local(&m, "LOAD DATA LOCAL INFILE 'client.csv' INTO TABLE lnet FIELDS TERMINATED BY ','", "client.csv",
+                       "1,Ada,10\n2,Bob,20\n", strlen("1,Ada,10\n2,Bob,20\n"), out, sizeof(out));
+        CHECK(!strcmp(out, "OK:2"), "LOAD DATA LOCAL INFILE over the wire: %s", out);
+        my_query(&m, "SELECT id, nome, n FROM lnet ORDER BY id", out, sizeof(out));
+        CHECK(!strcmp(out, "1|Ada|10;2|Bob|20"), "rows loaded from the client: %s", out);
+        g_my_local_files = false;
+        close(m.fd);
+        CHECK(my_connect(&m, mp, "mia", "mia-pass", "t", e, sizeof(e)), "login after LOCAL INFILE: %s", e);
         my_query(&m, "SELECT DATABASE(), @@version", out, sizeof(out));
         CHECK(!strncmp(out, "ERR", 3) || strstr(out, "t|"), "database(): %s", out);
         my_query(&m, "SELECT @@version_comment LIMIT 1", out, sizeof(out));

@@ -117,7 +117,7 @@ int stmt_lock_kind(const ASTNode* st) {
         return 0;
     case NODE_SELECT: case NODE_SHOW: case NODE_DESCRIBE: case NODE_EXPLAIN:
         return 1;
-    case NODE_INSERT: case NODE_UPDATE: case NODE_DELETE: case NODE_CALL:
+    case NODE_INSERT: case NODE_UPDATE: case NODE_DELETE: case NODE_CALL: case NODE_LOAD_DATA:
         return 2;
     default:
         return 3;

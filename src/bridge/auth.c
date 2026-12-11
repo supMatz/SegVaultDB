@@ -931,6 +931,7 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
     Chk k = { user, cur_db, {{0}}, 0, err, errn, true };
     switch (stmt->type) {
         case NODE_SELECT: case NODE_INSERT: case NODE_UPDATE: case NODE_DELETE: case NODE_EXPLAIN: case NODE_MERGE:
+        case NODE_LOAD_DATA:
             // le tabelle lette e scritte si controllano nell'executor, dove vengono aperte
             // (executor_priv_ok): così nessuna forma dello statement (CTE, subquery in SET, RETURNING,
             // ON DUPLICATE KEY UPDATE, JOIN di UPDATE / DELETE, finestre, trigger...) sfugge al controllo

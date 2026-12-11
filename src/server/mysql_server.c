@@ -479,6 +479,254 @@ static bool my_admin_cmd(SvServer* s, Conn* c, MwOut* o, const char* sql, const 
     return false;
 }
 
+// ── P4.6: LOAD DATA LOCAL INFILE sul protocollo MySQL ───────────
+// Il motore sa leggere un file del server; per LOCAL, come in MySQL, il file lo manda il client:
+// il server risponde 0xFB + nome, il client manda il contenuto in pacchetti e poi uno vuoto.
+// Il contenuto finisce in un file temporaneo e lo statement (con il percorso sostituito) va al motore.
+
+typedef struct { size_t lit_off, lit_end, name_off, name_len; } LiSql;
+
+static const char* li_skip(const char* p) {
+    for (;;) {
+        while (isspace((unsigned char)*p)) p++;
+        if (p[0] == '/' && p[1] == '*') { const char* e = strstr(p + 2, "*/"); if (!e) return p + strlen(p); p = e + 2; continue; }
+        if (p[0] == '-' && p[1] == '-' && (p[2] == '\0' || isspace((unsigned char)p[2]))) {
+            const char* e = strchr(p + 2, '\n');
+            if (!e) return p + strlen(p);
+            p = e + 1;
+            continue;
+        }
+        if (p[0] == '#') { const char* e = strchr(p + 1, '\n'); if (!e) return p + strlen(p); p = e + 1; continue; }
+        return p;
+    }
+}
+
+static bool li_kw(const char** pp, const char* w) {
+    const char* p = li_skip(*pp);
+    size_t n = strlen(w);
+    if (strncasecmp(p, w, n)) return false;
+    char c = p[n];
+    if (c && (isalnum((unsigned char)c) || c == '_' || c == '$')) return false;
+    *pp = p + n;
+    return true;
+}
+
+// LOAD DATA [LOW_PRIORITY | CONCURRENT | HIGH_PRIORITY] LOCAL INFILE '<file>' ...
+static bool li_parse(const char* sql, LiSql* s) {
+    const char* p = sql;
+    if (!li_kw(&p, "LOAD") || !li_kw(&p, "DATA")) return false;
+    for (;;) {
+        const char* q = p;
+        if (li_kw(&q, "LOW_PRIORITY") || li_kw(&q, "CONCURRENT") || li_kw(&q, "HIGH_PRIORITY")) { p = q; continue; }
+        break;
+    }
+    if (!li_kw(&p, "LOCAL") || !li_kw(&p, "INFILE")) return false;
+    p = li_skip(p);
+    if (*p != '\'' && *p != '"') return false;
+    char quote = *p;
+    s->lit_off = (size_t)(p - sql);
+    const char* b = p + 1;
+    const char* e = b;
+    while (*e) {
+        if (*e == '\\' && e[1]) { e += 2; continue; }
+        if (*e == quote) {
+            if (e[1] == quote) { e += 2; continue; }        // '' o "" dentro la stringa
+            break;
+        }
+        e++;
+    }
+    if (*e != quote) return false;
+    s->lit_end = (size_t)(e - sql) + 1;
+    s->name_off = (size_t)(b - sql);
+    s->name_len = (size_t)(e - b);
+    return true;
+}
+
+// conta "LOCAL INFILE" fuori da stringhe e commenti: un solo LOAD DATA LOCAL per comando (il file è uno)
+static int li_count_local(const char* sql) {
+    int n = 0;
+    const char* p = sql;
+    while (*p) {
+        if (*p == '\'' || *p == '"' || *p == '`') {
+            char q = *p++;
+            while (*p) {
+                if (*p == '\\' && q != '`' && p[1]) { p += 2; continue; }
+                if (*p == q) { if (p[1] == q) { p += 2; continue; } p++; break; }
+                p++;
+            }
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') { const char* e = strstr(p + 2, "*/"); p = e ? e + 2 : p + strlen(p); continue; }
+        if (p[0] == '-' && p[1] == '-' && (p[2] == '\0' || isspace((unsigned char)p[2]))) {
+            const char* e = strchr(p + 2, '\n'); p = e ? e + 1 : p + strlen(p); continue;
+        }
+        if (p[0] == '#') { const char* e = strchr(p + 1, '\n'); p = e ? e + 1 : p + strlen(p); continue; }
+        if (!strncasecmp(p, "LOCAL", 5) && !isalnum((unsigned char)p[5]) && p[5] != '_') {
+            const char* q = li_skip(p + 5);
+            if (!strncasecmp(q, "INFILE", 6) && !isalnum((unsigned char)q[6]) && q[6] != '_') { n++; p = q + 6; continue; }
+        }
+        p++;
+    }
+    return n;
+}
+
+// nome del file come lo intende MySQL (sequenze di escape e virgolette raddoppiate sciolte)
+static char* li_unquote(const char* s, size_t n, char quote) {
+    char* d = malloc(n + 1);
+    if (!d) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '\\' && i + 1 < n) {
+            char x = s[++i];
+            switch (x) {
+                case '0': d[o++] = '\0'; break;
+                case 'b': d[o++] = '\b'; break;
+                case 'n': d[o++] = '\n'; break;
+                case 'r': d[o++] = '\r'; break;
+                case 't': d[o++] = '\t'; break;
+                case 'Z': d[o++] = '\x1a'; break;
+                default:  d[o++] = x; break;
+            }
+        } else if (c == quote && i + 1 < n && s[i + 1] == quote) {
+            d[o++] = quote;
+            i++;
+        } else d[o++] = c;
+    }
+    d[o] = '\0';
+    return d;
+}
+
+static char* li_temp_path(void) {
+#ifdef _WIN32
+    char dir[MAX_PATH], name[MAX_PATH];
+    if (!GetTempPathA(sizeof(dir), dir) || !GetTempFileNameA(dir, "svl", 0, name)) return NULL;
+    return sv_strdup(name);
+#else
+    const char* dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = "/tmp";
+    size_t n = strlen(dir) + 16;
+    char* p = malloc(n);
+    if (!p) return NULL;
+    snprintf(p, n, "%s/svldXXXXXX", dir);
+    int fd = mkstemp(p);                                  // 0600
+    if (fd < 0) { free(p); return NULL; }
+    close(fd);
+    return p;
+#endif
+}
+
+// 0 = non è un LOAD DATA LOCAL; 1 = pronto (*out_sql, *out_tmp da liberare); -1 = errore già in o
+static int my_local_infile(SvServer* s, Conn* c, InBuf* in, MwOut* o, const char* sql, uint32_t caps,
+                           char** out_sql, char** out_tmp) {
+    LiSql li;
+    *out_sql = NULL;
+    *out_tmp = NULL;
+    int nlocal = li_count_local(sql);
+    if (!nlocal) return 0;
+    if (nlocal > 1) {
+        mw_err(o, 1064, "42000", "Only one LOAD DATA LOCAL INFILE per command is supported");
+        return -1;
+    }
+    if (!li_parse(sql, &li)) {                            // non è il primo statement del comando
+        mw_err(o, 1064, "42000", "LOAD DATA LOCAL INFILE must be the first statement of a multi-statement command");
+        return -1;
+    }
+    if (!(caps & MW_CLIENT_LOCAL_FILES)) {
+        mw_err(o, 1148, "42000", "The used command is not allowed with this MySQL version");
+        return -1;
+    }
+    char* name = li_unquote(sql + li.name_off, li.name_len, sql[li.lit_off]);
+    if (!name) { my_error(o, "Out of memory"); return -1; }
+    mw_begin(o);                                          // 0xFB + nome del file (come MySQL)
+    mw_u8(o, 0xfb);
+    mw_bytes(o, name, strlen(name));
+    mw_end(o);
+    bool sent = my_send(c, o);
+    free(name);
+    if (!sent) return -1;
+
+    char* tmp = li_temp_path();
+    if (!tmp) { my_error(o, "Can't create a temporary file for LOAD DATA LOCAL INFILE"); return -1; }
+    FILE* f = fopen(tmp, "wb");
+    if (!f) {
+        char m[512];
+        snprintf(m, sizeof(m), "Can't create/write to file '%.300s' (Errcode: %d \"%.60s\")", tmp, errno, strerror(errno));
+        remove(tmp);
+        free(tmp);
+        my_error(o, m);
+        return -1;
+    }
+    size_t max = s->cfg.max_body ? s->cfg.max_body : (16u << 20);
+    uint8_t lastseq = (uint8_t)(o->seq - 1);
+    bool failed = false;
+    for (;;) {
+        MyPkt pk;
+        if (!my_read(s, c, in, &pk, max)) {
+            char m[400];
+            snprintf(m, sizeof(m), "Connection lost while reading the file for LOAD DATA LOCAL INFILE");
+            fclose(f);
+            remove(tmp);
+            free(tmp);
+            mw_err(o, 2013, "HY000", m);
+            return -1;
+        }
+        lastseq = pk.seq;
+        if (pk.n == 0) { free(pk.p); break; }
+        if (pk.p[0] == 0xff && pk.n >= 3) {                // il client non è riuscito a leggere il file
+            unsigned code = (unsigned)pk.p[1] | (unsigned)pk.p[2] << 8;
+            const char* msg = pk.n > 9 && pk.p[3] == '#' ? (char*)pk.p + 9 : (char*)pk.p + 3;
+            o->seq = (uint8_t)(lastseq + 1);
+            mw_err(o, code, "HY000", msg);
+            free(pk.p);
+            fclose(f);
+            remove(tmp);
+            free(tmp);
+            return -1;
+        }
+        if (fwrite(pk.p, 1, pk.n, f) != pk.n) {
+            char m[512];
+            snprintf(m, sizeof(m), "Can't write to file '%.300s' (Errcode: %d \"%.60s\")", tmp, errno, strerror(errno));
+            free(pk.p);
+            fclose(f);
+            remove(tmp);
+            free(tmp);
+            o->seq = (uint8_t)(lastseq + 1);
+            my_error(o, m);
+            return -1;
+        }
+        free(pk.p);
+    }
+    if (fclose(f) != 0) failed = true;
+    if (failed) {
+        char m[512];
+        snprintf(m, sizeof(m), "Can't write to file '%.300s' (Errcode: %d \"%.60s\")", tmp, errno, strerror(errno));
+        remove(tmp);
+        free(tmp);
+        o->seq = (uint8_t)(lastseq + 1);
+        my_error(o, m);
+        return -1;
+    }
+    size_t tlen = strlen(tmp), slen = strlen(sql), nlen = slen - (li.lit_end - li.lit_off) + tlen + 2;
+    char* ns = malloc(nlen + 1);
+    if (!ns) {
+        remove(tmp);
+        free(tmp);
+        my_error(o, "Out of memory");
+        return -1;
+    }
+    char* w = ns;
+    memcpy(w, sql, li.lit_off); w += li.lit_off;
+    *w++ = '\'';
+    memcpy(w, tmp, tlen); w += tlen;
+    *w++ = '\'';
+    memcpy(w, sql + li.lit_end, slen - li.lit_end + 1);
+    o->seq = (uint8_t)(lastseq + 1);                       // la risposta continua dopo i pacchetti del client
+    *out_sql = ns;
+    *out_tmp = tmp;
+    return 1;
+}
+
 // COM_QUERY: le istruzioni una dopo l'altra; ogni risultato è un resultset o un OK
 // (binary: risposta a COM_STMT_EXECUTE, righe in formato binario).
 // *autocommit è quello della connessione: con SET autocommit = 0 la prima istruzione che
@@ -770,6 +1018,11 @@ static void my_prepare(MyStmts* ss, MwOut* o, const char* sql) {
     const char* q = sql;
     while (isspace((unsigned char)*q)) q++;
     if (!*q) { mw_err(o, 1065, "42000", "Query was empty"); return; }
+    LiSql li;
+    if (li_parse(sql, &li)) {                              // il file lo deve chiedere il server a ogni esecuzione
+        mw_err(o, 1295, "HY000", "This command is not supported in the prepared statement protocol yet");
+        return;
+    }
     int np = mw_count_params(sql);
     if (np > 65535) { mw_err(o, 1390, "HY000", "Prepared statement contains too many placeholders"); return; }
     if (ss->n == ss->cap) {
@@ -1038,7 +1291,16 @@ void serve_mysql(Conn* c) {
                    cmd == MW_COM_STMT_PREPARE || cmd == MW_COM_STMT_EXECUTE) {
             proc_begin(s, c, ds, cmd == MW_COM_QUERY ? (pk.p[pk.n] = 0, (char*)pk.p + 1) : cmd == MW_COM_STMT_EXECUTE ? "(prepared statement)" : "");
             char uerr[300];
-            if (cmd == MW_COM_QUERY && (pk.p[pk.n] = 0, my_query_ro(s, c, &o, (char*)pk.p + 1, user, ds, stmts.autocommit, false, NULL, NULL, 0))) {
+            char* li_sql = NULL;
+            char* li_tmp = NULL;
+            const char* qsql = (char*)pk.p + 1;             // solo per COM_QUERY: testo eseguito (o file temporaneo)
+            if (cmd == MW_COM_QUERY) {
+                pk.p[pk.n] = 0;
+                int li = my_local_infile(s, c, &in, &o, (char*)pk.p + 1, lg.caps, &li_sql, &li_tmp);
+                if (li < 0) goto mysql_command_done;
+                if (li > 0) qsql = li_sql;
+            }
+            if (cmd == MW_COM_QUERY && my_query_ro(s, c, &o, (char*)qsql, user, ds, stmts.autocommit, false, NULL, NULL, 0)) {
                 // letta in parallelo (P1.17)
             } else if (cmd == MW_COM_STMT_EXECUTE) {          // entra nel motore da sé, se serve (P1.17)
                 my_execute(s, c, &stmts, &o, pk.p, pk.n, user, ds);
@@ -1052,9 +1314,11 @@ void serve_mysql(Conn* c) {
             else {
                 if (!db_set_user(user)) mw_err(&o, 1045, "28000", "The user no longer exists");
                 else if (cmd == MW_COM_QUERY) {
-                    char* sql = (char*)pk.p + 1;
+                    char* sql = (char*)qsql;
                     pk.p[pk.n] = 0;
+                    if (li_tmp) db_client_local_infile(true);
                     my_query(s, c, &o, sql, user, false, &stmts.autocommit);
+                    if (li_tmp) db_client_local_infile(false);
                 } else if (cmd == MW_COM_STMT_PREPARE) {
                     pk.p[pk.n] = 0;
                     my_prepare(&stmts, &o, (char*)pk.p + 1);
@@ -1072,6 +1336,9 @@ void serve_mysql(Conn* c) {
                 db_set_user(NULL);
                 my_leave(s, ds);
             }
+        mysql_command_done:
+            free(li_sql);
+            if (li_tmp) { remove(li_tmp); free(li_tmp); }
             proc_end(s, c);
         } else mw_err(&o, 1047, "08S01", "Unknown command");
         free(pk.p);

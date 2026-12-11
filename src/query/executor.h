@@ -70,6 +70,9 @@ void      executor_warnings_clear(void);
 void      executor_warnings_finish(void);
 int       executor_warning_count(void);
 int       executor_last_warning_count(void);   // anche dopo che la sessione ha ripristinato il suo stato (OK packet)
+void      executor_warning_row_base(int base); // P4.6: riga del file da cui partono gli avvisi dello statement
+int       executor_warning_row(int row);
+void      executor_client_local_infile(bool on); // P4.6: il file di LOAD DATA LOCAL è arrivato dal client (niente FILE)
 const ExecWarning* executor_warnings(int* n);
 void      executor_session_state(ExecSessionState* out);
 void      executor_set_session_state(const ExecSessionState* in);

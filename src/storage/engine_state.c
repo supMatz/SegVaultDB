@@ -3,7 +3,7 @@
 #include <pthread.h>
 #include <string.h>
 
-static EngineState* g_default_state = NULL;
+EngineState* sv_engine_default = NULL;
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 EngineState* engine_state_init(void) {
@@ -15,18 +15,20 @@ EngineState* engine_state_init(void) {
     return st;
 }
 
-EngineState* engine_state_default(void) {
+EngineState* engine_state_default_slow(void) {
     pthread_mutex_lock(&g_state_mutex);
-    if (!g_default_state) {
-        g_default_state = engine_state_init();
+    EngineState* s = sv_engine_default;
+    if (!s) {
+        s = engine_state_init();
+        __atomic_store_n(&sv_engine_default, s, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&g_state_mutex);
-    return g_default_state;
+    return s;
 }
 
 void engine_state_free(EngineState* st) {
     if (!st) return;
-    if (st == g_default_state) {
+    if (st == sv_engine_default) {
         // Do not free default state directly here unless shutting down globally
         return;
     }

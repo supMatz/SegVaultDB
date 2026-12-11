@@ -45,6 +45,13 @@ static void names(const char* sql, const char* expect) {
     db_result_free(r);
 }
 
+static void write_file(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    if (!f) { printf("cannot write %s\n", path); return; }
+    fwrite(text, 1, strlen(text), f);
+    fclose(f);
+}
+
 int main(void) {
     char dir[] = "/tmp/svmysqlXXXXXX";
     if (!mkdtemp(dir) || !db_init(dir)) { printf("init failed\n"); return 1; }
@@ -506,6 +513,86 @@ int main(void) {
     t("INSERT INTO ci8 VALUES ('Ecole', 4)", "ERR:Duplicate");
     t("SELECT COUNT(DISTINCT k), COUNT(*) FROM (SELECT k FROM ci8 UNION ALL SELECT k FROM ci8) x", "2|4");
     t("SELECT UPPER('€ è 😀'), 'x€y' LIKE 'x_y', LENGTH(UPPER('€'))", "€ È 😀|1|3");      // caratteri di 3-4 byte intatti
+
+    // ── P4.6: LOAD DATA [LOCAL] INFILE ──
+    {
+        char p[400];
+        t("SELECT @@local_infile", "ON");
+        t("CREATE TABLE lt (id INT PRIMARY KEY, nome VARCHAR(20), n INT)", "OK:0");
+        snprintf(p, sizeof(p), "%s/load1.tsv", dir);
+        write_file(p, "1\tAda\t\\N\n2\tBob\t42\n");
+        char q[700];
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE lt", p);
+        t(q, "OK:2");
+        t("SELECT id, nome, n FROM lt ORDER BY id", "1|Ada|NULL;2|Bob|42");
+
+        // FIELDS / ENCLOSED: virgolette doppie, virgola dentro il campo, escape
+        t("CREATE TABLE lc (id INT PRIMARY KEY, nome VARCHAR(40), nota TEXT)", "OK:0");
+        snprintf(p, sizeof(p), "%s/load2.csv", dir);
+        write_file(p, "3,\"A \"\"B\"\"\",\"x,y\"\n4,\"riga\\ndue\",\"a\\tb\"\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE lc FIELDS TERMINATED BY ',' ENCLOSED BY '\"'", p);
+        t(q, "OK:2");
+        t("SELECT id, nome, nota FROM lc ORDER BY id", "3|A \"B\"|x,y;4|riga\ndue|a\tb");
+
+        // IGNORE n LINES (intestazione), REPLACE su chiave esistente, colonna fuori dal file via SET
+        t("CREATE TABLE lh (id INT PRIMARY KEY, nome VARCHAR(20), creato VARCHAR(10))", "OK:0");
+        snprintf(p, sizeof(p), "%s/load3.csv", dir);
+        write_file(p, "id;nome\n5;Carla\n6;Dino\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE lh FIELDS TERMINATED BY ';' LINES TERMINATED BY '\\n' IGNORE 1 LINES (id, nome) SET creato = 'test'", p);
+        t(q, "OK:2");
+        t("SELECT id, nome, creato FROM lh ORDER BY id", "5|Carla|test;6|Dino|test");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' REPLACE INTO TABLE lh FIELDS TERMINATED BY ';' IGNORE 1 LINES (id, nome) SET creato = 'sostituito'", p);
+        t(q, "OK:4");                                     // MySQL: REPLACE conta 2 righe per riga sostituita
+        t("SELECT id, creato FROM lh ORDER BY id", "5|sostituito;6|sostituito");
+        t("SELECT COUNT(*) FROM lh", "2");
+
+        // IGNORE: le righe sbagliate si saltano e restano come avvisi (la riga del file, non "row 1")
+        t("CREATE TABLE li (id INT PRIMARY KEY, n INT)", "OK:0");
+        snprintf(p, sizeof(p), "%s/load4.csv", dir);
+        write_file(p, "1,10\nx,20\n3,abc\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' IGNORE INTO TABLE li FIELDS TERMINATED BY ','", p);
+        t(q, "OK:1");
+        t("SHOW COUNT(*) WARNINGS", "2");
+        t("SHOW WARNINGS", "Warning|1366|Column 'id' expects an integer, got 'x' at row 2;Warning|1366|Column 'n' expects an integer, got 'abc' at row 3");
+        t("SELECT id, n FROM li ORDER BY id", "1|10");
+        // senza IGNORE la stessa riga ferma lo statement con la riga del file
+        t("DELETE FROM li", "OK:1");
+        write_file(p, "1,10\nx,20\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE li FIELDS TERMINATED BY ','", p);
+        t(q, "ERR:Error at row 2");
+        t("SELECT COUNT(*) FROM li", "0");
+        // il valore non valido corretto senza strict lascia l'avviso con la riga giusta (la tabella è vuota:
+        // lo statement fallito è stato annullato)
+        t("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'", "OK:0");
+        t("DELETE FROM li", "OK:0");
+        snprintf(p, sizeof(p), "%s/load5.csv", dir);
+        write_file(p, "7,10\n8,abc\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE li FIELDS TERMINATED BY ','", p);
+        t(q, "OK:2");
+        t("SHOW WARNINGS", "Warning|1366|Incorrect integer value: 'abc' for column 'n' at row 2");
+        t("SELECT id, n FROM li ORDER BY id", "7|10;8|0");
+        t("SET SESSION sql_mode = DEFAULT", "OK:0");
+
+        // errori: file assente, campi mancanti, troppi campi, tabella inesistente
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s/nope.csv' INTO TABLE li", dir);
+        t(q, "ERR:not found");
+        snprintf(p, sizeof(p), "%s/load6.csv", dir);
+        write_file(p, "1,2,3\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE li FIELDS TERMINATED BY ','", p);
+        t(q, "ERR:truncated");
+        write_file(p, "1\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE li FIELDS TERMINATED BY ','", p);
+        t(q, "ERR:doesn't contain data for all columns");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE no_such_table", p);
+        t(q, "ERR:Table not found");
+        // STARTING BY: le righe senza prefisso si saltano, il prefisso non entra nei campi
+        t("CREATE TABLE ls (id INT PRIMARY KEY, nome VARCHAR(10))", "OK:0");
+        snprintf(p, sizeof(p), "%s/load7.tsv", dir);
+        write_file(p, ">1\tAda\nignorami\n>2\tEva\n");
+        snprintf(q, sizeof(q), "LOAD DATA LOCAL INFILE '%s' INTO TABLE ls LINES STARTING BY '>'", p);
+        t(q, "OK:2");
+        t("SELECT id, nome FROM ls ORDER BY id", "1|Ada;2|Eva");
+    }
 
     db_shutdown();
     char cmd[64];
