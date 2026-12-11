@@ -103,6 +103,11 @@ void mw_resultset_rows(MwOut* o, const QueryResult* r);
 // con più di limit byte pronti (nessun pacchetto a metà), i byte vanno in coda al file temporaneo (creato al primo
 // uso, 0600, già cancellato). false = file non scrivibile (o->spill_err)
 bool mw_spill(MwOut* o, size_t limit);
+// punto a cui tornare: un tentativo che ha già scritto righe a blocchi e poi passa a un'altra via (prepared
+// statement rifiutato) le toglie, anche quelle già sul file temporaneo
+typedef struct { size_t n; uint8_t seq; void* spill; } MwMark;
+void mw_mark(const MwOut* o, MwMark* m);
+void mw_rewind(MwOut* o, const MwMark* m);
 
 // risposta al login (HandshakeResponse41)
 typedef struct {
@@ -130,6 +135,11 @@ char* mw_with_nulls(const char* sql);                     // i '?' sostituiti da
 void mw_prepare_ok(MwOut* o, uint32_t id, int nparams, const QueryResult* meta, const char* db, unsigned status);
 // risultato in formato binario (risposta a COM_STMT_EXECUTE)
 void mw_resultset_binary(MwOut* o, const QueryResult* r, const char* db, unsigned status);
+// lo stesso a pezzi (P1.14): types da mw_binary_types (NULL se manca la memoria, da liberare), intestazione ed EOF,
+// righe di un blocco; l'EOF finale lo scrive il chiamante
+unsigned* mw_binary_types(const QueryResult* r, const char* db);
+void mw_resultset_binary_head(MwOut* o, const QueryResult* r, const char* db, unsigned status);
+void mw_resultset_binary_rows(MwOut* o, const QueryResult* r, const unsigned* types);
 // cursore (COM_STMT_EXECUTE con CURSOR_TYPE_READ_ONLY): solo colonne ed EOF con CURSOR_EXISTS; poi
 // mw_cursor_fetch manda fino a count righe da *pos (formato binario) e l'EOF (LAST_ROW_SENT alla fine)
 void mw_cursor_open(MwOut* o, const QueryResult* r, const char* db, unsigned status);

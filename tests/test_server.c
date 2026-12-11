@@ -1733,6 +1733,43 @@ int main(void) {
             CHECK(rows == 131072, "every row streamed (%ld)", rows);
             (void)hwm;   // (la memoria si misura in tests/test_durability.c, in un processo nuovo: qui il processo ha già
                          //  la memoria degli INSERT ... SELECT di preparazione e la riusa)
+            // lo stesso con un prepared statement (COM_STMT_EXECUTE): righe binarie a blocchi anche qui, tutte e giuste
+            {
+                int bnp = -1, bnc = -1;
+                uint32_t bid = my_prepare(&m, "SELECT id, pad FROM bigs WHERE id > ?", &bnp, &bnc, out, sizeof(out));
+                CHECK(bid && bnp == 1 && bnc == 2, "prepare streaming select: %u %d %d %s", bid, bnp, bnc, out);
+                uint8_t eq[32];
+                size_t k = 0;
+                eq[k++] = 0x17;
+                for (int i = 0; i < 4; i++) eq[k++] = (uint8_t)(bid >> (8 * i));
+                eq[k++] = 0;
+                eq[k++] = 1; eq[k++] = 0; eq[k++] = 0; eq[k++] = 0;
+                eq[k++] = 0;                                   // bitmap dei NULL
+                eq[k++] = 1;                                   // tipi dei parametri
+                eq[k++] = 0x08; eq[k++] = 0;                   // LONGLONG
+                eq[k++] = 1; for (int i = 1; i < 8; i++) eq[k++] = 0;   // id > 1
+                m.seq = 0;
+                bool okb = my_wr(&m, eq, k) && my_rd(&m, &pk, &pn);
+                int bc = okb && pk[0] != 0xff ? pk[0] : 0;
+                if (okb) free(pk);
+                for (int i = 0; okb && i <= bc; i++) { okb = my_rd(&m, &pk, &pn); if (okb) free(pk); }
+                long brows = 0, bad = 0;
+                unsigned long long bsum = 0;
+                while (okb && my_rd(&m, &pk, &pn)) {
+                    bool end = (pk[0] == 0xfe && pn < 9) || pk[0] == 0xff;
+                    if (!end) {
+                        brows++;
+                        uint64_t v = 0;                        // 0x00, bitmap (1 byte), id in 8 byte, pad
+                        for (int i = 7; pn >= 10 && i >= 0; i--) v = v << 8 | pk[2 + i];
+                        bsum += v;
+                        if (pn < 10 + 2 + 1000) bad++;
+                    }
+                    free(pk);
+                    if (end) break;
+                }
+                CHECK(bc == 2 && brows == 131071 && bad == 0 && bsum == 131072ULL * 131073ULL / 2 - 1,
+                      "every binary row streamed (%ld rows, %ld short, sum %llu)", brows, bad, bsum);
+            }
             my_query(&m, "DROP TABLE bigs", out, sizeof(out));
             my_query(&m, "SET GLOBAL cache_size = 64", out, sizeof(out));
         }

@@ -404,11 +404,13 @@ int         db_login_native(const char* user, const uint8_t scramble[20], const 
 // testo con i valori). exec: lits[i] = valore del '?' numero i+1 come letterale SQL ("12", "'x'", "NULL");
 // NULL = usare il testo (schema cambiato in modo che lo statement non si analizza più, valore non letterale)
 typedef struct DbPrepared DbPrepared;
-// db_session_read per un prepared statement già analizzato (riusa l'albero coi valori dei '?')
+// db_session_read per un prepared statement già analizzato (riusa l'albero coi valori dei '?'); sink come db_session_read
 QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* const* lits, int n, const char* user,
-                                      int timeout_ms, bool* refused);
+                                      int timeout_ms, DbRowSink* sink, bool* refused);
 DbPrepared*  db_prepared_new(const char* sql);
 QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n);
+// lo stesso con le righe di una SELECT a blocchi (come db_execute_stream, P1.14)
+QueryResult* db_prepared_exec_stream(DbPrepared* p, const char* const* lits, int n, DbRowSink* sink);
 int          db_prepared_params(const DbPrepared* p);
 void         db_prepared_free(DbPrepared* p);
 void         db_prepared_counts(unsigned long long* runs, unsigned long long* parses);   // per i test

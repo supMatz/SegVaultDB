@@ -322,6 +322,22 @@ bool mw_spill(MwOut* o, size_t limit) {
     return true;
 }
 
+void mw_mark(const MwOut* o, MwMark* m) {
+    m->n = o->n;
+    m->seq = o->seq;
+    m->spill = o->spill;
+}
+
+void mw_rewind(MwOut* o, const MwMark* m) {
+    if (o->spill && o->spill != m->spill) fclose((FILE*)o->spill);   // creato dopo il punto: si butta tutto
+    o->spill = m->spill;
+    o->spill_err = false;
+    o->oom = false;
+    o->n = m->n <= o->n ? m->n : o->n;                     // (se il file c'era già, n è stato azzerato: resta)
+    o->start = o->n;
+    o->seq = m->seq;
+}
+
 void mw_resultset(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
     mw_resultset_head(o, r, db, status);
     for (int i = 0; i < r->num_rows && !o->oom; i++) {
@@ -781,7 +797,7 @@ static void put_datetime(MwOut* o, const char* v) {
 }
 
 // tipi binari delle colonne (INT come BIGINT: vedi column_def_ex); NULL se manca la memoria
-static unsigned* binary_types(const QueryResult* r, const char* db) {
+unsigned* mw_binary_types(const QueryResult* r, const char* db) {
     unsigned* types = calloc((size_t)(r->num_cols ? r->num_cols : 1), sizeof(unsigned));
     if (!types) return NULL;
     for (int c = 0; c < r->num_cols; c++) {
@@ -840,7 +856,7 @@ static void binary_rows(MwOut* o, const QueryResult* r, const unsigned* types, i
 }
 
 void mw_resultset_binary(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
-    unsigned* types = binary_types(r, db);
+    unsigned* types = mw_binary_types(r, db);
     if (!types) { o->oom = true; return; }
     binary_header(o, r, db);
     mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
@@ -849,13 +865,23 @@ void mw_resultset_binary(MwOut* o, const QueryResult* r, const char* db, unsigne
     mw_eof(o, status);
 }
 
+void mw_resultset_binary_head(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
+    binary_header(o, r, db);
+    mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
+}
+
+void mw_resultset_binary_rows(MwOut* o, const QueryResult* r, const unsigned* types) {
+    if (!types) { o->oom = true; return; }
+    binary_rows(o, r, types, 0, r->num_rows);
+}
+
 void mw_cursor_open(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
     binary_header(o, r, db);
     mw_eof(o, (status & ~MW_STATUS_MORE_RESULTS) | MW_STATUS_CURSOR_EXISTS);
 }
 
 void mw_cursor_fetch(MwOut* o, const QueryResult* r, int* pos, uint32_t count, unsigned status) {
-    unsigned* types = binary_types(r, "");                // (r->source_db: il database dell'apertura, vedi server.c)
+    unsigned* types = mw_binary_types(r, "");                // (r->source_db: il database dell'apertura, vedi server.c)
     if (!types) { o->oom = true; return; }
     int from = *pos, to = from;
     while (to < r->num_rows && (uint32_t)(to - from) < count) to++;

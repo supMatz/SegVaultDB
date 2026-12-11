@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Query preparate a blocchi** (P1.14): i risultati delle query preparate (mysqli, PDO senza emulazione,
+  Connector/J) non vengono più costruiti interi in memoria prima dell'invio: partono a blocchi di 2 048 righe come
+  quelli delle query testuali, quindi un `SELECT` grande via `prepare()` non fa più crescere la memoria del server.
 - **Adminer e phpMyAdmin nella CI** (P3.13): `tests/compat/webapps.sh` avvia `segvault-server`, crea un database di
   prova e visita le pagine principali di Adminer 6.3.2 e phpMyAdmin 5.2.3, poi esporta e reimporta il dump. Trovati e
   corretti `SHOW PRIVILEGES` (mancava) e `SHOW GRANTS` / `SHOW GRANTS FOR root` per l'amministratore, che ora

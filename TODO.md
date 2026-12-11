@@ -344,6 +344,12 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     million", ora 10,6 s a memoria costante; `LIMIT 3` sullo stesso join 49 ms. Fuzzer differenziale con SQLite esteso ai
     join (INNER / LEFT / RIGHT / FULL, hash e cicli annidati, tre tabelle, LIMIT in una derivata): 237 000 query, 0
     diverse; due mutazioni dei pozzi trovate (3 908 e 1 272 differenze).
+  - **2026-12-11, risposte binarie a blocchi:** anche le query preparate (COM_STMT_EXECUTE senza cursore: mysqli,
+    PDO con emulazione spenta, Connector/J con `useServerPrepStmts`) passano per il pozzo delle righe: intestazione
+    binaria, poi blocchi di 2 048 righe in formato binario, spediti o versati su file oltre 4 MB, come il protocollo
+    testo. Vale anche per le letture parallele (`db_session_read_prepared`). Se il motore rifiuta la preparata e si
+    ripiega sul testo, l'uscita già scritta si annulla (`mw_mark` / `mw_rewind`). Test: 131 071 righe da 1 KB lette
+    in binario, conteggio e somma degli id controllati.
   - **2026-12-05, `ORDER BY … LIMIT` senza indice su una tabella:** la lettura tiene un max-heap delle OFFSET + LIMIT
     righe migliori (`TopGate` in `select.c`): la chiave si calcola sulla vista della pagina e una riga che non batte la
     peggiore non viene copiata; le righe uscite dall'heap si tolgono ogni need + 32 768. Stesso spareggio di prima
