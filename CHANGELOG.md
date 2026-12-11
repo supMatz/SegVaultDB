@@ -21,6 +21,11 @@
   vuoti o `javascript:`, le immagini senza `alt`, `<script>` e `<form>`, l'HTML senza alternativa di testo, l'HTML
   oltre 102 KB che Gmail taglia, i messaggi troppo grandi e le intestazioni mancanti (From, Subject, Date).
 
+- **Le app seguono la porta MySQL (P4.22)**: se la porta MySQL cambia (nelle impostazioni o con *Use port N
+  instead*), all'avvio successivo il pannello aggiorna `DB_PORT` nei `.env` dei siti che puntano a 127.0.0.1 /
+  localhost e l'host `'127.0.0.1:PORTA'` dei `wp-config.php` di WordPress, e lo dice nella scheda dei siti. Un
+  `DB_HOST` remoto o una porta diversa restano come sono.
+
 ## 1.9.0 — 2026-12-11
 
 Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Funzioni spaziali, `LOAD DATA INFILE`,

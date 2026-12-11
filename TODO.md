@@ -45,7 +45,7 @@ parallelo, C alla fine.
 ### Fase 0 — veloci (1-2 sessioni)
 - [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
 - [~] **P4.14** posta: pannello nella GUI, una casella per sito (fatti: inoltro a un SMTP vero, conservazione per dimensione, controlli HTML e link)
-- [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
+- [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello (fatti: .env e wp-config.php seguono la porta MySQL)
 - [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
 - [~] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
 - [x] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
@@ -1629,7 +1629,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     l'impostazione giusta (web, MySQL, posta, HTTPS), la salva, riaccende il servizio se era quello appena acceso e
     riavvia (`port_fix_prepare` in `src/widgets/server_view.c`). Test in `tests/test_web.c` (porte occupate prese a caso,
     non 8484 / 3306 che sul computer di sviluppo o in CI possono essere già usate). **Non visto sullo schermo** (niente
-    Xvfb qui). **Restano:** indirizzi delle app generate, "fermare il vecchio SegVault" se è lui a tenere la porta.
+    Xvfb qui). 2026-12-11: indirizzi delle app generate fatti: all'avvio, se la porta MySQL è cambiata
+    dall'ultima volta (`apps_mysql_port=` in server.ini), `sites_update_mysql_port` riscrive `DB_PORT` dei `.env` con
+    `DB_HOST` locale e `'127.0.0.1:PORTA'` dei `wp-config.php` (test in `tests/test_sites.c`). **Resta:** "fermare il
+    vecchio SegVault" se è lui a tenere la porta.
 
 - [x] **P4.23 `[SECURITY]` Zero telemetry is true but not verifiable: no test or published statement proves it** — `[code]` · **Size:** `S` · **Deps:** `P4.19` (the update check must stay opt-in)
   - **Where:** `src/` contains no outbound URL except XML namespace URIs (`src/widgets/export_bin.c:143-149`, `src/server/service.c:181`); the only outbound connections are user-configured proxy targets (`src/server/proxy.c`) and `get-php.cmd` (`packaging/windows/get-php.cmd:12`); no privacy statement in `README.md`.

@@ -70,6 +70,9 @@ bool site_set_php(const char* ini_path, const SiteInfo* s, const char* version, 
 bool site_remove(const char* ini_path, const char* name, char* err, size_t en);
 // composer è nel PATH? (modello Laravel)
 bool sites_composer_available(void);
+// P4.22: porta MySQL cambiata: DB_PORT dei .env (con DB_HOST locale) e DB_HOST di wp-config.php dei siti passano da
+// old_port a new_port. Il numero di file riscritti, -1 se manca la memoria
+int  sites_update_mysql_port(const char* web_dir, const char* ini_path, int old_port, int new_port);
 // righe KEY=VALUE del file ini: values[i] NULL = togli la riga; le altre righe restano com'erano (anche CRLF)
 bool ini_set_keys(const char* path, const char* const* keys, const char* const* values, int n, char* err, size_t en);
 

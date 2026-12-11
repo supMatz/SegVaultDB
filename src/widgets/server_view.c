@@ -209,6 +209,7 @@ struct ServerPanel {
     char            flash[64];       // "Copied" al posto del testo del controllo
     LineEdit*       web_edit;        // cartella del sito servito insieme all'API (come la htdocs di XAMPP)
     char            web_dir[1024];
+    int             apps_mysql_port;  // P4.22: porta MySQL scritta nei .env / wp-config.php dei siti (apps_mysql_port=)
     char            php_cgi[1024];   // percorso di php-cgi scelto a mano (server.ini "php_cgi="); "" = cercato
     char            php_desc[600];   // processi PHP del server avviato
     char            site_url[96];
@@ -403,6 +404,7 @@ static void web_load(ServerPanel* p) {
     char path[600];
     p->web_dir[0] = '\0';
     p->php_cgi[0] = '\0';
+    p->apps_mysql_port = 0;
     panel_sites_free(p);
     web_path(p, path, sizeof(path));
     bool too_big;
@@ -417,6 +419,7 @@ static void web_load(ServerPanel* p) {
         if (l && line[l - 1] == '\r') line[--l] = '\0';
         if (!strncmp(line, "web_folder=", 11)) snprintf(p->web_dir, sizeof(p->web_dir), "%s", line + 11);
         if (!strncmp(line, "php_cgi=", 8)) snprintf(p->php_cgi, sizeof(p->php_cgi), "%s", line + 8);
+        if (!strncmp(line, "apps_mysql_port=", 16)) p->apps_mysql_port = atoi(line + 16);
         char* eq = strchr(line, '=');
         if (!strncmp(line, "site.", 5) && eq && eq - line > 5) {
             if (p->n_sites == cap) {
@@ -476,10 +479,11 @@ static void web_save(ServerPanel* p) {
     if (!f) { free(old); return; }
     fprintf(f, "web_folder=%s\n", p->web_dir);
     if (p->php_cgi[0]) fprintf(f, "php_cgi=%s\n", p->php_cgi);
+    if (p->apps_mysql_port > 0) fprintf(f, "apps_mysql_port=%d\n", p->apps_mysql_port);
     for (char* line = old; line && *line; ) {
         char* nl = strchr(line, '\n');
         size_t l = nl ? (size_t)(nl - line) : strlen(line);
-        if (strncmp(line, "web_folder=", 11) && strncmp(line, "php_cgi=", 8)) fprintf(f, "%.*s\n", (int)l, line);
+        if (strncmp(line, "web_folder=", 11) && strncmp(line, "php_cgi=", 8) && strncmp(line, "apps_mysql_port=", 16)) fprintf(f, "%.*s\n", (int)l, line);
         line = nl ? nl + 1 : NULL;
     }
     free(old);
@@ -504,6 +508,24 @@ static void panel_addrs(ServerPanel* p) {
     if (sv_server_https_port(p->srv)) snprintf(p->https_url, sizeof(p->https_url), "https://localhost:%d/", sv_server_https_port(p->srv));
     p->mysql_addr[0] = '\0';
     if (sv_server_mysql_port(p->srv)) snprintf(p->mysql_addr, sizeof(p->mysql_addr), "mysql://127.0.0.1:%d", sv_server_mysql_port(p->srv));
+}
+
+// P4.22: la porta MySQL è cambiata dall'ultimo avvio (impostazioni o "Use port N instead"): i .env e wp-config.php
+// dei siti che puntavano alla vecchia passano alla nuova, e il pannello lo dice
+static void apps_follow_mysql_port(ServerPanel* p, const char* web) {
+    int now = sv_server_mysql_port(p->srv);
+    if (!now || now == p->apps_mysql_port) return;
+    char ini[600];
+    web_path(p, ini, sizeof(ini));
+    int old = p->apps_mysql_port;
+    int n = old > 0 ? sites_update_mysql_port(web, ini, old, now) : 0;
+    p->apps_mysql_port = now;
+    web_save(p);
+    if (n > 0 && p->sites_view) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "MySQL moved from port %d to %d: %d site config file%s updated", old, now, n, n == 1 ? "" : "s");
+        sites_view_status(p->sites_view, msg, false);
+    }
 }
 
 // P4.22: errore di porta occupata di una delle porte delle impostazioni: si prepara la prima libera dopo quella
@@ -648,6 +670,7 @@ bool server_panel_start(ServerPanel* p) {
         return false;
     }
     snprintf(p->url, sizeof(p->url), "http://127.0.0.1:%d%s", sv_server_port(p->srv), sv_server_api_prefix(p->srv));
+    apps_follow_mysql_port(p, web);
     snprintf(p->site_url, sizeof(p->site_url), "http://127.0.0.1:%d/", sv_server_port(p->srv));
     panel_addrs(p);
     char ip[64];

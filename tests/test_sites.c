@@ -223,6 +223,25 @@ int main(void) {
     unsetenv("FAKE_COMPOSER_FAIL");
     setenv("PATH", oldpath, 1);
 
+    // ── P4.22: porta MySQL cambiata, .env e wp-config.php dei siti aggiornati ──
+    if (system("mkdir -p www/remote") != 0) return 1;
+    put("www/remote/.env", "DB_HOST=db.example\r\nDB_PORT=3306\r\n");
+    put("www/lara/keep.txt", "x");
+    int nch = sites_update_mysql_port("www", "server.ini", 3306, 3310);
+    t = slurp("www/lara/.env");
+    CHECK(nch >= 1 && t && strstr(t, "DB_PORT=3310\n") && !strstr(t, "DB_PORT=3306") && strstr(t, "APP_KEY=base64:x\n") &&
+          strstr(t, "DB_DATABASE=lara\n"), "Laravel .env follows the new port (%d files): %s", nch, t ? t : "");
+    t = slurp("www/remote/.env");
+    CHECK(t && !strcmp(t, "DB_HOST=db.example\r\nDB_PORT=3306\r\n"), "a remote DB_HOST is left alone: %s", t ? t : "");
+    t = slurp("www/press/wp-config.php");
+    CHECK(t && strstr(t, "'DB_HOST', '127.0.0.1:3307'"), "wp-config.php on another port is left alone");
+    nch = sites_update_mysql_port("www", "server.ini", 3307, 3311);
+    t = slurp("www/press/wp-config.php");
+    CHECK(nch == 1 && t && strstr(t, "'DB_HOST', '127.0.0.1:3311'") && !strstr(t, "3307") && strstr(t, chunk2),
+          "wp-config.php follows the new port (%d)", nch);
+    CHECK(sites_update_mysql_port("www", "server.ini", 3311, 3311) == 0 && sites_update_mysql_port("www", "server.ini", 4000, 4001) == 0,
+          "same port or a port no site uses: nothing rewritten");
+
     db_shutdown();
     if (g_fail) { printf("sites tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
     printf("OK: %d/%d sites checks passed\n", g_tests, g_tests);
