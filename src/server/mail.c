@@ -741,6 +741,8 @@ static const char MAIL_PAGE[] =
 ".tabs button.on{border-color:var(--acc);color:var(--acc)}#body{flex:1;min-height:0;overflow:auto}#body iframe{border:0;width:100%;height:100%;background:#fff}"
 "#body pre{margin:0;padding:16px 18px;white-space:pre-wrap;word-break:break-word;font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}"
 ".empty{color:var(--mut);padding:40px;text-align:center}.att a{margin-right:12px}"
+".chk{padding:14px 18px}.chk p{color:var(--mut);margin:0 0 10px}.ci{border-left:3px solid var(--line);padding:6px 10px;margin:6px 0;background:var(--card)}"
+".ci b{text-transform:uppercase;font-size:11px;margin-right:6px}.ci.error{border-color:#dc2626}.ci.warning{border-color:#d97706}.ci.info{border-color:var(--acc)}.ci.ok{border-color:#16a34a}.ci code{font-size:12px;word-break:break-all}"
 "@media(max-width:700px){.wrap{flex-direction:column}#list{width:auto;max-width:none;max-height:40vh;border-right:0;border-bottom:1px solid var(--line)}}"
 "</style></head><body><header><h1>&#9993; SegVault Mail</h1><span id=\"cnt\" style=\"color:var(--mut)\"></span><span class=\"sp\"></span>"
 "<input id=\"q\" placeholder=\"Search\"><button id=\"clr\">Delete all</button></header>"
@@ -762,7 +764,7 @@ static const char MAIL_PAGE[] =
 "'<tr><td>From</td><td>'+esc(m.from)+'</td></tr><tr><td>To</td><td>'+esc(m.to)+'</td></tr>'+(m.cc?'<tr><td>Cc</td><td>'+esc(m.cc)+'</td></tr>':'')+"
 "'<tr><td>Date</td><td>'+esc(m.date||when(m.time))+'</td></tr><tr><td>Size</td><td>'+size(m.size)+' &middot; <a href=\"'+id+'.eml\" download>.eml</a> &middot; <a href=\"#\" id=\"del\">delete</a> &middot; <a href=\"#\" id=\"rel\" title=\"Send it for real through the SMTP server given with --mail-relay\">release</a> <span id=\"relmsg\"></span></td></tr>'+"
 "(m.attachments.length?'<tr><td>Files</td><td class=\"att\">'+m.attachments.map((a,i)=>'<a href=\"'+id+'/att/'+i+'\" download=\"'+esc(a.name)+'\">'+esc(a.name)+'</a> <span style=\"color:var(--mut)\">'+size(a.size)+'</span>').join(' ')+'</td></tr>':'')+"
-"'</table></div><div class=\"tabs\">'+(m.html?'<button data-t=\"html\">HTML</button>':'')+'<button data-t=\"text\">Text</button><button data-t=\"source\">Source</button></div><div id=\"body\"></div>';"
+"'</table></div><div class=\"tabs\">'+(m.html?'<button data-t=\"html\">HTML</button>':'')+'<button data-t=\"text\">Text</button><button data-t=\"source\">Source</button><button data-t=\"check\">Checks</button></div><div id=\"body\"></div>';"
 "$('#view').innerHTML=h;document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.t==tab);b.onclick=()=>{tab=b.dataset.t;show(id)}});"
 "$('#del').onclick=async e=>{e.preventDefault();await fetch('api/messages/'+id,{method:'DELETE',headers:H});cur=null;$('#view').innerHTML='';load()};"
 "$('#rel').onclick=async e=>{e.preventDefault();const to=prompt('Send this message for real to (comma separated):',m.to);if(!to)return;$('#relmsg').textContent='sending...';"
@@ -770,6 +772,9 @@ static const char MAIL_PAGE[] =
 "$('#relmsg').textContent=j.ok?'sent ('+j.accepted+' accepted)'+(j.warning?': '+j.warning:''):j.error}catch(x){$('#relmsg').textContent=String(x)}};"
 "if(tab=='html')$('#body').innerHTML='<iframe sandbox src=\"'+id+'.html\"></iframe>';"
 "else if(tab=='text')$('#body').innerHTML='<pre>'+esc(m.text||'')+'</pre>';"
+"else if(tab=='check'){const c=await (await fetch('api/messages/'+id+'/check')).json();"
+"$('#body').innerHTML='<div class=\"chk\"><p>'+c.links+' link'+(c.links==1?'':'s')+', '+c.images+' image'+(c.images==1?'':'s')+' &middot; checked here, nothing is fetched</p>'+"
+"(c.issues.length?c.issues.map(i=>'<div class=\"ci '+i.level+'\"><b>'+i.level+'</b> '+esc(i.message)+(i.detail?'<br><code>'+esc(i.detail)+'</code>':'')+'</div>').join(''):'<div class=\"ci ok\">No problems found</div>')+'</div>'}"
 "else{const s=await (await fetch(id+'.eml')).text();$('#body').innerHTML='<pre>'+esc(s)+'</pre>'}}"
 "$('#q').oninput=list;$('#clr').onclick=async()=>{if(!msgs.length)return;await fetch('api/messages',{method:'DELETE',headers:H});cur=null;$('#view').innerHTML='';load()};"
 "let poll=setInterval(load,15000);load();"
@@ -1128,6 +1133,146 @@ fail_quiet:
     return -1;
 }
 
+// ── controlli del messaggio (P4.14): solo locali, niente rete ───────────────────────────────────────
+
+static void chk_issue(JsonBuf* o, int* n, const char* level, const char* code, const char* msg, const char* detail) {
+    jb_printf(o, "%s{\"level\":\"%s\",\"check\":\"%s\",\"message\":", (*n)++ ? "," : "", level, code);
+    jb_str(o, msg);
+    if (detail && detail[0]) { jb_lit(o, ",\"detail\":"); jb_str(o, detail); }
+    jb_lit(o, "}");
+}
+
+// valore dell'attributo name nel tag [t, te) (virgolette doppie, semplici o niente); &amp; diventa &
+static bool html_attr(const char* t, const char* te, const char* name, char* out, size_t outsz) {
+    size_t nl = strlen(name);
+    out[0] = '\0';
+    for (const char* p = t; p + nl < te; p++) {
+        if (!isspace((unsigned char)p[-1]) || strncasecmp(p, name, nl)) continue;
+        const char* q = p + nl;
+        if (q < te && (isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == ':')) continue;   // altro nome
+        while (q < te && isspace((unsigned char)*q)) q++;
+        if (q >= te || *q != '=') return true;             // attributo senza valore
+        q++;
+        while (q < te && isspace((unsigned char)*q)) q++;
+        char quote = (q < te && (*q == '"' || *q == '\'')) ? *q++ : 0;
+        size_t k = 0;
+        while (q < te && (quote ? *q != quote : !isspace((unsigned char)*q) && *q != '>') && k + 1 < outsz) {
+            if (*q == '&' && te - q >= 5 && !strncasecmp(q, "&amp;", 5)) { out[k++] = '&'; q += 5; continue; }
+            out[k++] = *q++;
+        }
+        out[k] = '\0';
+        while (k > 0 && isspace((unsigned char)out[k - 1])) out[--k] = '\0';
+        return true;
+    }
+    return false;
+}
+
+// indirizzo che porta al computer di sviluppo: chi riceve la mail non lo raggiunge
+static bool url_local(const char* u) {
+    const char* h = strstr(u, "://");
+    if (!h) return false;
+    h += 3;
+    const char* at = strpbrk(h, "@/?#");
+    if (at && *at == '@') h = at + 1;
+    char host[256];
+    size_t hl = strcspn(h, ":/?#");
+    if (hl >= sizeof(host)) return false;
+    memcpy(host, h, hl);
+    host[hl] = '\0';
+    for (char* c = host; *c; c++) *c = (char)tolower((unsigned char)*c);
+    if (!strcmp(host, "localhost") || !strncmp(host, "127.", 4) || !strcmp(host, "[::1]") || !strcmp(host, "0.0.0.0") ||
+        !strncmp(host, "10.", 3) || !strncmp(host, "192.168.", 8)) return true;
+    if (!strncmp(host, "172.", 4)) { int b = atoi(host + 4); if (b >= 16 && b <= 31) return true; }
+    static const char* const tld[] = { ".localhost", ".test", ".local", ".lan", ".internal", ".example", ".invalid" };
+    for (size_t i = 0; i < sizeof(tld) / sizeof(tld[0]); i++) {
+        size_t a = strlen(host), b = strlen(tld[i]);
+        if (a > b && !strcmp(host + a - b, tld[i])) return true;
+    }
+    return false;
+}
+
+static void check_url(JsonBuf* o, int* n, const char* what, const char* u, int* nlocal, int* nhttp) {
+    if (!u[0]) { chk_issue(o, n, "warning", "empty-url", what[0] == 'l' ? "A link with no address" : "An image with no address", NULL); return; }
+    if (!strncasecmp(u, "javascript:", 11)) { chk_issue(o, n, "error", "javascript-url", "javascript: addresses do not work in mail clients", u); return; }
+    if (!strncasecmp(u, "mailto:", 7) || !strncasecmp(u, "tel:", 4) || !strncasecmp(u, "cid:", 4) || !strncasecmp(u, "data:", 5)) return;
+    if (u[0] == '#' && what[0] == 'l') { if (!u[1]) chk_issue(o, n, "warning", "empty-url", "A link that points to \"#\"", NULL); return; }
+    if (!strstr(u, "://")) {
+        chk_issue(o, n, "error", "relative-url", what[0] == 'l' ? "A relative link: it has no host in a mail client" : "A relative image address: it will not load in a mail client", u);
+        return;
+    }
+    if (url_local(u)) {
+        if ((*nlocal)++ < 20) chk_issue(o, n, "error", "local-url", "Points to your development machine or a test domain: the recipient cannot open it", u);
+        return;
+    }
+    if (!strncasecmp(u, "http://", 7) && (*nhttp)++ < 20) chk_issue(o, n, "info", "http-url", "Plain http: some clients warn about it or block images", u);
+}
+
+static void mail_check(JsonBuf* o, const char* p, size_t n) {
+    size_t body;
+    size_t hl = head_end(p, n, &body);
+    char from[512], subj[512], date[128], mid[256];
+    hdr_get(p, hl, "From", from, sizeof(from));
+    hdr_get(p, hl, "Subject", subj, sizeof(subj));
+    hdr_get(p, hl, "Date", date, sizeof(date));
+    hdr_get(p, hl, "Message-ID", mid, sizeof(mid));
+    Mime mm;
+    memset(&mm, 0, sizeof(mm));
+    mime_walk(p, n, &mm, 0);
+    int ni = 0, nlinks = 0, nimgs = 0, nlocal = 0, nhttp = 0, nalt = 0;
+    jb_lit(o, "{\"ok\":true,\"issues\":[");
+    if (!from[0]) chk_issue(o, &ni, "error", "no-from", "No From header: most servers refuse the message", NULL);
+    if (!subj[0]) chk_issue(o, &ni, "warning", "no-subject", "No subject", NULL);
+    if (!date[0]) chk_issue(o, &ni, "warning", "no-date", "No Date header: spam filters count it against the message", NULL);
+    if (!mid[0]) chk_issue(o, &ni, "info", "no-message-id", "No Message-ID header (the first real server adds one)", NULL);
+    if (n > 25u * 1024 * 1024) chk_issue(o, &ni, "error", "too-big", "Over 25 MB: Gmail and Outlook refuse it", NULL);
+    else if (n > 10u * 1024 * 1024) chk_issue(o, &ni, "warning", "big", "Over 10 MB: some providers refuse it", NULL);
+    if (mm.has_html && !mm.has_text) chk_issue(o, &ni, "warning", "no-text-part", "HTML only, no plain-text alternative: spam filters count it against the message", NULL);
+    if (!mm.has_html && !mm.has_text && !mm.natt) chk_issue(o, &ni, "warning", "empty", "The message has no body", NULL);
+    if (mm.has_html && mm.html.data) {
+        const char* h = mm.html.data;
+        const char* he = h + mm.html.len;
+        if (mm.html.len > 102 * 1024) chk_issue(o, &ni, "warning", "gmail-clip", "HTML over 102 KB: Gmail cuts it and shows \"View entire message\"", NULL);
+        bool script = false, form = false;
+        char v[2048];
+        for (const char* t = h; t < he; t++) {
+            if (*t != '<') continue;
+            const char* te = memchr(t, '>', (size_t)(he - t));
+            if (!te) break;
+            const char* nm = t + 1;
+            size_t tl = 0;
+            while (nm + tl < te && isalnum((unsigned char)nm[tl])) tl++;
+            if (tl == 1 && !strncasecmp(nm, "a", 1)) {
+                if (html_attr(nm + 1, te, "href", v, sizeof(v))) { nlinks++; check_url(o, &ni, "link", v, &nlocal, &nhttp); }
+            } else if (tl == 3 && !strncasecmp(nm, "img", 3)) {
+                nimgs++;
+                if (html_attr(nm + 3, te, "src", v, sizeof(v))) check_url(o, &ni, "image", v, &nlocal, &nhttp);
+                else chk_issue(o, &ni, "warning", "empty-url", "An image with no address", NULL);
+                if (!html_attr(nm + 3, te, "alt", v, sizeof(v)) && nalt++ < 10)
+                    chk_issue(o, &ni, "warning", "img-no-alt", "An image without alt text: shown as nothing while images are blocked", NULL);
+            } else if (tl == 6 && !strncasecmp(nm, "script", 6)) script = true;
+            else if (tl == 4 && !strncasecmp(nm, "form", 4)) form = true;
+            t = te;
+        }
+        if (script) chk_issue(o, &ni, "error", "script", "<script> is removed by every mail client", NULL);
+        if (form) chk_issue(o, &ni, "warning", "form", "<form> does not work in Gmail and Outlook", NULL);
+    }
+    if (mm.has_text && mm.text.data) {                         // indirizzi nel testo semplice
+        const char* t = mm.text.data;
+        const char* te = t + mm.text.len;
+        char v[2048];
+        for (const char* q = t; q < te; q++) {
+            if ((te - q > 7 && !strncasecmp(q, "http://", 7)) || (te - q > 8 && !strncasecmp(q, "https://", 8))) {
+                size_t k = 0;
+                while (q < te && !isspace((unsigned char)*q) && *q != '>' && *q != '"' && *q != ')' && k + 1 < sizeof(v)) v[k++] = *q++;
+                v[k] = '\0';
+                if (url_local(v) && nlocal++ < 20) chk_issue(o, &ni, "error", "local-url", "Points to your development machine or a test domain: the recipient cannot open it", v);
+            }
+        }
+    }
+    jb_printf(o, "],\"links\":%d,\"images\":%d,\"size\":%llu}", nlinks, nimgs, (unsigned long long)n);
+    mime_free(&mm);
+}
+
 int mail_web(MailStore* m, const char* method, const char* sub, const char* query, JsonBuf* out,
              const char** ctype, const char** extra_headers) {
     bool get = !strcmp(method, "GET") || !strcmp(method, "HEAD");
@@ -1194,6 +1339,14 @@ int mail_web(MailStore* m, const char* method, const char* sub, const char* quer
             jb_printf(out, "{\"ok\":true,\"accepted\":%d", k);
             if (rerr[0]) { jb_lit(out, ",\"warning\":"); jb_str(out, rerr); }
             jb_lit(out, "}");
+            return 200;
+        } else if (id > 0 && !strcmp(end, "/check")) {     // GET .../ID/check: controlli locali (P4.14)
+            if (!get) return 405;
+            size_t n;
+            char* p = load_msg(m, id, &n, NULL);
+            if (!p) { jb_lit(out, "{\"ok\":false,\"error\":\"message not found\"}"); return 404; }
+            mail_check(out, p, n);
+            free(p);
             return 200;
         } else if (*end || id <= 0) return 404;
         if (del) {

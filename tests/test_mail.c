@@ -750,6 +750,72 @@ int main(int argc, char** argv) {
         mail_store_free(ks);
     }
 
+    // ── P4.14: controlli HTML e link, tutti locali ──
+    {
+        char cd[400], ep[500];
+        snprintf(cd, sizeof(cd), "%s/check", tmp);
+        mkdir(cd, 0755);
+        snprintf(ep, sizeof(ep), "%s/1.eml", cd);
+        FILE* f = fopen(ep, "wb");
+        if (f) { fputs("From: Shop <shop@example.com>\r\nTo: bob@example.com\r\nSubject: Ordine\r\nMIME-Version: 1.0\r\n"
+                       "Content-Type: text/html; charset=utf-8\r\n\r\n"
+                       "<p>Ciao <a href=\"http://localhost:8080/order?id=1&amp;x=2\">ordine</a> <a href='/account'>account</a>"
+                       " <a href=\"#\">x</a> <a href=\"javascript:void(0)\">y</a> <a href=\"https://shop.example.org/ok\">ok</a>"
+                       " <img src=\"https://cdn.example.org/logo.png\"> <img src=\"https://cdn.example.org/a.png\" alt=\"\">"
+                       " <img src=\"images/b.png\" alt=\"b\"> <a href=\"http://www.example.org\">http</a> <a href=\"https://app.test/x\">t</a>"
+                       "<script>alert(1)</script></p>\r\n", f); fclose(f); }
+        snprintf(ep, sizeof(ep), "%s/2.eml", cd);
+        f = fopen(ep, "wb");
+        if (f) { fputs("From: Shop <shop@example.com>\r\nTo: bob@example.com\r\nSubject: Ok\r\nDate: Fri, 11 Dec 2026 10:00:00 +0000\r\n"
+                       "Message-ID: <1@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n"
+                       "--b\r\nContent-Type: text/plain\r\n\r\nVedi https://shop.example.org/o/1\r\n"
+                       "--b\r\nContent-Type: text/html\r\n\r\n<p><a href=\"https://shop.example.org/o/1\">o</a><img src=\"https://cdn.example.org/l.png\" alt=\"Logo\"></p>\r\n"
+                       "--b--\r\n", f); fclose(f); }
+        snprintf(ep, sizeof(ep), "%s/3.eml", cd);
+        f = fopen(ep, "wb");
+        if (f) { fputs("From: a@example.com\r\nSubject: s\r\nDate: Fri, 11 Dec 2026 10:00:00 +0000\r\nMessage-ID: <3@x>\r\n\r\n"
+                       "Reset: http://127.0.0.1:8000/reset?t=abc\r\n", f); fclose(f); }
+        char e2[200];
+        MailStore* ks = mail_store_open(cd, e2, sizeof(e2));
+        JsonBuf out = {0};
+        const char* ct;
+        const char* xh;
+        int st = ks ? mail_web(ks, "GET", "/api/messages/1/check", "", &out, &ct, &xh) : 0;
+        const char* o = out.data ? out.data : "";
+        CHECK(st == 200 && strstr(o, "\"check\":\"no-date\"") && strstr(o, "\"check\":\"no-text-part\"") && strstr(o, "\"check\":\"script\""),
+              "check: headers, text part, script (%d): %s", st, o);
+        CHECK(strstr(o, "http://localhost:8080/order?id=1&x=2") && strstr(o, "https://app.test/x") && strstr(o, "\"check\":\"relative-url\",\"message\":\"A relative link")
+              && strstr(o, "\"detail\":\"/account\"") && strstr(o, "\"detail\":\"images/b.png\"") && strstr(o, "javascript-url") && strstr(o, "That points to") == NULL,
+              "check: local, relative and javascript links: %s", o);
+        CHECK(strstr(o, "\"check\":\"img-no-alt\"") && strstr(o, "\"links\":7,\"images\":3") && strstr(o, "\"detail\":\"http://www.example.org\"")
+              && !strstr(o, "shop.example.org/ok"), "check: alt text, counts, http info, clean links not reported: %s", o);
+        // una sola img senza alt (alt="" conta come presente)
+        const char* a1 = strstr(o, "img-no-alt");
+        CHECK(a1 && !strstr(a1 + 1, "img-no-alt"), "alt=\"\" counts as alt text: %s", o);
+        free(out.data);
+        out = (JsonBuf){0};
+        st = mail_web(ks, "GET", "/api/messages/2/check", "", &out, &ct, &xh);
+        CHECK(st == 200 && out.data && strstr(out.data, "\"issues\":[]") && strstr(out.data, "\"links\":1,\"images\":1"), "clean message: no issues (%d): %s", st, out.data ? out.data : "");
+        free(out.data);
+        out = (JsonBuf){0};
+        st = mail_web(ks, "GET", "/api/messages/3/check", "", &out, &ct, &xh);
+        CHECK(st == 200 && out.data && strstr(out.data, "http://127.0.0.1:8000/reset?t=abc") && strstr(out.data, "\"check\":\"no-subject\"") == NULL,
+              "a local address in the plain-text part: %d %s", st, out.data ? out.data : "");
+        free(out.data);
+        out = (JsonBuf){0};
+        st = mail_web(ks, "GET", "/api/messages/99/check", "", &out, &ct, &xh);
+        CHECK(st == 404, "check of a missing message: 404 (%d)", st);
+        free(out.data);
+        out = (JsonBuf){0};
+        CHECK(mail_web(ks, "POST", "/api/messages/1/check", "", &out, &ct, &xh) == 405, "check is GET only");
+        free(out.data);
+        out = (JsonBuf){0};
+        st = mail_web(ks, "GET", "/", "", &out, &ct, &xh);
+        CHECK(st == 200 && out.data && strstr(out.data, "data-t=\"check\"") && strstr(out.data, "Checks"), "the page has a Checks tab");
+        free(out.data);
+        mail_store_free(ks);
+    }
+
     // ── P4.14: conservazione anche per spazio: i più vecchi se ne vanno, il più recente resta sempre ──
     {
         char kd[400], ep[500];

@@ -15,6 +15,12 @@
   fa fallire il test. Il controllo ora distingue la `connect` UDP che serve solo a leggere l'indirizzo di rete (nessun
   pacchetto) da un invio vero.
 
+- **Controlli della posta catturata (P4.14)**: la scheda *Checks* della casella (`/.segvault/mail/`) e
+  `GET /.segvault/mail/api/messages/ID/check` segnalano, senza collegarsi a nulla, i link e le immagini che puntano al
+  computer di sviluppo (localhost, 127.0.0.1, reti private, domini `.test` / `.localhost`), gli indirizzi relativi,
+  vuoti o `javascript:`, le immagini senza `alt`, `<script>` e `<form>`, l'HTML senza alternativa di testo, l'HTML
+  oltre 102 KB che Gmail taglia, i messaggi troppo grandi e le intestazioni mancanti (From, Subject, Date).
+
 ## 1.9.0 — 2026-12-11
 
 Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Funzioni spaziali, `LOAD DATA INFILE`,

@@ -44,7 +44,7 @@ parallelo, C alla fine.
 
 ### Fase 0 — veloci (1-2 sessioni)
 - [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
-- [~] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione
+- [~] **P4.14** posta: pannello nella GUI, una casella per sito (fatti: inoltro a un SMTP vero, conservazione per dimensione, controlli HTML e link)
 - [~] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello
 - [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
 - [~] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
@@ -1307,7 +1307,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | Web — HTTP/2, reverse proxy for Vite / Next (WebSocket) | ✓ / ✓ | n/d / ✗ manual | n/d / ✗ | n/d / n/d |
 | Web — Node / Python / Go runtimes and workers | ✗ proxy only, no process manager (P4.10) | ✗ | ✗ | ✓ multi-version |
 | Web — Redis-compatible cache | ✗ (P4.11) | ✗ | ✗ | n/d |
-| Web — mail catcher | ✓ SMTP + live web UI (SSE) + JSON API; no release to a real SMTP, no GUI pane (P4.14) | Partial: Mercury MTA (Windows) | n/d | ✓ Mailpit |
+| Web — mail catcher | ✓ SMTP + live web UI (SSE) + JSON API, release to a real SMTP, size retention, local HTML / link checks; no GUI pane, no per-site mailbox (P4.14) | Partial: Mercury MTA (Windows) | n/d | ✓ Mailpit |
 | Web — public sharing tunnel | ✗ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
 | **DX — footprint / install** | ✓ single exe (server 1.4 MB, GUI 3.4 MB on Windows), PHP separate | installer / zip, full Apache + MariaDB + Perl + Tomcat bundle | 52.7 MB self-extractor, portable | installer, portable folder |
 | DX — one-click apps | ✗ (P4.9) | ✗ | ✗ | ✓ WordPress / Laravel / Symfony / Drupal |
@@ -1558,6 +1558,13 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     del nome e delle CA, su Windows `org.openssl.winstore:` da OpenSSL 3.2), `relay_message` in `src/server/mail.c`
     (AUTH PLAIN / LOGIN solo dopo STARTTLS, "." raddoppiato, Return-Path / X-SegVault-Rcpt tolti). Test con un SMTP
     finto in `tests/test_mail.c` (70). **Restano:** pannello nella GUI, casella per sito (sopra), controlli HTML e link.
+  - **2026-12-11:** controlli HTML e link fatti, tutti locali (niente rete, quindi anche sotto `make test-offline`):
+    `GET .../api/messages/ID/check` (`mail_check` in `src/server/mail.c`) e la scheda *Checks* della pagina.
+    Intestazioni mancanti (From errore; Subject, Date avviso; Message-ID info), solo HTML senza testo, dimensione
+    (10 / 25 MB), HTML oltre 102 KB (Gmail lo taglia), `<img>` senza `alt`, indirizzi relativi, vuoti, `#`,
+    `javascript:`, verso la macchina di sviluppo (localhost, 127.x, reti private, `.test` / `.localhost` / `.local`…,
+    anche nel testo semplice), `http:` in chiaro, `<script>`, `<form>`. Test in `tests/test_mail.c` (messaggio pieno di
+    errori, messaggio pulito senza segnalazioni, 404, 405). **Restano:** pannello nella GUI, casella per sito (sopra).
 
 - [ ] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).
