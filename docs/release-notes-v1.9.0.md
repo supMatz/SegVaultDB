@@ -1,21 +1,40 @@
 # SegVault 1.9.0
 
-**Più compatibilità con MySQL.** Arrivano le funzioni spaziali, `LOAD DATA INFILE`, gli avvisi di MySQL per i valori
-corretti, l'aritmetica `UNSIGNED`, nomi lunghi fino a 64 caratteri e la collation modificabile dopo la creazione. In
-più c'è un pannello dei siti nella GUI, e `REPEATABLE READ` diventa il livello predefinito, come in MySQL.
+**Più compatibilità con MySQL.** Arrivano le funzioni spaziali con l'indice `SPATIAL`, `LOAD DATA INFILE`, gli avvisi
+di MySQL per i valori corretti, l'aritmetica `UNSIGNED`, nomi lunghi fino a 64 caratteri e la collation modificabile
+dopo la creazione. `REPEATABLE READ` diventa il livello predefinito, come in MySQL.
+
+**Più facile da adottare.** L'interfaccia parla italiano. Un pannello dei siti nella GUI importa siti e impostazioni
+PHP da XAMPP, Laragon e UniServerZ. La posta catturata ha i suoi controlli.
 
 **Dati:** una cartella dei dati della 1.8.x si apre così com'è e il catalogo passa al formato v9 (eventi, nomi
 lunghi). Dopo l'aggiornamento la 1.8.x non la apre più: fate un backup prima di passare.
 
 ## Novità
 
+- **Interfaccia in italiano (P4.15).**
+  - Nuova voce *Impostazioni › Aspetto › Lingua*: Automatica, English o Italiano. In automatico segue la lingua del
+    sistema.
+  - Sono tradotti i menu, il menu contestuale, le impostazioni, la barra di stato e i pannelli Server e Siti.
+  - Le stringhe non ancora tradotte restano in inglese.
+- **Passaggio da XAMPP, Laragon e UniServerZ (P4.13).**
+  - Quando SegVault trova un'installazione, la scheda *Siti* mostra *Importa da XAMPP* (o da Laragon, o da UniServerZ).
+  - I virtual host di Apache e le cartelle di `htdocs` / `www` diventano siti di SegVault per riferimento, senza copiare
+    file.
+  - Nel `php.ini` del PHP in uso arrivano i limiti, la gestione degli errori, il fuso orario e le estensioni presenti.
+  - Il riepilogo, con il motivo di ogni sito saltato, va in `server.ini.import.txt`.
+  - I database per ora si spostano con mysqldump e *Importa SQL*.
 - **Funzioni spaziali (P4.2, primo passo).**
   - Valori nel formato interno di MySQL (SRID + WKB): i client ricevono gli stessi byte.
   - Lettura e scrittura WKT, WKB e GeoJSON.
   - `ST_X` / `ST_Y` / `ST_Latitude` / `ST_Longitude`, `ST_SRID`.
   - `ST_Distance` (Vincenty su WGS84) e `ST_Distance_Sphere`.
   - Le funzioni `MBR*`, `ST_Contains` / `ST_Within` / `ST_Intersects`, `ST_Area`, `ST_Length`.
-  - L'indice `SPATIAL` arriverà più avanti.
+- **Indice `SPATIAL` (P4.2, secondo passo).**
+  - `SPATIAL KEY` / `SPATIAL INDEX` e `CREATE SPATIAL INDEX` creano un R-tree in memoria.
+  - Il planner usa l'indice con le funzioni `MBR*` e con `ST_Contains`, `ST_Within`, `ST_Intersects` e `ST_Equals`
+    applicate a una geometria costante.
+  - Il risultato è identico a quello della scansione completa. `EXPLAIN` mostra "Spatial index scan".
 - **`LOAD DATA [LOCAL] INFILE` (P4.6).** Importa CSV e TSV come MySQL, anche da file grandi.
 - **Import dei dump compressi (P4.6).**
   - Si importano i file `.sql.gz`.
@@ -38,6 +57,19 @@ lunghi). Dopo l'aggiornamento la 1.8.x non la apre più: fate un backup prima di
 - **Pannello dei siti nella GUI.**
   - Una scheda per ogni sito.
   - Procedura *New site* in tre passi, con database e `.env` facoltativi.
+- **Controlli della posta catturata (P4.14).**
+  - Si trovano nella scheda *Checks* della casella e in `GET /.segvault/mail/api/messages/ID/check`.
+  - Senza collegarsi a nulla, segnalano:
+    - i link e le immagini che puntano al computer di sviluppo;
+    - le immagini senza `alt`;
+    - l'HTML senza alternativa di testo;
+    - l'HTML oltre i 102 KB, che Gmail taglia;
+    - le intestazioni mancanti.
+- **Le app seguono la porta MySQL (P4.22).** Se la porta MySQL cambia, all'avvio successivo SegVault aggiorna:
+  - `DB_PORT` nei `.env` dei siti;
+  - l'host nei `wp-config.php` di WordPress.
+- **Nessuna telemetria, verificata anche per la GUI (P4.23).** Il test della rete ora avvia anche la GUI e fallisce se
+  la GUI apre una connessione verso l'esterno.
 - **Motore.**
   - Lo stato globale è stato raccolto in `EngineState`, il primo passo verso più scrittori in parallelo.
   - Le letture concorrenti tornano alla velocità della 1.8.1.
