@@ -538,5 +538,5 @@
 { "Removed from the list (the folder is untouched)", "Tolto dall'elenco (la cartella non \xc3\xa8 toccata)" },
 { "PHP version saved", "Versione di PHP salvata" },
 { "Import from %s", "Importa da %s" },
-{ "%d sites imported from %s (%d skipped); details in %.200s.import.txt. Databases: mysqldump there, then Import SQL here.", "%d siti importati da %s (%d saltati); dettagli in %.200s.import.txt. Database: mysqldump l\xc3\xac, poi Importa SQL qui." },
+{ "%d sites imported from %s (%d skipped), %d php.ini settings; details in %.200s.import.txt. Databases: mysqldump there, then Import SQL here.", "%d siti importati da %s (%d saltati), %d impostazioni di php.ini; dettagli in %.200s.import.txt. Database: mysqldump l\xc3\xac, poi Importa SQL qui." },
 { "The change was refused", "La modifica \xc3\xa8 stata rifiutata" },

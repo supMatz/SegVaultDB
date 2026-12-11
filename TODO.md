@@ -1541,8 +1541,9 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     already a virtual host, already in SegVault). Sites go into `server.ini` by reference; `migrate_apply_php_ini` brings
     the key settings (limits, errors, time zone...) and the `extension=` lines whose DLL / `.so` exists into SegVault's
     php.ini. The Sites tab shows *Import from XAMPP* when one is found and writes the full report next to `server.ini`
-    (`server.ini.import.txt`). Test: `tests/test_migrate.c`. **Still open:** pulling the databases over the MySQL
-    protocol (now the report says mysqldump + Import SQL), a php.ini button in the GUI, the MariaDB acceptance test.
+    (`server.ini.import.txt`); the same click writes the php.ini settings into the php.ini of the php-cgi in use (created
+    from `php.ini-development` if missing) and restarts. Test: `tests/test_migrate.c`. **Still open:** pulling the
+    databases over the MySQL protocol (now the report says mysqldump + Import SQL), the MariaDB acceptance test.
 
 - [~] **P4.14 `[UX]` Mail catcher below Mailpit: no live updates, no release to a real SMTP server, no checks** — `[code]` · **Size:** `S` · **Deps:** `none`
   - **Where:** `src/server/mail.c` (SMTP capture, web page with search at `:701`, JSON API); no SSE / WebSocket, relay or retention code in the file (grep).
