@@ -8,6 +8,13 @@
   subito prima di una migrazione sbagliata: le transazioni confermate fino a quell'istante restano, le successive
   spariscono, e i dati di prima finiscono in `before-restore`. Per ora dall'API C (`db_restore_at`); comando SQL e
   pulsante nella GUI arriveranno dopo.
+- **Ordine dall'indice anche per testi e date** (P1.15): `ORDER BY … LIMIT`, `MIN` / `MAX` e gli intervalli
+  (`BETWEEN`, `>=`, `<`) su colonne `VARCHAR`, `CHAR`, `TEXT`, `DATE` e `DATETIME` indicizzate leggono l'albero
+  su disco invece di tutta la tabella, anche dopo le scritture (prima solo le colonne intere). Sulle colonne senza
+  distinzione di maiuscole l'ordine è quello di sempre, accenti compresi.
+- **`BIGINT UNSIGNED` oltre 2^63**: `ORDER BY … LIMIT`, `MIN` / `MAX` e gli intervalli su una colonna indicizzata
+  potevano mettere i valori da 9 223 372 036 854 775 808 in su prima dei piccoli. Ora quelle colonne si leggono
+  senza l'ordine dell'albero e il risultato è giusto.
 - **Intervalli e `ORDER BY … LIMIT` veloci anche dopo le scritture** (P1.15): dopo la prima scrittura su una
   tabella, gli intervalli (`BETWEEN`, `>`, `<`), `ORDER BY … LIMIT` e `MIN` / `MAX` sulle colonne intere
   indicizzate leggevano tutta la tabella fino al checkpoint successivo. Ora uniscono in ordine l'albero su disco e le

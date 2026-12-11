@@ -604,6 +604,7 @@ static void find_range(SelectPlan* p, int s, ExprVec* conds) {
             if (p->range_col[s] >= 0 && p->range_col[s] != ci) continue;
             DataType t = ts->columns[ci].type;
             if ((!is_int_type(t) && !is_text_type(t)) || !col_is_indexed(ts, ci)) continue;
+            if (is_int_type(t) && !int_signed_order(&ts->columns[ci])) continue;   // BIGINT UNSIGNED: chiavi da 2^63 negative
             // colonna < chiave (o chiave > colonna): estremo superiore
             bool upper = (w->op == OP_LT || w->op == OP_LE) != (side == 1);
             ASTExpr** slot = upper ? &p->range_hi[s] : &p->range_lo[s];
@@ -696,42 +697,45 @@ bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
             bv[k]->str = keep[k];
         }
     }
-    // P1.15: albero su disco con chiavi intere ordinate e nessun indice completo in memoria (dopo un riavvio): l'intervallo
-    // dall'albero, senza costruire l'indice leggendo tutta la tabella (5 milioni di righe: 340 ms per 1 000 righe)
-    // Dopo una scrittura l'albero vive nell'indice pigro (base + modifiche in memoria): l'intervallo da lì
-    int ti = numeric ? tree_for(S->ts, ci) : -1;
-    MemIndex* have = numeric ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name) : NULL;
-    bool lazy = have && have->base_root && (have->base_fl & TREE_ORD);
-    if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD))) && !heap_snapshot_active(S->ts->root_page_id)) {
+    // P1.15: albero su disco con chiavi ordinate (intere TREE_ORD, di testo TREE_TXT) e nessun indice completo in memoria
+    // (dopo un riavvio): l'intervallo dall'albero, senza costruire l'indice leggendo tutta la tabella (5 milioni di righe:
+    // 340 ms per 1 000 righe). Dopo una scrittura l'albero vive nell'indice pigro (base + modifiche in memoria): da lì
+    uint8_t want = numeric ? TREE_ORD : TREE_TXT;
+    bool fold = col_is_ci(S->ts, ci);                                  // piegata: la chiave cercata deve essere UTF-8 corretto
+    if (!numeric && fold && ((bx[0] && !tkey_txt_ok(keep[0], true)) || (bx[1] && !tkey_txt_ok(keep[1], true)))) want = 0;
+    int ti = want ? tree_for(S->ts, ci) : -1;
+    MemIndex* have = want ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name) : NULL;
+    bool lazy = have && have->base_root && (have->base_fl & want);
+    if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & want))) && !heap_snapshot_active(S->ts->root_page_id)) {
         bool dups = lazy ? (have->base_fl & TREE_DUPS) != 0 : (S->ts->tree_ci[ti] & TREE_DUPS) != 0;
-        {
-            char lb[24], hb[40];
-            const char* lk = NULL, *hk = NULL;
-            if (bx[0]) {
-                double d = lo.is_int ? (double)lo.inum : ceil(lo.num);
-                long long v = lo.is_int ? lo.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
-                snprintf(lb, sizeof(lb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
-                lk = lb;
-            }
-            if (bx[1]) {
-                double d = hi.is_int ? (double)hi.inum : floor(hi.num);
-                long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
-                snprintf(hb, sizeof(hb), "%016llx%s", (unsigned long long)v ^ 0x8000000000000000ULL,
-                         dups ? TREE_DUPS_HI : "");
-                hk = hb;
-            }
-            RidAcc acc = { NULL, 0, 0, false };
-            bool read = lazy ? mi_tree_walk(have, lk, hk, false, rid_acc_cb, &acc)
-                             : bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc);
-            if (read && !acc.oom) {
-                *rids = acc.r;
-                *n = acc.n;
-                return true;
-            }
-            free(acc.r);
-            if (!lazy && !read) tree_mark_bad(S->ts->tree_root[ti]);
-            return false;
+        char lb[24], hb[EV_STR_MAX + 1 + sizeof(TREE_DUPS_HI)];
+        const char* lk = NULL, *hk = NULL;
+        if (bx[0] && numeric) {
+            double d = lo.is_int ? (double)lo.inum : ceil(lo.num);
+            long long v = lo.is_int ? lo.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
+            snprintf(lb, sizeof(lb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
+            lk = lb;
+        } else if (bx[0]) lk = keep[0];                                // (con una voce per riga: chiave + \x01..., dopo)
+        if (bx[1] && numeric) {
+            double d = hi.is_int ? (double)hi.inum : floor(hi.num);
+            long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
+            snprintf(hb, sizeof(hb), "%016llx%s", (unsigned long long)v ^ 0x8000000000000000ULL, dups ? TREE_DUPS_HI : "");
+            hk = hb;
+        } else if (bx[1]) {
+            snprintf(hb, sizeof(hb), "%s%s", keep[1], dups ? TREE_DUPS_HI : "");
+            hk = hb;
         }
+        RidAcc acc = { NULL, 0, 0, false };
+        bool read = lazy ? mi_tree_walk(have, lk, hk, false, rid_acc_cb, &acc)
+                         : bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc);
+        if (read && !acc.oom) {
+            *rids = acc.r;
+            *n = acc.n;
+            return true;
+        }
+        free(acc.r);
+        if (!lazy && !read) tree_mark_bad(S->ts->tree_root[ti]);
+        return false;
     }
     MemIndex* ix = mi_get(p->x, db->name, S->ts, ci);
     return ix && mi_range(ix, numeric, bx[0] ? &lo : NULL, bx[1] ? &hi : NULL, rids, n);

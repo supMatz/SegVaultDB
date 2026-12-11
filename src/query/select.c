@@ -124,6 +124,12 @@ void ev_from_oval(EvalVal* v, const OVal* o) {
     v->is_unsigned = o->is_unsigned;
 }
 
+// P1.15: colonna che un albero su disco può dare in ordine (ORDER BY ... LIMIT, MIN/MAX): interi (chiavi TREE_ORD;
+// BIGINT UNSIGNED no: da 2^63 i valori sono salvati negativi e l'albero li darebbe per primi) e testo (TREE_TXT)
+static bool tree_order_col(const Column* col) {
+    return int_signed_order(col) || is_text_type(col->type);
+}
+
 int key_cmp(const SortKey* a, const SortKey* b) {
     if (a->null || b->null) return a->null == b->null ? 0 : a->null ? -1 : 1;   // NULL per primi
     if (a->is_int && b->is_int) return a->inum < b->inum ? -1 : a->inum > b->inum;
@@ -1024,7 +1030,7 @@ static bool plan_load(SelectPlan* p) {
             scan_max = (long)n->select_stmt.offset + n->select_stmt.limit;
         if (p->batch > 0) scan_max = p->batch;            // a blocchi (mai insieme a LIMIT: vedi plan_streamable)
     }
-    // P1.15: ORDER BY colonna intera indicizzata [DESC] LIMIT n su una tabella: le righe nell'ordine dell'albero su
+    // P1.15: ORDER BY colonna intera o di testo indicizzata [DESC] LIMIT n su una tabella: le righe nell'ordine dell'albero su
     // disco finché OFFSET + LIMIT passano i filtri (l'ordinamento di dopo le rimette in fila: stesso risultato). Prima
     // si leggeva tutta la tabella (5 milioni di righe: 870 ms per 10 righe). ASC su una colonna che ammette NULL no
     // (i NULL vengono prima e l'albero non li ha); se l'albero finisce prima, la lettura normale
@@ -1044,7 +1050,7 @@ static bool plan_load(SelectPlan* p) {
             bool desc = n->select_stmt.order_desc && n->select_stmt.order_desc[0];
             const Column* col = &p->src[0].ts->columns[c];
             bool nullable = col->nullable && !col->primary_key;
-            if ((col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) && (desc || !nullable)) {
+            if (tree_order_col(col) && (desc || !nullable)) {
                 olim_col = c;
                 olim_desc = desc;
                 olim_need = (long)n->select_stmt.offset + n->select_stmt.limit;
@@ -1069,14 +1075,14 @@ static bool plan_load(SelectPlan* p) {
             bool desc = n->select_stmt.order_desc && n->select_stmt.order_desc[0];
             const Column* col = &p->src[0].ts->columns[c];
             bool nullable = col->nullable && !col->primary_key;
-            if ((col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) && (desc || !nullable)) {
+            if (int_signed_order(col) && (desc || !nullable)) {   // (PTop: int64 con segno)
                 ptop_col = c;
                 ptop_desc_ = desc;
                 ptop_need = (long)n->select_stmt.offset + n->select_stmt.limit;
             }
         }
     }
-    // SELECT MIN(c) / MAX(c) FROM t [WHERE ...] con c intera indicizzata: la prima riga dell'albero (crescente per MIN,
+    // SELECT MIN(c) / MAX(c) FROM t [WHERE ...] con c intera o di testo indicizzata: la prima riga dell'albero (crescente per MIN,
     // decrescente per MAX) che passa i filtri basta (i NULL non contano negli aggregati; nessuna riga: la lettura normale)
     {
         const ASTNode* n = p->n;
@@ -1089,7 +1095,7 @@ static bool plan_load(SelectPlan* p) {
             !p->src[0].is_view && p->src[0].ts) {
             int c = BOUND_COL(a->args[0]->bound);
             const Column* col = &p->src[0].ts->columns[c];
-            if (col->type == SV_TYPE_INT || col->type == SV_TYPE_BIGINT) {
+            if (tree_order_col(col)) {
                 olim_col = c;
                 olim_desc = !strcmp(a->func, "MAX");
                 olim_need = 1;
@@ -1185,8 +1191,8 @@ static bool plan_load(SelectPlan* p) {
             if (s == 0 && olim_col >= 0 && db) {
                 int ti = tree_for(S->ts, olim_col);
                 MemIndex* have = mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[olim_col].name);
-                bool lazy = have && have->base_root && (have->base_fl & TREE_ORD);   // dopo una scrittura: base + memoria
-                if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD))) && !heap_snapshot_active(S->ts->root_page_id)) {
+                bool lazy = have && have->base_root && (have->base_fl & (TREE_ORD | TREE_TXT));   // dopo una scrittura: base + memoria
+                if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & (TREE_ORD | TREE_TXT)))) && !heap_snapshot_active(S->ts->root_page_id)) {
                     OlimCtx oc = { p, s, hf, &ec, cur, &cap, {0}, used_after_read(p, s), tuple_create(S->ts->num_columns),
                                    NULL, SV_PAGE_SIZE + 64, olim_need, true };
                     oc.sbuf = sv_malloc(oc.scap);
