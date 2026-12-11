@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **Adminer e phpMyAdmin nella CI** (P3.13): `tests/compat/webapps.sh` avvia `segvault-server`, crea un database di
+  prova e visita le pagine principali di Adminer 6.3.2 e phpMyAdmin 5.2.3, poi esporta e reimporta il dump. Trovati e
+  corretti `SHOW PRIVILEGES` (mancava) e `SHOW GRANTS` / `SHOW GRANTS FOR root` per l'amministratore, che ora
+  restituisce `GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION` invece di un errore.
 - **Java (Connector/J) nella CI**: le variabili di sistema che il driver MySQL legge alla connessione
   (`@@init_connect`, `@@net_buffer_length`, `@@query_cache_type`, `@@tx_read_only` e altre) ora esistono anche
   per il motore. MariaDB Connector/J 4 rifiuta la CA locale del server: con lui serve `sslMode=trust` (o

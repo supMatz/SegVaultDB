@@ -374,6 +374,7 @@ int main(void) {
     t("SHOW CREATE DATABASE wp", "#1");
     t("SHOW DATABASES LIKE 'w%'", "wp");
     t("SHOW ENGINES", "#1");
+    t("SHOW PRIVILEGES", "#29");  // P3.13: la pagina utente di Adminer elenca i privilegi da qui
     t("SHOW COLLATION LIKE 'utf8mb4_general%'", "#1");
     t("SHOW WARNINGS", "#0");
 
