@@ -276,7 +276,7 @@ const char* app_window_dashboard_url(AppWindow* app);  // "" se il server è fer
 // (forced = START_EDITOR / START_SERVER dalla riga di comando, -1 = usa l'impostazione)
 void app_window_startup(AppWindow* app, int forced);
 
-// passa all'editor o al server (il server parte solo se il motore è libero e senza transazioni aperte)
+// passa all'editor o alla pagina del server, senza avviarlo: lo avvia l'utente (pulsante, menu) o --server
 void app_window_set_mode(AppWindow* app, AppMode mode);
 
 // salva il contenuto dell'editor per la prossima sessione (da chiamare prima di chiudere)
