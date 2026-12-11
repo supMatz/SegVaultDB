@@ -10,6 +10,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <strings.h>
+#include <math.h>
 
 static int g_indent = 4;   // spazi per livello (Settings)
 #define INDENT g_indent
@@ -1420,8 +1421,23 @@ static void draw_span(SpanCtx* c, int from, int to, Color color, FontStyle style
     int chars = count_chars(s, n);
     int x = c->x0 + c->col * c->tb->char_w;
     int w = chars * c->tb->char_w;
-    if (x + w >= c->clip_l && x <= c->clip_r)
-        platform_draw_text_ex(c->win, s, n, (Point){x, c->y}, color, c->tb->font_size, style);
+    if (x + w >= c->clip_l && x <= c->clip_r) {
+        // con la scala diversa da 1 il font avanza di una larghezza non multipla di char_w (arrotondato in unità
+        // logiche): disegnato tutto insieme il pezzo finiva più lungo o più corto della griglia e il pezzo
+        // successivo ("(", ",") entrava nelle lettere prima. Ogni carattere va allora nella sua colonna
+        if (fabsf(platform_ui_scale(c->win) - 1.0f) < 0.001f) {
+            platform_draw_text_ex(c->win, s, n, (Point){x, c->y}, color, c->tb->font_size, style);
+        } else {
+            for (int i = 0; i < n;) {
+                int k = 1;
+                while (i + k < n && is_cont(s[i + k])) k++;
+                if (s[i] != ' ' && x + c->tb->char_w >= c->clip_l && x <= c->clip_r)
+                    platform_draw_text_ex(c->win, s + i, k, (Point){x, c->y}, color, c->tb->font_size, style);
+                x += c->tb->char_w;
+                i += k;
+            }
+        }
+    }
     c->col += chars;
 }
 
