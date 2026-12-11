@@ -74,6 +74,12 @@ lunghi). Dopo l'aggiornamento la 1.8.x non la apre più: fate un backup prima di
   più alle lettere precedenti.
 - **Nessuna telemetria, verificata anche per la GUI (P4.23).** Il test della rete ora avvia anche la GUI e fallisce se
   la GUI apre una connessione verso l'esterno.
+- **Tutto dalla finestra, senza terminale (P4.24).** La vista Siti ha un pannello *Strumenti*: per PHP, Composer,
+  Node.js, Git e VS Code mostra se ci sono e in che versione, apre la pagina di download giusta per il sistema e,
+  su Linux, copia il comando di installazione del gestore di pacchetti (apt, dnf, pacman, zypper). Su Windows
+  *Scarica PHP ora* mette PHP accanto a SegVault e lo usa subito. Se PHP manca, la vista Siti lo dice e offre di
+  prenderlo. Le schede hanno *Apri in VS Code*. I modelli che richiedono Composer aprono getcomposer.org, e se
+  WordPress non si scarica c'è il link per farlo a mano. Ci sono anche i link a WordPress, Laragon e XAMPP.
 - **Motore.**
   - Lo stato globale è stato raccolto in `EngineState`, il primo passo verso più scrittori in parallelo.
   - Le letture concorrenti tornano alla velocità della 1.8.1.

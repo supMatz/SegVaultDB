@@ -81,6 +81,7 @@ parallelo, C alla fine.
 - [ ] **P4.19** aggiornamenti automatici (motore, GUI, runtime PHP)
 - [~] **P4.15** GUI in italiano (catalogo + impostazione Lingua + pannello server tradotti; restano testi d'aiuto lunghi e viste griglia/designer/utenti/schema), poi **P4.16** accessibilità (lettori di schermo)
 - [x] **P4.23** zero telemetria dimostrata da un test (fatto il 2026-12-11: anche la GUI)
+- [x] **P4.24** GUI senza terminale: pannello *Strumenti* (PHP, Composer, Node.js, Git, VS Code: trovati o no, versione, pagina di download, comando del gestore di pacchetti), PHP scaricato con un clic su Windows, avviso "PHP non installato", *Apri in VS Code* sulle schede, link a WordPress / Laragon / XAMPP (fatto il 2026-12-11)
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
 
 ### Dopo (nicchia o qualità del codice)
