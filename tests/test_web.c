@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include "harness.h"
 
@@ -684,6 +685,31 @@ int main(int argc, char** argv) {
         CHECK(sv_busy_port(err) == bp, "busy port read from the error: %d (%s)", sv_busy_port(err), err);
         CHECK(sv_busy_port("cannot listen on 127.0.0.1:8484 (port in use?)") == 8484 && sv_busy_port("socket() failed") == 0 &&
               sv_busy_port(NULL) == 0, "busy port from the other messages");
+        // P4.22: la porta la tiene un altro SegVault -> il suo pid, e lo si chiude (solo se è davvero SegVault)
+        CHECK(sv_busy_segvault_pid("port 8484 (web) is in use by segvault-server (pid 4242)") == 4242 &&
+              sv_busy_segvault_pid("port 8484 (web) is in use by SegVault.exe (pid 77)") == 77 &&
+              sv_busy_segvault_pid("port 8484 (web) is in use by nginx (pid 4242)") == 0 &&
+              sv_busy_segvault_pid("cannot listen on 127.0.0.1:8484 (port in use?)") == 0 && sv_busy_segvault_pid(NULL) == 0,
+              "pid of the other SegVault read from the error");
+        {
+            char own[96];
+            snprintf(own, sizeof(own), "port 1 (web) is in use by segvault (pid %d)", (int)getpid());
+            CHECK(sv_busy_segvault_pid(own) == 0, "our own pid is never offered");
+            pid_t sv = fork();
+            if (sv == 0) { prctl(PR_SET_NAME, "segvault-dummy"); for (;;) pause(); }
+            pid_t notsv = fork();
+            if (notsv == 0) { prctl(PR_SET_NAME, "not-ours"); for (;;) pause(); }
+            usleep(50000);
+            char se[300] = "";
+            bool refused = !sv_stop_segvault(notsv, 500, se, sizeof(se));
+            CHECK(refused && strstr(se, "not SegVault") && kill(notsv, 0) == 0, "a process that is not SegVault is left alone: %s", se);
+            se[0] = '\0';
+            bool stopped = sv_stop_segvault(sv, 3000, se, sizeof(se));
+            int wst = 0;
+            CHECK(stopped && waitpid(sv, &wst, 0) == sv && WIFSIGNALED(wst) && WTERMSIG(wst) == SIGTERM,
+                  "the notsv SegVault is closed with SIGTERM: %s", se);
+            kill(notsv, SIGKILL); waitpid(notsv, NULL, 0);
+        }
         int np = sv_next_free_port("127.0.0.1", bp);
         int hold = socket(AF_INET, SOCK_STREAM, 0);
         struct sockaddr_in ha = { .sin_family = AF_INET, .sin_port = htons((uint16_t)np), .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };

@@ -9,6 +9,11 @@ spaziali con indice `SPATIAL`, `LOAD DATA INFILE`, avvisi e aritmetica `UNSIGNED
 collation modificabile, pannello dei siti con import da XAMPP / Laragon / UniServerZ, controlli della posta catturata e
 `REPEATABLE READ` predefinito. Il catalogo passa al formato v9: una cartella della 1.8.x si apre e viene aggiornata.
 
+- Editor SQL: con la scala dell'interfaccia diversa da 100% (Impostazioni) parentesi e virgole non si sovrappongono
+  più alle lettere precedenti; ogni carattere viene disegnato nella sua colonna.
+- Porte occupate (P4.22): se la porta la tiene un altro SegVault aperto, il pannello offre *Chiudi l'altro SegVault*
+  e riavvia il servizio sulla stessa porta.
+
 - **Passaggio da XAMPP, Laragon e UniServerZ (P4.13, prima parte):** se SegVault trova un'installazione nelle
   cartelle consuete, la scheda *Siti* mostra *Importa da XAMPP* (o Laragon, UniServerZ): i virtual host di Apache e le
   cartelle di `htdocs` / `www` diventano siti di SegVault per riferimento, senza copiare file. Il riepilogo, con i

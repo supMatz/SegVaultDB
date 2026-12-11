@@ -166,7 +166,7 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
     HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
-    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_COUNT
+    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_COUNT
 };
 
 enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY, ACT_ADMIN };
@@ -187,6 +187,7 @@ struct ServerPanel {
     int             fix_port;
     int*            fix_setting;
     int*            fix_enable;
+    int             fix_pid;                // P4.22: la porta la tiene un altro SegVault: "Stop the other SegVault"
     char            url[96], lan_url[96], mysql_addr[96];
     SvStats         stats;
     SvLogEntry      log[SV_LOG_MAX];
@@ -535,6 +536,7 @@ static void port_fix_prepare(ServerPanel* p, const char* err, int* enable) {
     p->fix_port = 0;
     p->fix_setting = NULL;
     p->fix_enable = NULL;
+    p->fix_pid = 0;
     int busy = sv_busy_port(err);
     if (!busy) return;
     int* set = busy == g_settings.server_port ? &g_settings.server_port
@@ -547,6 +549,7 @@ static void port_fix_prepare(ServerPanel* p, const char* err, int* enable) {
     p->fix_port = np;
     p->fix_setting = set;
     p->fix_enable = enable;
+    p->fix_pid = sv_busy_segvault_pid(err);
 }
 
 // un servizio acceso o spento: con il server in funzione cambia solo lui (gli altri non si fermano)
@@ -957,6 +960,11 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
         char lb[48];
         snprintf(lb, sizeof(lb), tr("Use port %d instead"), p->fix_port);
         link_btn(p, HIT_USE_PORT, (Rect){x - 8, y + 2, link_w(p, lb), 24}, lb, true);
+        if (p->fix_pid) {                               // la tiene un SegVault aperto prima (un'altra finestra, un server)
+            char sb[64];
+            snprintf(sb, sizeof(sb), "%s", tr("Stop the other SegVault"));
+            link_btn(p, HIT_STOP_OTHER, (Rect){x - 8 + link_w(p, lb) + 4, y + 2, link_w(p, sb), 24}, sb, true);
+        }
         y += 28;
     }
     y += 14;
@@ -1780,6 +1788,20 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
                 *p->fix_setting = p->fix_port;
                 if (p->fix_enable) *p->fix_enable = 1;
                 p->fix_port = 0;
+                p->fix_setting = p->fix_enable = NULL;
+                p->error[0] = '\0';
+                save_settings(p);
+                if (p->srv) server_panel_stop(p);
+                server_panel_start(p);
+            }
+            break;
+        case HIT_STOP_OTHER:                            // P4.22: l'altro SegVault si chiude, la porta resta questa
+            if (p->fix_pid) {
+                char e[300];
+                bool ok = sv_stop_segvault(p->fix_pid, 10000, e, sizeof(e));
+                if (!ok) { snprintf(p->error, sizeof(p->error), "%s", e); p->fix_pid = 0; break; }
+                if (p->fix_enable) *p->fix_enable = 1;
+                p->fix_port = p->fix_pid = 0;
                 p->fix_setting = p->fix_enable = NULL;
                 p->error[0] = '\0';
                 save_settings(p);

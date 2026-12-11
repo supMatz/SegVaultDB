@@ -204,6 +204,8 @@ bool      sv_port_owner(int port, char* out, size_t outsz);
 // su cui si può ascoltare a bind_addr (0 se nessuna nelle 200 seguenti): per proporre "usa la porta N"
 int       sv_busy_port(const char* err);
 int       sv_next_free_port(const char* bind_addr, int from);
+int       sv_busy_segvault_pid(const char* err);     // P4.22: un altro SegVault tiene la porta? il suo pid
+bool      sv_stop_segvault(int pid, int wait_ms, char* err, size_t errsz);
 
 // token casuale (hex, 2*bytes caratteri + NUL) dalla sorgente casuale del sistema
 bool      sv_random_token(char* out, int bytes);
