@@ -431,6 +431,9 @@ bool        db_set_synchronous(const char* mode);
 // a motore avviato SET GLOBAL cache_size = MB. db_cache_size: quella in uso
 void        db_set_cache_size(long mb);
 long        db_cache_size(void);
+// @@wal_archive (archivio del log acceso) e @@wal_archive_max_mb (il suo limite), P4.4
+bool        db_wal_archive_on(void);
+long long   db_wal_archive_mb(void);
 const char* db_synchronous(void);
 // livello di isolamento della sessione attiva (global: delle sessioni nuove), come @@transaction_isolation
 const char* db_isolation(bool global);

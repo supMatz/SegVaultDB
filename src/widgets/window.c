@@ -467,7 +467,8 @@ void ui_call(void (*fn)(void* arg), void* arg) {
 
 void backup_job(void* a) {
     BackupJob* j = a;
-    j->ok = j->backup ? db_backup(j->path, j->err, j->errn) : db_restore(j->path, j->err, j->errn);
+    j->ok = j->backup ? db_backup(j->path, j->err, j->errn)
+          : j->until ? db_restore_at(j->path, j->until, j->err, j->errn) : db_restore(j->path, j->err, j->errn);
 }
 
 // lettura di un file intero in un thread (CR-A3)

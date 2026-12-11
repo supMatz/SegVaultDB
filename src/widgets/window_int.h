@@ -68,7 +68,7 @@ typedef SvStrBuf SBuf;   // buffer comune (CR-B2); oom: un pezzo è andato perso
 #define BAR_ROW_H  32             // barra comandi (trova / sostituisci / vai alla riga)
 #define BAR_BTN_W  26
 
-typedef struct { const char* path; char* err; size_t errn; bool backup, ok; } BackupJob;
+typedef struct { const char* path; const char* until; char* err; size_t errn; bool backup, ok; } BackupJob;   // until: PITR
 enum { CTXK_NONE = 0, CTXK_GRID, CTXK_EDITOR, CTXK_MENU, CTXK_TREE };
 // ── funzioni condivise fra i file della finestra ──
 int theme_pill_w(AppWindow* app);

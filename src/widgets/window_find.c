@@ -126,6 +126,8 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
         line_edit_set_text(app->bar_input, buf);
         app->bar_input->placeholder = mode == BAR_BACKUP ? "New folder for the backup (all databases, users included)"
                                     : "Backup folder to restore (the current data is kept in before-restore)";
+        if (mode == BAR_RESTORE)                       // P4.4: ripristino a un istante con l'archivio del log
+            set_status(app, STATUS_INFO, "To stop at a moment, add  @ YYYY-MM-DD HH:MM:SS  after the folder (WAL archive on before the backup)", "");
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_IMPORT_CSV || mode == BAR_RUN_FILE || mode == BAR_DUMP) {
         char buf[1100];
@@ -280,18 +282,25 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             break;
         }
         case BAR_BACKUP: case BAR_RESTORE: {
-            char path[1024], err[600], msg[1300];
-            expand_path(in->text, path, sizeof(path));
+            char text[1024], path[1024], err[600], msg[1300];
+            bool backup = app->bar_mode == BAR_BACKUP;
+            snprintf(text, sizeof(text), "%s", in->text);
+            char* until = NULL;                        // "cartella @ istante": ripristino a un istante (P4.4)
+            for (char* a = backup ? NULL : strstr(text, " @ "); a; a = strstr(a + 1, " @ ")) until = a;
+            if (until) { *until = '\0'; until += 3; while (*until == ' ') until++; }
+            if (until && !*until) { in->error = true; return; }
+            expand_path(text, path, sizeof(path));
             size_t pl = strlen(path);
-            while (pl > 1 && (path[pl - 1] == '/' || path[pl - 1] == '\\')) path[--pl] = '\0';
+            while (pl > 1 && (path[pl - 1] == ' ' || path[pl - 1] == '/' || path[pl - 1] == '\\')) path[--pl] = '\0';
             if (!pl) { in->error = true; return; }
             if (busy_guard(app)) return;
-            bool backup = app->bar_mode == BAR_BACKUP;
-            BackupJob bj = { path, err, sizeof(err), backup, false };
+            BackupJob bj = { path, until, err, sizeof(err), backup, false };
             ui_call(backup_job, &bj);                  // fuori dal thread dell'interfaccia (CR-A3)
             bool ok = bj.ok;
-            if (ok) snprintf(msg, sizeof(msg), backup ? "Backup written to %.900s" : "Data restored from %.900s (previous data in before-restore)", path);
-            else snprintf(msg, sizeof(msg), "%s failed: %.600s", backup ? "Backup" : "Restore", err);
+            if (ok && backup) snprintf(msg, sizeof(msg), tr("Backup written to %.900s"), path);
+            else if (ok && until) snprintf(msg, sizeof(msg), tr("Data restored from %.700s as it was at %.60s (previous data in before-restore)"), path, until);
+            else if (ok) snprintf(msg, sizeof(msg), tr("Data restored from %.900s (previous data in before-restore)"), path);
+            else snprintf(msg, sizeof(msg), tr(backup ? "Backup failed: %.600s" : "Restore failed: %.600s"), err);
             set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
             if (ok && !backup) refresh_tree(app);
             if (ok) bar_close(app); else in->error = true;

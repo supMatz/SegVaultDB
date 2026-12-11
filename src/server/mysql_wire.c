@@ -522,7 +522,8 @@ static bool known_sysvar(const char* n, size_t l) {
                                          "interactive_timeout", "autocommit", "transaction", "lc_time_names",
                                          "lc_messages", "long_query_time", "profiling", "big_tables", "div_precision_increment",
                                          "explicit_defaults_for_timestamp", "information_schema_stats_expiry",
-                                         "cte_max_recursion_depth", "lock_wait_timeout", "foreign_key_checks", "synchronous", "cache_size" };
+                                         "cte_max_recursion_depth", "lock_wait_timeout", "foreign_key_checks", "synchronous", "cache_size",
+                                         "wal_archive", "wal_archive_max_mb" };
     char b[80];
     if (l == 0 || l >= sizeof(b)) return false;
     for (size_t i = 0; i < l; i++) b[i] = (char)tolower((unsigned char)n[i]);
@@ -584,6 +585,7 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "sql_mode", 8)) return false;   // P4.5: applicato dal motore
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "synchronous", 11)) return false;   // applicate dal motore
             if ((*c == 'c' || *c == 'C') && !strncasecmp(c, "cache_size", 10)) return false;
+            if ((*c == 'w' || *c == 'W') && !strncasecmp(c, "wal_archive", 11)) return false;   // e wal_archive_max_mb (P4.4)
             if ((*c == 'i' || *c == 'I') && !strncasecmp(c, "isolation", 9)) return false;   // SET TRANSACTION ISOLATION LEVEL, transaction_isolation (P1.19)
         }
         char unk[80];
@@ -659,6 +661,7 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
         while ((isalnum((unsigned char)*q) || *q == '_') && l < sizeof(var) - 1) var[l++] = *q++;
         var[l] = '\0';
         if (!strcasecmp(var, "synchronous") || !strcasecmp(var, "cache_size") || !strcasecmp(var, "foreign_key_checks") ||
+            !strcasecmp(var, "wal_archive") || !strcasecmp(var, "wal_archive_max_mb") ||
             !strcasecmp(var, "identity") || !strcasecmp(var, "last_insert_id") ||
             !strcasecmp(var, "warning_count") || !strcasecmp(var, "error_count") ||
             !strcasecmp(var, "transaction_isolation") || !strcasecmp(var, "tx_isolation"))

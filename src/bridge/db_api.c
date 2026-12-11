@@ -561,6 +561,7 @@ static QueryResult* lock_error(int why) {
 }
 
 // a fine statement, senza transazione aperta, i lock si liberano subito
+static void stmt_tail(bool write_log);
 static void release_if_autocommit(void) {
     if (!g_db.exec_ctx.tx_id) lk_release_all(lock_owner());
     // SET TRANSACTION ISOLATION LEVEL x vale per una transazione: finita quella (o uno statement in autocommit), basta
@@ -852,10 +853,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
     // a fine statement il log è nel file (sopravvive a un crash del processo). Dentro una transazione aperta no: i
     // suoi record non servono dopo un crash (non è confermata) e la regola del WAL vale già prima di scrivere le
     // pagine (wal_before_page_write); COMMIT lo scrive (una write per statement in meno)
-    if (!g_db.exec_ctx.tx_id && !rolled_back) wal_write_buffer(g_db.wal);
-    pf_stmt_end();
-    pf_process();
-    maybe_checkpoint();
+    stmt_tail(!g_db.exec_ctx.tx_id && !rolled_back);
     return result;
 }
 
@@ -886,6 +884,8 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     QueryResult** results = SV_ALLOC_N(QueryResult*, parsed->count);
     LockSet* ls = sv_malloc(sizeof(LockSet));
     for (int i = 0; i < parsed->count; i++) {
+        // un RESTORE non riuscito ha lasciato il motore fermo: gli statement dopo non girano
+        if (!g_db.initialized) { results[i] = result_error("Database not initialized"); continue; }
         // i lock di ogni statement dal testo intero (sovrastima: più tabelle, mai meno)
         int why = 0;
         bool plain = false;
@@ -909,10 +909,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     }
     free(ls);
     *out_count = parsed->count;
-    if (!g_db.exec_ctx.tx_id) wal_write_buffer(g_db.wal);   // (vedi db_execute_impl)
-    pf_stmt_end();
-    pf_process();
-    maybe_checkpoint();
+    stmt_tail(!g_db.exec_ctx.tx_id);   // (vedi db_execute_impl)
 
     parse_result_free(parsed);
     lexer_free(tokens);
@@ -1142,6 +1139,25 @@ static void pf_process(void) {
         else free_chain(e->first, e->total, lsn);
     }
     g_npf = k;
+}
+
+// a fine statement: il log nel file (write_log), le liberazioni di pagine, il checkpoint. Niente se lo statement ha
+// lasciato il motore fermo (RESTORE non riuscito: log e buffer pool non ci sono più)
+static void stmt_tail(bool write_log) {
+    if (!g_db.initialized) return;
+    if (write_log) wal_write_buffer(g_db.wal);
+    pf_stmt_end();
+    pf_process();
+    maybe_checkpoint();
+}
+
+// chiusura del motore: le liberazioni ancora in sospeso (transazioni di altre sessioni, log non su disco) sono
+// pagine di questo file; al riavvio, o con un altro file (RESTORE), liberarle ne corromperebbe altre. Restano
+// pagine perse, che VACUUM recupera
+static void pf_reset(void) {
+    for (int i = 0; i < g_npf; i++)
+        atomic_fetch_add(&g_sv_abandoned_pages, g_pf[i].heap ? 1 : (int)(g_pf[i].total / SV_PAGE_SIZE + 1));
+    g_npf = 0;
 }
 
 // fine della transazione in memoria (dopo COMMIT, ROLLBACK, o un errore che li ha interrotti)
@@ -1468,7 +1484,9 @@ void db_shutdown_impl(void) {
     } else if (!io_failed()) {
         executor_seq_flush();                            // sequenze col valore esatto (non la riserva)
         trees_write_ex(true);                            // indici su disco per il prossimo avvio (P1.6)
-        bool flushed = wal_flush(g_db.wal) == SV_OK && bp_flush_all(g_db.bp) == SV_OK;
+        bool flushed = wal_flush(g_db.wal) == SV_OK;
+        if (flushed) pf_process();                       // le liberazioni pronte: il log ora è tutto su disco
+        flushed = flushed && bp_flush_all(g_db.bp) == SV_OK;
         bool cat = cat_save() == SV_OK;
         if (flushed && cat) trees_free_garbage();
         if (flushed) free_list_save();
@@ -1490,6 +1508,7 @@ void db_shutdown_impl(void) {
     // le transazioni delle altre sessioni finiscono qui (il recupero al prossimo avvio le annulla):
     // niente contatori, modifiche in sospeso o lock che sopravvivono al riavvio
     g_open_tx = 0;
+    pf_reset();
     sinc_drop_all();
     for (int i = 0; i < g_nchg; i++) free(g_chg[i].old);
     g_nchg = 0;
@@ -1717,10 +1736,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         p->broken = true;
     }
     if (result) { result->exec_time_ms = get_time_ms() - t_start; __atomic_add_fetch(&g_prep_runs, 1, __ATOMIC_RELAXED); }
-    wal_write_buffer(g_db.wal);
-    pf_stmt_end();
-    pf_process();
-    maybe_checkpoint();
+    stmt_tail(true);
     db_unlock();
     return result;
 }
@@ -1878,8 +1894,27 @@ bool db_table_info(const char* db_name, const char* table, TableInfo* out, int* 
 // proprietario dei lock delle tabelle: la sessione attiva (o quella predefinita)
 const void* lock_owner(void) { return g_active ? (const void*)g_active : (const void*)&g_default_session; }
 
+// P4.4: il database corrente di una sessione è un indice nel catalogo, che vale finché a quell'indice c'è ancora
+// quel nome: dopo un DROP DATABASE di un'altra sessione o un RESTORE si ritrova per nome (-1 se non c'è più).
+// Col motore preso (anche solo in lettura)
+static int session_db_index(const DbSession* s) {
+    const Catalog* c = engine_state_default()->catalog;
+    int idx = s->cur_db;
+    if (idx < 0 || !c) return idx;                      // nessuno, o information_schema
+    if (idx < c->num_databases && (!s->cur_db_name[0] || !strcasecmp(c->databases[idx].name, s->cur_db_name))) return idx;
+    if (!s->cur_db_name[0]) return -1;
+    for (int i = 0; i < c->num_databases; i++) if (!strcasecmp(c->databases[i].name, s->cur_db_name)) return i;
+    return -1;
+}
+
+static void sess_set_db(DbSession* s, int idx) {
+    const Catalog* c = engine_state_default()->catalog;
+    s->cur_db = idx;
+    sv_strlcpy(s->cur_db_name, sizeof(s->cur_db_name), c && idx >= 0 && idx < c->num_databases ? c->databases[idx].name : "");
+}
+
 void session_save(DbSession* s) {
-    s->cur_db = engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1;
+    sess_set_db(s, engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1);
     s->tx_id = g_db.exec_ctx.tx_id;
     s->gen = g_engine_gen;
     s->tx_start = g_tx_start;
@@ -1897,7 +1932,7 @@ void session_save(DbSession* s) {
 }
 
 void session_load(const DbSession* s) {
-    if (engine_state_default()->catalog) engine_state_default()->catalog->current_db = s->cur_db < engine_state_default()->catalog->num_databases ? s->cur_db : -1;
+    if (engine_state_default()->catalog) engine_state_default()->catalog->current_db = session_db_index(s);
     bool same = s->gen == g_engine_gen;      // una transazione di prima del riavvio è già stata annullata
     g_db.exec_ctx.tx_id = same ? s->tx_id : 0;
     g_tx_start = same ? s->tx_start : 0;
@@ -1927,7 +1962,7 @@ DbSession* db_session_new_temp(void) {
     s->ex.row_count = -1;                        // come all'avvio: nessuno statement ancora
     s->iso_p1 = g_iso_global + 1;
     db_lock();
-    s->cur_db = g_active ? g_default_session.cur_db : (engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1);
+    sess_set_db(s, g_active ? session_db_index(&g_default_session) : (engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1));
     db_unlock();
     return s;
 }
@@ -2129,8 +2164,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
                                  int timeout_ms, DbRowSink* sink, bool* refused, double t0, DbSession* sess) {
     QueryResult* r = NULL;
     // database della richiesta, altrimenti quello della sessione (predefinita: non di una sessione attiva)
-    int idx = sess_db != READ_DB_DEFAULT ? sess_db : g_active ? g_default_session.cur_db : engine_state_default()->catalog->current_db;
-    if (idx >= engine_state_default()->catalog->num_databases) idx = -1;        // database eliminato dopo l'USE della sessione
+    int idx = sess_db != READ_DB_DEFAULT ? (sess ? session_db_index(sess) : sess_db) : g_active ? session_db_index(&g_default_session) : engine_state_default()->catalog->current_db;
     if (dbname && dbname[0]) {
         idx = !strcasecmp(dbname, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;
         for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, dbname)) idx = i;
@@ -2329,7 +2363,7 @@ QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, in
     ExecSessionState saved;
     executor_session_state(&saved);
     executor_set_session_state(&s->ex);
-    QueryResult* r = readonly_exec(sql, NULL, s->cur_db < 0 && s->cur_db != CATALOG_DB_INFOSCHEMA ? -1 : s->cur_db, user, timeout_ms, sink, refused, s);
+    QueryResult* r = readonly_exec(sql, NULL, s->cur_db, user, timeout_ms, sink, refused, s);
     if (!*refused) executor_session_state(&s->ex);
     executor_set_session_state(&saved);
     return r;
@@ -2340,8 +2374,9 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
     if (n) out[0] = '\0';
     if (!s || !g_db.initialized || !n) return;
     bool lk = db_rd_lock();
-    if (s->cur_db >= 0 && s->cur_db < engine_state_default()->catalog->num_databases) sv_strlcpy(out, n, engine_state_default()->catalog->databases[s->cur_db].name);
-    else if (s->cur_db == CATALOG_DB_INFOSCHEMA) sv_strlcpy(out, n, "information_schema");
+    int idx = session_db_index(s);
+    if (idx >= 0) sv_strlcpy(out, n, engine_state_default()->catalog->databases[idx].name);
+    else if (idx == CATALOG_DB_INFOSCHEMA) sv_strlcpy(out, n, "information_schema");
     db_rd_unlock(lk);
 }
 
@@ -2367,7 +2402,7 @@ QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* c
         executor_session_state(&saved);
         executor_set_session_state(&s->ex);
         *refused = false;
-        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db < 0 && s->cur_db != CATALOG_DB_INFOSCHEMA ? -1 : s->cur_db, user, timeout_ms, sink, refused, t0, s);
+        r = readonly_run(p->tokens, p->parsed, NULL, s->cur_db, user, timeout_ms, sink, refused, t0, s);
         if (r && !r->success && strstr(r->error, "placeholders work only in prepared statements")) {   // via normale
             db_result_free(r);
             r = NULL;
@@ -2397,13 +2432,14 @@ bool db_session_use(DbSession* s, const char* name, const char* user, char* err,
         else {
             u->type = NODE_USE;
             sv_strlcpy(u->use_stmt.db_name, sizeof(u->use_stmt.db_name), name);
-            const char* cur = s->cur_db >= 0 && s->cur_db < engine_state_default()->catalog->num_databases ? engine_state_default()->catalog->databases[s->cur_db].name : "";
+            int ci = session_db_index(s);
+            const char* cur = ci >= 0 ? engine_state_default()->catalog->databases[ci].name : "";
             ok = auth_user_exists(user) && auth_check(user, u, cur, err, errn);
             if (!ok && !err[0]) snprintf(err, errn, "The user no longer exists");
             free(u);
         }
     }
-    if (ok) s->cur_db = idx;
+    if (ok) sess_set_db(s, idx);
     db_rd_unlock(lk);
     return ok;
 }

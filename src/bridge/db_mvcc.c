@@ -25,6 +25,28 @@ static int  cur_iso(void) { return g_iso_next >= 0 ? g_iso_next : g_iso; }
 // in una transazione SERIALIZABLE le letture tengono i lock fino a COMMIT (REPEATABLE READ: vista coerente, rr_install)
 bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 3; }
 
+// RESTORE [DATABASE] FROM 'dir' [UNTIL 'istante'] (P4.4, solo amministratori: auth_check). Il motore si chiude e
+// riapre sui dati del backup: la sessione resta di chi l'ha chiesto (la chiusura azzera l'utente) e sul suo database,
+// se c'è ancora
+static QueryResult* exec_restore(const ASTNode* stmt) {
+    char err[600] = "", user[sizeof(g_session_user)], see[sizeof(g_see_user)], db[SV_MAX_NAME_LEN];
+    if (!backup_target_ok(stmt->backup.path, err, sizeof(err))) return result_error(err);
+    sv_strlcpy(user, sizeof(user), g_session_user);
+    sv_strlcpy(see, sizeof(see), g_see_user);
+    sv_strlcpy(db, sizeof(db), cur_db_name());
+    UNSAFE_BUMP();
+    bool ok = stmt->backup.until[0] ? db_restore_at_impl(stmt->backup.path, stmt->backup.until, err, sizeof(err))
+                                    : db_restore_impl(stmt->backup.path, err, sizeof(err));
+    if (g_db.initialized) {
+        sv_strlcpy(g_session_user, sizeof(g_session_user), user);
+        sv_strlcpy(g_see_user, sizeof(g_see_user), see);
+        Catalog* c = engine_state_default()->catalog;
+        c->current_db = -1;
+        if (db[0]) catalog_use_db(c, db);
+    }
+    return ok ? result_ok(0) : result_error(err[0] ? err : "Restore failed");
+}
+
 QueryResult* exec_one_in(ASTNode* stmt) {
     QueryResult* result = NULL;
     int64_t log0 = g_db.wal && wal_archive_dir() ? wal_size(g_db.wal) : -1;   // (P4.4) vedi sotto
@@ -100,6 +122,14 @@ QueryResult* exec_one_in(ASTNode* stmt) {
             if (why) { db_result_free(result); result = result_error(why); }
             else executor_set_event_scheduler(stmt->set_evsched == 1);
         }
+        if (stmt->set_walarch_mb != -1 && result && result->success) {        // P4.4: prima del limite, poi ON lo usa
+            char why[200] = "";
+            if (g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change wal_archive_max_mb");
+            else if (!db_wal_archive_set_mb(stmt->set_walarch_mb == -2 ? 0 : stmt->set_walarch_mb, why, sizeof(why)) && !why[0])
+                snprintf(why, sizeof(why), "cannot change wal_archive_max_mb");
+            if (why[0]) { db_result_free(result); result = result_error(why); }
+        }
         if (stmt->set_walarch != -1 && result && result->success) {           // P4.4: SET GLOBAL wal_archive
             char why[200] = "";
             if (stmt->set_walarch == -2) snprintf(why, sizeof(why), "wal_archive must be ON or OFF");
@@ -135,6 +165,9 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         char err[600];
         result = backup_target_ok(stmt->backup.path, err, sizeof(err)) && db_backup_impl(stmt->backup.path, err, sizeof(err))
                  ? result_ok(0) : result_error(err);
+    } else if (stmt->type == NODE_RESTORE) {
+        result = exec_restore(stmt);
+        log0 = -1;                                   // il log di prima non c'è più (e, se non è ripartito, il motore)
     } else if (stmt->type == NODE_VACUUM) {
         int freed = 0;
         bool full = stmt->delete_stmt.num_targets == 1;

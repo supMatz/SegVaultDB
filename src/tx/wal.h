@@ -128,6 +128,7 @@ void wal_destroy(WAL* wal);
 // cartella dell'archivio (NULL o "" = spento) e limite in byte (0 = nessuno; i segmenti più vecchi vanno via)
 void wal_set_archive(const char* dir, int64_t max_bytes);
 const char* wal_archive_dir(void);           // NULL = spento
+int64_t wal_archive_max(void);               // limite in byte (0 = spento)
 // copia nell'archivio i record del log in path (prima di eliminarlo: arresto pulito)
 void wal_archive_file(const char* path);
 typedef struct { int64_t base, size; } WalSeg;

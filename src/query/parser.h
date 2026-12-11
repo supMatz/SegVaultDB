@@ -23,6 +23,7 @@ typedef enum {
     NODE_SET,          // SET @x = ..., SET NAMES ..., SET FOREIGN_KEY_CHECKS = 0, ... (variabili di MySQL)
     NODE_EVENT,        // P4.1: CREATE / ALTER / DROP EVENT (event.op)
     NODE_LOAD_DATA,    // P4.6: LOAD DATA [LOCAL] INFILE ... INTO TABLE (CSV/TSV, come MySQL)
+    NODE_RESTORE,      // P4.4: RESTORE [DATABASE] FROM 'cartella' [TO 'YYYY-MM-DD HH:MM:SS'] (usa backup)
 } StmtType;
 
 typedef enum { JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_CROSS, JOIN_FULL } JoinType;
@@ -252,6 +253,7 @@ typedef struct ASTNode {
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
     int      set_evsched;      // NODE_SET: event_scheduler = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato)
     int      set_walarch;      // NODE_SET: wal_archive = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato), P4.4
+    long     set_walarch_mb;   // NODE_SET: wal_archive_max_mb = MB (-1 = non nominato, -2 = valore sbagliato), P4.4
     int      set_sync;         // NODE_SET: synchronous = OFF 0 / NORMAL 1 / FULL 2 (-1 = non nominato, -2 = valore sbagliato)
     long     set_cache_mb;     // NODE_SET: cache_size = MB (-1 = non nominato, -2 = valore sbagliato)
     // NODE_SET: livello di isolamento (SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x, transaction_isolation = 'x'):
@@ -484,6 +486,7 @@ typedef struct ASTNode {
         } call;
         struct {
             char       path[512];
+            char       until[64];      // RESTORE ... TO 'istante' (vuoto = fino all'ultimo stato del backup)
         } backup;
         struct {
             int        op;             // 0 CREATE, 1 ALTER, 2 DROP

@@ -86,6 +86,7 @@ struct DbSession {
     bool         fk_off;            // SET FOREIGN_KEY_CHECKS = 0 in questa sessione
     UserVars*    uvars;             // variabili @x della sessione
     int          cur_db;            // indice nel catalogo (-1 = nessuno)
+    char         cur_db_name[SV_MAX_NAME_LEN];   // il suo nome: l'indice vale solo se lì c'è ancora lui (sess_db)
     uint64_t     tx_id;
     SavepointRec sp[64];
     int          nsp;
@@ -382,6 +383,9 @@ void db_lock_api(void);
 void db_lock(void);
 bool db_init_impl(const char* data_directory);
 bool db_backup_impl(const char* dir, char* err, size_t errn);
+bool db_restore_impl(const char* dir, char* err, size_t errn);                      // RESTORE FROM 'dir' (motore preso)
+bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t errn); // ... UNTIL 'istante' (P4.4)
+bool db_wal_archive_set_mb(long long mb, char* err, size_t errn);   // SET GLOBAL wal_archive_max_mb (P4.4)
 int64_t db_now_us(void);          // microsecondi UTC dall'epoca (istanti di COMMIT e DDL nel log, P4.4)
 bool db_wal_archive_set(bool on, char* err, size_t errn);   // SET GLOBAL wal_archive (P4.4)
 void db_wal_archive_load(const char* data_dir);               // archivio acceso se c'è <dati>/wal-archive/max_mb

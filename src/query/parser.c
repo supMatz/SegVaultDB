@@ -2098,7 +2098,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         consume(ps);
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
@@ -2233,6 +2233,12 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                                      !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") ? 0 : -2;
                     continue;
                 }
+                if (!strcasecmp(nm, "wal_archive_max_mb") && match(ps, TOK_EQ)) {   // P4.4: tetto dell'archivio
+                    Token v = consume(ps);
+                    long mb = v.type == TOK_INTEGER ? atol(v.text) : -2;
+                    n->set_walarch_mb = mb >= 1 ? mb : -2;
+                    continue;
+                }
                 if (!strcasecmp(nm, "synchronous") && match(ps, TOK_EQ)) {
                     Token v = consume(ps);
                     const char* vt = v.text ? v.text : "";
@@ -2355,7 +2361,7 @@ static ASTNode* ps_table(ParserState* ps, ASTNode* n, Token t) {
 static ASTNode* ps_flush(ParserState* ps, ASTNode* n, Token t) {
     n->type = NODE_SET;
     n->set_fk_checks = -1;
-    n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1;
+    n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1;
     n->set_cache_mb = -1;
     n->set_iso = -1;
     while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
@@ -2478,6 +2484,24 @@ static ASTNode* ps_backup(ParserState* ps, ASTNode* n) {
     return n;
 }
 
+// RESTORE [DATABASE] FROM 'cartella' [TO | UNTIL 'YYYY-MM-DD HH:MM:SS']: il ripristino (con l'istante, fino a quel momento
+// dall'archivio del log)
+static ASTNode* ps_restore(ParserState* ps, ASTNode* n) {
+    consume(ps);
+    n->type = NODE_RESTORE;
+    if (peek(ps).type == TOK_DATABASE) consume(ps);
+    if (!expect(ps, TOK_FROM)) return n;
+    Token p = consume(ps);
+    if (p.type != TOK_STRING || !p.text[0]) { parse_fail(ps, "Expected the backup folder as a string: RESTORE FROM 'folder'", p); return n; }
+    copy_text(ps, n->backup.path, sizeof(n->backup.path), p.text);
+    if (match(ps, TOK_TO) || (ident_is(ps, "UNTIL") && (consume(ps), true))) {
+        Token w = consume(ps);
+        if (w.type != TOK_STRING || !w.text[0]) { parse_fail(ps, "Expected the time as a string: RESTORE FROM 'folder' TO 'YYYY-MM-DD HH:MM:SS'", w); return n; }
+        copy_text(ps, n->backup.until, sizeof(n->backup.until), w.text);
+    }
+    return n;
+}
+
 // ── statement ──
 ASTNode* parse_statement(ParserState* ps) {
     ASTNode* n = sv_calloc(1, sizeof(ASTNode));
@@ -2495,7 +2519,7 @@ ASTNode* parse_statement(ParserState* ps) {
         ((ident_is(ps, "LOCK") || ident_is(ps, "UNLOCK")) && (peek2_ident(ps, "TABLES") || peek2_ident(ps, "TABLE")))) {
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
@@ -2513,6 +2537,7 @@ ASTNode* parse_statement(ParserState* ps) {
     if ((ident_is(ps, "ANALYZE") || ident_is(ps, "OPTIMIZE") || ident_is(ps, "REPAIR") || ident_is(ps, "CHECK")) &&
         next_is(ps, 1, TOK_TABLE)) return ps_maint(ps, n);
     if (ident_is(ps, "BACKUP")) return ps_backup(ps, n);   // BACKUP [DATABASE] TO 'cartella'
+    if (ident_is(ps, "RESTORE") && (next_is(ps, 1, TOK_FROM) || next_is(ps, 1, TOK_DATABASE))) return ps_restore(ps, n);
     if (ident_is(ps, "LOAD") && peek2_ident(ps, "DATA")) return ps_load_data(ps, n);   // P4.6
 
     switch (t.type) {

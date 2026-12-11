@@ -853,6 +853,19 @@ int main(void) {
     db_session_leave(s2);
     CHECK(db_session_enter(s1) && !strcmp(cur(), "b") && num("SELECT COUNT(*) FROM t") == 0, "s1 back on b");
     db_session_leave(s1);
+    // il database corrente si segue per nome: eliminato da un'altra sessione, non diventa quello creato dopo
+    {
+        char nm[64];
+        CHECK(ok("CREATE DATABASE zz") && db_session_enter(s1) && ok("USE zz"), "s1 on zz");
+        db_session_leave(s1);
+        CHECK(ok("DROP DATABASE zz") && ok("CREATE DATABASE yy") && ok("CREATE TABLE yy.w (id INT)"), "zz dropped, yy created");
+        db_session_db(s1, nm, sizeof nm);
+        CHECK(strcmp(nm, "yy") != 0, "an idle session does not move to yy: '%s'", nm);
+        CHECK(db_session_enter(s1) && strcmp(cur(), "yy") != 0 && !ok("SELECT * FROM w"), "s1 does not land on yy: '%s'", cur());
+        CHECK(ok("USE b") && !strcmp(cur(), "b"), "s1 back on b after the drop");
+        db_session_leave(s1);
+        CHECK(ok("DROP DATABASE yy") && !strcmp(cur(), "a"), "default session still on a");
+    }
 
     // AUD-8: lock con nome per sessione (prima GET_LOCK rispondeva sempre 1: nessuna mutua esclusione)
     {

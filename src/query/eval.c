@@ -308,6 +308,12 @@ static bool eval_internal(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             return true;
         }
         if (!strcasecmp(vn, "cache_size")) { ev_int(out, db_cache_size()); return true; }
+        if (!strcasecmp(vn, "wal_archive_max_mb")) { ev_int(out, db_wal_archive_mb()); return true; }
+        if (!strcasecmp(vn, "wal_archive")) {
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;
+            out->str = db_wal_archive_on() ? "ON" : "OFF";
+            return true;
+        }
         if (!strcasecmp(vn, "synchronous")) {
             out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = db_synchronous();
             return true;

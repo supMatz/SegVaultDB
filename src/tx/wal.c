@@ -1015,6 +1015,7 @@ void wal_set_archive(const char* dir, int64_t max_bytes) {
     g_arch_max = max_bytes;
 }
 const char* wal_archive_dir(void) { return g_arch_dir[0] ? g_arch_dir : NULL; }
+int64_t wal_archive_max(void) { return g_arch_dir[0] ? g_arch_max : 0; }
 
 static bool arch_name(const char* n, int64_t* base) {
     if (strlen(n) != 20 || strcmp(n + 16, ".wal") != 0) return false;
