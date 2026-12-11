@@ -68,6 +68,10 @@ lunghi). Dopo l'aggiornamento la 1.8.x non la apre più: fate un backup prima di
 - **Le app seguono la porta MySQL (P4.22).** Se la porta MySQL cambia, all'avvio successivo SegVault aggiorna:
   - `DB_PORT` nei `.env` dei siti;
   - l'host nei `wp-config.php` di WordPress.
+- **Chiudere il vecchio SegVault che tiene la porta (P4.22).** Se la porta è occupata da un altro SegVault aperto, il
+  pannello offre *Chiudi l'altro SegVault*: lo chiude in modo ordinato e riavvia il servizio sulla stessa porta.
+- **Editor SQL con la scala dell'interfaccia.** Con una scala diversa da 100% parentesi e virgole non si sovrappongono
+  più alle lettere precedenti.
 - **Nessuna telemetria, verificata anche per la GUI (P4.23).** Il test della rete ora avvia anche la GUI e fallisce se
   la GUI apre una connessione verso l'esterno.
 - **Motore.**

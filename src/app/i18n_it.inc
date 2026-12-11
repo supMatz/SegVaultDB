@@ -407,6 +407,7 @@
 { "Copy", "Copia" },
 { "Not running. Press F5 or Start server.", "Fermo. Premi F5 o Avvia server." },
 { "Use port %d instead", "Usa invece la porta %d" },
+{ "Stop the other SegVault", "Chiudi l'altro SegVault" },
 { "REACHABLE FROM", "RAGGIUNGIBILE DA" },
 { "This computer", "Questo computer" },
 { "Local network", "Rete locale" },
