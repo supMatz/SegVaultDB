@@ -3,6 +3,7 @@ SCOPO: file della finestra: apertura e salvataggio degli script, finestra Sfogli
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
 #include "window_int.h"
+#include "../app/gunzip.h"
 
 // ── file ─────────────────────────────────────────────────────────
 
@@ -200,6 +201,7 @@ void file_pick_start(AppWindow* app) {
     snprintf(p->filter, sizeof(p->filter), "%s",
              m == BAR_IMPORT_CSV ? "CSV files|*.csv;*.tsv;*.txt"
            : m == BAR_EXPORT     ? "Results|*.csv;*.tsv;*.json;*.md;*.html;*.sql;*.xlsx;*.pdf"
+           : m == BAR_RUN_FILE   ? "SQL files|*.sql;*.gz;*.txt"
                                  : "SQL files|*.sql;*.txt");
     expand_path(app->bar_input->text, p->initial, sizeof(p->initial));
     p->out[0] = '\0';
@@ -535,6 +537,14 @@ bool run_file(AppWindow* app, const char* path) {
             fclose(f);
         }
         if (size >= STREAM_IMPORT_BYTES) return import_streamed(app, path, size);
+        // .sql.gz: sempre in streaming (decompresso a blocchi, riconosciuto dai primi byte)
+        if (size > 0) {
+            FILE* g = fopen(path, "rb");
+            unsigned char mg[3] = {0};
+            size_t nm = g ? fread(mg, 1, 3, g) : 0;
+            if (g) fclose(g);
+            if (sv_is_gzip(mg, nm)) return import_streamed(app, path, size);
+        }
     }
     char* sql = ui_read_file(path, NULL);
     if (!sql) {

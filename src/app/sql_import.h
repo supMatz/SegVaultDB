@@ -1,5 +1,6 @@
 /*
-SCOPO: import di uno script / dump SQL da file in streaming (P4.6): letture da 1 MB, statement eseguiti man mano
+SCOPO: import di uno script / dump SQL da file in streaming (P4.6), anche compresso con gzip: letture da 1 MB,
+       statement eseguiti man mano
        (mysql_import.c li divide e traduce i dump di MySQL), memoria costante qualunque sia il file.
        Usato da segvault-server --import e dalla GUI (Apri / esegui file). Nessuna dipendenza dalla GUI.
 */
@@ -11,14 +12,20 @@ SCOPO: import di uno script / dump SQL da file in streaming (P4.6): letture da 1
 
 typedef struct {
     long long bytes_total;      // dimensione del file
-    long long bytes_done;       // byte letti
+    long long bytes_done;       // byte letti (del file compresso, per un .gz: si confronta con bytes_total)
+    long long text_bytes;       // byte di testo SQL (decompressi)
     long long statements;       // statement eseguiti
     long long skipped;          // statement dei dump saltati (SET, LOCK TABLES, ...)
     long long errors;           // statement falliti (con force si va avanti)
     long long rows;             // righe modificate (somma di rows_affected)
     double    seconds;
+    long long resumed;          // statement saltati perché prima di start_statement
     bool      mysql_dump;       // riconosciuto come dump di MySQL / MariaDB / phpMyAdmin
+    bool      gzip;             // file .gz (riconosciuto dai primi byte, non dal nome)
     bool      cancelled;
+    long long failed_at;        // numero dello statement fallito per primo (0 = nessuno)
+    long long resume_at;        // da dove riprendere (start_statement) dopo l'errore: failed_at, o il BEGIN
+                                // della transazione del file rimasta aperta (annullata con ROLLBACK)
     char      error[700];       // primo errore: "statement N (byte B): messaggio — inizio dello statement"
 } SqlImportProgress;
 
@@ -28,6 +35,8 @@ typedef void (*SqlImportProgressFn)(void* ud, const SqlImportProgress* p);
 typedef struct {
     const char* database;       // USE prima di cominciare (NULL / "" = il database corrente)
     bool        force;          // continua dopo un errore (come mysql --force); altrimenti si ferma al primo
+    long long   start_statement;// > 1: riprende da questo statement (numerati come negli errori); quelli prima si
+                                // saltano tranne USE e SET, che danno il contesto (database, sql_mode, ...)
     int         batch;          // statement per transazione quando il file non gestisce le sue (0 = 1000)
     SqlImportProgressFn progress;
     void*       ud;

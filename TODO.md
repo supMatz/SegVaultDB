@@ -1289,7 +1289,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — default connection budget | 64 shared with HTTP + SMTP (P2.16) | 151 [not-verified] | 151 [not-verified] | 151 [not-verified] |
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | phpMyAdmin 5.2.3 | phpMyAdmin / Adminer | n/d on pages read |
 | DB — backup / restore | ✓ `BACKUP TO`, scheduled, GUI buttons | n/d | ✓ MySQLAutoBackup | ✓ MySQL auto backup |
-| DB — large dump import / export | ✓ streaming, any size, `--import` / `--dump` (P4.6; `LOAD DATA` / `.sql.gz` open) | ✓ server-side tools | ✓ | ✓ |
+| DB — large dump import / export | ✓ streaming, any size, `--import` / `--dump` (P4.6; `LOAD DATA [LOCAL] INFILE`, `.sql.gz`, `--from-statement`) | ✓ server-side tools | ✓ | ✓ |
 | **Web — PHP versions** | ✓ side by side (found in `php/` and on the PATH), no installer yet (P4.7) | 1 per installer | 7.0–8.3, global switch | global switch, newest auto-added |
 | Web — per-site PHP version | ✓ `.php-version` / `--site-php`, lazy pools (P4.7, 2026-12-03) | ✗ | ✗ | n/d |
 | Web — Xdebug toggle | ✗ (P4.8) | n/d | n/d | n/d |
@@ -1423,8 +1423,13 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `tests/test_mysql_import.c` (59). **Fatto (2026-12-11):** `LOAD DATA [LOCAL] INFILE` nel motore (`FIELDS` /
     `LINES` / `IGNORE n LINES` / colonne / `SET` / `REPLACE` / `IGNORE`, errori con la riga del file, avvisi) e sul
     protocollo MySQL (`CLIENT_LOCAL_FILES`, richiesta `0xFB` + nome, file temporaneo, `LOCAL` senza privilegio
-    `FILE`); test in `tests/test_mysql.c` e `tests/test_server.c`. **Resta:** `.sql.gz`,
-    ripresa da una posizione, la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
+    `FILE`); test in `tests/test_mysql.c` e `tests/test_server.c`.
+  - **Fatto (2026-12-11):** `.sql.gz` con un decompressore interno (`src/app/gunzip.c`, niente zlib: blocchi
+    stored/fissi/dinamici, più membri, CRC-32 e ISIZE controllati, file troncati o corrotti segnalati); ripresa con
+    `--import FILE --from-statement N` (rifà solo `USE`/`SET` prima di N), suggerita dal messaggio d'errore
+    (`resume_at`: l'istruzione fallita, o il `BEGIN` della transazione del file rimasta aperta, annullata). GUI: i
+    `.gz` vanno sempre a flusso, filtro `*.gz`. Test in `tests/test_mysql_import.c` (76), ASan/UBSan, fuzz di 6000
+    file corrotti. **Resta:** la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
     un import grande (alberi degli indici costruiti in memoria, P1.21).
 - [~] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
   - **Where:** `src/server/server.h:48-49` (one `php_cgi` or one `php_fcgi` per server), `:17-23` (`SvSite` = name + target only), `src/server/fastcgi.c:452` (silent cap of 36 `-d` overrides per pool), `:714-716` (auto-detection knows `C:\xampp\php` and `C:\UniServerZ\core\php83`, not Laragon), `packaging/windows/get-php.cmd:10-13` (first of 8.5 / 8.4 / 8.3 that downloads, `…-latest.zip`, no SHA-256 check); documented limit `README.md:229-230`.
