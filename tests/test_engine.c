@@ -258,7 +258,7 @@ int main(void) {
     test_fail("missing table name", "SELECT * FROM", "Expected");
     test_sql("DROP TABLE vv", "DROP TABLE vv", -1);
 
-    test_sql("SHOW DATABASES", "SHOW DATABASES", 1);
+    test_sql("SHOW DATABASES", "SHOW DATABASES", 2);   // + information_schema
     test_fail("SHOW nonsense", "SHOW FOO", "Expected DATABASES, TABLES");
 
     test_fail("ALTER unsupported form", "ALTER TABLE t1 SWAP x INT", "Expected RENAME, ADD, DROP");

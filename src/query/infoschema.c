@@ -144,12 +144,6 @@ static const char* is_fk_rule(int a) {
 // collation dichiarata; senza, i testi si confrontano byte per byte: utf8mb4_bin (prima information_schema diceva
 // utf8mb4_general_ci, cioè senza maiuscole, ma i confronti le distinguevano)
 static const char* is_collation(const TableSchema* ts) { return ts->collation[0] ? ts->collation : "utf8mb4_bin"; }
-static const char* is_col_collation(const TableSchema* ts, const Column* col) {   // COLLATE della colonna, se c'è
-    bool tci = strlen(ts->collation) > 3 && !strcmp(ts->collation + strlen(ts->collation) - 3, "_ci");
-    if ((col->flags & COLF_CI) && !tci) return "utf8mb4_general_ci";
-    if ((col->flags & COLF_BIN) && tci) return "utf8mb4_bin";
-    return is_collation(ts);
-}
 
 bool executor_priv_ok(const ExecCtx* x, const char* db, const char* table, unsigned priv, char* err, size_t errn) {
     if (!x || !x->user || !x->user[0] || x->priv_off > 0) return true;
@@ -246,7 +240,12 @@ static void is_column_row(ISB* b, const char* sch, const char* tname, const Tabl
     else if (col->type == SV_TYPE_BOOL) { isb_i(b, 3); isb_i(b, 0); }
     else { isb_null(b); isb_null(b); }
     if (col->type == SV_TYPE_DATETIME) isb_i(b, 0); else isb_null(b);
-    if (is_text_col(col)) { isb_s(b, "utf8mb4"); isb_s(b, tb ? is_col_collation(tb, col) : "utf8mb4_bin"); } else { isb_null(b); isb_null(b); }
+    if (is_text_col(col) && tb) {
+        char cs[32], cb[48];
+        tab_charset(tb, cs, sizeof(cs));
+        isb_s(b, cs);
+        isb_s(b, col_collation(tb, col, cb, sizeof(cb)));
+    } else if (is_text_col(col)) { isb_s(b, "utf8mb4"); isb_s(b, "utf8mb4_bin"); } else { isb_null(b); isb_null(b); }
     is_coltype(col, buf, sizeof(buf)); isb_s(b, buf);
     isb_s(b, key);
     bool gen = (col->flags & COLF_GENERATED) != 0;

@@ -232,6 +232,14 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
     // veniva scritto INT(11) da SHOW CREATE TABLE e dal dump)
     sv_strlcpy(nc.sqltype, sizeof(nc.sqltype), d->sqltype);
     nc.flags = (uint8_t)((col->flags & ~COLF_UNSIGNED) | (d->flags & COLF_UNSIGNED));
+    // COLLATE / CHARACTER SET di MODIFY / CHANGE (P3.13; prima ignorato): la definizione intera, come in MySQL, quindi
+    // senza COLLATE la colonna torna alla collation della tabella. Se il cambio rende uguali valori di una chiave
+    // UNIQUE ('x' e 'X' passando a _ci) la riscrittura lo trova e l'ALTER fallisce (keychecks)
+    if (n->alter_table.modify_full) {
+        nc.flags &= (uint8_t)~(COLF_CI | COLF_BIN);
+        if (nc.type == SV_TYPE_VARCHAR || nc.type == SV_TYPE_CHAR || nc.type == SV_TYPE_TEXT)
+            nc.flags |= (uint8_t)(d->flags & (COLF_CI | COLF_BIN));
+    }
     nc.decimal_prec = nc.type == SV_TYPE_DECIMAL ? (d->has_scale ? d->scale + 1 : d->size > 0 ? 1 : 0) : 0;
     // NOT NULL / NULL / DEFAULT di MODIFY / CHANGE nello stesso passo (AUD-9): tutto o niente
     if (n->alter_table.modify_nn == 1) nc.nullable = false;
@@ -495,6 +503,65 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
     return result_ok_msg(0);
 }
 
+static bool coll_is_ci(const char* coll) { size_t l = strlen(coll); return l > 3 && !strcasecmp(coll + l - 3, "_ci"); }
+
+// ALTER TABLE t [DEFAULT] COLLATE y / CHARSET x (P3.13): come in MySQL cambia la collation predefinita, cioè quella
+// delle colonne aggiunte dopo; le colonne di testo che seguivano la tabella tengono il loro comportamento (il flag
+// COLF_CI / COLF_BIN lo fissa). CONVERT TO CHARACTER SET x [COLLATE y]: anche tutte le colonne di testo passano alla
+// collation nuova; se così due valori di una chiave PRIMARY / UNIQUE diventano uguali ('x' e 'X' verso _ci) l'ALTER
+// fallisce e niente cambia. Gli indici (in memoria) si ricostruiscono con i confronti nuovi
+static const char* alter_table_collation(ExecCtx* ctx, Database* db, TableSchema* ts, const char* coll, bool convert,
+                                         char* msg, size_t mn) {
+    TableSchema* ns = schema_dup(ts, 0);
+    if (!ns) return "Out of memory";
+    sv_strlcpy(ns->collation, sizeof(ns->collation), coll);
+    bool changed[SV_MAX_COLUMNS];
+    bool any = false;
+    for (int i = 0; i < ns->num_columns; i++) {
+        Column* c = &ns->columns[i];
+        changed[i] = false;
+        if (c->type != SV_TYPE_VARCHAR && c->type != SV_TYPE_CHAR && c->type != SV_TYPE_TEXT) continue;
+        bool was = col_is_ci(ts, i);
+        if (convert) c->flags &= (uint8_t)~(COLF_CI | COLF_BIN);
+        else if (!(c->flags & (COLF_CI | COLF_BIN)) && was != coll_is_ci(coll)) c->flags |= was ? COLF_CI : COLF_BIN;
+        changed[i] = col_is_ci(ns, i) != was;
+        any |= changed[i];
+    }
+    const char* fail = NULL;
+    // chiavi PRIMARY / UNIQUE con una colonna che cambia confronti: ricontrollate sulle righe con lo schema nuovo
+    for (int i = 0; any && !fail && i < ns->num_columns; i++) {
+        if (!changed[i]) continue;
+        KeyChecks* kc = keychecks_new(ns, i);
+        if (!kc) { fail = "Out of memory"; break; }
+        if (kc->n) {
+            HeapFile* hf = heap_open(ctx->bp, ts->root_page_id, ts->num_pages);
+            HeapScan* scan = hf ? heap_scan_open(hf, ts) : NULL;
+            if (!scan) fail = "Cannot read the table";
+            Tuple* t;
+            RID rid;
+            while (!fail && (t = heap_scan_next(scan, &rid)) != NULL) {
+                fail = keychecks_add(kc, ns, t, i, msg, mn);
+                tuple_free(t);
+            }
+            if (scan) heap_scan_close(scan);
+            free(hf);
+        }
+        keychecks_free(kc);
+        if (fail == msg && !strncmp(msg, "Cannot change the type", 22)) {   // (il messaggio dei cambi di tipo)
+            char m2[340];
+            snprintf(m2, sizeof(m2), "Cannot change the collation%.270s", msg + 22);
+            sv_strlcpy(msg, mn, m2);
+        }
+    }
+    if (!fail) {
+        for (int i = 0; i < ns->num_columns; i++) ts->columns[i].flags = ns->columns[i].flags;
+        sv_strlcpy(ts->collation, sizeof(ts->collation), coll);
+        if (any) mi_invalidate_table(db->name, ts->name);
+    }
+    free(ns);
+    return fail;
+}
+
 QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
     Database* db = catalog_current_db(ctx->catalog);
     if (!db) return result_error_msg("No database selected");
@@ -503,7 +570,12 @@ QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
     if (n->alter_table.add_column || n->alter_table.drop_column[0] || n->alter_table.rename_from[0])
         return alter_column(ctx, db, ts, n);
     if (n->alter_table.alter_kind) return alter_column_attr(ctx, db, ts, n);
-    if (n->alter_table.table_opts) {                                  // COMMENT / AUTO_INCREMENT (le altre senza effetto)
+    if (n->alter_table.table_opts) {                     // COMMENT / AUTO_INCREMENT / COLLATE (le altre senza effetto)
+        if (n->alter_table.opt_collation[0]) {
+            char msg[300];
+            const char* fail = alter_table_collation(ctx, db, ts, n->alter_table.opt_collation, n->alter_table.opt_convert, msg, sizeof(msg));
+            if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
+        }
         if (n->alter_table.opt_has_comment) sv_strlcpy(ts->comment, sizeof(ts->comment), n->alter_table.opt_comment);
         if (n->alter_table.opt_auto_inc >= 0) ts->auto_increment = (uint64_t)n->alter_table.opt_auto_inc;
         return result_ok_msg(0);

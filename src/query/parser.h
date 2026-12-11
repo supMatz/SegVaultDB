@@ -411,6 +411,8 @@ typedef struct ASTNode {
             bool       opt_has_comment;       // COMMENT = '...' e AUTO_INCREMENT = n (opt_auto_inc >= 0), le altre accettate
             char       opt_comment[256];
             long long  opt_auto_inc;
+            char       opt_collation[40];     // [DEFAULT] CHARSET x / COLLATE y (P3.13): collation nuova della tabella
+            bool       opt_convert;           // CONVERT TO CHARACTER SET x [COLLATE y]: anche tutte le colonne di testo
         } alter_table;
         struct {
             char       table_name[64];

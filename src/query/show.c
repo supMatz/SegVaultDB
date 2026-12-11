@@ -102,7 +102,10 @@ static char* create_statement(Catalog* cat, const char* db, const char* table, b
             for (char* q = type; *q; q++) *q = (char)tolower((unsigned char)*q);
         }
         if (is_text_col(c) && (c->flags & (COLF_CI | COLF_BIN)))
-            snprintf(type + strlen(type), sizeof(type) - strlen(type), " COLLATE %s", (c->flags & COLF_CI) ? "utf8mb4_general_ci" : "utf8mb4_bin");
+        {
+            char cb[48];
+            snprintf(type + strlen(type), sizeof(type) - strlen(type), " COLLATE %.32s", col_collation(t, c, cb, sizeof(cb)));
+        }
         bool pk_here = (inline_pk && inline_pk->cols[0] == i) || (!has_pk_cons && c->primary_key);
         if (my) {                                       // `c` tipo [GENERATED ...] [NOT NULL] [DEFAULT] ... [AUTO_INCREMENT]
             tb_add(&b, "%s\n%s`%s` %s", i ? "," : "", ind, c->name, type);
@@ -157,7 +160,10 @@ static char* create_statement(Catalog* cat, const char* db, const char* table, b
         // la collation sempre: senza, "DEFAULT CHARSET=utf8mb4" si rilegge come utf8mb4_general_ci (MySQL e SegVault),
         // e una tabella che confronta i testi distinguendo le maiuscole (utf8mb4_bin, il default di SegVault) non lo
         // farebbe più dopo un ripristino da mysqldump
-        tb_add(&b, " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=%s", coll ? t->collation : "utf8mb4_bin");
+        char cs[32];
+        tab_charset(t, cs, sizeof(cs));
+        if (!coll) snprintf(cs, sizeof(cs), "utf8mb4");
+        tb_add(&b, " ENGINE=InnoDB DEFAULT CHARSET=%s COLLATE=%s", cs, coll ? t->collation : "utf8mb4_bin");
         if (t->comment[0]) { svsb_puts(&b, " COMMENT="); tb_quoted(&b, t->comment); }
         return svsb_take(&b);
     }
@@ -450,8 +456,13 @@ QueryResult* exec_show(ExecCtx* ctx, ASTNode* n) {
         r->num_cols = 1;
         r->col_names = sv_calloc(1, sizeof(char*));
         r->col_names[0] = sv_strdup("Database");
-        r->rows = sv_calloc((size_t)ctx->catalog->num_databases + 1, sizeof(Row));
+        r->rows = sv_calloc((size_t)ctx->catalog->num_databases + 2, sizeof(Row));
         r->num_rows = 0;
+        {                                       // come MySQL: information_schema c'è sempre (anche nel filtro con LIKE)
+            const char* v = "information_schema";
+            if (!n->select_stmt.has_show_like || like_match_esc(v, n->select_stmt.show_like, '\\'))
+                db_row_set(&r->rows[r->num_rows++], 1, &v, NULL);
+        }
         for (int i = 0; i < ctx->catalog->num_databases; i++) {
             const char* v = ctx->catalog->databases[i].name;
             if (n->select_stmt.has_show_like && !like_match_esc(v, n->select_stmt.show_like, '\\')) continue;

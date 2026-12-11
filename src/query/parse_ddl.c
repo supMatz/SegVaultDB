@@ -374,6 +374,39 @@ static bool parse_gen_column(ParserState* ps, ColumnDef* cd) {
     return true;
 }
 
+// collation predefinita di un set di caratteri di MySQL (CHARSET x senza COLLATE)
+static void charset_default_collation(const char* cs, char* out, size_t n) {
+    if (!cs || !cs[0]) { out[0] = '\0'; return; }
+    if (!strncasecmp(cs, "utf8mb4", 7)) snprintf(out, n, "utf8mb4_general_ci");
+    else if (!strncasecmp(cs, "utf8", 4)) snprintf(out, n, "utf8mb3_general_ci");
+    else if (!strcasecmp(cs, "latin1")) snprintf(out, n, "latin1_swedish_ci");
+    else if (!strcasecmp(cs, "binary")) snprintf(out, n, "binary");
+    else snprintf(out, n, "%.24s_general_ci", cs);
+    for (char* q = out; *q; q++) *q = (char)tolower((unsigned char)*q);
+}
+
+// CHARACTER SET x / CHARSET x / COLLATE y di una colonna (CREATE TABLE, MODIFY, CHANGE): COLLATE ..._ci -> COLF_CI,
+// le altre (_bin, _cs, binary) -> COLF_BIN. Un CHARACTER SET senza COLLATE prende la collation predefinita del set,
+// _ci per tutti tranne binary, come in MySQL (un COLLATE che segue prevale)
+static void parse_col_collation(ParserState* ps, uint8_t* flags) {
+    bool cs = ident_is(ps, "CHARACTER") || ident_is(ps, "CHARSET");
+    bool chr = ident_is(ps, "CHARACTER");
+    consume(ps);
+    if (chr && ident_is(ps, "SET")) consume(ps);
+    else if (chr && peek(ps).type == TOK_SET) consume(ps);
+    match(ps, TOK_EQ);
+    Token cv = consume(ps);
+    if (cv.type != TOK_IDENTIFIER && cv.type != TOK_STRING) return;
+    if (cs) {
+        if (*flags & (COLF_CI | COLF_BIN)) return;              // COLLATE già dato
+        *flags |= strcasecmp(cv.text, "binary") ? COLF_CI : COLF_BIN;
+        return;
+    }
+    size_t l = strlen(cv.text);
+    *flags &= (uint8_t)~(COLF_CI | COLF_BIN);
+    *flags |= l > 3 && !strcasecmp(cv.text + l - 3, "_ci") ? COLF_CI : COLF_BIN;
+}
+
 static void parse_column_def(ParserState* ps, ASTNode* n) {
     ColumnDef* cd = ast_create_new_col(n);
     if (!cd) { parse_fail(ps, "Too many columns (max 1024)", peek(ps)); return; }
@@ -451,18 +484,7 @@ static void parse_column_def(ParserState* ps, ASTNode* n) {
             if (cm.type != TOK_STRING) { parse_fail(ps, "Expected a quoted comment", cm); return; }
             if (cd->comment[0] != '\x01' && !(cd->flags & COLF_GENERATED)) copy_text(ps, cd->comment, sizeof(cd->comment), cm.text);
         } else if (ident_is(ps, "COLLATE") || ident_is(ps, "CHARSET") || ident_is(ps, "CHARACTER")) {
-            bool cs = ident_is(ps, "CHARACTER");
-            bool coll = ident_is(ps, "COLLATE");
-            consume(ps);
-            if (cs && ident_is(ps, "SET")) consume(ps);
-            else if (cs && peek(ps).type == TOK_SET) consume(ps);
-            match(ps, TOK_EQ);
-            Token cv = consume(ps);
-            if (coll && (cv.type == TOK_IDENTIFIER || cv.type == TOK_STRING)) {   // collation della colonna (prima ignorata)
-                size_t l = strlen(cv.text);
-                cd->flags &= (uint8_t)~(COLF_CI | COLF_BIN);
-                cd->flags |= l > 3 && !strcasecmp(cv.text + l - 3, "_ci") ? COLF_CI : COLF_BIN;
-            }
+            parse_col_collation(ps, &cd->flags);
         } else if (ident_is(ps, "UNSIGNED") || ident_is(ps, "SIGNED") || ident_is(ps, "ZEROFILL") ||
                    ident_is(ps, "VISIBLE") || ident_is(ps, "INVISIBLE")) {
             if (ident_is(ps, "UNSIGNED")) cd->flags |= COLF_UNSIGNED;
@@ -583,11 +605,8 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
         if (v.type == TOK_EOF || v.type == TOK_SEMICOLON) { parse_fail(ps, "Expected a value for the table option", v); return; }
         if (!strcasecmp(opt, "COMMENT")) copy_text(ps, n->create_table.comment, sizeof(n->create_table.comment), v.text);
         else if (!strcasecmp(opt, "COLLATE")) copy_text(ps, n->create_table.collation, sizeof(n->create_table.collation), v.text);
-        else if (!strcasecmp(opt, "CHARSET") && !n->create_table.collation[0] && v.text) {
-            if (!strncasecmp(v.text, "utf8mb4", 7)) snprintf(n->create_table.collation, sizeof(n->create_table.collation), "utf8mb4_general_ci");
-            else if (!strncasecmp(v.text, "utf8", 4)) snprintf(n->create_table.collation, sizeof(n->create_table.collation), "utf8mb3_general_ci");
-            else if (!strncasecmp(v.text, "latin1", 6)) snprintf(n->create_table.collation, sizeof(n->create_table.collation), "latin1_swedish_ci");
-        } else if (!strcasecmp(opt, "AUTO_INCREMENT") && v.text) n->create_table.auto_increment = atoll(v.text);
+        else if (!strcasecmp(opt, "CHARSET") && !n->create_table.collation[0] && v.text)
+            charset_default_collation(v.text, n->create_table.collation, sizeof(n->create_table.collation)); else if (!strcasecmp(opt, "AUTO_INCREMENT") && v.text) n->create_table.auto_increment = atoll(v.text);
         // ENGINE, ROW_FORMAT, STATS_*, KEY_BLOCK_SIZE, ...: accettate e ignorate
     }
 }
@@ -999,8 +1018,9 @@ ASTNode* parse_show_mysql(ParserState* ps) {
 
 // attributi dopo il tipo in MODIFY / CHANGE: NOT NULL, NULL e DEFAULT vanno nel nodo del cambio di tipo e si applicano
 // nella stessa riscrittura delle righe, quindi tutto o niente (AUD-9: prima erano passi ALTER separati e un NOT NULL
-// fallito lasciava il tipo già cambiato). COMMENT e AFTER x / FIRST come in MySQL (la colonna ridefinita: COMMENT
-// tolto se manca); gli altri attributi (CHARACTER SET, COLLATE, ...) sono accettati
+// fallito lasciava il tipo già cambiato). COMMENT, COLLATE / CHARACTER SET e AFTER x / FIRST come in MySQL (la colonna
+// ridefinita: COMMENT tolto se manca, senza COLLATE la colonna torna alla collation della tabella); gli altri attributi
+// sono accettati
 static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
     n->alter_table.modify_full = true;
     while (ps->result->success && peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
@@ -1018,6 +1038,10 @@ static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
         }
         if (ident_is(ps, "FIRST")) { consume(ps); n->alter_table.add_first = true; continue; }
         if (ident_is(ps, "AUTO_INCREMENT")) { consume(ps); n->alter_table.alter_def.auto_increment = true; continue; }
+        if (ident_is(ps, "COLLATE") || ident_is(ps, "CHARSET") || ident_is(ps, "CHARACTER")) {
+            parse_col_collation(ps, &n->alter_table.alter_def.flags);
+            continue;
+        }
         if (peek(ps).type == TOK_NOT && next_is(ps, 1, TOK_NULL)) { consume(ps); consume(ps); n->alter_table.modify_nn = 1; continue; }
         if (peek(ps).type == TOK_NULL) { consume(ps); n->alter_table.modify_nn = -1; continue; }
         if (ident_is(ps, "DEFAULT")) {
@@ -1031,10 +1055,9 @@ static void parse_modify_attrs(ParserState* ps, ASTNode* n) {
 }
 
 // un'operazione di ALTER TABLE (dopo il nome della tabella)
-// opzioni di tabella in ALTER TABLE (dump di phpMyAdmin: MODIFY ... AUTO_INCREMENT, AUTO_INCREMENT=4): COMMENT e
-// AUTO_INCREMENT si applicano; ENGINE, [DEFAULT] CHARSET / COLLATE, CONVERT TO CHARACTER SET, ROW_FORMAT, ALGORITHM,
-// LOCK, ... sono accettate senza effetto (la collation di una tabella esistente non cambia: cambierebbe i confronti e i
-// controlli UNIQUE delle colonne)
+// opzioni di tabella in ALTER TABLE (dump di phpMyAdmin: MODIFY ... AUTO_INCREMENT, AUTO_INCREMENT=4): COMMENT,
+// AUTO_INCREMENT, [DEFAULT] CHARSET / COLLATE e CONVERT TO CHARACTER SET x [COLLATE y] si applicano (P3.13: prima la
+// collation restava quella di CREATE TABLE); ENGINE, ROW_FORMAT, ALGORITHM, LOCK, ... sono accettate senza effetto
 static bool parse_alter_table_option(ParserState* ps, ASTNode* n) {
     static const char* const OPTS[] = { "ENGINE", "AUTO_INCREMENT", "COMMENT", "ROW_FORMAT", "CHARSET", "CHARACTER", "COLLATE",
                                         "KEY_BLOCK_SIZE", "STATS_PERSISTENT", "STATS_AUTO_RECALC", "STATS_SAMPLE_PAGES", "PACK_KEYS",
@@ -1044,9 +1067,27 @@ static bool parse_alter_table_option(ParserState* ps, ASTNode* n) {
     bool deflt = ident_is(ps, "DEFAULT");
     if (deflt) consume(ps);
     if (ident_is(ps, "CONVERT") && !deflt) {                     // CONVERT TO CHARACTER SET x [COLLATE y]
-        while (peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        consume(ps);
+        if (peek(ps).type == TOK_TO || ident_is(ps, "TO")) consume(ps);
+        char cs[40] = "", co[40] = "";
+        while (peek(ps).type != TOK_COMMA && peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
+            bool coll = ident_is(ps, "COLLATE");
+            bool chs = ident_is(ps, "CHARSET") || ident_is(ps, "CHARACTER");
+            bool chr = ident_is(ps, "CHARACTER");
+            consume(ps);
+            if (!coll && !chs) continue;
+            if (chr && (ident_is(ps, "SET") || peek(ps).type == TOK_SET)) consume(ps);
+            match(ps, TOK_EQ);
+            Token v = consume(ps);
+            if ((v.type != TOK_IDENTIFIER && v.type != TOK_STRING) || !v.text) { parse_fail(ps, "Expected a character set or collation name", v); return true; }
+            if (coll) copy_text(ps, co, sizeof(co), v.text);
+            else copy_text(ps, cs, sizeof(cs), v.text);
+        }
+        if (co[0]) sv_strlcpy(n->alter_table.opt_collation, sizeof(n->alter_table.opt_collation), co);
+        else charset_default_collation(cs, n->alter_table.opt_collation, sizeof(n->alter_table.opt_collation));
+        n->alter_table.opt_convert = true;
         n->alter_table.table_opts = true;
-        n->alter_table.opt_auto_inc = -1;
+        if (!n->alter_table.opt_has_comment && n->alter_table.opt_auto_inc == 0) n->alter_table.opt_auto_inc = -1;
         return true;
     }
     int k = -1;
@@ -1066,6 +1107,16 @@ static bool parse_alter_table_option(ParserState* ps, ASTNode* n) {
     } else if (!strcasecmp(o.text, "AUTO_INCREMENT")) {
         if (v.type != TOK_INTEGER || !v.text) { parse_fail(ps, "Expected a number after AUTO_INCREMENT =", v); return true; }
         n->alter_table.opt_auto_inc = atoll(v.text);
+    } else if (k == 6 && v.text) {                                // COLLATE y: prevale su CHARSET x
+        copy_text(ps, n->alter_table.opt_collation, sizeof(n->alter_table.opt_collation), v.text);
+        for (char* q = n->alter_table.opt_collation; *q; q++) *q = (char)tolower((unsigned char)*q);
+    } else if ((k == 4 || k == 5) && v.text) {                    // CHARSET x: la sua collation predefinita
+        char co[40];
+        charset_default_collation(v.text, co, sizeof(co));
+        size_t cl = strcspn(co, "_"), ol = strcspn(n->alter_table.opt_collation, "_");
+        // (COLLATE già dato dello stesso set resta: ALTER TABLE t CHARSET utf8mb4 COLLATE utf8mb4_bin, anche invertiti)
+        if (!n->alter_table.opt_collation[0] || cl != ol || strncasecmp(co, n->alter_table.opt_collation, cl))
+            sv_strlcpy(n->alter_table.opt_collation, sizeof(n->alter_table.opt_collation), co);
     }
     return true;
 }
