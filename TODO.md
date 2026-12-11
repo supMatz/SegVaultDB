@@ -748,6 +748,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     73 k contro 79 k di `writers_1`: con `g_db_rw` in esclusiva per ogni scrittura non c'è nessun parallelismo da
     guadagnare. Serve prima il punto (1) vero (ExecCtx / sessione per thread) e latch più fini; il commento in
     `db_api.c` ("le sessioni sono scambiate in globali") descrive ancora il limite.
+  - **2026-12-11 — passo 1:** `db_execute` fa lexer e parser di INSERT / UPDATE / DELETE / SELECT / REPLACE fuori dal
+    lock esclusivo (il parser non ha stato globale mutabile), poi esegue sotto lock come prima. `writers_1` 145 k →
+    163 k, `writers_4` 123 k → 134 k: guadagno modesto, perché il parser è ~0,8 µs su ~5,4 µs di un UPDATE puntuale.
+    Il resto (esecuzione, heap, indici, WAL) resta serializzato: per il 3× serve lo stato di sessione per thread
+    (oggi una sola sessione attiva, `g_active`) e i latch per tabella e per l'append del log.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
