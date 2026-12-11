@@ -2,6 +2,14 @@
 
 ## Non rilasciato
 
+- **`LOAD DATA [LOCAL] INFILE` (P4.6):** import di CSV/TSV riga per riga come MySQL, anche da file grandi:
+  `FIELDS TERMINATED BY` / `[OPTIONALLY] ENCLOSED BY` / `ESCAPED BY`, `LINES STARTING BY` / `TERMINATED BY`,
+  `IGNORE n LINES`, elenco delle colonne, `SET colonna = espressione`, `REPLACE` / `IGNORE`, `CHARACTER SET`
+  (i byte si leggono come sono). Gli errori dicono la riga del file (`Error at row N`), con `IGNORE` restano come
+  avvisi; i valori corretti senza strict riportano la riga giusta in `SHOW WARNINGS`. Sul protocollo MySQL il server
+  annuncia `CLIENT_LOCAL_FILES`, per `LOCAL` chiede il file al client (`0xFB` + nome), lo riceve in pacchetti in un
+  file temporaneo e lo elimina a fine statement; `LOAD DATA LOCAL` non richiede il privilegio `FILE` (il file è del
+  client) e le prepared statement lo rifiutano come MySQL. Test in `tests/test_mysql.c` e `tests/test_server.c`.
 - **Avvisi come MySQL per i valori corretti senza strict (P4.5):** `INSERT` / `UPDATE` senza `STRICT_TRANS_TABLES`
   registrano un avviso per ogni valore corretto (fuori intervallo 1264, troncato 1265, data non valida 1292, intero non
   valido 1366), `SHOW WARNINGS` / `SHOW ERRORS` / `SHOW COUNT(*) WARNINGS` li mostrano, `@@warning_count` e

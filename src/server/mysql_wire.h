@@ -19,6 +19,7 @@ SCOPO: protocollo di rete di MySQL (client/server protocol 4.1) per segvault-ser
 #define MW_CLIENT_FOUND_ROWS        0x00000002u
 #define MW_CLIENT_LONG_FLAG         0x00000004u
 #define MW_CLIENT_CONNECT_WITH_DB   0x00000008u
+#define MW_CLIENT_LOCAL_FILES       0x00000080u
 #define MW_CLIENT_PROTOCOL_41       0x00000200u
 #define MW_CLIENT_SSL               0x00000800u
 #define MW_CLIENT_TRANSACTIONS      0x00002000u
@@ -33,7 +34,7 @@ SCOPO: protocollo di rete di MySQL (client/server protocol 4.1) per segvault-ser
 #define MW_SERVER_CAPS (MW_CLIENT_LONG_PASSWORD | MW_CLIENT_FOUND_ROWS | MW_CLIENT_LONG_FLAG | MW_CLIENT_CONNECT_WITH_DB | \
                         MW_CLIENT_PROTOCOL_41 | MW_CLIENT_TRANSACTIONS | MW_CLIENT_SECURE_CONNECTION | \
                         MW_CLIENT_MULTI_STATEMENTS | MW_CLIENT_MULTI_RESULTS | MW_CLIENT_PLUGIN_AUTH | \
-                        MW_CLIENT_CONNECT_ATTRS | MW_CLIENT_PLUGIN_AUTH_LENENC)
+                        MW_CLIENT_CONNECT_ATTRS | MW_CLIENT_PLUGIN_AUTH_LENENC | MW_CLIENT_LOCAL_FILES)
 
 // stato del server nei pacchetti OK / EOF
 #define MW_STATUS_IN_TRANS          0x0001

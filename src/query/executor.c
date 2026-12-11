@@ -1513,7 +1513,7 @@ static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t m
         long long lo, hi;                                // TINYINT / SMALLINT / MEDIUMINT: su ogni percorso di scrittura
         if (!v->is_null && col->type == SV_TYPE_INT && narrow_int_bounds(col, &lo, &hi) && (v->int_val < lo || v->int_val > hi)) {
             if (!strict) {
-                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, executor_warning_row(row));
                 v->int_val = (int32_t)(v->int_val < lo ? lo : hi); continue;
             }
             snprintf(msg, mn, "Value %lld is out of range for column '%.64s' (%.40s)", (long long)v->int_val, col->name, col->sqltype);
@@ -1526,7 +1526,7 @@ static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t m
              (!strncasecmp(col->sqltype, "mediumint", 9) && !isalnum((unsigned char)col->sqltype[9])));
         if (int_unsigned && v->bigint_val < 0) {
             if (!strict) {
-                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, executor_warning_row(row));
                 v->bigint_val = 0; continue;
             }
             snprintf(msg, mn, "Value %lld is out of range for column '%.64s' (%.40s)", (long long)v->bigint_val, col->name, col->sqltype);
@@ -1534,7 +1534,7 @@ static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t m
         }
         if (int_unsigned && (uint64_t)v->bigint_val > 4294967295ULL) {
             if (!strict) {
-                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+                executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, executor_warning_row(row));
                 v->bigint_val = (int64_t)((uint64_t)v->bigint_val > (1ULL << 63) ? 0 : 4294967295ULL); continue;
             }
             snprintf(msg, mn, "Value %llu is out of range for column '%.64s' (%.40s)", (unsigned long long)(uint64_t)v->bigint_val, col->name, col->sqltype);
@@ -1547,11 +1547,11 @@ static const char* row_fits(const TableSchema* ts, Tuple* t, char* msg, size_t m
         double x = col->type == SV_TYPE_INT ? v->int_val :
                    col->type == SV_TYPE_FLOAT ? v->float_val : col->type == SV_TYPE_DECIMAL && v->str_val ? strtod(v->str_val, NULL) : 0;
         if (x < 0 && !strict && col->type == SV_TYPE_INT) {
-            executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+            executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, executor_warning_row(row));
             v->int_val = 0; continue;
         }
         if (x < 0 && !strict && col->type == SV_TYPE_FLOAT) {
-            executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, row);
+            executor_warning(1264, "Out of range value for column '%.64s' at row %d", col->name, executor_warning_row(row));
             v->float_val = 0; continue;
         }
         if (x < 0) { snprintf(msg, mn, "Value %g is out of range for column '%.64s' (UNSIGNED)", x, col->name); return msg; }
@@ -2534,7 +2534,8 @@ QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt) {
             g_found_rows = stmt->select_stmt.calc_found && g_select_total >= 0 ? g_select_total
                          : r->streamed ? r->streamed_rows : r->num_rows;     // (P1.17: righe mandate a blocchi: num_rows è 0)
         if (r && r->success) {
-            bool dml = stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE;
+            bool dml = stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE ||
+                       stmt->type == NODE_LOAD_DATA;
             g_row_count = dml ? r->rows_affected : stmt->type == NODE_SELECT ? -1 : 0;
         }
     }
@@ -2597,6 +2598,7 @@ static QueryResult* executor_run_impl(ExecCtx* ctx, ASTNode* stmt) {
             dup_clear();           // il conflitto registrato serve solo a exec_insert_mysql: niente resti nel thread
             return r;
         }
+        case NODE_LOAD_DATA: return exec_load_data(ctx, stmt);
         case NODE_SELECT:       return stmt->select_stmt.num_into ? exec_select_into(ctx, stmt) : run_select(ctx, stmt, 0, false);
         case NODE_UPDATE:       return stmt->update_stmt.multi_from ? exec_dml_multi(ctx, stmt) : exec_update(ctx, stmt);
         case NODE_DELETE:       return stmt->delete_stmt.multi_from ? exec_dml_multi(ctx, stmt) : exec_delete(ctx, stmt);

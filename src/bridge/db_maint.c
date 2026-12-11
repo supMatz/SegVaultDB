@@ -204,10 +204,12 @@ const char* cur_db_name(void) {
 // già una transazione aperta). Senza trigger le modifiche sono già validate prima di scrivere.
 QueryResult* exec_atomic(ASTNode* stmt) {
     Database* db = catalog_current_db(engine_state_default()->catalog);
-    bool dml = stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE;
+    bool dml = stmt->type == NODE_INSERT || stmt->type == NODE_UPDATE || stmt->type == NODE_DELETE ||
+               stmt->type == NODE_LOAD_DATA;
     // CALL: la procedura è atomica come uno statement (se un'istruzione fallisce si annulla tutto)
     // INSERT IGNORE / REPLACE / ON DUPLICATE KEY UPDATE: più passi (INSERT, DELETE, UPDATE) per uno statement
     bool mysql_insert = (stmt->type == NODE_INSERT && (stmt->insert_stmt.mode != INS_NORMAL || stmt->insert_stmt.num_dup > 0)) ||
+                        stmt->type == NODE_LOAD_DATA ||        // P4.6: una riga alla volta, atomico come MySQL
                         (stmt->type == NODE_UPDATE && stmt->update_stmt.multi_from) ||
                         (stmt->type == NODE_DELETE && stmt->delete_stmt.multi_from) ||
                         (dml && stmt->returning) ||          // RETURNING si calcola dopo la scrittura: se fallisce, niente righe

@@ -1419,7 +1419,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     rinomina, righe a blocchi con `db_execute_stream`, INSERT estesi da ~1 MB), GUI (file > 16 MB in streaming con
     MB nel riquadro d'attesa, Esc annulla), `segvault-server --import FILE [-d DB] [--force]` / `--dump DB FILE`.
     Misure: 741 MB (1,8 M righe) importati in 10,8 s con RSS < 270 MB (cache 64 MB); dump 724 MB con 71 MB. Test in
-    `tests/test_mysql_import.c` (59). **Resta:** `.sql.gz`, `LOAD DATA [LOCAL] INFILE` / `CLIENT_LOCAL_FILES`,
+    `tests/test_mysql_import.c` (59). **Fatto (2026-12-11):** `LOAD DATA [LOCAL] INFILE` nel motore (`FIELDS` /
+    `LINES` / `IGNORE n LINES` / colonne / `SET` / `REPLACE` / `IGNORE`, errori con la riga del file, avvisi) e sul
+    protocollo MySQL (`CLIENT_LOCAL_FILES`, richiesta `0xFB` + nome, file temporaneo, `LOCAL` senza privilegio
+    `FILE`); test in `tests/test_mysql.c` e `tests/test_server.c`. **Resta:** `.sql.gz`,
     ripresa da una posizione, la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
     un import grande (alberi degli indici costruiti in memoria, P1.21).
 - [~] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`

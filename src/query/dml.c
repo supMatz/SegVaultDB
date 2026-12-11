@@ -22,7 +22,12 @@ SCOPO: DML: INSERT (anche ON DUPLICATE KEY / REPLACE / IGNORE di MySQL), UPDATE,
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
+#include <errno.h>
 #include "exec_int.h"
+
+// P4.6: true mentre il motore esegue un LOAD DATA LOCAL il cui file è arrivato dal client sul protocollo MySQL
+static _Thread_local bool g_client_local_infile;
+void executor_client_local_infile(bool on) { g_client_local_infile = on; }
 
 // P4.5: avviso di MySQL per un valore corretto senza strict, come SHOW WARNINGS lo mostra (codice da coerce_value)
 static void warn_coerced(const Column* c, const char* v, int row, int code) {
@@ -223,7 +228,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
             DataType ty = ts->columns[ci].type;
             if (v.is_int && (ty == SV_TYPE_BIGINT || (ty == SV_TYPE_INT && v.inum >= INT32_MIN && v.inum <= INT32_MAX))) {
                 if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED) && !sql_mode_strict()) {   // (P4.5)
-                    executor_warning(1264, "Out of range value for column '%.64s' at row %d", ts->columns[ci].name, r + 1);
+                    executor_warning(1264, "Out of range value for column '%.64s' at row %d", ts->columns[ci].name, executor_warning_row(r + 1));
                     v.inum = 0;
                 }
                 if (v.inum < 0 && ty == SV_TYPE_BIGINT && (ts->columns[ci].flags & COLF_UNSIGNED)) {   // i bit negativi sono
@@ -295,7 +300,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
                 int wcode = 0;
                 char* fixed = sql_mode_strict() ? NULL : coerce_value(c, text[i], &wcode);   // senza strict: il valore di MySQL (P4.5)
                 if (!fixed) { fail = msg; break; }
-                warn_coerced(c, text[i], r + 1, wcode);          // MySQL: un avviso per valore corretto
+                warn_coerced(c, text[i], executor_warning_row(r + 1), wcode);          // MySQL: un avviso per valore corretto
                 if (S->ncoerced < nc) coerced[S->ncoerced++] = fixed; else { free(fixed); fail = msg; break; }
                 text[i] = fixed;
             }
@@ -1061,6 +1066,329 @@ QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n) {
     QueryResult* ok = result_ok_msg((int)affected);
     if (ok && last_id > 0) ok->last_insert_id = (long long)last_id;
     if (last_id > 0) g_last_insert_id = last_id;              // ogni riga l'aveva impostato al suo id
+    return ok;
+}
+
+// ── P4.6: LOAD DATA [LOCAL] INFILE (CSV / TSV) ───────────────────
+// Il file si legge a blocchi (mai intero in memoria); ogni riga passa dal normale INSERT, così valgono vincoli,
+// trigger, AUTO_INCREMENT, colonne generate, REPLACE / IGNORE e gli avvisi di P4.5.
+typedef struct {
+    FILE*  f;
+    char*  buf;
+    size_t len, cap, start;
+    bool   eof, err;
+} LdReader;
+
+static bool ld_fill(LdReader* rd) {
+    if (rd->eof || rd->err) return false;
+    if (rd->start) {
+        memmove(rd->buf, rd->buf + rd->start, rd->len - rd->start);
+        rd->len -= rd->start;
+        rd->start = 0;
+    }
+    if (rd->len + 65536 > rd->cap) {
+        size_t nc = rd->cap ? rd->cap : 65536;
+        while (nc < rd->len + 65536) nc *= 2;
+        char* nb = sv_realloc(rd->buf, nc);
+        if (!nb) { rd->err = true; return false; }
+        rd->buf = nb;
+        rd->cap = nc;
+    }
+    size_t got = fread(rd->buf + rd->len, 1, 65536, rd->f);
+    if (!got) {
+        if (ferror(rd->f)) rd->err = true;
+        rd->eof = true;
+        return false;
+    }
+    rd->len += got;
+    return true;
+}
+
+static bool ld_at(const char* p, size_t n, const char* t, size_t tl) {
+    return tl && tl <= n && p[0] == t[0] && !memcmp(p, t, tl);
+}
+
+static const char* ld_hit(const char* p, size_t n, const char* t, size_t tl) {
+    if (!p || !tl || tl > n) return NULL;
+    for (size_t i = 0; i + tl <= n; i++)
+        if (p[i] == t[0] && !memcmp(p + i, t, tl)) return p + i;
+    return NULL;
+}
+
+// una riga senza il terminatore; *out punta nel buffer del lettore (valido fino alla riga successiva)
+static bool ld_line(LdReader* rd, const char* term, size_t tl, const char** out, size_t* outn) {
+    for (;;) {
+        const char* base = rd->buf ? rd->buf + rd->start : NULL;
+        size_t have = rd->len - rd->start;
+        const char* hit = ld_hit(base, have, term, tl);
+        if (hit) {
+            *out = base;
+            *outn = (size_t)(hit - base);
+            rd->start = (size_t)(hit - rd->buf) + tl;
+            return true;
+        }
+        if (rd->eof) {
+            if (have) {
+                *out = base;
+                *outn = have;
+                rd->start = rd->len;
+                return true;
+            }
+            return false;
+        }
+        if (!ld_fill(rd) && rd->err) return false;
+    }
+}
+
+// sequenza di escape di MySQL dentro un campo (\0 resta NUL nella forma interna del motore)
+static size_t ld_escape(char* out, size_t o, char e) {
+    switch (e) {
+        case '0': out[o++] = SV_BIN_ESC; out[o++] = (char)0x80; break;
+        case 'b': out[o++] = '\b'; break;
+        case 'n': out[o++] = '\n'; break;
+        case 'r': out[o++] = '\r'; break;
+        case 't': out[o++] = '\t'; break;
+        case 'Z': out[o++] = 0x1A; break;
+        default:  out[o++] = e; break;                 // \\ \' \" \% e anche \N fuori dal campo intero
+    }
+    return o;
+}
+
+// divide una riga nei campi decodificandoli in "out"; fld[i] = NULL per \N; *extra = più campi di maxf
+static int ld_split(const ASTNode* n, const char* line, size_t len, char* out, char** fld, int maxf, bool* extra) {
+    const char* term = n->load_stmt.fields_term;
+    size_t tl = strlen(term);
+    char encl = n->load_stmt.fields_encl && n->load_stmt.fields_encl[0] ? n->load_stmt.fields_encl[0] : 0;
+    char esc  = n->load_stmt.fields_esc && n->load_stmt.fields_esc[0] ? n->load_stmt.fields_esc[0] : 0;
+    size_t p = 0, o = 0;
+    int k = 0;
+    *extra = false;
+    if (!len) return 0;                                // riga vuota: saltata
+    for (;;) {
+        if (k >= maxf) { *extra = true; break; }
+        size_t start = o;
+        bool isnull = false;
+        if (encl && p < len && line[p] == encl) {      // campo fra apici: gli apici doppi valgono uno solo
+            p++;
+            while (p < len) {
+                char c = line[p];
+                if (esc && c == esc && p + 1 < len) { p++; o = ld_escape(out, o, line[p++]); continue; }
+                if (c == encl) {
+                    if (p + 1 < len && line[p + 1] == encl) { out[o++] = c; p += 2; continue; }
+                    p++;
+                    break;
+                }
+                out[o++] = c;
+                p++;
+            }
+            while (p < len && !ld_at(line + p, len - p, term, tl)) p++;   // (indulgenti: spazi dopo l'apice)
+        } else if (esc && p + 1 < len && line[p] == esc && line[p + 1] == 'N' &&
+                   (p + 2 >= len || ld_at(line + p + 2, len - p - 2, term, tl))) {
+            isnull = true;                             // \N da solo = NULL (la stringa vuota non lo è)
+            p += 2;
+        } else {
+            while (p < len && !ld_at(line + p, len - p, term, tl)) {
+                char c = line[p];
+                if (esc && c == esc && p + 1 < len) { p++; o = ld_escape(out, o, line[p++]); }
+                else { out[o++] = c; p++; }
+            }
+        }
+        out[o++] = '\0';
+        fld[k++] = isnull ? NULL : out + start;
+        if (p < len) { p += tl; continue; }
+        break;
+    }
+    return k;
+}
+
+QueryResult* exec_load_data(ExecCtx* ctx, ASTNode* n) {
+    Database* db = catalog_current_db(ctx->catalog);
+    if (!db) return result_error_msg("No database selected");
+    TableSchema* ts = catalog_get_table(ctx->catalog, db->name, n->load_stmt.table_name);
+    if (!ts) {
+        if (catalog_get_view(ctx->catalog, db->name, n->load_stmt.table_name))
+            return result_error_msg("Cannot INSERT into a view");
+        return result_error_msg("Table not found");
+    }
+    char msg[400];
+    if (!executor_priv_ok(ctx, db->name, ts->name, AUTH_INSERT, msg, sizeof(msg))) return result_error_msg(msg);
+    if (n->load_stmt.mode == INS_REPLACE && !executor_priv_ok(ctx, db->name, ts->name, AUTH_DELETE, msg, sizeof(msg)))
+        return result_error_msg(msg);
+    // FILE: leggere un file del server è un privilegio globale da amministratore, come in MySQL (senza utente si è root).
+    // LOCAL sul protocollo MySQL ha il file del client (flag di sopra): niente privilegio; un LOCAL eseguito nel motore
+    // legge un file del server e resta soggetto a FILE.
+    bool need_file = !n->load_stmt.local || !g_client_local_infile;
+    if (need_file && ctx->user && ctx->user[0] &&
+        (auth_privs(ctx->user, "*", "*") & AUTH_ALL) != AUTH_ALL) {
+        snprintf(msg, sizeof(msg), "Access denied for user '%.63s': LOAD DATA needs the FILE privilege (administrator)", ctx->user);
+        return result_error_msg(msg);
+    }
+
+    int nfile = n->load_stmt.num_cols ? n->load_stmt.num_cols : ts->num_columns;
+    int nset = n->load_stmt.num_sets;
+    int ncols = nfile + nset;
+    if (nfile <= 0) return result_error_msg("The table has no columns");
+    // nomi delle colonne da caricare: quelle del file, poi quelle del SET
+    const char** names = sv_malloc(sizeof(char*) * (size_t)ncols);
+    char** colown = sv_calloc((size_t)ncols, sizeof(char*));
+    if (!names || !colown) { free(names); free(colown); return result_error_msg("Out of memory"); }
+    for (int k = 0; k < ncols; k++)
+        names[k] = k < nfile ? (n->load_stmt.num_cols ? n->load_stmt.columns[k] : ts->columns[k].name)
+                             : n->load_stmt.set_cols[k - nfile];
+    for (int k = 0; k < ncols; k++) {
+        int ci = catalog_get_col_index(ts, names[k]);
+        if (ci < 0) {
+            QueryResult* er = unknown_column_error(names[k], "LOAD DATA");
+            for (int j = 0; j < k; j++) free(colown[j]);
+            free(colown); free(names);
+            return er;
+        }
+        for (int j = 0; j < k; j++)
+            if (catalog_get_col_index(ts, names[j]) == ci) {
+                snprintf(msg, sizeof(msg), "Column '%.64s' is listed twice", ts->columns[ci].name);
+                for (int q = 0; q < k; q++) free(colown[q]);
+                free(colown); free(names);
+                return result_error_msg(msg);
+            }
+        colown[k] = sv_strdup(names[k]);
+        if (!colown[k]) {
+            for (int j = 0; j < k; j++) free(colown[j]);
+            free(colown); free(names);
+            return result_error_msg("Out of memory");
+        }
+    }
+    free(names);
+
+    FILE* f = fopen(n->load_stmt.path, "rb");
+    if (!f) {
+        snprintf(msg, sizeof(msg), "File '%.300s' not found (Errcode: %d \"%.60s\")", n->load_stmt.path, errno, strerror(errno));
+        for (int k = 0; k < ncols; k++) free(colown[k]);
+        free(colown);
+        return result_error_msg(msg);
+    }
+    LdReader rd;
+    memset(&rd, 0, sizeof(rd));
+    rd.f = f;
+    const char* lterm = n->load_stmt.lines_term;
+    size_t ltl = strlen(lterm);
+    const char* lstart = n->load_stmt.lines_start;
+    size_t lsl = strlen(lstart);
+
+    ASTNode ins;                                       // INSERT sintetico: una riga per volta
+    memset(&ins, 0, sizeof(ins));
+    ins.type = NODE_INSERT;
+    sv_strlcpy(ins.insert_stmt.table_name, sizeof(ins.insert_stmt.table_name), ts->name);
+    ins.insert_stmt.columns = colown;
+    ins.insert_stmt.num_cols = ncols;
+    ins.insert_stmt.num_values = ncols;
+    ins.insert_stmt.num_rows = 1;
+    ins.insert_stmt.mode = n->load_stmt.mode;
+    ASTExpr** vals = sv_calloc((size_t)ncols, sizeof(ASTExpr*));
+    ASTExpr* strs = sv_calloc((size_t)nfile, sizeof(ASTExpr));
+    char** fld = sv_malloc(sizeof(char*) * (size_t)nfile);
+    char* out = NULL;
+    size_t outcap = 0;
+    ins.insert_stmt.values = vals;
+    if (!vals || !strs || !fld) {
+        fclose(f);
+        free(rd.buf);
+        free(out);
+        free(fld);
+        free(strs);
+        free(vals);
+        for (int k = 0; k < ncols; k++) free(colown[k]);
+        free(colown);
+        return result_error_msg("Out of memory");
+    }
+    for (int k = 0; k < nfile; k++) strs[k].type = EXPR_STRING;
+    ASTExpr nul;
+    memset(&nul, 0, sizeof(nul));
+    nul.type = EXPR_NULL;
+
+    const char* fail = NULL;
+    char failbuf[400];
+    long long row = 0, affected = 0, last_id = 0;
+    for (;;) {
+        const char* line;
+        size_t len;
+        if (!ld_line(&rd, lterm, ltl, &line, &len)) break;
+        row++;
+        if (row <= n->load_stmt.ignore_lines) continue;
+        if (ltl == 1 && lterm[0] == '\n' && len && line[len - 1] == '\r') len--;   // CRLF
+        if (lsl) {
+            if (len < lsl || memcmp(line, lstart, lsl)) continue;                  // STARTING BY: righe senza prefisso saltate
+            line += lsl;
+            len -= lsl;
+        }
+        if (!len) continue;
+        if (len + nfile + 2 > outcap) {
+            size_t nc = (len + nfile + 2) * 2;
+            char* no = sv_realloc(out, nc);
+            if (!no) { fail = "Out of memory"; break; }
+            out = no;
+            outcap = nc;
+        }
+        bool extra = false;
+        int nf = ld_split(n, line, len, out, fld, nfile, &extra);
+        if (nf == 0) continue;
+        if (nf < nfile) {
+            if (n->load_stmt.mode == INS_IGNORE) {
+                executor_warning(1261, "Row %lld doesn't contain data for all columns", row);
+                continue;
+            }
+            snprintf(failbuf, sizeof(failbuf), "Row %lld doesn't contain data for all columns", row);
+            fail = failbuf;
+            break;
+        }
+        if (extra) {
+            if (n->load_stmt.mode == INS_IGNORE) executor_warning(1262, "Row %lld was truncated; it contained more data than there were input columns", row);
+            else {
+                snprintf(failbuf, sizeof(failbuf), "Row %lld was truncated; it contained more data than there were input columns", row);
+                fail = failbuf;
+                break;
+            }
+        }
+        for (int k = 0; k < nfile; k++) {
+            strs[k].str_val = fld[k];
+            vals[k] = fld[k] ? &strs[k] : &nul;
+        }
+        for (int s = 0; s < nset; s++) vals[nfile + s] = n->load_stmt.set_exprs[s];
+        executor_warning_row_base((int)row - 1);
+        QueryResult* r = n->load_stmt.mode == INS_NORMAL ? exec_insert(ctx, &ins) : exec_insert_mysql(ctx, &ins);
+        executor_warning_row_base(0);
+        for (int k = 0; k < nfile; k++) strs[k].str_val = NULL;
+        if (r && r->success) {
+            affected += r->rows_affected;
+            if (!last_id && r->last_insert_id > 0) last_id = r->last_insert_id;
+            db_result_free(r);
+        } else if (n->load_stmt.mode == INS_IGNORE) {
+            const char* em = r ? r->error : "Out of memory";
+            bool dup = strstr(em, "Duplicate") || strstr(em, "UNIQUE") || strstr(em, "PRIMARY");
+            if (dup) executor_warning(1062, "%s", em);
+            else executor_warning(1366, "%s at row %lld", em, row);
+            db_result_free(r);
+        } else {
+            snprintf(failbuf, sizeof(failbuf), "Error at row %lld: %.300s", row, r ? r->error : "Out of memory");
+            db_result_free(r);
+            fail = failbuf;
+            break;
+        }
+    }
+    if (!fail && rd.err) fail = "Failed to read the input file";
+    fclose(f);
+    free(rd.buf);
+    free(out);
+    free(fld);
+    free(strs);
+    free(vals);
+    for (int k = 0; k < ncols; k++) free(colown[k]);
+    free(colown);
+    if (fail) return result_error_msg(fail);
+    QueryResult* ok = result_ok_msg((int)affected);
+    if (ok && last_id > 0) {
+        ok->last_insert_id = last_id;
+        g_last_insert_id = last_id;                    // il PRIMO id generato, come MySQL
+    }
     return ok;
 }
 

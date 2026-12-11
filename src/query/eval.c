@@ -190,6 +190,7 @@ const char* const SYSVARS[][2] = {
         { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
         { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
         { "net_write_timeout", "60" }, { "information_schema_stats_expiry", "86400" }, { "innodb_lock_wait_timeout", "50" },
+        { "local_infile", "ON" },
         { NULL, NULL },
 };
 // sql_mode che descrive i controlli che il motore fa davvero (P4.5; prima ''): errori sui valori fuori tipo
@@ -887,6 +888,10 @@ static _Thread_local ExecWarning g_warn[SV_MAX_WARNINGS];
 static _Thread_local int g_nwarn, g_warn_total;
 static _Thread_local ExecWarning g_new_warn[SV_MAX_WARNINGS];
 static _Thread_local int g_nnew, g_new_total;
+// P4.6: LOAD DATA inserisce una riga alla volta; gli avvisi devono dire la riga del file, non "row 1"
+static _Thread_local int g_warn_row_base;
+void executor_warning_row_base(int base) { g_warn_row_base = base; }
+int executor_warning_row(int row) { return row + g_warn_row_base; }
 
 void executor_warning(int code, const char* fmt, ...) {
     g_new_total++;

@@ -686,7 +686,8 @@ static QueryResult* prepared_statement(const TokenList* tk) {
 static uint64_t g_schema_gen = 1;
 uint64_t db_schema_generation(void) { return g_schema_gen; }   // (information_schema: cache delle colonne delle viste)
 static void schema_maybe_changed(const ASTNode* st) {
-    if (!st || (st->type != NODE_SELECT && st->type != NODE_INSERT && st->type != NODE_UPDATE && st->type != NODE_DELETE))
+    if (!st || (st->type != NODE_SELECT && st->type != NODE_INSERT && st->type != NODE_UPDATE && st->type != NODE_DELETE &&
+                st->type != NODE_LOAD_DATA))
         g_schema_gen++;
 }
 
@@ -736,7 +737,7 @@ static bool maybe_account_stmt(const TokenList* tokens) {
 // alla fine: lo statement è confermato). DML al primo livello: può cedere il motore alle letture (engine_yield)
 QueryResult* exec_tracked(ASTNode* st) {
     int ty = (int)st->type;
-    bool rows = ty == NODE_INSERT || ty == NODE_UPDATE || ty == NODE_DELETE || ty == NODE_SELECT;
+    bool rows = ty == NODE_INSERT || ty == NODE_UPDATE || ty == NODE_DELETE || ty == NODE_SELECT || ty == NODE_LOAD_DATA;
     int yt = rows && g_lock_depth == TOP_DEPTH;
     static uint64_t stmt_tx_next = STMT_TX_BASE;
     bool stx = rows && !g_db.exec_ctx.tx_id && !g_db.exec_ctx.stmt_tx;
@@ -1509,6 +1510,9 @@ QueryResult* db_execute(const char* sql) {
 
 int db_last_warning_count(void) {
     return executor_last_warning_count();             // per thread: nessun lock
+}
+void db_client_local_infile(bool on) {
+    executor_client_local_infile(on);
 }
 void db_warning_clear(void) {
     executor_warnings_clear();

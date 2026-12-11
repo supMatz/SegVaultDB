@@ -222,6 +222,8 @@ QueryResult* db_execute(const char* sql);
 
 // avvisi dello statement appena eseguito su questo thread (P4.5): per il campo warnings dell'OK packet
 int db_last_warning_count(void);
+// P4.6: il file di LOAD DATA LOCAL è arrivato dal client sul protocollo MySQL (niente privilegio FILE)
+void db_client_local_infile(bool on);
 // il server li usa per gli statement che applica senza passare dal motore (SET di variabili sconosciute)
 void db_warning_clear(void);
 void db_warning_set(int code, const char* message);
