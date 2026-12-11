@@ -2228,7 +2228,7 @@ void app_window_toggle_server(AppWindow* app) {
     if (!app) return;
     if (server_panel_running(app->server)) { server_panel_stop(app->server); return; }
     if (app->mode != APP_MODE_SERVER) app_window_set_mode(app, APP_MODE_SERVER);
-    else server_panel_start(app->server);
+    server_panel_start(app->server);
 }
 
 const char* app_window_dashboard_url(AppWindow* app) { return app ? server_panel_dashboard_url(app->server) : ""; }
@@ -2887,9 +2887,7 @@ void app_window_set_mode(AppWindow* app, AppMode mode) {
         app->settings_open = false;
         td_close(app->td);
         app->theme_menu_open = false;
-        app->mode = APP_MODE_SERVER;
-        if (!server_panel_running(app->server))
-            server_panel_start(app->server);  // un errore (es. porta occupata) resta visibile nel pannello
+        app->mode = APP_MODE_SERVER;          // il server parte solo quando l'utente lo chiede (pulsante, menu, --server)
     } else if (mode == APP_MODE_EDITOR) {
         bool was_server = app->mode == APP_MODE_SERVER;
         app->menu_open = -1;                  // menu e pannelli della barra del server
@@ -2910,8 +2908,12 @@ void app_window_set_mode(AppWindow* app, AppMode mode) {
 void app_window_startup(AppWindow* app, int forced) {
     if (!app) return;
     int m = forced >= 0 ? forced : g_settings.startup_mode;
-    if (m == START_SERVER) app_window_set_mode(app, APP_MODE_SERVER);
-    else if (m == START_ASK) { app->start.hover = -1; app->mode = APP_MODE_START; }
+    if (m == START_SERVER) {
+        app_window_set_mode(app, APP_MODE_SERVER);
+        // solo --server / --tray dalla riga di comando lo accendono; aprire la pagina (anche come scelta
+        // d'avvio salvata) lascia il server spento finché l'utente non lo avvia
+        if (forced == START_SERVER) server_panel_start(app->server);   // un errore resta visibile nel pannello
+    } else if (m == START_ASK) { app->start.hover = -1; app->mode = APP_MODE_START; }
 }
 
 void app_window_save_session(AppWindow* app) {

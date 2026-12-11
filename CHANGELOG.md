@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **Il server non parte più da solo aprendo la sua pagina**: entrare nel pannello Server (dal menu, dalla scelta
+  iniziale o da *At startup open*) lo lascia spento finché non si preme *Start server*, così un clic per
+  sbaglio non espone porte. Lo accendono solo i comandi espliciti: pulsante o menu *Server*, `--server`,
+  `--tray` (avvio con il computer) e l'icona nell'area di notifica.
 - **Barra dei menu anche nel pannello Server**: File, Server, Vista, Siti, Strumenti, Impostazioni e Aiuto (anche
   con Alt+lettera). Avvio/arresto e riavvio, copia di indirizzo, indirizzo LAN, MySQL, token API e password di
   root; apertura del sito (HTTP/HTTPS), del pannello di amministrazione, della posta, delle cartelle web e dati,

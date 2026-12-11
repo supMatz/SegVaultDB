@@ -11,7 +11,8 @@ I client pronti sono in [`clients/`](../clients/).
 
 **Dall'app desktop.** All'avvio `segvault` chiede se aprire l'editor SQL o il server API
 (Settings › Server › *At startup open* per non chiederlo più; `segvault --server` / `--editor` da
-riga di comando). Il pannello del server mostra gli indirizzi da copiare, le statistiche, le
+riga di comando). Aprire la pagina del server non lo avvia: si accende con *Start server* (pulsante o
+menu *Server*), con `segvault --server` o `--tray`, o dall'icona nell'area di notifica. Il pannello del server mostra gli indirizzi da copiare, le statistiche, le
 opzioni (porta, rete locale, token, CORS, limite di tempo: una modifica riavvia il server) e il
 registro delle richieste in tempo reale. *Open SQL editor* ferma il server e torna all'editor;
 *File › Start API server…* fa il contrario (non con una query in corso o una transazione aperta,
