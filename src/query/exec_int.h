@@ -817,6 +817,7 @@ struct SelectPlan {
     bool* used_index;
     bool* used_tree;     // la ricerca per chiave ha usato l'albero su disco (P1.6)
     int       batch;                      // righe per blocco della lettura (0 = tutte insieme)
+    bool      sort_keys_out;              // P1.14: chiavi di ORDER BY in coda alle righe, non ordinate (ordinamento esterno)
     // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti
     int* range_col;
     ASTExpr** range_lo;

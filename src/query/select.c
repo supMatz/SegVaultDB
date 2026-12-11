@@ -1,6 +1,7 @@
 // SELECT: piano (sorgenti, binding, filtri, indici, riordino dei join), esecuzione (JOIN, GROUP BY, finestre, DISTINCT, ORDER BY, LIMIT, UNION), EXPLAIN, risultati in streaming
 // Separato da executor.c (CR-M6); tipi e funzioni condivisi in exec_int.h
 #include "exec_int.h"
+#include "select_sort.h"
 
 // ═════════════════════════════════════════════════════════════════
 //  SELECT: sorgenti -> JOIN -> WHERE -> GROUP BY / HAVING -> proiezione
@@ -1864,7 +1865,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
     memset(&st, 0, sizeof(st));
     p->err[0] = '\0';
     p->execs++;
-    res->ncols = p->nout;
+    res->ncols = p->nout + (p->sort_keys_out && apply_order ? p->n->select_stmt.num_order : 0);   // (+ chiavi in coda)
     if (!plan_load(p)) return false;
 
     EvalCtx ec;
@@ -2263,7 +2264,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
             }
             nkeep = hn;
         }
-        qsort(order, (size_t)nkeep, sizeof(int), unit_cmp);
+        if (!p->sort_keys_out) qsort(order, (size_t)nkeep, sizeof(int), unit_cmp);   // (le ordina select_sort.c)
     }
     int first = 0, count = nkeep;
     if (apply_order) {
@@ -2291,6 +2292,12 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                 else eval_expr(p->out[j].e, &ec, &v);
                 orows_set(res, &row[j], &v);
             }
+            if (p->sort_keys_out)
+                for (int kk = 0; kk < nkeys; kk++) {
+                    EvalVal v;
+                    ev_from_oval(&v, &st.keys[(size_t)k * (size_t)nkeys + (size_t)kk]);
+                    orows_set(res, &row[p->nout + kk], &v);
+                }
         }
     }
     free(order);
@@ -2761,34 +2768,51 @@ static bool count_scan(SelectPlan* p, long long* out) {
 static _Thread_local ExecRowSink* g_stream_sink;
 void executor_set_stream_sink(ExecRowSink* sink) { g_stream_sink = sink; }
 
-static bool plan_streamable(const SelectPlan* p) {
+// ordered: ORDER BY senza LIMIT, con l'ordinamento esterno di select_sort.c (le chiavi escono in coda alle righe)
+static bool plan_streamable(const SelectPlan* p, bool ordered) {
     const ASTNode* n = p->n;
     return p->nsrc == 1 && !p->src[0].is_view && !p->src[0].lateral && !p->grouped && !p->compound && !p->next_arm &&
-           !p->correlated && !n->select_stmt.num_order && !n->select_stmt.distinct && !p->nwins &&
+           !p->correlated && (n->select_stmt.num_order > 0) == ordered && !n->select_stmt.distinct && !p->nwins &&
            !n->select_stmt.has_limit && !n->select_stmt.calc_found && !p->pre_dyn[0].n;
 }
 
-static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink) {
+// un blocco di righe al sink (first: prima manda le colonne)
+static bool stream_block(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink, ORows* rows, bool* first,
+                         long long* total, char* err, size_t errsz) {
+    QueryResult* r = rows_result_ex(ctx, p, n, 0, rows, true);
+    orows_free(rows);
+    if (!r) { snprintf(err, errsz, "Out of memory"); return false; }
+    bool go = (!*first || sink->begin(sink->ud, r)) && sink->rows(sink->ud, r);
+    *first = false;
+    *total += r->num_rows;
+    db_result_free(r);
+    if (!go) snprintf(err, errsz, "The result could not be sent");
+    return go;
+}
+
+static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink, bool ordered) {
     p->batch = STREAM_BATCH;
     long long total = 0;
-    int ncols = p->nout;
     bool first = true;
     char err[300] = "";
-    for (;;) {
+    XSort* xs = NULL;
+    if (ordered) {
+        p->sort_keys_out = true;
+        xs = xsort_new(p->nout, n->select_stmt.num_order, n->select_stmt.order_desc, n->select_stmt.order_nulls);
+        if (!xs) snprintf(err, sizeof(err), "Out of memory");
+    }
+    while (!err[0]) {
         ORows rows = {0};
         if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
             sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
             orows_free(&rows);
             break;
         }
-        QueryResult* r = rows_result_ex(ctx, p, n, 0, &rows, true);
-        orows_free(&rows);
-        if (!r) { snprintf(err, sizeof(err), "Out of memory"); break; }
-        bool go = (!first || sink->begin(sink->ud, r)) && sink->rows(sink->ud, r);
-        first = false;
-        total += r->num_rows;
-        db_result_free(r);
-        if (!go) { snprintf(err, sizeof(err), "The result could not be sent"); break; }
+        if (xs) {
+            bool ok = xsort_add(xs, &rows);
+            orows_free(&rows);
+            if (!ok) { sv_strlcpy(err, sizeof(err), xsort_error(xs)); break; }
+        } else if (!stream_block(ctx, p, n, sink, &rows, &first, &total, err, sizeof(err))) break;
         Source* S = &p->src[0];
         if (!S->bmore) break;
         arena_free(&S->arena);                      // il blocco successivo: le righe di questo non servono più
@@ -2801,6 +2825,18 @@ static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecR
         S->loaded = false;
         p->loaded = false;
     }
+    if (xs && !err[0]) {                            // righe ordinate, a blocchi
+        if (!xsort_finish(xs)) sv_strlcpy(err, sizeof(err), xsort_error(xs));
+        while (!err[0]) {
+            ORows rows = {0};
+            int got = xsort_next(xs, &rows, STREAM_BATCH);
+            if (got < 0) { sv_strlcpy(err, sizeof(err), xsort_error(xs)); orows_free(&rows); break; }
+            if (got == 0 && !first) { orows_free(&rows); break; }
+            if (!stream_block(ctx, p, n, sink, &rows, &first, &total, err, sizeof(err)) || got < STREAM_BATCH) break;
+            if (sv_scan_cancelled()) snprintf(err, sizeof(err), "Query cancelled");
+        }
+    }
+    xsort_free(xs);
     plan_free(p);
     if (err[0]) {
         QueryResult* e = result_error_msg(err);
@@ -2812,7 +2848,6 @@ static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecR
     res->success = true;
     res->streamed = true;
     res->streamed_rows = total;                     // colonne e righe già consegnate al sink (num_cols resta 0)
-    (void)ncols;
     return res;
 }
 
@@ -2839,7 +2874,8 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
     }
     ExecRowSink* sink = depth == 0 ? g_stream_sink : NULL;
     g_stream_sink = NULL;                               // solo per lo statement principale
-    if (sink && plan_streamable(p)) return stream_select(ctx, p, n, sink);
+    if (sink && plan_streamable(p, false)) return stream_select(ctx, p, n, sink, false);
+    if (sink && plan_streamable(p, true)) return stream_select(ctx, p, n, sink, true);
     if (plan_count_only(p)) {
         long long cnt = 0;
         if (!count_scan(p, &cnt)) {
