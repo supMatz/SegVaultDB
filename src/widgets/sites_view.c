@@ -6,6 +6,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include "theme.h"
 #include "line_edit.h"
 #include "../app/sites.h"
+#include "../app/migrate.h"
 #include "../server/server.h"
 #include "../../include/common.h"
 #include <stdio.h>
@@ -19,7 +20,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #define PAD      20
 #define MAX_PHP  8
 
-enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE };
+enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT };
 enum { MENU_NONE, MENU_PHP, MENU_MORE };
 enum { MI_COPY_URL = 100, MI_COPY_PW, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
 
@@ -76,6 +77,12 @@ struct SitesView {
     SiteInfo   p_site;
     SiteResult res;
     SitesApplied applied;
+    // passaggio da XAMPP / Laragon / UniServerZ (P4.13)
+    bool       mig_looked;
+    char       mig_root[1024];
+    MigKind    mig_kind;
+    Rect       import_btn;
+    int        mig_added, mig_skipped;
 };
 
 static bool in_rect(Rect r, int x, int y) { return r.w > 0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; }
@@ -167,6 +174,14 @@ void sites_view_reload(SitesView* v, const SitesEnv* e) {
     free(v->hits);
     v->sites = s; v->n = n; v->hits = h;
     if (v->menu_site >= n) v->menu = MENU_NONE;
+    if (!v->mig_looked) {                                // una volta sola: guarda nelle cartelle note
+        char roots[4][1024];
+        v->mig_looked = true;
+        if (migrate_find(roots, 4) > 0) {
+            snprintf(v->mig_root, sizeof(v->mig_root), "%s", roots[0]);
+            v->mig_kind = migrate_detect(roots[0]);
+        }
+    }
 }
 
 static void site_url(const SitesView* v, const SiteInfo* s, bool https, char* out, size_t n) {
@@ -250,13 +265,22 @@ void sites_view_draw(SitesView* v, Rect a) {
     if (!v) return;
     PlatformWindow* win = v->win;
     v->area = a;
-    v->new_card = v->empty_btn = (Rect){0, 0, 0, 0};
+    v->new_card = v->empty_btn = v->import_btn = (Rect){0, 0, 0, 0};
     platform_fill_rect(win, a, TH_EDITOR_BG);
+    int head_w = a.w - 2 * PAD;
+    if (v->mig_root[0]) {                                // un'installazione di XAMPP / Laragon: si possono prendere i siti
+        char lb[80];
+        snprintf(lb, sizeof(lb), tr("Import from %s"), migrate_kind_name(v->mig_kind));
+        int bw = text_w(v, lb, TH_FONT_SMALL + 1, FONT_UI) + 20;
+        v->import_btn = (Rect){a.x + a.w - PAD - bw, a.y + 8, bw, 26};
+        button(v, v->import_btn, lb, 3);
+        head_w -= bw + 12;
+    }
     // riga d'intestazione: quanti siti e dove
     char head[1300];
     if (v->web_dir[0]) snprintf(head, sizeof(head), tr(v->n == 1 ? "%d site \xc2\xb7 web folder %s" : "%d sites \xc2\xb7 web folder %s"), v->n, v->web_dir);
     else snprintf(head, sizeof(head), tr(v->n == 1 ? "%d site \xc2\xb7 no web folder yet (New site creates one)" : "%d sites \xc2\xb7 no web folder yet (New site creates one)"), v->n);
-    ui_text_clipped(win, head, a.x + PAD, a.y + 14, a.w - 2 * PAD, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+    ui_text_clipped(win, head, a.x + PAD, a.y + 14, head_w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
     if (v->status[0])
         ui_text_clipped(win, v->status, a.x + PAD, a.y + 34, a.w - 2 * PAD, v->status_err ? TH_ERROR : TH_SUCCESS, TH_FONT_SMALL + 1, FONT_UI);
     int top = a.y + 58;
@@ -787,6 +811,7 @@ SitesAction sites_view_event(SitesView* v, sEvent* evt) {
     if (evt->type != EVT_MOUSE_DOWN || evt->mouse_button != SV_MOUSE_LEFT) return act(SA_NONE, NULL);
     int x = evt->mouse_x, y = evt->mouse_y;
     if (in_rect(v->new_card, x, y) || in_rect(v->empty_btn, x, y)) { wiz_open(v); return act(SA_REDRAW, NULL); }
+    if (in_rect(v->import_btn, x, y)) { v->pend = PEND_IMPORT; return act(SA_APPLY, NULL); }
     for (int i = 0; i < v->n; i++) {
         CardHit* h = &v->hits[i];
         const SiteInfo* s = &v->sites[i];
@@ -837,6 +862,20 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
     } else if (v->pend == PEND_REMOVE) {
         ok = site_remove(v->ini_path, v->p_site.name, err, en);
         v->applied.restart = ok;
+    } else if (v->pend == PEND_IMPORT) {                 // siti per riferimento in server.ini; php.ini e database restano da fare
+        MigPlan p;
+        v->mig_added = v->mig_skipped = 0;
+        if (!migrate_scan(v->mig_root, v->web_dir, v->ini_path, &p, err, en)) return false;
+        for (int i = 0; i < p.n; i++) v->mig_skipped += p.sites[i].skip;
+        int added = migrate_apply_sites(&p, v->ini_path, err, en);
+        char log[1120];
+        snprintf(log, sizeof(log), "%s.import.txt", v->ini_path);   // riepilogo completo accanto a server.ini
+        FILE* f = fopen(log, "w");
+        if (f) { migrate_report(&p, f); fclose(f); }
+        migrate_free(&p);
+        ok = added >= 0;
+        v->mig_added = ok ? added : 0;
+        v->applied.restart = added > 0;
     } else snprintf(err, en, "nothing to do");
     return ok;
 }
@@ -857,6 +896,11 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
         else if (v->res.db[0])
             snprintf(v->done_msg, sizeof(v->done_msg), tr("Database %s created. The folder already had a .env: copy the password from the card into it."), v->res.db);
         else snprintf(v->done_msg, sizeof(v->done_msg), "%.399s", v->res.folder[0] ? v->res.folder : v->done_url);
+    } else if (v->pend == PEND_IMPORT) {
+        if (ok) snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped); details in %.200s.import.txt. Databases: mysqldump there, then Import SQL here."),
+                         v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->ini_path);
+        else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : "The import failed");
+        v->status_err = !ok;
     } else {
         snprintf(v->status, sizeof(v->status), "%s", ok ? (v->pend == PEND_REMOVE ? "Removed from the list (the folder is untouched)" : "PHP version saved")
                                                          : (msg && msg[0] ? msg : "The change was refused"));
