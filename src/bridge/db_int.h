@@ -79,9 +79,9 @@ typedef struct { uint8_t* bits; uint32_t n; } TreeMarks;
 #define QUAL_INFOSCHEMA (-3)   // information_schema.x: tabelle virtuali del catalogo
 // P1.18: DELETE con lock per riga su una tabella con UNIQUE oltre la chiave: dopo l'esecuzione (motore ancora preso)
 // lock X sui valori UNIQUE delle righe cancellate (uq_lock_deleted), così chi reinserisce quei valori aspetta l'esito
-typedef struct { bool on; int db; char lk_table[64]; char table[SV_MAX_NAME_LEN]; char dbname[SV_MAX_NAME_LEN]; } UqPending;
+typedef struct { bool on; int db; char lk_table[SV_MAX_NAME_LEN]; char table[SV_MAX_NAME_LEN]; char dbname[SV_MAX_NAME_LEN]; } UqPending;
 typedef struct { QueryResult* r; int cap; } MaintOut;
-typedef struct { char name[64]; int64_t offset; uint64_t chg_seq; } SavepointRec;
+typedef struct { char name[SV_MAX_NAME_LEN]; int64_t offset; uint64_t chg_seq; } SavepointRec;
 struct DbSession {
     bool         fk_off;            // SET FOREIGN_KEY_CHECKS = 0 in questa sessione
     UserVars*    uvars;             // variabili @x della sessione
@@ -103,7 +103,7 @@ struct DbSession {
 };
 // (database, tabella) delle modifiche: un id piccolo invece di due nomi copiati in ogni voce (184 -> 56 byte
 // per riga modificata); l'elenco degli id si svuota quando non ci sono più modifiche in sospeso
-typedef struct { char db[64], table[64]; } ChgTable;
+typedef struct { char db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN]; } ChgTable;
 typedef struct {
     uint64_t tx, seq;
     uint8_t* old;
@@ -175,7 +175,7 @@ typedef struct {
     // FOR UPDATE SKIP LOCKED (P1.18): IX sulla tabella, poi le righe del risultato prese una a una senza aspettare
     bool  skip;
     int   skip_db;
-    char  skip_table[64];         // in minuscolo, come le voci dei lock
+    char  skip_table[SV_MAX_NAME_LEN];         // in minuscolo, come le voci dei lock
     char  skip_pk[SV_MAX_NAME_LEN];
 } LockSet;
 #define ROW_LOCK_MAX 64

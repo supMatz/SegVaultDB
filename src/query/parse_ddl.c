@@ -55,14 +55,14 @@ bool tokens_text(ParserState* ps, int from, int to, char* out, size_t cap) {
 }
 
 // '(' nome {, nome} ')'
-static int parse_name_list(ParserState* ps, char names[][64], int max) {
+static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) {
     int n = 0;
     if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the column list", peek(ps)); return 0; }
     do {
         Token c = consume(ps);
         if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return n; }
         if (n >= max) { char m[60]; snprintf(m, sizeof(m), "Too many columns in the key (max %d)", max); parse_fail(ps, m, c); return n; }
-        copy_text(ps, names[n++], 64, c.text);
+        copy_text(ps, names[n++], SV_MAX_NAME_LEN, c.text);
         // MySQL: prefisso dell'indice col(191) e direzione
         if (peek(ps).type == TOK_LPAREN && next_is(ps, 1, TOK_INTEGER) && next_is(ps, 2, TOK_RPAREN)) { consume(ps); consume(ps); consume(ps); }
         if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
@@ -418,7 +418,7 @@ static void parse_column_def(ParserState* ps, ASTNode* n) {
     n->create_table.num_columns++;
     for (;;) {
         if (!ps->result->success) return;
-        char ccn[64] = "";
+        char ccn[SV_MAX_NAME_LEN] = "";
         if (ident_is(ps, "CONSTRAINT")) {
             consume(ps);
             Token nm = consume(ps);
@@ -444,7 +444,7 @@ static void parse_column_def(ParserState* ps, ASTNode* n) {
                 if (!c) return;
                 memcpy(c->name, ccn, sizeof(c->name));
                 c->kind = CONS_PRIMARY; c->ncols = 1;
-                memcpy(c->cols[0], cd->name, 64);
+                sv_strlcpy(c->cols[0], sizeof(c->cols[0]), cd->name);
             }
         } else if (ident_is(ps, "UNIQUE")) {
             consume(ps);
@@ -453,7 +453,7 @@ static void parse_column_def(ParserState* ps, ASTNode* n) {
             if (!c) return;
             memcpy(c->name, ccn, sizeof(c->name));
             c->kind = CONS_UNIQUE; c->ncols = 1;
-            memcpy(c->cols[0], cd->name, 64);
+            sv_strlcpy(c->cols[0], sizeof(c->cols[0]), cd->name);
         } else if (ident_is(ps, "AUTO_INCREMENT") || ident_is(ps, "AUTOINCREMENT")) {
             consume(ps);
             cd->auto_increment = true;
@@ -519,7 +519,7 @@ static void parse_column_def(ParserState* ps, ASTNode* n) {
             if (!c) return;
             memcpy(c->name, ccn, sizeof(c->name));
             c->kind = CONS_FOREIGN; c->ncols = 1;
-            memcpy(c->cols[0], cd->name, 64);
+            sv_strlcpy(c->cols[0], sizeof(c->cols[0]), cd->name);
             parse_references(ps, c);
         } else {
             break;
@@ -548,7 +548,7 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
     do {
         if (!ps->result->success) return;
         // vincolo di tabella
-        char cname[64] = "";
+        char cname[SV_MAX_NAME_LEN] = "";
         bool named = false;
         if (ident_is(ps, "CONSTRAINT")) {
             consume(ps);
@@ -698,17 +698,17 @@ static bool show_target(ParserState* ps, char* db, char* table) {
     if (!match(ps, TOK_FROM) && !match(ps, TOK_IN)) { parse_fail(ps, "Expected FROM table", peek(ps)); return false; }
     Token a = consume(ps);
     if (a.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", a); return false; }
-    copy_text(ps, table, 64, a.text);
+    copy_text(ps, table, SV_MAX_NAME_LEN, a.text);
     if (match(ps, TOK_DOT)) {
         Token b = consume(ps);
         if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name", b); return false; }
-        memcpy(db, table, 64);
-        copy_text(ps, table, 64, b.text);
+        memcpy(db, table, SV_MAX_NAME_LEN);
+        copy_text(ps, table, SV_MAX_NAME_LEN, b.text);
     }
     if (match(ps, TOK_FROM) || match(ps, TOK_IN)) {            // SHOW COLUMNS FROM t FROM db
         Token d = consume(ps);
         if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a database name", d); return false; }
-        copy_text(ps, db, 64, d.text);
+        copy_text(ps, db, SV_MAX_NAME_LEN, d.text);
     }
     return true;
 }
@@ -748,7 +748,7 @@ ASTNode* parse_show_mysql(ParserState* ps) {
     int save = ps->pos;
     bool full = false;
     if (ident_is(ps, "FULL")) { consume(ps); full = true; }
-    char db[64] = "", table[64] = "", like[400] = "", where[2048] = "", schema[200] = "", sql[6000] = "", tq[200] = "";
+    char db[SV_MAX_NAME_LEN] = "", table[SV_MAX_NAME_LEN] = "", like[400] = "", where[2048] = "", schema[600] = "", sql[6000] = "", tq[600] = "";
     if (ident_is(ps, "COLUMNS") || ident_is(ps, "FIELDS")) {
         consume(ps);
         if (!show_target(ps, db, table) || !show_filter(ps, "COLUMN_NAME", like, sizeof(like), where, sizeof(where))) return NULL;
@@ -802,7 +802,7 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a database name", d); return NULL; }
         copy_text(ps, db, sizeof(db), d.text);
         sql_quote(schema, sizeof(schema), db);
-        char create[300], cq[400];
+        char create[400], cq[900];
         snprintf(create, sizeof(create), "CREATE DATABASE `%s` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */", db);
         sql_quote(cq, sizeof(cq), create);
         snprintf(sql, sizeof(sql), "SELECT SCHEMA_NAME AS `Database`, %s AS `Create Database` FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s", cq, schema);
@@ -946,7 +946,7 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         consume(ps);
         Token d = consume(ps);
         if (d.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the routine name", d); return NULL; }
-        char nm[64], nq[200], rdb[64] = "", dq[200] = "DATABASE()";
+        char nm[SV_MAX_NAME_LEN], nq[600], rdb[SV_MAX_NAME_LEN] = "", dq[600] = "DATABASE()";
         copy_text(ps, nm, sizeof(nm), d.text);
         if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) {   // db.nome: la routine di quel database
             sv_strlcpy(rdb, sizeof(rdb), nm);
@@ -1180,7 +1180,7 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                 if (peek(ps).type == TOK_INDEX || peek(ps).type == TOK_KEY || ident_is(ps, "FULLTEXT") || ident_is(ps, "SPATIAL")) {
                     if (ident_is(ps, "FULLTEXT") || ident_is(ps, "SPATIAL")) { consume(ps); if (peek(ps).type == TOK_INDEX || peek(ps).type == TOK_KEY) consume(ps); }
                     else consume(ps);
-                    char iname[64] = "";
+                    char iname[SV_MAX_NAME_LEN] = "";
                     if (peek(ps).type == TOK_IDENTIFIER) copy_text(ps, iname, sizeof(iname), consume(ps).text);
                     if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' and the index columns", peek(ps)); return; }
                     Token c0 = consume(ps);
@@ -1215,8 +1215,9 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     } else if (ident_is(ps, "FIRST")) { consume(ps); n->alter_table.add_first = true; }
                     return;
                 }
-                ConstraintDef* c = &n->alter_table.add;
-                memset(c, 0, sizeof(*c));
+                free(n->alter_table.add);
+                ConstraintDef* c = n->alter_table.add = sv_calloc(1, sizeof(*c));
+                if (!c) { parse_fail(ps, "Out of memory", peek(ps)); return; }
                 if (ident_is(ps, "CONSTRAINT")) {
                     consume(ps);
                     Token nm = consume(ps);

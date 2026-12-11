@@ -23,7 +23,7 @@ typedef struct {
     int      kind;
     char     user[64], pw[256];
     unsigned privs;
-    char     db[64], table[64];                   // "" = tutti (*.* / db.*)
+    char     db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];                   // "" = tutti (*.* / db.*)
     bool     admin;                               // WITH GRANT OPTION / REVOKE GRANT OPTION
 } UvOp;
 
@@ -33,10 +33,10 @@ struct UsersView {
     // elenchi senza tetto (P3.11: 128 utenti, 64 database e 4 permessi su tabelle, gli altri invisibili)
     DbUserInfo* users;
     int         nusers, sel, cap_users;
-    char      (*dbs)[64];                         // [0] = "*" (tutti i database)
+    char      (*dbs)[SV_MAX_NAME_LEN];                         // [0] = "*" (tutti i database)
     unsigned*   grant;                            // permessi dell'utente scelto su db.*
     int         ndbs, cap_dbs, cap_grant;
-    char      (*tg_db)[64], (*tg_table)[64];
+    char      (*tg_db)[SV_MAX_NAME_LEN], (*tg_table)[SV_MAX_NAME_LEN];
     unsigned*   tg_privs;
     int         ntg, cap_tgd, cap_tgt, cap_tgp;
     int         tg_scroll;

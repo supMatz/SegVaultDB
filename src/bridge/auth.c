@@ -249,7 +249,7 @@ static bool random_salt(char out[33]) {
 
 // ── archivio degli utenti ───────────────────────────────────────
 
-typedef struct { char db[64], table[64]; unsigned privs; } Grant;
+typedef struct { char db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN]; unsigned privs; } Grant;   // P3.12: nomi fino a 64 caratteri UTF-8
 // native: SHA1(SHA1(password)) in esadecimale, per il login col protocollo MySQL (mysql_native_password)
 // sha2: SHA256(SHA256(password)) per l'accesso veloce di caching_sha2_password, SOLO in memoria (come MySQL:
 // si riempie a ogni verifica riuscita della password in chiaro e si svuota al riavvio)
@@ -284,7 +284,7 @@ static bool save_users(void) {
         User* u = &g_users[i];
         fprintf(f, "user %s %s %s %d %s\n", u->name, u->salt, u->hash, u->admin ? 1 : 0, u->native[0] ? u->native : "-");
         for (int k = 0; k < u->ng; k++) {          // nomi codificati: uno spazio nel nome non sposta i campi (CR-C1)
-            char db[3 * 64], tb[3 * 64];
+            char db[3 * SV_MAX_NAME_LEN], tb[3 * SV_MAX_NAME_LEN];
             name_encode(u->g[k].db, db, sizeof(db));
             name_encode(u->g[k].table, tb, sizeof(tb));
             fprintf(f, "grantx %s %s %s %u\n", u->name, db, tb, u->g[k].privs);
@@ -334,7 +334,7 @@ bool auth_init(const char* data_dir) {
     while (fgets(line, sizeof(line), f)) {
         if (end_count >= 0) { if (line[0] != '\n' && line[0] != '#') after_end = true; continue; }
         if (sscanf(line, "end %d", &end_count) == 1) continue;
-        char a[64], b[64], c[AUTH_HASH_MAX], d[80];
+        char a[64], b[SV_MAX_NAME_LEN], c[AUTH_HASH_MAX], d[80];
         int adm;
         unsigned pr;
         d[0] = '\0';
@@ -350,14 +350,14 @@ bool auth_init(const char* data_dir) {
             // "grantx": nomi codificati; "grant" (fino alla 1.5): nomi così come sono, accettati solo se la riga
             // ha esattamente quattro campi (un nome con spazi la allungherebbe: riga scartata, mai reinterpretata)
             bool enc = !strncmp(line, "grantx ", 7);
-            char gb[3 * 64], gc[3 * 64];
+            char gb[3 * SV_MAX_NAME_LEN], gc[3 * SV_MAX_NAME_LEN];
             int used = 0;
-            if (sscanf(line + (enc ? 7 : 6), "%63s %191s %191s %u%n", a, gb, gc, &pr, &used) != 4) continue;
+            if (sscanf(line + (enc ? 7 : 6), "%63s %578s %578s %u%n", a, gb, gc, &pr, &used) != 4) continue;
             const char* rest = line + (enc ? 7 : 6) + used;
             while (*rest == ' ' || *rest == '\r' || *rest == '\n') rest++;
             bool ok = !*rest && (pr & ~AUTH_ALL) == 0;
-            if (ok && enc) ok = name_decode(gb, 64) && name_decode(gc, 64);
-            else if (ok) ok = strlen(gb) < 64 && strlen(gc) < 64;
+            if (ok && enc) ok = name_decode(gb, SV_MAX_NAME_LEN) && name_decode(gc, SV_MAX_NAME_LEN);
+            else if (ok) ok = strlen(gb) < SV_MAX_NAME_LEN && strlen(gc) < SV_MAX_NAME_LEN;
             if (!ok) {
                 fprintf(stderr, "[SegVault] users file: ignoring an unreadable permission line for '%.63s'\n", a);
                 continue;
@@ -368,8 +368,8 @@ bool auth_init(const char* data_dir) {
             Grant* ng = u ? sv_realloc(u->g, sizeof(Grant) * (size_t)(u->ng + 1)) : NULL;
             if (!ng) continue;
             u->g = ng;
-            snprintf(ng[u->ng].db, 64, "%.63s", b);
-            snprintf(ng[u->ng].table, 64, "%.63s", c);
+            sv_strlcpy(ng[u->ng].db, SV_MAX_NAME_LEN, b);
+            sv_strlcpy(ng[u->ng].table, SV_MAX_NAME_LEN, c);
             ng[u->ng].privs = pr & AUTH_ALL;
             u->ng++;
         }
@@ -516,8 +516,8 @@ int auth_grant_count(const char* user) { User* u = find_user(user); return u ? u
 bool auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs) {
     User* u = find_user(user);
     if (!u || i < 0 || i >= u->ng) return false;
-    sv_strlcpy(db, 64, u->g[i].db);
-    sv_strlcpy(table, 64, u->g[i].table);
+    sv_strlcpy(db, SV_MAX_NAME_LEN, u->g[i].db);
+    sv_strlcpy(table, SV_MAX_NAME_LEN, u->g[i].table);
     *privs = u->g[i].privs;
     return true;
 }
@@ -596,7 +596,7 @@ static bool name(Cur* c, char* out, size_t n) {          // nome: identificatore
     const Token* t = tk(c);
     if (!t || at_end(c) || !t->text || !t->text[0]) return false;
     if (t->type != TOK_IDENTIFIER && t->type != TOK_STRING && !isalpha((unsigned char)t->text[0])) return false;
-    snprintf(out, n, "%.63s", t->text);
+    snprintf(out, n, "%s", t->text);
     c->i++;
     // 'utente'@'host' di MySQL: l'host si accetta e si ignora (il lexer legge @'host' come un nome solo)
     const Token* h = tk(c);
@@ -625,27 +625,27 @@ static bool priv_list(Cur* c, unsigned* out) {
 static bool target(Cur* c, const char* cur_db, char* db, char* table) {
     const Token* t = tk(c);
     if (!t) return false;
-    char first[64];
+    char first[SV_MAX_NAME_LEN];
     if (t->type == TOK_STAR) { snprintf(first, sizeof(first), "*"); c->i++; }
     else if (!name(c, first, sizeof(first))) return false;
     t = tk(c);
     if (t && t->type == TOK_DOT) {
         c->i++;
         t = tk(c);
-        if (t && t->type == TOK_STAR) { snprintf(table, 64, "*"); c->i++; }
-        else if (!name(c, table, 64)) return false;
-        sv_strlcpy(db, 64, first);
+        if (t && t->type == TOK_STAR) { snprintf(table, SV_MAX_NAME_LEN, "*"); c->i++; }
+        else if (!name(c, table, SV_MAX_NAME_LEN)) return false;
+        sv_strlcpy(db, SV_MAX_NAME_LEN, first);
         return !(db[0] == '*' && table[0] != '*');
     }
     if (!strcmp(first, "*")) {            // * = tutte le tabelle del database corrente
         if (!cur_db || !cur_db[0]) return false;
-        sv_strlcpy(db, 64, cur_db);
-        snprintf(table, 64, "*");
+        sv_strlcpy(db, SV_MAX_NAME_LEN, cur_db);
+        snprintf(table, SV_MAX_NAME_LEN, "*");
         return true;
     }
     if (!cur_db || !cur_db[0]) return false;
-    sv_strlcpy(db, 64, cur_db);
-    sv_strlcpy(table, 64, first);
+    sv_strlcpy(db, SV_MAX_NAME_LEN, cur_db);
+    sv_strlcpy(table, SV_MAX_NAME_LEN, first);
     return true;
 }
 
@@ -660,14 +660,14 @@ static void set_grant(User* u, const char* db, const char* table, unsigned add, 
     Grant* ng = sv_realloc(u->g, sizeof(Grant) * (size_t)(u->ng + 1));
     if (!ng) return;
     u->g = ng;
-    sv_strlcpy(ng[u->ng].db, 64, db);
-    sv_strlcpy(ng[u->ng].table, 64, table);
+    sv_strlcpy(ng[u->ng].db, SV_MAX_NAME_LEN, db);
+    sv_strlcpy(ng[u->ng].table, SV_MAX_NAME_LEN, table);
     ng[u->ng].privs = add;
     u->ng++;
 }
 
 static void grant_rows(QueryResult* r, const User* u) {
-    char line[400], p[120];
+    char line[2 * SV_MAX_NAME_LEN + 260], p[120];
     if (u->admin) {
         snprintf(line, sizeof(line), "GRANT ALL PRIVILEGES ON *.* TO %s WITH GRANT OPTION", u->name);
         const char* v[1] = { line };
@@ -677,7 +677,7 @@ static void grant_rows(QueryResult* r, const User* u) {
         privs_text(u->g[k].privs, p, sizeof(p));
         // nomi tra backtick come MySQL: chi riesegue SHOW GRANTS (copia degli utenti, script) non deve eseguire
         // un nome come "x.* TO bob; DROP DATABASE y; --" come SQL
-        char qd[70], qt[70];
+        char qd[SV_MAX_NAME_LEN + 3], qt[SV_MAX_NAME_LEN + 3];
         if (strcmp(u->g[k].db, "*")) snprintf(qd, sizeof(qd), "`%s`", u->g[k].db); else snprintf(qd, sizeof(qd), "*");
         if (strcmp(u->g[k].table, "*")) snprintf(qt, sizeof(qt), "`%s`", u->g[k].table); else snprintf(qt, sizeof(qt), "*");
         snprintf(line, sizeof(line), "GRANT %s ON %s.%s TO %s", p, qd, qt, u->name);
@@ -743,7 +743,7 @@ bool auth_grant(const char* session_user, bool grant, unsigned privs, const char
     if (!admin) return deny(err, errn, "Access denied: only administrators can grant or revoke");
     if (!db || !table || !db[0] || !table[0] || (!strcmp(db, "*") && strcmp(table, "*")))
         return deny(err, errn, "Expected ON *.*, ON db.*, ON db.table or ON table");
-    if (strlen(db) > 63 || strlen(table) > 63) return deny(err, errn, "Database or table name too long");
+    if (strlen(db) >= SV_MAX_NAME_LEN || strlen(table) >= SV_MAX_NAME_LEN) return deny(err, errn, "Database or table name too long");
     if (privs & ~AUTH_ALL) return deny(err, errn, "Unknown privilege");
     if (!privs && !option) return deny(err, errn, "Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER");
     if (!name || !name[0]) return deny(err, errn, grant ? "Expected TO user" : "Expected FROM user");
@@ -765,7 +765,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     if (!tl || tl->count == 0) return false;
     bool root = !session_user || !session_user[0];
     bool admin = root || auth_is_admin(session_user);
-    char u[64], pw[256], db[64], table[64];
+    char u[SV_MAX_NAME_LEN], pw[256], db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
 
     // SHOW USERS | SHOW GRANTS [FOR utente]
     if (word(&c, "SHOW")) {
@@ -873,7 +873,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
 typedef struct {
     const char* user;
     const char* db;
-    char  ctes[16][64];
+    char  ctes[16][SV_MAX_NAME_LEN];
     int   nctes;
     char* err;
     size_t errn;
@@ -894,7 +894,7 @@ static void need(Chk* k, unsigned priv, const char* table) {
         return;
     }
     if (auth_privs(k->user, k->db, table) & priv) return;
-    snprintf(k->err, k->errn, "Access denied for user '%.63s': %s on %.63s.%.63s", k->user, auth_priv_name(priv), k->db,
+    snprintf(k->err, k->errn, "Access denied for user '%.63s': %s on %s.%s", k->user, auth_priv_name(priv), k->db,
              strcmp(table, "*") ? table : "*");
     k->ok = false;
 }
@@ -940,24 +940,24 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
             break;
         case NODE_USE:                                     // (information_schema: tutti, ognuno vede i suoi database)
             if (strcasecmp(stmt->use_stmt.db_name, "information_schema") && !any_in_db(user, stmt->use_stmt.db_name)) {
-                snprintf(err, errn, "Access denied for user '%.63s' to database '%.63s'", user, stmt->use_stmt.db_name);
+                snprintf(err, errn, "Access denied for user '%.63s' to database '%s'", user, stmt->use_stmt.db_name);
                 k.ok = false;
             }
             break;
         case NODE_SHOW: case NODE_DESCRIBE:
             if (cur_db && cur_db[0] && !any_in_db(user, cur_db)) {
-                snprintf(err, errn, "Access denied for user '%.63s' to database '%.63s'", user, cur_db);
+                snprintf(err, errn, "Access denied for user '%.63s' to database '%s'", user, cur_db);
                 k.ok = false;
             }
             break;
         case NODE_CREATE_DB: {
             const char* d = stmt->create_db.db_name;
-            if (!(auth_privs(user, d, "*") & AUTH_CREATE)) { snprintf(err, errn, "Access denied for user '%.63s': CREATE on %.63s.*", user, d); k.ok = false; }
+            if (!(auth_privs(user, d, "*") & AUTH_CREATE)) { snprintf(err, errn, "Access denied for user '%.63s': CREATE on %s.*", user, d); k.ok = false; }
             break;
         }
         case NODE_DROP_DB: {
             const char* d = stmt->drop_db.db_name;
-            if (!(auth_privs(user, d, "*") & AUTH_DROP)) { snprintf(err, errn, "Access denied for user '%.63s': DROP on %.63s.*", user, d); k.ok = false; }
+            if (!(auth_privs(user, d, "*") & AUTH_DROP)) { snprintf(err, errn, "Access denied for user '%.63s': DROP on %s.*", user, d); k.ok = false; }
             break;
         }
         case NODE_CREATE_TABLE: need(&k, AUTH_CREATE, stmt->create_table.table_name); break;
@@ -982,7 +982,7 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
         case NODE_EVENT: need(&k, stmt->event.op == 2 ? AUTH_DROP : AUTH_CREATE, "*"); break;   // P4.1
         case NODE_CALL:          // le istruzioni della procedura si controllano una per una (auth_hook)
             if (!cur_db || !cur_db[0] || !any_in_db(user, cur_db)) {
-                snprintf(err, errn, "Access denied for user '%.63s' to database '%.63s'", user, cur_db ? cur_db : "");
+                snprintf(err, errn, "Access denied for user '%.63s' to database '%s'", user, cur_db ? cur_db : "");
                 k.ok = false;
             }
             break;

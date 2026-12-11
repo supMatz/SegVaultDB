@@ -860,7 +860,7 @@ static void is_priv_rows(ExecCtx* x, ISB* b, int ti) {
             const char* gr = auth_is_admin(un) ? "YES" : "NO";
             int ng = auth_grant_count(un);
             for (int g = 0; g < ng && b->ok; g++) {
-                char gdb[64], gtb[64];
+                char gdb[SV_MAX_NAME_LEN], gtb[SV_MAX_NAME_LEN];
                 unsigned pv = 0;
                 if (!auth_grant_at(un, g, gdb, gtb, &pv)) continue;
                 int kind = !strcmp(gdb, "*") ? 1 : !strcmp(gtb, "*") ? 2 : 3;

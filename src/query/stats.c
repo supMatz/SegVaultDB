@@ -70,7 +70,7 @@ bool stats_save(const char* path) {
     fprintf(f, "# SegVault optimizer statistics (ANALYZE TABLE): rebuilt by ANALYZE, safe to delete\n");
     for (int i = 0; i < g_n; i++) {
         const TableStats* t = &g_t[i];
-        char edb[3 * 64], etb[3 * 64], ecol[3 * 64];       // nomi codificati: uno spazio non sposta i campi (CR-B5)
+        char edb[3 * SV_MAX_NAME_LEN], etb[3 * SV_MAX_NAME_LEN], ecol[3 * SV_MAX_NAME_LEN];       // nomi codificati: uno spazio non sposta i campi (CR-B5)
         sv_name_encode(t->db, edb, sizeof(edb));
         sv_name_encode(t->table, etb, sizeof(etb));
         fprintf(f, "table %s %s %.17g %d\n", t->db[0] ? edb : "-", etb, t->rows, t->ncols);
@@ -93,7 +93,7 @@ bool stats_load(const char* path) {
     stats_clear();
     FILE* f = fopen(path, "r" SV_FE);
     if (!f) return true;                         // nessuna statistica: va bene
-    char line[2048];
+    char line[4096];
     TableStats cur;
     memset(&cur, 0, sizeof(cur));
     int want = 0;
@@ -106,23 +106,23 @@ bool stats_load(const char* path) {
             free(cur.cols);
             memset(&cur, 0, sizeof(cur));
             bad = false;
-            char edb[3 * 64], etb[3 * 64];
+            char edb[3 * SV_MAX_NAME_LEN], etb[3 * SV_MAX_NAME_LEN];
             int used = 0;
-            if (sscanf(line, "table %191s %191s %lf %d%n", edb, etb, &cur.rows, &want, &used) != 4 || want < 0 || want > 4096 ||
+            if (sscanf(line, "table %578s %578s %lf %d%n", edb, etb, &cur.rows, &want, &used) != 4 || want < 0 || want > 4096 ||
                 strspn(line + used, " \r\n") != strlen(line + used) ||
                 (strcmp(edb, "-") && !sv_name_decode(edb, sizeof(cur.db))) || !sv_name_decode(etb, sizeof(cur.table))) {
                 bad = true; all_ok = false; continue;
             }
-            snprintf(cur.db, sizeof(cur.db), "%.63s", strcmp(edb, "-") ? edb : "");
-            snprintf(cur.table, sizeof(cur.table), "%.63s", etb);
+            sv_strlcpy(cur.db, sizeof(cur.db), strcmp(edb, "-") ? edb : "");
+            sv_strlcpy(cur.table, sizeof(cur.table), etb);
             cur.cols = sv_calloc((size_t)(want ? want : 1), sizeof(ColStats));
         } else if (!strncmp(line, "col ", 4) && !bad && cur.cols && cur.ncols < want) {
             ColStats* s = &cur.cols[cur.ncols];
-            char ecol[3 * 64];
+            char ecol[3 * SV_MAX_NAME_LEN];
             int num = 0, used = 0;
-            if (sscanf(line, "col %191s %lf %lf %d %lf %lf%n", ecol, &s->ndv, &s->null_frac, &num, &s->min, &s->max, &used) < 6 ||
+            if (sscanf(line, "col %578s %lf %lf %d %lf %lf%n", ecol, &s->ndv, &s->null_frac, &num, &s->min, &s->max, &used) < 6 ||
                 !sv_name_decode(ecol, sizeof(s->name))) { bad = true; all_ok = false; continue; }
-            snprintf(s->name, sizeof(s->name), "%.63s", ecol);
+            sv_strlcpy(s->name, sizeof(s->name), ecol);
             s->numeric = num != 0;
             const char* p = line + used;
             for (int k = 0; k <= STATS_BUCKETS && !bad; k++) {

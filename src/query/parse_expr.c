@@ -280,17 +280,17 @@ bool args_room(ASTExpr*** args, int n, int* cap) {
 }
 
 // lista di nomi che cresce raddoppiando (DROP TABLE a, b, …; CHECK TABLE a, b, …)
-bool names_push(ParserState* ps, char (**arr)[64], int* n, int* cap, const char* text) {
+bool names_push(ParserState* ps, char (**arr)[SV_MAX_NAME_LEN], int* n, int* cap, const char* text) {
     if (*n >= 65535) return false;
     if (*n >= *cap) {
         int nc = *cap ? *cap * 2 : 8;
-        char (*na)[64] = sv_realloc(*arr, sizeof(**arr) * (size_t)nc);
+        char (*na)[SV_MAX_NAME_LEN] = sv_realloc(*arr, sizeof(**arr) * (size_t)nc);
         if (!na) return false;
         *arr = na;
         *cap = nc;
     }
     (*arr)[*n][0] = '\0';
-    copy_text(ps, (*arr)[(*n)++], 64, text);
+    copy_text(ps, (*arr)[(*n)++], SV_MAX_NAME_LEN, text);
     return true;
 }
 

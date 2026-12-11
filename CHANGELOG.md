@@ -2,6 +2,17 @@
 
 ## Non rilasciato
 
+- **Nomi fino a 64 caratteri e alias fino a 256, come MySQL (P3.12):** tabelle, colonne, indici, vincoli, database,
+  viste, routine, trigger ed eventi accettano 64 caratteri anche accentati (fino a 192 byte UTF-8; prima 63 byte, cioè
+  31 lettere accentate) e gli alias delle colonne del risultato 256 caratteri. Il 65° carattere è rifiutato con
+  l'errore di MySQL, mai troncato. I formati su disco dei cataloghi v1-v5 restano a 64 byte e si leggono come prima;
+  chiavi dei lock, permessi e file degli utenti, statistiche e nomi dell'API HTTP portano i nomi lunghi (un GRANT su
+  una tabella di 64 caratteri resta dopo il riavvio). Le liste di nomi dell'AST sono sul heap. Il costo delle strutture
+  più grandi è stato recuperato in parte: lo stato del parser azzera solo la parte usata, i lock delle righe si
+  ricostruiscono sul posto, le liste SET partono da 4 nomi e i nomi degli indici in memoria stanno in fondo alla
+  struttura; letture alla pari, scritture in-process circa -10%, `make bench` entro il gate. Test in
+  `tests/test_mysql.c`.
+
 - **Collation modificabile dopo la creazione (P3.13):** `ALTER TABLE ... MODIFY / CHANGE` con `COLLATE` o
   `CHARACTER SET` cambia davvero il confronto della colonna (prima era ignorato, anche su una colonna UNIQUE con 'x' e
   'X'); come in MySQL una ridefinizione senza COLLATE torna al default della tabella. `ALTER TABLE t COLLATE x` cambia

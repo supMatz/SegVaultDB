@@ -574,14 +574,14 @@ static void run_script(SvServer* s, Response* rs, char* script, const char* sql_
         return;
     }
     // il database corrente si ripristina alla fine: una richiesta non cambia quello delle successive
-    char prev_db[128] = "";
+    char prev_db[SV_MAX_NAME_LEN] = "";
     const char* cur = db_current_database();
     if (cur) snprintf(prev_db, sizeof(prev_db), "%s", cur);
 
 
     if (dbname[0]) {
         char use[96];
-        snprintf(use, sizeof(use), "USE %.63s", dbname);       // valid_ident: al massimo 63 caratteri
+        snprintf(use, sizeof(use), "USE `%.64s`", dbname);     // valid_ident: al massimo 64 caratteri ASCII
         QueryResult* r = db_execute(use);
         if (!r || !r->success) {
             failed = true;
@@ -637,22 +637,22 @@ static void run_script(SvServer* s, Response* rs, char* script, const char* sql_
     db_set_user(NULL);
     if (tmp) {                                  // la sessione della richiesta finisce qui (lock compresi)
         // come prima delle sessioni temporanee: senza un database corrente, il primo USE resta
-        char keep[128] = "";
+        char keep[SV_MAX_NAME_LEN] = "";
         const char* now_db = db_current_database();
         if (!prev_db[0] && now_db) snprintf(keep, sizeof(keep), "%s", now_db);
         db_session_leave(tmp);
         db_session_end(tmp);
         prev_db[0] = '\0';
         if (keep[0] && !db_current_database()) {
-            char use[160];
-            snprintf(use, sizeof(use), "USE %s", keep);
+            char use[SV_MAX_NAME_LEN + 8];
+            snprintf(use, sizeof(use), "USE `%s`", keep);
             db_result_free(db_execute(use));
         }
     }
     cur = db_current_database();
     if (prev_db[0] && (!cur || strcmp(cur, prev_db))) {
-        char use[160];
-        snprintf(use, sizeof(use), "USE %s", prev_db);
+        char use[SV_MAX_NAME_LEN + 8];
+        snprintf(use, sizeof(use), "USE `%s`", prev_db);
         db_result_free(db_execute(use));        // fallisce solo se il database è stato eliminato
     }
     exec_end(s);
@@ -780,22 +780,22 @@ int endpoint_lookup(SvServer* s, const char* db, const char* name, char** sql_ou
     *is_public = false;
     runas[0] = '\0';
     DbSession* es = engine_enter(s);
-    char prev[128] = "";
+    char prev[SV_MAX_NAME_LEN] = "";
     const char* cur = db_current_database();
     if (cur) snprintf(prev, sizeof(prev), "%s", cur);
     char q[300];
-    snprintf(q, sizeof(q), "USE %.63s", db);
+    snprintf(q, sizeof(q), "USE `%.64s`", db);
     QueryResult* r = db_execute(q);
     int found = -1;
-    if (!r || !r->success) snprintf(err, errn, "database '%.63s' not found", db);
+    if (!r || !r->success) snprintf(err, errn, "database '%.64s' not found", db);
     else {
         db_result_free(r);
         // definer (dalla 1.3): chi ha salvato la riga, scritto dal motore; le tabelle di prima non l'hanno
-        snprintf(q, sizeof(q), "SELECT `sql`, `access`, `definer` FROM " ENDPOINTS_TABLE " WHERE `name` = '%.63s'", name);
+        snprintf(q, sizeof(q), "SELECT `sql`, `access`, `definer` FROM " ENDPOINTS_TABLE " WHERE `name` = '%.64s'", name);
         r = db_execute(q);
         if (!r || !r->success) {
             db_result_free(r);
-            snprintf(q, sizeof(q), "SELECT `sql`, `access`, NULL FROM " ENDPOINTS_TABLE " WHERE `name` = '%.63s'", name);
+            snprintf(q, sizeof(q), "SELECT `sql`, `access`, NULL FROM " ENDPOINTS_TABLE " WHERE `name` = '%.64s'", name);
             r = db_execute(q);
         }
         if (!r || !r->success) found = 0;                       // nessuna tabella api_endpoints
@@ -814,7 +814,7 @@ int endpoint_lookup(SvServer* s, const char* db, const char* name, char** sql_ou
     }
     db_result_free(r);
     cur = db_current_database();
-    if (prev[0] && (!cur || strcmp(cur, prev))) { snprintf(q, sizeof(q), "USE %.63s", prev); db_result_free(db_execute(q)); }
+    if (prev[0] && (!cur || strcmp(cur, prev))) { snprintf(q, sizeof(q), "USE `%s`", prev); db_result_free(db_execute(q)); }
     engine_leave(s, es);
     return found;
 }
@@ -888,11 +888,11 @@ void handle_endpoint(SvServer* s, Request* rq, Response* rs, const char* name, c
 
 void handle_endpoint_list(SvServer* s, Request* rq, Response* rs, const char* db) {
     DbSession* es = engine_enter(s);
-    char prev[128] = "";
+    char prev[SV_MAX_NAME_LEN] = "";
     const char* cur = db_current_database();
     if (cur) snprintf(prev, sizeof(prev), "%s", cur);
     char q[200];
-    snprintf(q, sizeof(q), "USE %.63s", db);
+    snprintf(q, sizeof(q), "USE `%.64s`", db);
     QueryResult* r = db_execute(q);
     if (!r || !r->success) { db_result_free(r); r = NULL; json_error(rs, 404, "database '%s' not found", db); }
     else {
@@ -916,7 +916,7 @@ void handle_endpoint_list(SvServer* s, Request* rq, Response* rs, const char* db
     }
     db_result_free(r);
     cur = db_current_database();
-    if (prev[0] && (!cur || strcmp(cur, prev))) { snprintf(q, sizeof(q), "USE %.63s", prev); db_result_free(db_execute(q)); }
+    if (prev[0] && (!cur || strcmp(cur, prev))) { snprintf(q, sizeof(q), "USE `%s`", prev); db_result_free(db_execute(q)); }
     engine_leave(s, es);
     (void)rq;
 }

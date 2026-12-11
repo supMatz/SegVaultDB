@@ -430,8 +430,8 @@ QueryResult* exec_show(ExecCtx* ctx, ASTNode* n) {
             return r ? r : result_error_msg("Out of memory");
         }
         if (!db) return result_error_msg("No database selected");
-        char head[80];                                             // come MySQL: Tables_in_<database>
-        snprintf(head, sizeof(head), "Tables_in_%.63s", db->name);
+        char head[SV_MAX_NAME_LEN + 12];                                           // come MySQL: Tables_in_<database>
+        snprintf(head, sizeof(head), "Tables_in_%s", db->name);
         const char* NAMES[] = { head, "Table_type" };
         QueryResult* r = text_result(full ? 2 : 1, NAMES);
         int cap = 0;
@@ -497,8 +497,8 @@ QueryResult* exec_describe(ExecCtx* ctx, ASTNode* n) {
     int num_cols;
     ColumnInfo* cols = db_list_columns(db->name, tname, &num_cols);
     if (!cols && catalog_get_view(ctx->catalog, db->name, tname)) {   // vista: le colonne del suo risultato
-        char q[200];
-        snprintf(q, sizeof(q), "SELECT * FROM `%.64s` LIMIT 0", tname);
+        char q[300];
+        snprintf(q, sizeof(q), "SELECT * FROM `%s` LIMIT 0", tname);
         TokenList* tk = lexer_tokenize(q);
         ParseResult* pr = tk ? parser_parse(tk) : NULL;
         QueryResult* vr = pr && pr->success && pr->count == 1 ? run_select_ex(ctx, pr->statements[0], 0, false, false) : NULL;

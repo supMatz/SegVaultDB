@@ -70,6 +70,7 @@ typedef struct {
 
 // -- vincoli di integrità --
 #define SV_MAX_CONSTRAINTS 64     // come gli indici di MySQL (P3.12: erano 16); liste dinamiche dal formato v6
+#define SV_V5_NAME_LEN     64     // nomi nei formati fissi v1-v5 del catalogo (63 byte + NUL): non cambiare
 #define SV_V5_INDEXES      16     // disposizione fissa dei cataloghi v4 / v5 (SegVault <= 1.3): non cambiare
 #define SV_V5_CONSTRAINTS  16
 #define SV_V5_KEY_COLS     8      // disposizione fissa dei cataloghi v4 / v5 e codifica v6 / v7: non cambiare

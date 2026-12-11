@@ -14,6 +14,7 @@ SCOPO: L'unico punto di contatto tra GUI e DB engine.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../include/common.h"
 
 // -- strutture risultato --
 
@@ -79,7 +80,7 @@ typedef struct {
     // protocollo MySQL manda colonna e alias a parte); NULL = nessuna. Un nome con il punto ma non qualificato (2.50,
     // 'example.com') resta intero
     bool*  col_qualified;
-    char   source_db[64];   // database delle tabelle di origine
+    char   source_db[SV_MAX_NAME_LEN];   // database delle tabelle di origine
     char*  sql;             // statement che ha prodotto il risultato (impostato da chi esegue; liberato con il risultato)
 
     // righe (SELECT)
@@ -120,7 +121,7 @@ typedef struct {
 
 typedef struct {
     char operation[64];     // tipo di operazione (seqScan, indexScan, nestedLoop, ecc. ..)
-    char target[64];        // nome tabella/indice coinvolto
+    char target[SV_MAX_NAME_LEN];        // nome tabella/indice coinvolto
     char condition[64];     // condizione applicata (WHERE, ON, ecc. ...)
     int estimated_rows;     // righe che ci si aspettano di ritorno
     double estimated_cost;  // costo stimato
@@ -136,7 +137,7 @@ typedef struct {
 
 // informazioni su una colonna (per DESCRIBE / SHOW COLUMNS)
 typedef struct {
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     char type[64];          // INT, VARCHAR(255), ecc.
     bool nullable;
     bool primary_key;
@@ -144,26 +145,26 @@ typedef struct {
     char default_val[128];  // valore di default (NULL, 0, ciao)
     char extra[128];        // extra info (auto_increment, ecc.)
     bool unique;            // chiave UNIQUE su questa sola colonna
-    char unique_name[64];   // nome del vincolo UNIQUE ("" se è un attributo della colonna senza nome)
+    char unique_name[SV_MAX_NAME_LEN];   // nome del vincolo UNIQUE ("" se è un attributo della colonna senza nome)
     bool indexed;           // ha un indice (CREATE INDEX) su questa sola colonna
-    char index_name[64];
+    char index_name[SV_MAX_NAME_LEN];
 } ColumnInfo;
 
 // chiave esterna (per il diagramma dello schema)
 typedef struct {
-    char name[64];
-    char table[64];            // tabella con la chiave esterna (figlia)
-    char ref_table[64];        // tabella riferita (genitore)
+    char name[SV_MAX_NAME_LEN];
+    char table[SV_MAX_NAME_LEN];            // tabella con la chiave esterna (figlia)
+    char ref_table[SV_MAX_NAME_LEN];        // tabella riferita (genitore)
     int  ncols;
-    char cols[16][64];         // colonne della figlia (SV_MAX_KEY_COLS)
-    char ref_cols[16][64];     // colonne riferite ("" = la chiave primaria del genitore)
+    char cols[16][SV_MAX_NAME_LEN];         // colonne della figlia (SV_MAX_KEY_COLS)
+    char ref_cols[16][SV_MAX_NAME_LEN];     // colonne riferite ("" = la chiave primaria del genitore)
     char on_delete[16];        // "NO ACTION", "CASCADE", ...
     char on_update[16];
 } ForeignKeyInfo;
 
 // informazioni su una tabella
 typedef struct {
-    char     name[64];
+    char     name[SV_MAX_NAME_LEN];
     char     engine[32];    // MySQL, SQLite, SegVaultDB, ecc. ...
     uint64_t  num_rows;
     uint64_t size_bytes;    // dimensione su disco
@@ -172,15 +173,15 @@ typedef struct {
 } TableInfo;
 
 typedef struct {
-    char name[64];
-    char column[64];
+    char name[SV_MAX_NAME_LEN];
+    char column[SV_MAX_NAME_LEN];
     bool unique;
     char type[32]; // BTREE o HASH
 } IndexInfo;
 
 // info su stored procedure o function
 typedef struct {
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     char type[64]; // procedure o function
     char returns[64]; // ovviamente solo per le function
     char body[4096]; // corpo della routine
@@ -189,7 +190,7 @@ typedef struct {
 
 // ── stato della connessione / sessione al DB ──
 typedef struct {
-    char current_db[64];     // db selezionato
+    char current_db[SV_MAX_NAME_LEN];     // db selezionato
     uint64_t tx_id;          // id transazione attiva (query in esecuzione, 0 = nessuna)
     bool in_transaction;     // se in transazione, = true
     bool auto_commit;        // se ogni statement è una transazione, = true
@@ -461,7 +462,7 @@ bool        db_grant(const char* user, unsigned privs, const char* db, const cha
 bool        db_revoke(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
 int         db_list_users(DbUserInfo* out, int max);
 unsigned    db_user_grant(const char* user, const char* db, const char* table);   // permessi dati proprio lì
-int         db_user_table_grants(const char* user, char (*db)[64], char (*table)[64], unsigned* privs, int max);
+int         db_user_table_grants(const char* user, char (*db)[SV_MAX_NAME_LEN], char (*table)[SV_MAX_NAME_LEN], unsigned* privs, int max);
 
 // tutte le chiavi esterne delle tabelle di un database (NULL se il database non esiste o è vuoto)
 ForeignKeyInfo* db_list_foreign_keys(const char* db_name, int* out_count);

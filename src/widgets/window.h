@@ -171,18 +171,18 @@ typedef struct {
 
     int          footer_h;          // 0 se la barra di stato è nascosta
     bool         quit_requested;    // File > Exit
-    char         export_table[64];  // tabella per l'export SQL INSERT
+    char         export_table[SV_MAX_NAME_LEN];  // tabella per l'export SQL INSERT
 
     // -- visualizzatore di cella (doppio click / Invio su una cella) --
     bool         cell_open;
 
     // -- conferma di un'azione distruttiva (svuota / elimina tabella o database) --
     bool         conf_open;
-    char         conf_title[200], conf_text[300], conf_btn[32], conf_db[64], conf_done[160];
+    char         conf_title[200], conf_text[300], conf_btn[32], conf_db[SV_MAX_NAME_LEN], conf_done[160];
     char*        conf_sql;          // statement separati da ";\n"
     bool         conf_drop_db;      // DROP DATABASE: non serve USE
     Rect         conf_rect, conf_ok, conf_cancel;
-    char         search_db[64];     // database della ricerca (barra "Search in")
+    char         search_db[SV_MAX_NAME_LEN];     // database della ricerca (barra "Search in")
     int          cell_scroll;       // righe di testo scrollate
     int          cell_lines;        // righe totali (calcolate nel disegno)
     Rect         cell_rect, cell_btn_copy, cell_btn_close;

@@ -452,7 +452,7 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             Index* ix = schema_add_index(saved);
             if (!ix) { catalog_drop_table(ctx->catalog, db->name, saved->name); return result_error_msg("Out of memory"); }
             if (kd->name[0]) sv_strlcpy(ix->name, sizeof(ix->name), kd->name);
-            else snprintf(ix->name, sizeof(ix->name), "%.63s", kd->cols[0]);
+            else snprintf(ix->name, sizeof(ix->name), "%s", kd->cols[0]);
             for (int j = 0; j < saved->num_indexes - 1; j++)             // nomi automatici distinti (col, col_2, ...)
                 if (!strcasecmp(saved->indexes[j].name, ix->name)) { snprintf(ix->name, sizeof(ix->name), "%.57s_%d", kd->cols[0], (k + 2) % 100000); break; }
             sv_strlcpy(ix->col_name, sizeof(ix->col_name), kd->cols[0]);
@@ -1774,7 +1774,7 @@ static bool cons_name_used(const TableSchema* ts, const char* name) {
 }
 
 // colonne -> posizioni (con controllo di esistenza e duplicati)
-static const char* resolve_cols(const TableSchema* ts, char names[][64], int n, uint8_t* out, char* msg, size_t mn) {
+static const char* resolve_cols(const TableSchema* ts, char names[][SV_MAX_NAME_LEN], int n, uint8_t* out, char* msg, size_t mn) {
     if (n < 1) return "A key needs at least one column";
     for (int k = 0; k < n; k++) {
         int ci = catalog_get_col_index((TableSchema*)ts, names[k]);
@@ -2432,14 +2432,14 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
         // erano 168 KB (CR-M1)
         struct RetCols {
             ASTExpr* cols[SV_MAX_COLUMNS];
-            char names[SV_MAX_COLUMNS][128];
+            char names[SV_MAX_COLUMNS][SV_MAX_ALIAS_LEN];
             ASTExpr* owned[SV_MAX_COLUMNS];
             const char* np[SV_MAX_COLUMNS];
             bool all_int[SV_MAX_COLUMNS], all_num[SV_MAX_COLUMNS];
             char* vals[SV_MAX_COLUMNS];
         }* rc = sv_calloc(1, sizeof(struct RetCols));
         ASTExpr** cols = rc->cols;
-        char (*names)[128] = rc->names;
+        char (*names)[SV_MAX_ALIAS_LEN] = rc->names;
         ASTExpr** owned = rc->owned;
         int nc = 0;
         int nown = 0;

@@ -71,7 +71,7 @@ bool fk_follow(AppWindow* app, bool parent, bool run) {
     snprintf(colname, sizeof(colname), "%s", res->col_columns[col]);
     int nfk = 0;
     ForeignKeyInfo* fks = db_list_foreign_keys(db, &nfk);
-    char target[64] = "", tcol[64] = "";
+    char target[SV_MAX_NAME_LEN] = "", tcol[SV_MAX_NAME_LEN] = "";
     for (int i = 0; fks && i < nfk && !target[0]; i++) {
         const ForeignKeyInfo* f = &fks[i];
         if (f->ncols != 1) continue;                    // chiavi composte: non da una sola cella

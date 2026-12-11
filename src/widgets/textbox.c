@@ -2148,7 +2148,7 @@ void textbox_draw_overlay(TextBox* tb, PlatformWindow* win, Rect area) {
                               i == tb->popup_sel ? TH_TEXT : TH_TEXT_MUTED, fs, FONT_MONO);
 
         // dettaglio a destra (tipo colonna, tabella, "keyword"...)
-        char det[140];
+        char det[SV_MAX_NAME_LEN + 72];
         if (it->kind == COMP_COLUMN && it->parent[0]) snprintf(det, sizeof(det), "%s \xc2\xb7 %s", it->detail, it->parent);
         else snprintf(det, sizeof(det), "%s", it->detail);
         int dw = platform_measure_text_ex(win, det, -1, TH_FONT_SMALL, FONT_UI);

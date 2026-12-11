@@ -1347,13 +1347,13 @@ static ColumnInfo* db_list_columns_impl(const char* db_name, const char* table,
             const Constraint* c = &t->constraints[k];
             if (c->kind == CONS_UNIQUE && c->ncols == 1 && c->cols[0] == i) {
                 cols[i].unique = true;
-                snprintf(cols[i].unique_name, sizeof(cols[i].unique_name), "%.63s", c->name);
+                snprintf(cols[i].unique_name, sizeof(cols[i].unique_name), "%s", c->name);
             }
         }
         for (int k = 0; k < t->num_indexes; k++)
             if (!strcasecmp(t->indexes[k].col_name, t->columns[i].name)) {
                 cols[i].indexed = true;
-                snprintf(cols[i].index_name, sizeof(cols[i].index_name), "%.63s", t->indexes[k].name);
+                snprintf(cols[i].index_name, sizeof(cols[i].index_name), "%s", t->indexes[k].name);
             }
     }
     *out_count = t->num_columns;
@@ -1789,13 +1789,13 @@ ForeignKeyInfo* db_list_foreign_keys(const char* db_name, int* out_count) {
             const Constraint* c = &ts->constraints[k];
             if (c->kind != CONS_FOREIGN) continue;
             ForeignKeyInfo* f = &out[(*out_count)++];
-            snprintf(f->name, sizeof(f->name), "%.63s", c->name);
-            snprintf(f->table, sizeof(f->table), "%.63s", ts->name);
-            snprintf(f->ref_table, sizeof(f->ref_table), "%.63s", c->ref_table);
+            snprintf(f->name, sizeof(f->name), "%s", c->name);
+            snprintf(f->table, sizeof(f->table), "%s", ts->name);
+            snprintf(f->ref_table, sizeof(f->ref_table), "%s", c->ref_table);
             f->ncols = c->ncols > SV_MAX_KEY_COLS ? SV_MAX_KEY_COLS : c->ncols;
             for (int i = 0; i < f->ncols; i++) {
-                if (c->cols[i] < ts->num_columns) snprintf(f->cols[i], 64, "%.63s", ts->columns[c->cols[i]].name);
-                snprintf(f->ref_cols[i], 64, "%.63s", c->ref_cols[i]);
+                if (c->cols[i] < ts->num_columns) snprintf(f->cols[i], SV_MAX_NAME_LEN, "%s", ts->columns[c->cols[i]].name);
+                snprintf(f->ref_cols[i], SV_MAX_NAME_LEN, "%s", c->ref_cols[i]);
             }
             sv_strlcpy(f->on_delete, sizeof(f->on_delete), fk_action_name(c->on_delete));
             sv_strlcpy(f->on_update, sizeof(f->on_update), fk_action_name(c->on_update));
@@ -1812,7 +1812,7 @@ bool db_table_info(const char* db_name, const char* table, TableInfo* out, int* 
     DB_LOCK_SAFE();
     TableSchema* t = catalog_get_table(engine_state_default()->catalog, db_name, table);
     if (t) {
-        snprintf(out->name, sizeof(out->name), "%.63s", t->name);
+        snprintf(out->name, sizeof(out->name), "%s", t->name);
         snprintf(out->engine, sizeof(out->engine), "SegVault");
         snprintf(out->comment, sizeof(out->comment), "%.255s", t->comment);
         out->num_rows = t->num_rows;
@@ -2582,7 +2582,7 @@ unsigned db_user_grant(const char* user, const char* db, const char* table) {
     return p;
 }
 
-int db_user_table_grants(const char* user, char (*db)[64], char (*table)[64], unsigned* privs, int max) {
+int db_user_table_grants(const char* user, char (*db)[SV_MAX_NAME_LEN], char (*table)[SV_MAX_NAME_LEN], unsigned* privs, int max) {
     DB_LOCK_SAFE();
     int n = 0;
     for (int i = 0; i < auth_grant_count(user) && n < max; i++) {

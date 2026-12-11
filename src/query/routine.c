@@ -220,11 +220,11 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
                 int q = -1;
                 for (int i = 0; i < ctx->catalog->num_databases; i++)
                     if (!strcasecmp(ctx->catalog->databases[i].name, t->sql->qual_db)) q = i;
-                if (q < 0) { snprintf(msg, mn, "Unknown database '%.63s'", t->sql->qual_db); return msg; }
+                if (q < 0) { snprintf(msg, mn, "Unknown database '%s'", t->sql->qual_db); return msg; }
                 Database* cur = catalog_current_db(ctx->catalog);
                 if (!cur || q != (int)(cur - ctx->catalog->databases)) {
                     if (t->sql->qual_mixed) {
-                        snprintf(msg, mn, "Tables of different databases in one statement are not supported yet: qualify every table with '%.63s.'",
+                        snprintf(msg, mn, "Tables of different databases in one statement are not supported yet: qualify every table with '%s.'",
                                  t->sql->qual_db);
                         return msg;
                     }
@@ -636,7 +636,7 @@ static const char* routine_run(ExecCtx* ctx, const RoutineSchema* rt, RoutineDef
 }
 
 // tabelle TEMPORARY create dentro le routine: eliminate alla fine della CALL più esterna
-static _Thread_local char (*g_rt_temps)[2][64];
+static _Thread_local char (*g_rt_temps)[2][SV_MAX_NAME_LEN];
 static _Thread_local int g_rt_ntemps;
 
 
@@ -661,11 +661,11 @@ static void rt_temps_cleanup(ExecCtx* ctx) {
 }
 
 void rt_temp_created(const char* db, const char* table) {
-    char (*nt)[2][64] = sv_realloc(g_rt_temps, sizeof(*g_rt_temps) * (size_t)(g_rt_ntemps + 1));
+    char (*nt)[2][SV_MAX_NAME_LEN] = sv_realloc(g_rt_temps, sizeof(*g_rt_temps) * (size_t)(g_rt_ntemps + 1));
     if (!nt) return;
     g_rt_temps = nt;
-    sv_strlcpy(g_rt_temps[g_rt_ntemps][0], 64, db);
-    sv_strlcpy(g_rt_temps[g_rt_ntemps][1], 64, table);
+    sv_strlcpy(g_rt_temps[g_rt_ntemps][0], SV_MAX_NAME_LEN, db);
+    sv_strlcpy(g_rt_temps[g_rt_ntemps][1], SV_MAX_NAME_LEN, table);
     g_rt_ntemps++;
 }
 
@@ -771,7 +771,7 @@ QueryResult* exec_call(ExecCtx* ctx, ASTNode* n) {
         return result_error_msg(msg);
     }
     bool outermost = ctx->trig_depth == 0;
-    char pname[64];
+    char pname[SV_MAX_NAME_LEN];
     sv_strlcpy(pname, sizeof(pname), rt->name);
     TokenList* tk = NULL;
     RoutineDef* d = routine_parse(rt, &tk, msg, sizeof(msg));
@@ -873,7 +873,7 @@ void rt_eval_function(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         else if (v.is_num) ev_copy(&av[k], &v);
         else { const char* sv = ev_s(&v); size_t l = strlen(sv); if (l > EV_STR_MAX) l = EV_STR_MAX; ev_text(&av[k], sv, l); }
     }
-    char name[64];
+    char name[SV_MAX_NAME_LEN];
     sv_strlcpy(name, sizeof(name), rt->name);
     bool ctx_err = fail != NULL;
     if (!fail) {

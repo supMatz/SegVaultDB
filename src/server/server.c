@@ -230,7 +230,7 @@ bool secret_equal(const char* a, const char* b) {
 }
 
 bool valid_ident(const char* s) {
-    if (!s[0] || strlen(s) > 63) return false;
+    if (!s[0] || strlen(s) > 64) return false;     // come MySQL: al massimo 64 caratteri (qui solo ASCII)
     for (; *s; s++) if (!isalnum((unsigned char)*s) && *s != '_') return false;
     return true;
 }

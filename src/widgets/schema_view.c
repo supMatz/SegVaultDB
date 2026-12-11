@@ -57,7 +57,7 @@ static const char* menu_label(int id) {
 struct SchemaView {
     PlatformWindow* win;
     char        data_dir[512];
-    char        db[64];
+    char        db[SV_MAX_NAME_LEN];
     SchemaModel m;
     int*        entw;                 // ER: larghezza del rettangolo dell'entità (per tabella)
     bool        loaded, invalid, sizes_dirty, need_fit, had_positions;
@@ -108,11 +108,11 @@ struct SchemaView {
 
     Rect b_table, b_newdb, b_er, b_uml, b_zout, b_zin, b_zlabel, b_fit, b_arrange, b_empty;
 
-    char  table[64];
+    char  table[SV_MAX_NAME_LEN];
     char* sql;
     char  exec_what[200];
-    char  pending_db[64];
-    char  pending_table[64];
+    char  pending_db[SV_MAX_NAME_LEN];
+    char  pending_table[SV_MAX_NAME_LEN];
     char  focus_table[64];
     float pending_x, pending_y;
     bool  pending_place;
@@ -245,7 +245,7 @@ void schema_view_sync(SchemaView* v) {
         v->need_fit = true;
         v->sel_table = v->sel_rel = -1;
     }
-    char sel[64] = "";
+    char sel[SV_MAX_NAME_LEN] = "";
     if (v->loaded && v->sel_table >= 0 && v->sel_table < v->m.nt) snprintf(sel, sizeof(sel), "%s", v->m.t[v->sel_table].name);
     sm_free(&v->m);
     free(v->entw);

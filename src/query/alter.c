@@ -596,7 +596,7 @@ QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
     }
     char msg[300];
     if (n->alter_table.has_add) {
-        const char* fail = add_constraint(ctx, db, ts, &n->alter_table.add, msg, sizeof(msg));
+        const char* fail = add_constraint(ctx, db, ts, n->alter_table.add, msg, sizeof(msg));
         if (fail) { if (fail != msg) sv_strlcpy(msg, sizeof(msg), fail); return result_error_msg(msg); }
     }
     if (n->alter_table.drop_constraint[0]) {

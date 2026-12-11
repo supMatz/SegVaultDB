@@ -594,6 +594,64 @@ int main(void) {
         t("SELECT id, nome FROM ls ORDER BY id", "1|Ada;2|Eva");
     }
 
+    // ── P3.12: nomi fino a 64 caratteri (anche accentati, 2 byte l'uno) e alias fino a 256, come MySQL ──
+    {
+        char n64[80], n65[80], acc[200], al[300], q[2048], exp[1024];
+        memset(n64, 'a', 64); n64[64] = '\0';
+        memset(n65, 'b', 65); n65[65] = '\0';
+        acc[0] = '\0';
+        for (int i = 0; i < 64; i++) strcat(acc, "\xc3\xa8");           // 64 volte "è": 128 byte
+        memset(al, 'x', 256); al[256] = '\0';
+        t("USE wp", "OK:0");
+        snprintf(q, sizeof(q), "CREATE TABLE %s (%s INT PRIMARY KEY, `%s` INT, INDEX %s (`%s`))", n64, n64, acc, n64, acc);
+        t(q, "OK:0");
+        snprintf(q, sizeof(q), "INSERT INTO %s VALUES (1, 2)", n64);
+        t(q, "OK:1");
+        snprintf(q, sizeof(q), "SELECT `%s` FROM %s WHERE %s = 1", acc, n64, n64);
+        t(q, "2");
+        snprintf(q, sizeof(q), "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME = '%s'", n64);
+        t(q, "1");
+        snprintf(q, sizeof(q), "CREATE TABLE `%s` (id INT)", acc);
+        t(q, "OK:0");
+        snprintf(q, sizeof(q), "DROP TABLE `%s`", acc);
+        t(q, "OK:0");
+        // due nomi lunghi con lo stesso inizio restano due tabelle distinte
+        snprintf(q, sizeof(q), "CREATE TABLE %.63sz (id INT)", n64);
+        t(q, "OK:0");
+        snprintf(q, sizeof(q), "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'wp' AND TABLE_NAME LIKE 'aaaaaaaaaa%%'");
+        t(q, "2");
+        snprintf(q, sizeof(q), "DROP TABLE %.63sz", n64);
+        t(q, "OK:0");
+        // 65 caratteri: rifiutato, anche se accentati entrerebbero nei byte
+        snprintf(q, sizeof(q), "CREATE TABLE %s (id INT)", n65);
+        t(q, "ERR:too long");
+        snprintf(q, sizeof(q), "CREATE TABLE `%s\xc3\xa8` (id INT)", acc);
+        t(q, "ERR:is too long");
+        snprintf(q, sizeof(q), "ALTER TABLE %s ADD COLUMN %s INT", n64, n65);
+        t(q, "ERR:too long");
+        // alias di 256 caratteri
+        snprintf(q, sizeof(q), "SELECT 1 AS %s", al);
+        names(q, al);
+        snprintf(q, sizeof(q), "SELECT 1 AS %sx", al);
+        t(q, "ERR:too long");
+        // un permesso su una tabella dal nome lungo resta dopo il riavvio
+        t("CREATE USER 'lungo'@'%' IDENTIFIED BY 'pwpw1'", "OK:0");
+        snprintf(q, sizeof(q), "GRANT SELECT ON wp.%s TO 'lungo'@'%%'", n64);
+        t(q, "OK:0");
+        snprintf(exp, sizeof(exp), "GRANT SELECT ON `wp`.`%s` TO lungo", n64);
+        db_shutdown();
+        if (!db_init(dir)) { printf("re-init failed\n"); return 1; }
+        t("USE wp", "OK:0");
+        tests++;
+        QueryResult* r = db_execute("SHOW GRANTS FOR 'lungo'@'%'");
+        bool found = false;
+        for (int i = 0; r && r->success && i < r->num_rows; i++) if (strstr(r->rows[i].cells[0].value, exp)) found = true;
+        if (!found) { failed++; printf("FAIL %d: grant on a 64-character table not kept after restart (%s)\n", tests, r ? r->error : "null"); }
+        db_result_free(r);
+        snprintf(q, sizeof(q), "SELECT `%s` FROM %s", acc, n64);
+        t(q, "2");
+    }
+
     db_shutdown();
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

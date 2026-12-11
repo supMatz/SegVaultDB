@@ -479,14 +479,14 @@ static Seq* seq_find(const char* db, const char* name) {
 
 // "s" nel database corrente o "db.s"
 static Seq* seq_lookup(ExecCtx* x, const char* ref, char* err, size_t en) {
-    char db[64] = "", name[64];
+    char db[SV_MAX_NAME_LEN] = "", name[SV_MAX_NAME_LEN];
     const char* dot = strchr(ref, '.');
-    if (dot) { snprintf(db, sizeof(db), "%.*s", (int)(dot - ref) > 63 ? 63 : (int)(dot - ref), ref); snprintf(name, sizeof(name), "%.63s", dot + 1); }
+    if (dot) { snprintf(db, sizeof(db), "%.*s", (int)(dot - ref) >= (int)sizeof(db) ? (int)sizeof(db) - 1 : (int)(dot - ref), ref); snprintf(name, sizeof(name), "%s", dot + 1); }
     else {
         Database* d = x ? catalog_current_db(x->catalog) : NULL;
         if (!d) { snprintf(err, en, "No database selected"); return NULL; }
         sv_strlcpy(db, sizeof(db), d->name);
-        snprintf(name, sizeof(name), "%.63s", ref);
+        snprintf(name, sizeof(name), "%s", ref);
     }
     Seq* q = seq_find(db, name);
     if (!q) snprintf(err, en, "Sequence '%.64s' does not exist", ref);
@@ -500,7 +500,7 @@ void executor_drop_db_sequences(const char* db) {
 }
 
 static void seq_remember(const Seq* q) {                       // CURRVAL / LASTVAL della sessione
-    char key[160];
+    char key[2 * SV_MAX_NAME_LEN + 8];
     snprintf(key, sizeof(key), "\x01seq.%s.%s", q->db, q->name);
     EvalVal v;
     ev_int(&v, q->value);
@@ -527,7 +527,7 @@ static bool eval_sequence(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     Seq* q = seq_lookup(c->x, ref, err, sizeof(err));
     if (!q) { ctx_error(c, "%s", err); ev_null(out); return true; }
     if (FIS("CURRVAL")) {
-        char key[160];
+        char key[2 * SV_MAX_NAME_LEN + 8];
         snprintf(key, sizeof(key), "\x01seq.%s.%s", q->db, q->name);
         uservar_get(key, out);
         if (out->null) ctx_error(c, "currval of sequence '%s' is not yet defined in this session", q->name);
