@@ -30,8 +30,8 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    (download reale, SHA-1, pagina d'installazione 200 collegata al database); Laravel, Symfony e Drupal con composer create-project. **Resta:** condivisione (P4.12)
    e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
    `.test` (serve il file hosts).
-5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), P3.12
-   (limiti), CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale).
+5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), ~~P3.12
+   (limiti)~~ fatto il 2026-12-11, CR-B10 (differenze), P3.13 (client in CI), P4.2 (spaziale).
 6. Poi: `REPEATABLE READ` predefinito, pipeline di firma (P4.18) e aggiornamenti (P4.19), resto del motore (P1.14,
    P1.15, CR-M5 → P1.23, P4.4), GUI in italiano e accessibilità, macOS.
 
@@ -1033,7 +1033,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     project folders watched for `procs` stopped at 64 (later projects never started their processes); now a growing
     list. Remaining hits are the bounded, documented ones above (FastCGI argv 76 is no longer one of them).
 
-- [~] **P3.12 `[ARCH]` Engine limits still sized for the pre-1.5 world (loud, but below MySQL)** — audit 2026-11-17 (1 fixed 2026-11-24)
+- [x] **P3.12 `[ARCH]` Engine limits still sized for the pre-1.5 world (loud, but below MySQL)** — audit 2026-11-17 (1 fixed 2026-11-24, all fixed 2026-12-11)
   - **Why it matters:** these fail with an error, so no data is lost, but they turn a working XAMPP project
     (dump import, ORM query, WordPress plugin) into "Too many …" on the first run. Several are the same
     literal 64 that P1.11 removed for columns.
@@ -1091,6 +1091,8 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
        report "Expected a column name" instead of the limit.
     7. Silent optimisation cut-offs (correct results, slower plans): join reordering skips `SELECT *` that
        expands past 64 columns (`executor.c:6941`) and queries with 128+ conjuncts (`executor.c:6845`).
+       **Fixed 2026-12-11:** the `SELECT *` list is heap-sized (up to `SV_MAX_COLUMNS`) and the conjunct lists of
+       `join_reorder` (`select_plan.c`) are sized to the query; test with 150 conjuncts in `tests/test_sql.c`.
   - **Side effect worth more than the limits — `ASTNode` 66 KB → 3.3 KB (fixed 2026-11-24):** every parse
     node (each `SELECT`, subquery, expression statement, routine statement, prepared statement) is one union, and
     `create_view.definition` / `create_trigger.body` were inline `char[SV_MAX_SQL_LEN]` (64 KB), `create_table`
@@ -1131,7 +1133,8 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `information_schema.statistics`).
   - **Fatto il 2026-12-11:** nomi di 64 caratteri (`SV_MAX_NAME_LEN` 193 byte con il NUL, contati in caratteri) e alias
     di 256 (`SV_MAX_ALIAS_LEN`), formati v1-v5 su disco separati (`SV_V5_NAME_LEN`); test in `tests/test_mysql.c`.
-  - **Ancora aperto:** le soglie dell'ottimizzatore (#7, risultati giusti).
+  - **Fatto il 2026-12-11:** soglie dell'ottimizzatore (#7): il riordino dei join considera tutte le condizioni
+    (prima si saltava oltre 128). P3.12 chiuso.
   - **Review 2026 Update (v1.5.0) — function calls take at most 32 arguments, which breaks WordPress `post__in` ordering** — **Fixed 2026-11-28:** call arguments and row values are growable lists (`args_room` in `parser.c`, up to 65 535, named in the message), the variadic functions accept 65 535, and `eval_mysql` keeps the argument values on the heap beyond 32 (`eval_mysql_vals`): before, even the 32-argument cap of the evaluator silently ignored later arguments (`FIELD(35, 1…40)` = 0). Tests in `tests/test_mysql.c`. Original finding — `[reproduced]`: `MAX_FUNC_ARGS 32` (`src/query/parser.c:705`, checked at `:725`; argument arrays allocated at that size at `:722,753,1065,1114,1210,1288,1379`). Probe `/tmp/sv_audit_probe/fargs.c`: `SELECT ID FROM wp_posts WHERE ID IN (…40 ids…) ORDER BY FIELD(wp_posts.ID, …40 ids…)` → "Too many function arguments"; also `JSON_OBJECT` with 20 key / value pairs, `COALESCE` with 41 arguments, `GREATEST` with 40. WordPress core builds that exact clause with one argument per requested post and no batching (`WP_Query::parse_orderby`: `"FIELD({$wpdb->posts}.ID," . implode( ',', array_map( 'absint', $this->query_vars['post__in'] ) ) . ')'`, same for `post_parent__in` / `post_name__in`; github.com/WordPress/wordpress-develop, `src/wp-includes/class-wp-query.php`), so any hand-picked list of more than 31 posts or products fails. **Do:** grow the argument array by doubling (as the other lists in 1.5.0) with a limit far above MySQL practice (e.g. 65 535, the prepared-statement placeholder limit), keep `FIELD` / `ELT` / `JSON_OBJECT` / `COALESCE` / `CONCAT` / `GREATEST` / `LEAST` working at that size; **Done when:** `tests/test_mysql.c` runs the WordPress clause with 500 ids and `JSON_OBJECT` with 100 pairs. Long `IN (…)` lists (10 000 values) and `OR` chains (1 000 terms) already work (probe `inlist.c`).
   - **Review 2026 Update (v1.5.0) — identifiers stop at 63 bytes (MySQL: 64 characters; aliases 256)** — **Fixed 2026-12-11** (64 characters, aliases 256; tests in `tests/test_mysql.c`). Original finding — `[reproduced]`: names live in `char[SV_MAX_NAME_LEN]` with `SV_MAX_NAME_LEN 64` counting the NUL (`include/common.h:61`), checked by `copy_text` (`src/query/parser.c:128`). Probe `/tmp/sv_audit_probe/ident64.c`: a 64-character table name and a 64-character column name → "Name or value too long (max 63 characters)"; a 100-character column alias (quoted or not) → same error. MySQL counts identifier length in characters (64) and allows 256-character column aliases, so dumps with maximal names (generated index / constraint names cut to exactly 64) and ORMs emitting long aliases fail here, and non-ASCII names (`città_…`) hit the byte limit even sooner. Long names are rejected, never truncated (no aliasing — checked). **Do:** decouple the on-disk legacy layouts (`SV_V5_*` style constant for v4 / v5 structs) and raise the in-memory name buffers to 64 characters × 4 bytes + NUL (catalog v8 already length-prefixes strings); column aliases in result metadata as heap strings up to 256 characters. **Done when:** `tests/test_mysql.c` creates 64-character ASCII and 64-character accented table / column / index names and selects a 256-character alias.
 

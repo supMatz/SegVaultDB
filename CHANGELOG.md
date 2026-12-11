@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Riordino dei join anche con molte condizioni (P3.12 #7):** con 128 o più condizioni in AND (WHERE + ON) il
+  riordino dei join interni si saltava in silenzio: risultato giusto ma piano peggiore. Ora le liste sono grandi
+  quanto la query.
 - **Nomi fino a 64 caratteri e alias fino a 256, come MySQL (P3.12):** tabelle, colonne, indici, vincoli, database,
   viste, routine, trigger ed eventi accettano 64 caratteri anche accentati (fino a 192 byte UTF-8; prima 63 byte, cioè
   31 lettere accentate) e gli alias delle colonne del risultato 256 caratteri. Il 65° carattere è rifiutato con
