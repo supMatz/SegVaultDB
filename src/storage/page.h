@@ -101,6 +101,10 @@ void    page_pop_slot(Page* p, uint16_t slot_id);
 // già vivo, SV_FULL, SV_NOT_FOUND
 int     page_revive_slot(Page* p, uint16_t slot_id, const void* data, uint16_t len);
 
+// Sostituisce una riga viva con una non più lunga, agli stessi byte (UPDATE sul posto senza compattare la
+// pagina). SV_OK, SV_NOT_FOUND se lo slot non è vivo, SV_FULL se la riga nuova è più lunga
+int     page_overwrite_slot(Page* p, uint16_t slot_id, const void* data, uint16_t len);
+
 // Spazio utilizzabile per un inserimento: libero + recuperabile compattando
 uint16_t page_usable_space(const Page* p);
 

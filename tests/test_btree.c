@@ -54,7 +54,34 @@ static int crc_check(void) {
     return bad;
 }
 
+// UPDATE sul posto: una riga non più lunga resta agli stessi byte, i byte in più tornano con page_compact
+static int overwrite_check(void) {
+    Page* p = page_create(7);
+    if (!p) return 1;
+    int bad = 0;
+    char a[100], b[60], c[120], buf[100];
+    memset(a, 'a', sizeof(a)); memset(b, 'b', sizeof(b)); memset(c, 'c', sizeof(c));
+    int s0 = page_insert(p, a, sizeof(a)), s1 = page_insert(p, a, sizeof(a));
+    uint16_t usable = page_usable_space(p), len = 0;
+    SlotEntry e0 = page_get_slot_entry(p, (uint16_t)s0);
+    bad |= page_overwrite_slot(p, (uint16_t)s0, b, sizeof(b)) != SV_OK;
+    const void* got = page_get_slot(p, (uint16_t)s0, &len);
+    bad |= !got || len != sizeof(b) || memcmp(got, b, sizeof(b)) || page_get_slot_entry(p, (uint16_t)s0).offset != e0.offset;
+    bad |= page_usable_space(p) != usable + (sizeof(a) - sizeof(b));
+    bad |= page_overwrite_slot(p, (uint16_t)s0, c, sizeof(c)) != SV_FULL;      // più lunga: rifiutata
+    page_delete_slot(p, (uint16_t)s1);
+    bad |= page_overwrite_slot(p, (uint16_t)s1, b, sizeof(b)) != SV_NOT_FOUND; // slot non vivo
+    page_compact(p);
+    got = page_get_slot(p, (uint16_t)s0, &len);
+    memcpy(buf, got ? got : a, len < sizeof(buf) ? len : sizeof(buf));
+    bad |= !got || len != sizeof(b) || memcmp(buf, b, sizeof(b));
+    bad |= p->free_space != page_usable_space(p);                               // il buco è tornato libero
+    page_free(p);
+    return bad;
+}
+
 int main(void) {
+    if (overwrite_check()) { printf("FAIL: page_overwrite_slot\n"); return 1; }
     if (crc_check()) { printf("FAIL: page CRC differs from the reference CRC-32C\n"); return 1; }
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     const char* path = "sv_bptree_test.db";
