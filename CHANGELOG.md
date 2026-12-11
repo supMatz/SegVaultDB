@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+## 1.9.0 — 2026-12-11
+
+Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Interfaccia in italiano, funzioni
+spaziali con indice `SPATIAL`, `LOAD DATA INFILE`, avvisi e aritmetica `UNSIGNED` come MySQL, nomi di 64 caratteri,
+collation modificabile, pannello dei siti con import da XAMPP / Laragon / UniServerZ, controlli della posta catturata e
+`REPEATABLE READ` predefinito. Il catalogo passa al formato v9: una cartella della 1.8.x si apre e viene aggiornata.
+
 - **Passaggio da XAMPP, Laragon e UniServerZ (P4.13, prima parte):** se SegVault trova un'installazione nelle
   cartelle consuete, la scheda *Siti* mostra *Importa da XAMPP* (o Laragon, UniServerZ): i virtual host di Apache e le
   cartelle di `htdocs` / `www` diventano siti di SegVault per riferimento, senza copiare file. Il riepilogo, con i
@@ -35,12 +42,6 @@
   instead*), all'avvio successivo il pannello aggiorna `DB_PORT` nei `.env` dei siti che puntano a 127.0.0.1 /
   localhost e l'host `'127.0.0.1:PORTA'` dei `wp-config.php` di WordPress, e lo dice nella scheda dei siti. Un
   `DB_HOST` remoto o una porta diversa restano come sono.
-
-## 1.9.0 — 2026-12-11
-
-Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Funzioni spaziali, `LOAD DATA INFILE`,
-avvisi e aritmetica `UNSIGNED` come MySQL, nomi di 64 caratteri, collation modificabile, pannello dei siti e
-`REPEATABLE READ` predefinito. Il catalogo passa al formato v9: una cartella della 1.8.x si apre e viene aggiornata.
 
 - **Funzioni spaziali (P4.2, primo passo):** `ST_GeomFromText`, `ST_GeomFromWKB`, `POINT()`, `ST_AsText`,
   `ST_AsBinary`, `ST_AsGeoJSON`, `ST_X`/`ST_Y`/`ST_Latitude`/`ST_Longitude`, `ST_SRID`, `ST_GeometryType`,
