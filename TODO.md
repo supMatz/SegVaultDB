@@ -74,7 +74,7 @@ parallelo, C alla fine.
       `get-php.cmd` con hash
 - [x] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
 - [x] **P4.12** tunnel pubblico per webhook e telefono
-- [ ] **P4.13** migrazione da XAMPP / Laragon / UniServerZ
+- [~] **P4.13** migrazione da XAMPP / Laragon / UniServerZ (siti e php.ini fatti; manca il database)
 
 ### Fase C — distribuzione
 - [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
@@ -1311,7 +1311,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | Web — public sharing tunnel | ✗ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
 | **DX — footprint / install** | ✓ single exe (server 1.4 MB, GUI 3.4 MB on Windows), PHP separate | installer / zip, full Apache + MariaDB + Perl + Tomcat bundle | 52.7 MB self-extractor, portable | installer, portable folder |
 | DX — one-click apps | ✗ (P4.9) | ✗ | ✗ | ✓ WordPress / Laravel / Symfony / Drupal |
-| DX — migration from another stack | ✗ (P4.13) | — | — | — |
+| DX — migration from another stack | ~ (P4.13: sites, php.ini) | — | — | — |
 | DX — updates | ✗ (P4.19) | n/d | n/d | Partial: paid tiers only |
 | DX — GUI language | ✓ English / Italian, follows the OS (P4.15) | n/d | n/d | n/d |
 | DX — accessibility / HiDPI | ✗ screen readers (P4.16) / ✓ per-monitor DPI v2 + UI scale | n/d / n/d | n/d / n/d | n/d / ✓ "full High DPI" |
@@ -1529,11 +1529,20 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     un cloudflared finto; senza il riconoscimento API e cruscotto passavano. **Restano:** ngrok (authtoken), pulsante
     "Share site" e codice QR nel pannello, autenticazione base facoltativa sul sito condiviso.
 
-- [ ] **P4.13 `[UX]` No migration from XAMPP / Laragon / UniServerZ (sites, virtual hosts, PHP settings, databases)** — `[code]` · **Size:** `L` · **Deps:** `P4.6`, `P3.13`
+- [~] **P4.13 `[UX]` No migration from XAMPP / Laragon / UniServerZ (sites, virtual hosts, PHP settings, databases)** — `[code]` · **Size:** `L` · **Deps:** `P4.6`, `P3.13`
   - **Where:** missing; only PHP auto-detection looks at `C:\xampp\php` and `C:\UniServerZ\core\php83` (`src/server/fastcgi.c:714`).
   - **Why:** the target users already have projects in `htdocs` / `www`, virtual hosts in `httpd-vhosts.conf`, tuned `php.ini`, and data in InnoDB files that SegVault cannot read.
   - **Do:** detect installations; import site folders (reference, not copy), virtual hosts → `site.NAME` entries, key `php.ini` settings, and databases by starting their `mysqld` / `mariadbd` if needed and pulling a logical dump over the MySQL protocol with a built-in client (reuse the `tests/test_server.c` client code) streamed into the importer of P4.6; a report of unsupported objects (events, spatial columns, full-text indexes, `VIRTUAL` columns). Rejected: reading InnoDB files directly.
   - **Done when:** against a MariaDB 10.11 with sakila and a WordPress database, the wizard migrates both with equal row counts and the WordPress site loads.
+  - **Partly fixed (2026-12-11):** `src/app/migrate.c` finds the installation (`migrate_find`: `C:\xampp`, `C:\laragon`,
+    `C:\UniServerZ` on C: and D:, `/opt/lampp`, macOS XAMPP), reads Apache's virtual hosts (XAMPP `httpd-vhosts.conf`,
+    Laragon `sites-enabled/*.conf` with its `define ROOT/SITE`, UniServerZ `${US_ROOTF_WWW}`) and the folders of
+    `htdocs` / `www`, remaps paths of a moved installation, and says why a site is skipped (bad name, missing folder,
+    already a virtual host, already in SegVault). Sites go into `server.ini` by reference; `migrate_apply_php_ini` brings
+    the key settings (limits, errors, time zone...) and the `extension=` lines whose DLL / `.so` exists into SegVault's
+    php.ini. The Sites tab shows *Import from XAMPP* when one is found and writes the full report next to `server.ini`
+    (`server.ini.import.txt`). Test: `tests/test_migrate.c`. **Still open:** pulling the databases over the MySQL
+    protocol (now the report says mysqldump + Import SQL), a php.ini button in the GUI, the MariaDB acceptance test.
 
 - [~] **P4.14 `[UX]` Mail catcher below Mailpit: no live updates, no release to a real SMTP server, no checks** — `[code]` · **Size:** `S` · **Deps:** `none`
   - **Where:** `src/server/mail.c` (SMTP capture, web page with search at `:701`, JSON API); no SSE / WebSocket, relay or retention code in the file (grep).
