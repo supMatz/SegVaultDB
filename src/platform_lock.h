@@ -54,6 +54,15 @@ SCOPO: lock lettori/scrittori portabile per il motore (SRWLOCK su Windows, pthre
   static inline bool sv_rw_tryrd(SvRwLock* l)     { return pthread_rwlock_tryrdlock(&l->rw) == 0; }
 #endif
 
+/* Un giro di attesa attiva (PAUSE / YIELD della CPU): per le attese di pochi microsecondi, prima di dormire */
+static inline void sv_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
 /* Mutex con variabile di condizione, per le attese brevi senza scadenza (es. il lock di fase
    delle corsie di scrittura). Inizializzazione statica a zero su Windows, con sv_mx_init altrove. */
 #ifdef _WIN32
@@ -76,20 +85,18 @@ SCOPO: lock lettori/scrittori portabile per il motore (SRWLOCK su Windows, pthre
   typedef struct { pthread_mutex_t mx; } SvMutex;
   typedef struct { pthread_cond_t cv; } SvCond;
   static inline void sv_mx_init(SvMutex* m)       { pthread_mutex_init(&m->mx, NULL); }
-  static inline void sv_mx_lock(SvMutex* m)       { pthread_mutex_lock(&m->mx); }
+  /* Le sezioni protette durano meno di un microsecondo: addormentarsi nel futex e farsi risvegliare costa molto
+     di più (era il 10-18% della CPU delle corsie di scrittura, P1.23). Qualche giro a vuoto prima di dormire,
+     come fa già SRWLOCK su Windows */
+  #define SV_MX_SPINS 200
+  static inline void sv_mx_lock(SvMutex* m) {
+      for (int i = 0; i < SV_MX_SPINS; i++) { if (pthread_mutex_trylock(&m->mx) == 0) return; sv_cpu_relax(); }
+      pthread_mutex_lock(&m->mx);
+  }
   static inline void sv_mx_unlock(SvMutex* m)     { pthread_mutex_unlock(&m->mx); }
   static inline void sv_cond_init(SvCond* c)      { pthread_cond_init(&c->cv, NULL); }
   static inline void sv_cond_wait(SvCond* c, SvMutex* m) { pthread_cond_wait(&c->cv, &m->mx); }
   static inline void sv_cond_broadcast(SvCond* c) { pthread_cond_broadcast(&c->cv); }
 #endif
-
-/* Un giro di attesa attiva (PAUSE / YIELD della CPU): per le attese di pochi microsecondi, prima di dormire */
-static inline void sv_cpu_relax(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__) || defined(__arm__)
-    __asm__ __volatile__("yield");
-#endif
-}
 
 #endif
