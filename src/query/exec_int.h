@@ -515,8 +515,9 @@ typedef struct {
     Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
     EvalVal best;
     StrMap* seen;                                 // agg(DISTINCT ...): valori già contati (P1.14, malloc'd)
-    TextBuf gc;                                   // GROUP_CONCAT senza ORDER BY: testo finora (P1.14)
+    TextBuf gc;                                   // GROUP_CONCAT: testo finora, o il risultato finale (P1.14)
     bool    gc_any, gc_full;
+    struct GcHeap* gch;                           // GROUP_CONCAT ... ORDER BY: pezzi in attesa (malloc'd)
 } AggAcc;
 #define GAGG_BLOCK 256
 struct GroupAggs {

@@ -20,6 +20,12 @@
   lock cercava le voci scorrendole tutte, quindi una transazione con migliaia di righe bloccate (per esempio 10 000
   `INSERT` fra `BEGIN` e `COMMIT`) rallentava in modo quadratico; ora ha un indice hash. Con UPDATE in autocommit si
   passa da circa 163 000 a 178 000 operazioni al secondo con una connessione, e da 143 000 a 156 000 con quattro.
+- **`GROUP_CONCAT … ORDER BY` anche sui join grandi** (P1.14): con un `ORDER BY` dentro `GROUP_CONCAT` la query
+  raccoglieva tutte le combinazioni del join prima di aggregare e oltre 10 milioni si fermava con un errore. Ora ogni
+  gruppo tiene i pezzi in un mucchio limitato (si scartano subito quelli che finirebbero oltre il limite di 1 MB) e
+  la query aggrega durante la lettura: 20 milioni di combinazioni in 11,5 s con 583 MB. I `NULL` nelle chiavi vanno
+  per primi in ordine crescente e per ultimi in ordine decrescente (come MySQL), e a parità di chiave resta l'ordine
+  di lettura.
 - **I risultati dei JOIN arrivano al client a blocchi** (P1.14): un `SELECT` con JOIN (INNER, LEFT, RIGHT, FULL, CROSS,
   anche fra più tabelle e con condizioni non di uguaglianza) senza `GROUP BY` / `DISTINCT` / `LIMIT` legge la prima
   tabella 2 048 righe alla volta e manda ogni blocco appena unito, invece di costruire tutto il risultato in memoria;
