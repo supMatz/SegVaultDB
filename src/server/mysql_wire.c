@@ -426,7 +426,7 @@ static const Var VARS[] = {
     { "sql_select_limit", "18446744073709551615" }, { "max_connections", g_max_conn }, { "innodb_version", "" },
     { "local_infile", "ON" },
     // P4.4 fase 1: come un MySQL con il binlog spento (stessi valori della tabella dell'executor, eval.c)
-    { "log_bin", "0" }, { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" },
+    { "log_bin", "0" }, { "server_id", "1" }, { "server_uuid", "" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" },
     { "log_bin_index", "" }, { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
     { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
     { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
@@ -523,7 +523,7 @@ static bool known_sysvar(const char* n, size_t l) {
                                          "lc_messages", "long_query_time", "profiling", "big_tables", "div_precision_increment",
                                          "explicit_defaults_for_timestamp", "information_schema_stats_expiry",
                                          "cte_max_recursion_depth", "lock_wait_timeout", "foreign_key_checks", "synchronous", "cache_size",
-                                         "wal_archive", "wal_archive_max_mb" };
+                                         "wal_archive", "wal_archive_max_mb", "log_bin" };
     char b[80];
     if (l == 0 || l >= sizeof(b)) return false;
     for (size_t i = 0; i < l; i++) b[i] = (char)tolower((unsigned char)n[i]);
@@ -586,6 +586,8 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "synchronous", 11)) return false;   // applicate dal motore
             if ((*c == 'c' || *c == 'C') && !strncasecmp(c, "cache_size", 10)) return false;
             if ((*c == 'w' || *c == 'W') && !strncasecmp(c, "wal_archive", 11)) return false;   // e wal_archive_max_mb (P4.4)
+            if ((*c == 'l' || *c == 'L') && !strncasecmp(c, "log_bin", 7) && !isalnum((unsigned char)c[7]) && c[7] != '_' &&
+                (c == p || (!isalnum((unsigned char)c[-1]) && c[-1] != '_'))) return false;   // non sql_log_bin (P4.4 fase 3)
             if ((*c == 'i' || *c == 'I') && !strncasecmp(c, "isolation", 9)) return false;   // SET TRANSACTION ISOLATION LEVEL, transaction_isolation (P1.19)
         }
         char unk[80];
@@ -620,6 +622,8 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
                 if (like(VARS[i].name, pat)) {
                     const char* v[2] = { VARS[i].name, VARS[i].value };
                     if (strstr(VARS[i].name, "_isolation")) v[1] = db_isolation(false);   // quello della sessione (P1.19)
+                    if (!strcmp(VARS[i].name, "log_bin")) v[1] = db_log_bin_on() ? "ON" : "OFF";   // P4.4 fase 3
+                    if (!strcmp(VARS[i].name, "server_uuid")) v[1] = db_server_uuid();
                     text_row(o, 2, v);
                 }
             mw_eof(o, status);
@@ -661,7 +665,7 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
         while ((isalnum((unsigned char)*q) || *q == '_') && l < sizeof(var) - 1) var[l++] = *q++;
         var[l] = '\0';
         if (!strcasecmp(var, "synchronous") || !strcasecmp(var, "cache_size") || !strcasecmp(var, "foreign_key_checks") ||
-            !strcasecmp(var, "wal_archive") || !strcasecmp(var, "wal_archive_max_mb") ||
+            !strcasecmp(var, "wal_archive") || !strcasecmp(var, "wal_archive_max_mb") || !strcasecmp(var, "log_bin") ||
             !strcasecmp(var, "identity") || !strcasecmp(var, "last_insert_id") ||
             !strcasecmp(var, "warning_count") || !strcasecmp(var, "error_count") ||
             !strcasecmp(var, "transaction_isolation") || !strcasecmp(var, "tx_isolation"))

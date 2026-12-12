@@ -434,6 +434,8 @@ long        db_cache_size(void);
 // @@wal_archive (archivio del log acceso) e @@wal_archive_max_mb (il suo limite), P4.4
 bool        db_wal_archive_on(void);
 long long   db_wal_archive_mb(void);
+bool        db_log_bin_on(void);      // @@log_bin: log binario MySQL acceso (P4.4 fase 3)
+const char* db_server_uuid(void);     // @@server_uuid (in <data>/auto.cnf)
 const char* db_synchronous(void);
 // livello di isolamento della sessione attiva (global: delle sessioni nuove), come @@transaction_isolation
 const char* db_isolation(bool global);

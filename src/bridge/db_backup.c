@@ -161,6 +161,14 @@ bool db_wal_archive_set(bool on, char* err, size_t errn) {
     return true;
 }
 
+bool db_log_bin_on(void) { return bl_enabled(); }
+const char* db_server_uuid(void) { return bl_server_uuid(); }
+
+bool db_log_bin_set(bool on, char* err, size_t errn) {   // P4.4 fase 3: SET GLOBAL log_bin
+    if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
+    return bl_set_enabled(on, err, errn);
+}
+
 // l'archivio attuale va in <keep>/wal-archive-<istante> (dopo un ripristino gli LSN ricominciano da quelli del
 // backup: i segmenti vecchi si confonderebbero con i nuovi); se era acceso se ne apre uno nuovo, vuoto
 static void arch_set_aside(const char* data_dir, const char* keep) {

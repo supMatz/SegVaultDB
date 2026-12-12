@@ -6,6 +6,7 @@ SCOPO: il server del protocollo MySQL (login, comandi, prepared statement, curso
   #define _CRT_RAND_S
 #endif
 #include "server_int.h"
+#include "../tx/binlog.h"
 
 // ── protocollo MySQL ────────────────────────────────────────────
 // Una connessione MySQL è una sessione del motore (database e transazione propri), con l'utente
@@ -1136,6 +1137,92 @@ static void my_long_data(MyStmts* ss, const uint8_t* p, size_t n, size_t max) {
     d->set = true;
 }
 
+// ── replica (P4.4) ──
+// un evento del binlog in un pacchetto: 0x00 + evento (header + corpo + CRC)
+static bool my_send_event(Conn* c, MwOut* o, const uint8_t* ev, uint32_t len) {
+    mw_begin(o);
+    mw_u8(o, 0);
+    mw_bytes(o, ev, len);
+    mw_end(o);
+    return my_send(c, o);
+}
+
+// COM_BINLOG_DUMP: pos(4) flags(2) server_id(4) nome del file. Come MySQL: Rotate artificiale verso
+// file:pos, il Format_desc del file (log_pos 0 se si parte oltre l'inizio), poi gli eventi; con
+// BINLOG_DUMP_NON_BLOCK (flags & 1) un EOF alla fine, altrimenti si resta in attesa dei nuovi con un
+// heartbeat ogni 15 s di silenzio. Ritorna false se la connessione va chiusa (come fa MySQL a dump finito).
+static bool my_binlog_dump(SvServer* s, Conn* c, MwOut* o, DbSession* ds, const uint8_t* p, size_t n) {
+    if (n < 11) { mw_err(o, 1064, "42000", "Malformed COM_BINLOG_DUMP packet"); return true; }
+    int64_t pos = (int64_t)((uint32_t)p[1] | (uint32_t)p[2] << 8 | (uint32_t)p[3] << 16 | (uint32_t)p[4] << 24);
+    bool nonblock = (p[5] & 1) != 0;
+    char want[64] = "";
+    size_t wl = n - 11;
+    if (wl >= sizeof(want)) wl = sizeof(want) - 1;
+    memcpy(want, p + 11, wl);
+    want[wl] = '\0';
+
+    // il file deve essere uno di quelli del binlog (nome vuoto: il primo)
+    BlFile files[256];
+    int nf = bl_list(files, 256);
+    const char* file = NULL;
+    for (int i = 0; i < nf && !file; i++)
+        if (!want[0] || !strcmp(files[i].name, want)) file = files[i].name;
+    if (!file) {
+        mw_err(o, 1236, "HY000", "Could not find first log file name in binary log index file");
+        return false;
+    }
+    if (pos < 4) pos = 4;
+    if (!want[0]) pos = 4;
+
+    proc_begin(s, c, ds, "Binlog Dump");
+    set_timeout(c->fd, 60 * 1000);                           // un replica che non legge più si lascia andare
+    uint8_t tmp[512];
+    uint32_t tl = bl_make_rotate(file, pos, tmp, sizeof(tmp));
+    bool ok = tl && my_send_event(c, o, tmp, tl);
+    if (ok && pos > 4) {                                     // il Format_desc in testa al file
+        BlReader* fr = bl_reader_open(file, 4, false);
+        const uint8_t* ev; uint32_t el;
+        if (fr && bl_reader_next(fr, &ev, &el, 0) == 1 && el > 19 && ev[4] == 15) {
+            uint8_t* fde = malloc(el);
+            ok = fde != NULL;
+            if (ok) {
+                memcpy(fde, ev, el);
+                bl_event_zero_logpos(fde, el);
+                ok = my_send_event(c, o, fde, el);
+                free(fde);
+            }
+        } else ok = false;
+        bl_reader_close(fr);
+    }
+    BlReader* r = ok ? bl_reader_open(file, pos, !nonblock) : NULL;
+    if (ok && !r) ok = false;
+    double idle_since = now_ms();
+    while (ok && !s->stop && !(s->procs && s->procs[c->slot].kill_conn)) {
+        const uint8_t* ev; uint32_t el;
+        int got = bl_reader_next(r, &ev, &el, nonblock ? 0 : 500);
+        if (got < 0) { ok = false; break; }
+        if (got == 1) {
+            ok = my_send_event(c, o, ev, el);
+            idle_since = now_ms();
+            continue;
+        }
+        if (nonblock) {                                      // tutto inviato
+            mw_eof(o, 0);
+            ok = my_send(c, o);
+            break;
+        }
+        if (now_ms() - idle_since >= 15000) {
+            tl = bl_make_heartbeat(bl_reader_file(r), bl_reader_pos(r), tmp, sizeof(tmp));
+            ok = tl && my_send_event(c, o, tmp, tl);
+            idle_since = now_ms();
+        }
+    }
+    bl_reader_close(r);
+    o->n = 0;
+    proc_end(s, c);
+    return false;
+}
+
 void serve_mysql(Conn* c) {
     db_set_mysql_mode(true);                     // questo thread serve solo la connessione MySQL
     db_set_lock_wait_hooks(lock_wait_leave, lock_wait_enter, c->s);
@@ -1358,6 +1445,15 @@ void serve_mysql(Conn* c) {
             free(li_sql);
             if (li_tmp) { remove(li_tmp); free(li_tmp); }
             proc_end(s, c);
+        } else if (cmd == MW_COM_REGISTER_SLAVE || cmd == MW_COM_BINLOG_DUMP) {
+            if (!(!user[0] || auth_is_admin(user)))
+                mw_err(&o, 1227, "42000", "Access denied; you need (at least one of) the REPLICATION SLAVE privilege(s) for this operation");
+            else if (cmd == MW_COM_REGISTER_SLAVE) mw_ok(&o, 0, 0, MW_STATUS_AUTOCOMMIT, NULL);
+            else if (!my_binlog_dump(s, c, &o, ds, pk.p, pk.n)) {
+                if (o.n) my_send(c, &o);
+                free(pk.p);
+                break;
+            }
         } else mw_err(&o, 1047, "08S01", "Unknown command");
         free(pk.p);
         if (o.n && !my_send(c, &o)) break;

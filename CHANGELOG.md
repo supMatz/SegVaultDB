@@ -2,6 +2,21 @@
 
 ## Non rilasciato
 
+- **Log binario e replica MySQL** (P4.4, fase 3: P4.4 chiusa): `SET GLOBAL log_bin = ON` (resta acceso anche dopo il
+  riavvio) scrive un binlog nel formato di MySQL 8 in `<dati>/binlog/binlog.000001`, con `binlog.index`, eventi a
+  righe (ROW) e CRC32. Ogni transazione finisce nel file solo al COMMIT: BEGIN, TABLE_MAP e WRITE/UPDATE/DELETE_ROWS
+  v2, poi XID. ROLLBACK la scarta, ROLLBACK TO SAVEPOINT la accorcia, le DDL sono un QUERY a sé, e oltre 1 GB
+  (`max_binlog_size`) si passa al file successivo. `SHOW BINARY LOGS`, `SHOW MASTER STATUS` / `BINARY LOG STATUS` e
+  `SHOW BINLOG EVENTS [IN '…'] [FROM n] [LIMIT …]` leggono i file veri. `@@server_uuid` resta fisso in
+  `<dati>/auto.cnf`. Sul protocollo MySQL una replica MySQL/MariaDB, o uno strumento come Debezium o
+  `mysqlbinlog --read-from-remote-server`, può registrarsi (`COM_REGISTER_SLAVE`) e chiedere il flusso
+  (`COM_BINLOG_DUMP`). Riceve un ROTATE iniziale, il Format_desc, gli eventi dalla posizione chiesta, poi i nuovi
+  eventi man mano e un heartbeat ogni 15 s quando non succede niente. Con `NON_BLOCK` il flusso finisce con un EOF.
+  La connessione del dump compare in `SHOW PROCESSLIST` come `Binlog Dump` e `KILL` la chiude. Servono i privilegi
+  di amministratore: senza, l'errore è 1227, e un file sconosciuto dà 1236 come in MySQL. Limiti: il binlog non fa
+  un commit a due fasi con il WAL, quindi una caduta fra i due perde la transazione dal binlog ma non dal database.
+  Mancano ancora `PURGE BINARY LOGS`, `FLUSH BINARY LOGS`, `sql_log_bin = 0` e i GTID. Test in
+  `tests/test_binlog_rows.c` e `tests/test_server.c`.
 - **Letture parallele davvero parallele** (P1.14 chiusa): ogni lettura di una pagina già in memoria prendeva il blocco
   della sua partizione in modo esclusivo, così più query sulla stessa tabella si mettevano in fila. Ora una pagina in
   cache si legge in modo condiviso, e solo il caricamento e lo sfratto restano esclusivi. Con 8 query di lettura in

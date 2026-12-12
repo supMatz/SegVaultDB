@@ -2,6 +2,7 @@
 SCOPO: manutenzione: VACUUM (pagine di overflow e catene liberate), CHECK / ANALYZE / OPTIMIZE / REPAIR TABLE.
        Diviso da db_api.c (CR-M6); tipi e funzioni comuni in db_int.h.
 */
+#include <stdatomic.h>
 #include "db_int.h"
 
 // ── VACUUM: pagine di overflow non più usate -> riusabili ───────
@@ -263,7 +264,7 @@ bool db_backup_impl(const char* dir, char* err, size_t errn);
 bool backup_target_ok(const char* dir, char* err, size_t errn);
 
 // statement con shop.prodotto: gira nel database shop (solo per questo statement e questo thread)
-QueryResult* exec_one(ASTNode* stmt) {
+static QueryResult* exec_one_db(ASTNode* stmt) {
     // USE information_schema: le letture senza prefisso vanno sulle tabelle virtuali (le scritture trovano "nessun
     // database" e falliscono)
     bool in_is = !stmt->qual_db[0] && catalog_current_index(engine_state_default()->catalog) == CATALOG_DB_INFOSCHEMA &&
@@ -293,6 +294,39 @@ QueryResult* exec_one(ASTNode* stmt) {
     catalog_set_thread_db(q);
     QueryResult* r = exec_one_in(stmt);
     catalog_set_thread_db(prev);
+    return r;
+}
+
+// binlog (P4.4) intorno allo statement di primo livello: senza transazione le righe che ha cambiato si scrivono come una
+// transazione sua; in una transazione uno statement non riuscito toglie le sue righe (le altre restano fino a COMMIT /
+// ROLLBACK, in tx_end). Le DDL si scrivono come QUERY col loro testo, senza le righe che hanno toccato dentro
+static _Thread_local int g_exec_depth;
+QueryResult* exec_one(ASTNode* stmt) {
+    if (g_exec_depth || !bl_enabled()) {
+        g_exec_depth++;
+        QueryResult* r = exec_one_db(stmt);
+        g_exec_depth--;
+        return r;
+    }
+    static _Atomic uint64_t xid_next;
+    size_t m = bl_tx_mark(g_bl_tx);
+    g_exec_depth++;
+    QueryResult* r = exec_one_db(stmt);
+    g_exec_depth--;
+    bool ok = r && r->success;
+    bool ddl = ok && implicit_commit_stmt(stmt) && stmt->type != NODE_BEGIN && stmt->type != NODE_TABLE_MAINT;
+    if (!ok || ddl) bl_tx_truncate(g_bl_tx, m);
+    if (!g_db.exec_ctx.tx_id) {
+        uint64_t xid = g_db.exec_ctx.stmt_tx ? g_db.exec_ctx.stmt_tx : atomic_fetch_add(&xid_next, 1) + 1;
+        if (ok && !ddl) bl_tx_commit(g_bl_tx, xid);   // (la DDL ha già confermato con tx_end la transazione aperta)
+        bl_tx_free(g_bl_tx);
+        g_bl_tx = NULL;
+    }
+    if (ddl && stmt->src_text) {
+        Database* d = catalog_current_db(engine_state_default()->catalog);
+        const char* db = stmt->qual_db[0] ? stmt->qual_db : d ? d->name : "";
+        bl_query(db, stmt->src_text, strlen(stmt->src_text));
+    }
     return r;
 }
 

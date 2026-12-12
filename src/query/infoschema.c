@@ -765,6 +765,8 @@ static void is_fixed_rows(ExecCtx* x, ISB* b, int ti) {
             if (!strcmp(SYSVARS[i][0], "transaction_isolation") || !strcmp(SYSVARS[i][0], "tx_isolation"))
                 v = db_isolation(!strcmp(IS_TABLES[ti].name, "GLOBAL_VARIABLES"));
             else if (!strcmp(SYSVARS[i][0], "sql_mode")) v = sql_mode_value();
+            else if (!strcmp(SYSVARS[i][0], "server_uuid")) v = db_server_uuid();
+            else if (!strcmp(SYSVARS[i][0], "log_bin")) v = db_log_bin_on() ? "1" : "0";
             else if (!strcmp(SYSVARS[i][0], "warning_count")) { static _Thread_local char w[24]; snprintf(w, sizeof w, "%d", executor_warning_count()); v = w; }
             isb_row(b); isb_s(b, SYSVARS[i][0]); isb_s(b, v); isb_end(b);
         }

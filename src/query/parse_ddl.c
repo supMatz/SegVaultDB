@@ -847,23 +847,12 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(create, sizeof(create), "CREATE DATABASE `%s` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */", db);
         sql_quote(cq, sizeof(cq), create);
         snprintf(sql, sizeof(sql), "SELECT SCHEMA_NAME AS `Database`, %s AS `Create Database` FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s", cq, schema);
-    } else if (!full && ((ident_is(ps, "MASTER") && peek2_ident(ps, "STATUS")) ||
-                         (ident_is(ps, "BINARY") && peek2_ident(ps, "LOG") && next_is(ps, 2, TOK_IDENTIFIER)))) {
-        // SHOW MASTER STATUS / SHOW BINARY LOG STATUS (8.4): il log binario non c'è (P4.4), quindi nessuna riga, come
-        // un MySQL con il binlog spento (mysqldump --source-data, strumenti di replica)
-        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
-        snprintf(sql, sizeof(sql), "SELECT '' AS `File`, 0 AS `Position`, '' AS `Binlog_Do_DB`, '' AS `Binlog_Ignore_DB`, "
-                 "'' AS `Executed_Gtid_Set` FROM information_schema.SCHEMATA WHERE 1 = 0");
-    } else if (!full && ((ident_is(ps, "BINLOG") || ident_is(ps, "RELAYLOG")) && peek2_ident(ps, "EVENTS"))) {
-        // SHOW BINLOG / RELAYLOG EVENTS [IN ...] [FROM n] [LIMIT ...]: niente log binario (P4.4), nessun evento
+    } else if (!full && ident_is(ps, "RELAYLOG") && peek2_ident(ps, "EVENTS")) {
+        // SHOW RELAYLOG EVENTS [IN ...] [FROM n] [LIMIT ...]: non è una replica, nessun evento (SHOW BINARY LOGS,
+        // MASTER STATUS e BINLOG EVENTS leggono il log binario: parser.c e show.c, P4.4 fase 3)
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
         snprintf(sql, sizeof(sql), "SELECT '' AS `Log_name`, 0 AS `Pos`, '' AS `Event_type`, 0 AS `Server_id`, 0 AS `End_log_pos`, "
                  "'' AS `Info` FROM information_schema.SCHEMATA WHERE 1 = 0");
-    } else if (!full && (ident_is(ps, "BINARY") || ident_is(ps, "MASTER")) && peek2_ident(ps, "LOGS")) {
-        // SHOW BINARY / MASTER LOGS: nessun file (MySQL con il binlog spento dà l'errore 1381; un elenco vuoto è più
-        // comodo per gli strumenti che lo chiedono, come la pagina del log binario di phpMyAdmin)
-        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
-        snprintf(sql, sizeof(sql), "SELECT '' AS `Log_name`, 0 AS `File_size`, '' AS `Encrypted` FROM information_schema.SCHEMATA WHERE 1 = 0");
     } else if (!full && (ident_is(ps, "REPLICA") || ident_is(ps, "SLAVE")) && peek2_ident(ps, "STATUS")) {
         // SHOW REPLICA / SLAVE STATUS [FOR CHANNEL x]: non è una replica, nessuna riga (le colonne principali di MySQL,
         // con i nomi nuovi o vecchi secondo la parola usata)

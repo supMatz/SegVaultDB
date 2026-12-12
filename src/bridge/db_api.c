@@ -59,12 +59,18 @@ uint64_t tx_now(void);
 int cat_save(void);
 static void tails_from_catalog(void);
 static void engine_yield(void);
+// P4.4: ogni riga scritta dall'executor (anche trigger e cascate) va nel buffer binlog della sessione attiva
+BlTx* g_bl_tx;
+static void bl_row_hook(const char* db, const TableSchema* ts, uint8_t type, const Tuple* newt, const Tuple* oldt) {
+    if (bl_enabled()) bl_row(&g_bl_tx, db, ts, type, newt, oldt);
+}
 static void db_mutex_init(void) {
     sv_rw_init(&g_db_rw);
     sv_rw_init(&g_writer_mx);
     sv_rw_init(&g_stmt_rw);
     lk_init();
     executor_set_change_hook(chg_hook);
+    executor_set_row_hook(bl_row_hook);
     heap_set_abandon_hook(on_chain_abandoned);     // spazio liberato subito (P1.5)
     heap_set_page_guard(page_guard);               // P1.18: niente spazio nelle pagine con modifiche aperte altrui
     executor_set_drop_hook(on_table_dropped);
@@ -399,6 +405,7 @@ bool db_init_impl(const char* data_directory) {
         return false;
     }
     free_list_load();
+    if (!bl_open(data_directory)) fprintf(stderr, "[SegVault] cannot open the binary log in %s\n", data_directory);
     return true;
 }
 
@@ -1166,6 +1173,9 @@ void tx_end(bool committed) {
     pf_tx_end(g_db.exec_ctx.tx_id);
     if (committed) txm_commit(engine_state_default()->txm, g_db.exec_ctx.tx_id);
     else txm_abort(engine_state_default()->txm, g_db.exec_ctx.tx_id);
+    if (committed) bl_tx_commit(g_bl_tx, g_db.exec_ctx.tx_id);   // dopo il COMMIT durevole: la replica non vede mai righe annullate
+    bl_tx_free(g_bl_tx);
+    g_bl_tx = NULL;
     chg_drop(g_db.exec_ctx.tx_id, 0, !committed);
     g_db.exec_ctx.tx_id = 0;
     g_num_savepoints = 0;
@@ -1270,6 +1280,7 @@ static bool db_savepoint_impl(const char* name) {
     sv_strlcpy(g_savepoints[g_num_savepoints].name, sizeof(g_savepoints[g_num_savepoints].name), name);
     g_savepoints[g_num_savepoints].offset = wal_size(g_db.wal);
     g_savepoints[g_num_savepoints].chg_seq = g_chg_seq;
+    g_savepoints[g_num_savepoints].bl_mark = bl_tx_mark(g_bl_tx);
     g_num_savepoints++;
     return true;
 }
@@ -1303,6 +1314,7 @@ static bool db_rollback_to_impl(const char* name) {
         return false;
     }
     chg_drop(g_db.exec_ctx.tx_id, g_savepoints[sp_idx].chg_seq, true);
+    bl_tx_truncate(g_bl_tx, g_savepoints[sp_idx].bl_mark);
     g_num_savepoints = sp_idx + 1;      // il savepoint resta (come in SQL): ci si può tornare ancora
     return true;
 }
@@ -1508,6 +1520,9 @@ void db_shutdown_impl(void) {
     // le transazioni delle altre sessioni finiscono qui (il recupero al prossimo avvio le annulla):
     // niente contatori, modifiche in sospeso o lock che sopravvivono al riavvio
     g_open_tx = 0;
+    bl_tx_free(g_bl_tx);                        // (righe di transazioni non confermate: annullate dal recupero)
+    g_bl_tx = NULL;
+    bl_close();
     pf_reset();
     sinc_drop_all();
     for (int i = 0; i < g_nchg; i++) free(g_chg[i].old);
@@ -1930,6 +1945,7 @@ void session_save(DbSession* s) {
     memcpy(s->sp, g_savepoints, sizeof(s->sp[0]) * (size_t)g_num_savepoints);
     s->rr_on = g_rr.on; s->rr_S = g_rr.S; s->rr_epoch = g_rr.epoch; s->rr_losses = g_rr.losses;
     sv_strlcpy(s->user, sizeof(s->user), g_session_user);
+    s->bl = g_bl_tx;
 }
 
 void session_load(const DbSession* s) {
@@ -1949,6 +1965,8 @@ void session_load(const DbSession* s) {
     memcpy(g_savepoints, s->sp, sizeof(g_savepoints[0]) * (size_t)g_num_savepoints);
     g_rr.on = same && s->rr_on; g_rr.S = s->rr_S; g_rr.epoch = s->rr_epoch; g_rr.losses = s->rr_losses;
     sv_strlcpy(g_session_user, sizeof(g_session_user), s->user);
+    g_bl_tx = same ? s->bl : NULL;
+    if (!same && s->bl) { bl_tx_free(s->bl); ((DbSession*)s)->bl = NULL; }   // righe di una transazione già annullata
 }
 
 DbSession* db_session_new(void) {
@@ -2049,6 +2067,9 @@ void db_session_end(DbSession* s) {
     s->rr_on = false;
     if (g_active != s) executor_uservars_free(s->uvars);   // (se attiva, le libera session_save al prossimo cambio)
     else { executor_set_uservars(NULL); executor_uservars_free(s->uvars); }
+    if (g_active != s) bl_tx_free(s->bl);
+    else { bl_tx_free(g_bl_tx); g_bl_tx = NULL; }
+    s->bl = NULL;
     db_unlock();
     free(s);
 }
