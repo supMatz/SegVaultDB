@@ -354,6 +354,8 @@ QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char
 // P1.17: SELECT di una sessione fuori dal motore esclusivo (in parallelo con le altre letture); solo fuori da una
 // transazione e con la sessione non attiva. *refused = rifarla con db_session_enter + db_execute(_stream)
 QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, int timeout_ms, DbRowSink* sink, bool* refused);
+// P1.23: corsia di scrittura (UPDATE di una riga in autocommit, accanto agli altri su altre tabelle); refused = via normale
+QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, bool* refused);
 // USE per una sessione non attiva (login, COM_INIT_DB) senza il lock esclusivo; false = errore in err
 bool db_session_use(DbSession* s, const char* name, const char* user, char* err, size_t errn);
 // P1.18: lock per riga per le scritture semplici (default sì; false = solo lock delle tabelle, come prima)

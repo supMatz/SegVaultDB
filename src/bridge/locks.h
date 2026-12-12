@@ -39,6 +39,9 @@ int  lk_acquire(const void* owner, const LkReq* req, int n);
 bool lk_try(const void* owner, const LkReq* req, int n);
 void lk_cancel_wait(const void* owner);   // non aspetta più
 void lk_release_all(const void* owner);
+// rilascia solo i lock di owner su queste voci (quelli presi con lk_try da chi non ne tiene altri): niente scansione
+// di tutta la tabella dei lock, che con molti lock di riga di altre transazioni costa a ogni statement
+void lk_release(const void* owner, const LkReq* req, int n);
 void lk_reset(void);                       // arresto del motore: nessun lock resta (di nessuna sessione)
 // lock con nome (GET_LOCK / RELEASE_LOCK di MySQL, AUD-8): per sessione, rientranti, indipendenti dalle transazioni;
 // restano fino a RELEASE_LOCK o alla fine della sessione. Un rilascio cambia lk_seq (sveglia chi aspetta)

@@ -948,6 +948,40 @@ static bool my_query_ro(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
     return true;
 }
 
+// P1.23: un solo UPDATE in autocommit nella corsia di scrittura: accanto agli UPDATE delle altre connessioni su altre
+// tabelle, senza il motore in esclusiva. false = non adatto (db_session_write lo rifiuta): o resta vuoto e il
+// chiamante usa la via normale
+static bool my_query_wr(SvServer* s, Conn* c, MwOut* o, const char* sql, const char* user, DbSession* ds, bool autocommit) {
+    const char* p = sql;
+    while (isspace((unsigned char)*p)) p++;
+    if (!autocommit || strncasecmp(p, "UPDATE", 6) || !isspace((unsigned char)p[6]) || db_session_in_transaction(ds)) return false;
+    SqlRange rg[2];
+    int nst = sql_split(sql, (int)strlen(sql), rg, 2), ncode = 0;
+    for (int k = 0; k < nst; k++) if (rg[k].has_code) ncode++;
+    if (ncode != 1) return false;                            // più istruzioni: via normale
+    bool refused = false;
+    double q0 = now_ms();
+    QueryResult* r = db_session_write(ds, sql, user, &refused);
+    if (refused) { db_result_free(r); return false; }
+    if (s->audit) {                                          // le scritture vanno nel registro di audit
+        Response rs = {0};
+        snprintf(rs.client, sizeof(rs.client), "%s", c->client);
+        mx_lock(&s->exec_mx);
+        audit_stmt(s, &rs, user, sql, r);
+        mx_unlock(&s->exec_mx);
+    }
+    char det[160];
+    if (!r || !r->success) snprintf(det, sizeof(det), "%.150s", r ? r->error : "out of memory");
+    else snprintf(det, sizeof(det), "%lld row%s", (long long)r->rows_affected, r->rows_affected == 1 ? "" : "s");
+    log_entry(s, c->client, "mysql", "SQL", sql, det, user, r && r->success ? 200 : 500, now_ms() - q0,
+              r && r->success ? (int)r->rows_affected : 0);
+    if (!r || !r->success) my_error(o, r ? r->error : "out of memory");
+    else mw_ok_warn(o, (uint64_t)(r->rows_affected > 0 ? r->rows_affected : 0), 0, MW_STATUS_AUTOCOMMIT,
+                    (unsigned)db_last_warning_count(), NULL);
+    db_result_free(r);
+    return true;
+}
+
 // prepared statement di una connessione
 typedef struct {
     uint32_t    id;
@@ -1407,6 +1441,8 @@ void serve_mysql(Conn* c) {
             }
             if (cmd == MW_COM_QUERY && my_query_ro(s, c, &o, (char*)qsql, user, ds, stmts.autocommit, false, NULL, NULL, 0)) {
                 // letta in parallelo (P1.17)
+            } else if (cmd == MW_COM_QUERY && !li_tmp && my_query_wr(s, c, &o, qsql, user, ds, stmts.autocommit)) {
+                // scritta nella corsia (P1.23)
             } else if (cmd == MW_COM_STMT_EXECUTE) {          // entra nel motore da sé, se serve (P1.17)
                 my_execute(s, c, &stmts, &o, pk.p, pk.n, user, ds);
             } else if (cmd == MW_COM_INIT_DB) {               // USE senza il motore in esclusiva (P1.17)

@@ -64,10 +64,14 @@ BlTx* g_bl_tx;
 static void bl_row_hook(const char* db, const TableSchema* ts, uint8_t type, const Tuple* newt, const Tuple* oldt) {
     if (bl_enabled()) bl_row(&g_bl_tx, db, ts, type, newt, oldt);
 }
+static SvMutex g_phase_mx;
+static SvCond  g_phase_cv;
 static void db_mutex_init(void) {
     sv_rw_init(&g_db_rw);
     sv_rw_init(&g_writer_mx);
     sv_rw_init(&g_stmt_rw);
+    sv_mx_init(&g_phase_mx);
+    sv_cond_init(&g_phase_cv);
     lk_init();
     executor_set_change_hook(chg_hook);
     executor_set_row_hook(bl_row_hook);
@@ -112,16 +116,63 @@ void db_lock_api(void);
 // non è rientrante: un thread che lo ha già non lo riprende (con uno scrittore in coda resterebbe fermo per
 // sempre: le colonne del risultato MySQL chiedono i flag delle colonne mentre la lettura è in corso)
 static _Thread_local int g_rd_depth;
+static void phase_r_enter(void);
+static void phase_r_exit(void);
 static bool db_rd_lock(void) {
     if (g_lock_depth || g_rd_depth++) return false;      // già dentro (esclusivo o in lettura)
     atomic_fetch_add(&g_rd_waiting, 1);
     sv_rw_rd(&g_db_rw);
     atomic_fetch_sub(&g_rd_waiting, 1);
+    phase_r_enter();
     return true;
 }
 static void db_rd_unlock(bool taken) {
     if (g_lock_depth) return;
-    if (--g_rd_depth == 0 && taken) sv_rw_rdunlock(&g_db_rw);
+    if (--g_rd_depth == 0 && taken) { phase_r_exit(); sv_rw_rdunlock(&g_db_rw); }
+}
+
+// P1.23: lock di fase fra le letture e le corsie di scrittura (db_session_write). Le corsie tengono g_writer_mx in
+// lettura (nessuno scrittore esclusivo entra) e scrivono insieme, ognuna sulla sua tabella; le letture tengono g_db_rw
+// in lettura. I due gruppi non si mescolano: una lettura non deve vedere una pagina a metà di una modifica in loco.
+// Una sola parola: R letture dentro, W letture in attesa, D corsie dentro (21 bit ciascuno). Una lettura entra se
+// non ci sono corsie (altrimenti aspetta: le corsie sono brevi, uno statement su una riga); una corsia entra solo se
+// non ci sono letture né dentro né in attesa, quindi un flusso di scritture non affama le letture
+#define PH_R  ((uint64_t)1)
+#define PH_W  ((uint64_t)1 << 21)
+#define PH_D  ((uint64_t)1 << 42)
+#define PH_MASK ((uint64_t)0x1FFFFF)
+#define PH_NR(v) ((v) & PH_MASK)
+#define PH_NW(v) (((v) >> 21) & PH_MASK)
+#define PH_ND(v) (((v) >> 42) & PH_MASK)
+static _Atomic uint64_t g_phase;
+static void phase_r_enter(void) {
+    uint64_t v = atomic_load(&g_phase);
+    while (!PH_ND(v))
+        if (atomic_compare_exchange_weak(&g_phase, &v, v + PH_R)) return;
+    sv_mx_lock(&g_phase_mx);
+    v = atomic_fetch_add(&g_phase, PH_W) + PH_W;
+    for (;;) {
+        if (PH_ND(v)) { sv_cond_wait(&g_phase_cv, &g_phase_mx); v = atomic_load(&g_phase); continue; }
+        if (atomic_compare_exchange_weak(&g_phase, &v, v + PH_R - PH_W)) break;
+    }
+    sv_mx_unlock(&g_phase_mx);
+}
+static void phase_r_exit(void) { atomic_fetch_sub(&g_phase, PH_R); }
+static bool phase_d_try(void) {
+    uint64_t v = atomic_load(&g_phase);
+    while (!PH_NR(v) && !PH_NW(v))
+        if (atomic_compare_exchange_weak(&g_phase, &v, v + PH_D)) return true;
+    return false;
+}
+// l'ultima corsia che esce sveglia le letture in attesa: il mutex fra il controllo di D e l'attesa (lettura) e fra
+// il calo di D e la sveglia (corsia) impedisce che una sveglia vada persa
+static void phase_d_exit(void) {
+    uint64_t v = atomic_fetch_sub(&g_phase, PH_D) - PH_D;
+    if (!PH_ND(v) && PH_NW(v)) {
+        sv_mx_lock(&g_phase_mx);
+        sv_cond_broadcast(&g_phase_cv);
+        sv_mx_unlock(&g_phase_mx);
+    }
 }
 
 // P1.17 fase 2, passo A: uno statement di scrittura lungo cede il motore alle letture in attesa nei punti sicuri
@@ -220,9 +271,10 @@ static bool wal_before_page_write(void* w, Page* const* pages, int n) {
     return wal_flush((WAL*)w) == SV_OK;
 }
 static void wal_on_link(void* w, uint32_t prev, uint32_t page) {
-    if (wal_write((WAL*)w, LOG_LINK, 0, page, (SVRID){ page, 0 }, (const uint8_t*)&prev, 4, NULL, 0) != SV_OK) return;
-    bp_note_lsn(g_db.bp, page, ((WAL*)w)->last_lsn);
-    if (prev) bp_note_lsn(g_db.bp, prev, ((WAL*)w)->last_lsn);
+    int64_t lsn;
+    if (wal_write_at((WAL*)w, LOG_LINK, 0, page, (SVRID){ page, 0 }, (const uint8_t*)&prev, 4, NULL, 0, &lsn) != SV_OK) return;
+    bp_note_lsn(g_db.bp, page, lsn);
+    if (prev) bp_note_lsn(g_db.bp, prev, lsn);
 }
 
 // ── errore di I/O: il motore si ferma ───────────────────────────
@@ -237,7 +289,7 @@ static char g_io_msg[300];
 //          prossimo statement o a db_sync_tick): un'interruzione di corrente può perdere quegli ultimi ms.
 //  OFF:    nessun fsync del log (solo checkpoint e arresto): sopravvive al crash del processo, non alla corrente.
 int    g_sync_mode = 1;
-double g_last_sync;
+_Atomic double g_last_sync;   // atomico: la corsia di scrittura (P1.23) lo legge e scrive fuori dal motore
 
 static const char* const SYNC_NAMES[] = { "OFF", "NORMAL", "FULL" };
 
@@ -1975,7 +2027,7 @@ void session_load(const DbSession* s) {
 
 DbSession* db_session_new(void) {
     DbSession* s = sv_calloc(1, sizeof(DbSession));
-    if (s) { s->cur_db = -1; s->ex.row_count = -1; s->iso_p1 = g_iso_global + 1; }    // ROW_COUNT() come all'avvio: nessuno statement ancora
+    if (s) { s->cur_db = -1; s->ex.row_count = -1; s->iso_p1 = g_iso_global + 1; s->gen = g_engine_gen; }    // ROW_COUNT() come all'avvio: nessuno statement ancora
     return s;
 }
 
@@ -1984,6 +2036,7 @@ DbSession* db_session_new_temp(void) {
     if (!s) return NULL;
     s->ex.row_count = -1;                        // come all'avvio: nessuno statement ancora
     s->iso_p1 = g_iso_global + 1;
+    s->gen = g_engine_gen;                        // (una sessione nuova è di questo avvio: corsie e letture in parallelo)
     db_lock();
     sess_set_db(s, g_active ? session_db_index(&g_default_session) : (engine_state_default()->catalog ? engine_state_default()->catalog->current_db : -1));
     db_unlock();
@@ -2393,6 +2446,158 @@ QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, in
     if (!*refused) executor_session_state(&s->ex);
     executor_set_session_state(&saved);
     return r;
+}
+
+// P1.23: corsia di scrittura. Un UPDATE di una riga in autocommit di una sessione non attiva gira accanto agli UPDATE
+// delle altre connessioni su altre tabelle, senza il motore in esclusiva:
+//  - dagli scrittori esclusivi (DDL, transazioni, manutenzione) lo separa g_writer_mx, preso in lettura;
+//  - dalle letture parallele la fase D (phase_d_try: nessuna lettura in corso; le nuove aspettano l'uscita);
+//  - dalle altre corsie sulla stessa tabella il lock X della tabella (lk_try, senza attesa).
+// Tutto si prova senza aspettare: qualunque condizione manchi (tabella con chiavi esterne, alberi su disco, colonne
+// generate, trigger, log binario, archivio del log, transazioni aperte, manutenzione dovuta, una riga che non sta
+// nel suo posto: g_lane_bail) e lo statement va per la via normale, prima di aver scritto qualcosa. Le voci del log
+// hanno tx 0 come quelle di un autocommit; l'fsync (synchronous FULL / NORMAL) è quello di gruppo, fuori da tutto
+// tranne il lock della tabella: chi legge non vede la riga prima che sia su disco
+// Corsie che stanno eseguendo lo statement: le loro voci arrivano tra poco nel buffer del log. Prima della write()
+// una corsia aspetta un attimo (al più LANE_DELAY_SPINS pause della CPU, come commit_delay di PostgreSQL) che le altre
+// finiscano, così una sola write() porta le voci di tutte: su btrfs le write() sullo stesso file vanno in fila e
+// sono il costo che limita le corsie. L'attesa finisce appena nessuna corsia è più in esecuzione; i risultati sono
+// piatti tra 500 e 20000 pause
+static _Atomic int g_lanes_busy;
+#ifndef LANE_DELAY_SPINS
+#define LANE_DELAY_SPINS 2000
+#endif
+static bool lane_table_ok(const Catalog* c, const Database* d, const TableSchema* ts) {
+    if (!ts || ts->ntrees) return false;                 // alberi su disco: trees_on_write li adotta (motore in esclusiva)
+    for (int i = 0; i < ts->num_columns; i++) if (ts->columns[i].flags & (COLF_GENERATED | COLF_ON_UPDATE_NOW)) return false;
+    for (int i = 0; i < ts->num_indexes; i++) if (ts->indexes[i].fulltext) return false;
+    for (int i = 0; i < ts->num_constraints; i++) if (ts->constraints[i].kind == CONS_FOREIGN) return false;
+    (void)c;
+    for (int t = 0; t < d->num_tables; t++) {             // chiavi esterne verso questa tabella (ON UPDATE CASCADE, controlli)
+        const TableSchema* o = d->tables[t];
+        for (int i = 0; o && o != ts && i < o->num_constraints; i++)
+            if (o->constraints[i].kind == CONS_FOREIGN && !strcasecmp(o->constraints[i].ref_table, ts->name)) return false;
+    }
+    return true;
+}
+
+QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, bool* refused) {
+    *refused = true;
+    if (!s || !sql || !g_db.initialized || g_lock_depth || g_rd_depth || s->tx_id) return NULL;
+    double t0 = get_time_ms();
+    TokenList* tokens = lexer_tokenize(sql);
+    ParseResult* parsed = tokens ? parser_parse(tokens) : NULL;
+    ASTNode* st = parsed && parsed->success && parsed->count == 1 ? parsed->statements[0] : NULL;
+    bool ok = st && st->type == NODE_UPDATE && !st->update_stmt.multi_from && !st->update_stmt.order_limit && !st->nret &&
+              st->nqual_dbs <= 1 && st->update_stmt.table_name[0];
+    for (int i = 0; ok && i < tokens->count; i++) {      // sottoquery (altre tabelle lette), @variabili, sequenze, lock con nome
+        const Token* t = &tokens->tokens[i];
+        if (t->type == TOK_SELECT) ok = false;
+        else if (t->type == TOK_IDENTIFIER && t->text &&
+                 (t->text[0] == '@' || !strcasecmp(t->text, "NEXTVAL") || !strcasecmp(t->text, "SETVAL") || !strcasecmp(t->text, "NEXT") ||
+                  !strcasecmp(t->text, "GET_LOCK") || !strcasecmp(t->text, "RELEASE_LOCK") || !strcasecmp(t->text, "RELEASE_ALL_LOCKS"))) ok = false;
+    }
+    if (!ok || (user && user[0] && !auth_user_exists(user))) goto out;
+    // si aspetta lo scrittore esclusivo invece di rinunciare (rinunciare manda lo statement alla via normale, che prende
+    // g_writer_mx in esclusiva e fa rinunciare le altre corsie: a cascata tutte). Qui il thread non tiene niente
+    sv_rw_rd(&g_writer_mx);
+    if (!phase_d_try()) { sv_rw_rdunlock(&g_writer_mx); goto out; }
+    QueryResult* r = NULL;
+    bool locked = false;
+    Catalog* cat = engine_state_default()->catalog;
+    int idx = s != g_active && s->gen == g_engine_gen ? session_db_index(s) : -1;
+    char err[300];
+    if (idx >= 0 && st->qual_db[0]) idx = qual_db_index(st, idx, err, sizeof(err));
+    const Database* d = idx >= 0 ? &cat->databases[idx] : NULL;
+    ok = d && !catalog_get_view(cat, d->name, st->update_stmt.table_name) &&
+         lane_table_ok(cat, d, catalog_get_table(cat, d->name, st->update_stmt.table_name)) && stmt_safe(st, tokens) &&
+         g_open_tx == 0 && atomic_load(&g_ry_live) == 0 && g_npf == 0 && !bl_enabled() && !wal_archive_dir() && !io_failed() &&
+         g_sync_mode >= 0 && !checkpoint_due() && (!user || !user[0] || auth_check(user, st, d->name, err, sizeof(err)));
+    for (int i = 0; ok && i + 1 < tokens->count; i++)    // funzioni dell'utente (possono scrivere altrove)
+        if (tokens->tokens[i].type == TOK_IDENTIFIER && tokens->tokens[i].text && tokens->tokens[i + 1].type == TOK_LPAREN)
+            for (int ri = 0; ri < d->num_routines && ok; ri++)
+                if (d->routines[ri].is_function && !strcasecmp(d->routines[ri].name, tokens->tokens[i].text)) ok = false;
+    LkReq req[3];
+    if (ok) {
+        const char* tn = st->update_stmt.table_name;
+        size_t l = strlen(tn);
+        if (l >= sizeof(req[0].table) - 1) l = sizeof(req[0].table) - 2;
+        req[0].db = idx;
+        for (size_t i = 0; i < l; i++) req[0].table[i] = (char)tolower((unsigned char)tn[i]);
+        req[0].table[l] = '\0';
+        req[0].mode = LK_X;
+        req[1] = (LkReq){ .db = -1, .table = "*", .mode = LK_IS };
+        req[2].db = idx;                                  // i metadati della tabella (come stmt_locks: ls_add_mdl)
+        snprintf(req[2].table, sizeof(req[2].table), "\x1d%.192s", req[0].table);
+        req[2].mode = LK_IS;
+        ok = locked = lk_try(s, req, 3);
+    }
+    ExecSessionState saved;
+    if (ok) {
+        executor_session_state(&saved);
+        executor_set_session_state(&s->ex);
+        catalog_set_thread_db(idx);
+        ExecCtx ctx = g_db.exec_ctx;                      // copia: nessuna transazione, niente stato condiviso
+        ctx.tx_id = 0;
+        ctx.stmt_tx = 0;
+        ctx.user = user && user[0] ? user : NULL;
+        ctx.priv_off = 0;
+        ctx.auth_hook = NULL;
+        g_lane = true;
+        g_lane_bail = false;
+        atomic_fetch_add_explicit(&g_lanes_busy, 1, memory_order_relaxed);
+        r = executor_run(&ctx, st);
+        atomic_fetch_sub_explicit(&g_lanes_busy, 1, memory_order_release);
+        g_lane = false;
+        catalog_set_thread_db(-2);
+        if (g_lane_bail) {                                // niente scritto: la via normale
+            if (r) db_result_free(r);
+            r = NULL;
+            executor_set_session_state(&saved);
+            ok = false;
+        }
+    }
+    if (!ok) {
+        if (locked) lk_release(s, req, 3);
+        phase_d_exit();
+        sv_rw_rdunlock(&g_writer_mx);
+        goto out;
+    }
+    // le voci nel file con la tabella ancora presa, poi fuori dalla corsia l'fsync di gruppo
+    int64_t fpos = -1;
+    bool wrote = r && r->success && g_sync_mode >= 1;
+    for (int i = 0; wrote && i < LANE_DELAY_SPINS && atomic_load_explicit(&g_lanes_busy, memory_order_acquire); i++) sv_cpu_relax();
+    if (wrote && wal_write_buffer_at(g_db.wal, &fpos) != SV_OK) wrote = false, fpos = -1;
+    phase_d_exit();
+    sv_rw_rdunlock(&g_writer_mx);
+    double now = get_time_ms();
+    if (fpos >= 0 && (g_sync_mode == 2 || now - g_last_sync >= SYNC_NORMAL_MS)) {
+        uint64_t ep = gc_note_written(fpos);
+        if (gc_wait(fpos, ep, gc_fsync_fd)) {
+            wal_note_synced(g_db.wal, fpos);
+            g_last_sync = now;
+        } else {
+            g_db.wal->failed = true;
+            wrote = false;
+        }
+    }
+    if (!r) r = result_error("Out of memory");
+    else if (r->success && (io_failed() || (g_sync_mode >= 1 && !wrote))) {
+        db_result_free(r);
+        r = result_error(io_failed() ? io_failed_msg() : "I/O error writing the log");
+    }
+    lk_release(s, req, 3);
+    r->exec_time_ms = get_time_ms() - t0;
+    executor_session_state(&s->ex);
+    executor_set_session_state(&saved);
+    *refused = false;
+    if (parsed) parse_result_free(parsed);
+    if (tokens) lexer_free(tokens);
+    return r;
+out:
+    if (parsed) parse_result_free(parsed);
+    if (tokens) lexer_free(tokens);
+    return NULL;
 }
 
 // nome del database corrente di una sessione non attiva ("" = nessuno)
