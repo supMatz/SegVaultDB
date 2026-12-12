@@ -2098,7 +2098,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         consume(ps);
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1; n->set_logbin = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
@@ -2233,6 +2233,13 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                                      !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") ? 0 : -2;
                     continue;
                 }
+                if (!strcasecmp(nm, "log_bin") && match(ps, TOK_EQ)) {           // P4.4 fase 3: log binario
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    n->set_logbin = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
+                                    !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") ? 0 : -2;
+                    continue;
+                }
                 if (!strcasecmp(nm, "wal_archive_max_mb") && match(ps, TOK_EQ)) {   // P4.4: tetto dell'archivio
                     Token v = consume(ps);
                     long mb = v.type == TOK_INTEGER ? atol(v.text) : -2;
@@ -2299,6 +2306,52 @@ static bool pst_show(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
             break;
         }
+        // P4.4 fase 3: SHOW BINARY | MASTER LOGS, SHOW MASTER STATUS / BINARY LOG STATUS (8.4),
+        // SHOW BINLOG EVENTS [IN 'file'] [FROM pos] [LIMIT [o,] n]: dai file del log binario (show.c).
+        // Il file va in table_alias, la posizione FROM in show_like (testo; has_show_like resta false)
+        {
+            const char* bk = NULL;
+            if ((ident_is(ps, "BINARY") || ident_is(ps, "MASTER")) && next_is(ps, 1, TOK_IDENTIFIER) &&
+                peek2_ident(ps, "LOGS")) { consume(ps); consume(ps); bk = "BINARY LOGS"; }
+            else if (ident_is(ps, "MASTER") && peek2_ident(ps, "STATUS")) { consume(ps); consume(ps); bk = "MASTER STATUS"; }
+            else if (ident_is(ps, "BINARY") && peek2_ident(ps, "LOG") && next_is(ps, 2, TOK_IDENTIFIER)) {
+                consume(ps); consume(ps);
+                if (!ident_is(ps, "STATUS")) { parse_fail(ps, "Expected STATUS after SHOW BINARY LOG", peek(ps)); break; }
+                consume(ps);
+                bk = "MASTER STATUS";
+            } else if (ident_is(ps, "BINLOG") && peek2_ident(ps, "EVENTS")) {
+                consume(ps); consume(ps);
+                bk = "BINLOG EVENTS";
+                if (match(ps, TOK_IN)) {
+                    Token f = consume(ps);
+                    if (f.type != TOK_STRING) { parse_fail(ps, "Expected a quoted file name after IN", f); break; }
+                    copy_text(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), f.text);
+                }
+                if (match(ps, TOK_FROM)) {
+                    Token p = consume(ps);
+                    if (p.type != TOK_INTEGER || p.text[0] == '-') { parse_fail(ps, "FROM expects a position >= 0", p); break; }
+                    sv_strlcpy(n->select_stmt.show_like, sizeof(n->select_stmt.show_like), p.text);
+                }
+                if (match(ps, TOK_LIMIT)) {
+                    Token a = consume(ps);
+                    if (a.type != TOK_INTEGER || a.text[0] == '-') { parse_fail(ps, "LIMIT expects a number >= 0", a); break; }
+                    n->select_stmt.limit = row_count(a.text);
+                    n->select_stmt.has_limit = true;
+                    if (match(ps, TOK_COMMA)) {
+                        Token b = consume(ps);
+                        if (b.type != TOK_INTEGER || b.text[0] == '-') { parse_fail(ps, "LIMIT expects a number >= 0", b); break; }
+                        n->select_stmt.offset = n->select_stmt.limit;
+                        n->select_stmt.limit = row_count(b.text);
+                    }
+                }
+            }
+            if (bk) {
+                n->type = NODE_SHOW;
+                sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), bk);
+                if (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) { parse_fail(ps, "Unexpected text after SHOW", peek(ps)); break; }
+                break;
+            }
+        }
         ASTNode* mysql_show = parse_show_mysql(ps);
         if (mysql_show || !ps->result->success) { free_node(n); { *ret = mysql_show; return true; } }
         n->type = NODE_SHOW;
@@ -2361,7 +2414,7 @@ static ASTNode* ps_table(ParserState* ps, ASTNode* n, Token t) {
 static ASTNode* ps_flush(ParserState* ps, ASTNode* n, Token t) {
     n->type = NODE_SET;
     n->set_fk_checks = -1;
-    n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1;
+    n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1; n->set_logbin = -1;
     n->set_cache_mb = -1;
     n->set_iso = -1;
     while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
@@ -2519,7 +2572,7 @@ ASTNode* parse_statement(ParserState* ps) {
         ((ident_is(ps, "LOCK") || ident_is(ps, "UNLOCK")) && (peek2_ident(ps, "TABLES") || peek2_ident(ps, "TABLE")))) {
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1; n->set_logbin = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
@@ -2712,7 +2765,16 @@ ParseResult* parser_parse(TokenList* tokens) {
         ps.ndbs = 0;
         ps.ntables = 0;
         ps.first_qualified = false;
+        int st0 = ps.pos;
         ASTNode* stmt = parse_statement(&ps);
+        if (stmt && tokens->src && stmt->type != NODE_SELECT && stmt->type != NODE_INSERT && stmt->type != NODE_UPDATE
+            && stmt->type != NODE_DELETE && ps.pos > st0 && ps.pos <= tokens->count) {
+            int a = tokens->tokens[st0].off, b = tokens->tokens[ps.pos - 1].end;
+            if (a >= 0 && b > a) {
+                stmt->src_text = sv_malloc((size_t)(b - a) + 1);
+                if (stmt->src_text) { memcpy(stmt->src_text, tokens->src + a, (size_t)(b - a)); stmt->src_text[b - a] = 0; }
+            }
+        }
         if (stmt) {
             if (!stmt_take_quals(&ps, stmt)) {              // senza l'elenco i permessi non si verificano: errore
                 free_node(stmt);
@@ -2792,6 +2854,7 @@ void free_node(ASTNode* n) {
     if (!n) return;
     free_node(n->chain);
     free(n->qual_dbs);
+    free(n->src_text);
     for (int j = 0; j < n->nret; j++) ast_expr_free(n->returning[j]);
     free(n->returning);
     switch (n->type) {

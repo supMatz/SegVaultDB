@@ -280,7 +280,7 @@ int main(void) {
     t("SELECT @@version_comment IS NOT NULL", "1");
     t("USE wp", "OK:0");
     t("SELECT DATABASE()", "wp");
-    // binlog e replica non ci sono (P4.4): i SHOW degli strumenti danno insiemi vuoti con le colonne di MySQL
+    // binlog mai acceso (P4.4): i SHOW degli strumenti danno insiemi vuoti con le colonne di MySQL
     names("SHOW BINLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
     t("SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 0, 25", "");
     names("SHOW RELAYLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");

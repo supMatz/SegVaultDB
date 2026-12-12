@@ -2266,6 +2266,129 @@ int main(void) {
             }
             my_query(&m, "SET GLOBAL synchronous = NORMAL", out, sizeof(out));
         }
+        // replica (P4.4): COM_REGISTER_SLAVE e COM_BINLOG_DUMP come li manda un replica MySQL
+        {
+            char ro[2048], re[256], file[64] = "";
+            my_query(&m, "SET GLOBAL log_bin = ON", ro, sizeof(ro));
+            CHECK(!strncmp(ro, "OK", 2), "replication: log_bin on: %s", ro);
+            my_query(&m, "CREATE TABLE rpl (id INT PRIMARY KEY, v VARCHAR(10))", ro, sizeof(ro));
+            my_query(&m, "INSERT INTO rpl VALUES (1, 'uno')", ro, sizeof(ro));
+            my_query(&m, "SELECT LENGTH(@@server_uuid), @@server_uuid = @@global.server_uuid", ro, sizeof(ro));
+            CHECK(!strcmp(ro, "36|1"), "replication: @@server_uuid: %s", ro);
+            my_query(&m, "SHOW MASTER STATUS", ro, sizeof(ro));
+            const char* bar = strchr(ro, '|');
+            if (bar && bar - ro < (long)sizeof(file)) { memcpy(file, ro, (size_t)(bar - ro)); file[bar - ro] = '\0'; }
+            long long mpos = bar ? atoll(bar + 1) : 0;
+            CHECK(file[0] && mpos > 4, "replication: master status: %s", ro);
+
+            uint8_t pk[128];
+            My rp_;
+            CHECK(my_connect(&rp_, mp, "root", "tok4", NULL, re, sizeof(re)), "replication: replica login: %s", re);
+            // REGISTER_SLAVE: server_id, host, user, password (vuoti), porta, rank, master_id
+            uint8_t reg[18] = { 0x15, 2, 0, 0, 0, 0, 0, 0, 0xea, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0 };
+            rp_.seq = 0;
+            uint8_t* p; size_t n;
+            CHECK(my_wr(&rp_, reg, sizeof(reg)) && my_rd(&rp_, &p, &n) && p[0] == 0, "replication: register slave OK");
+            free(p);
+            struct timeval tv = { 10, 0 };
+            setsockopt(rp_.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            // dump senza attesa dall'inizio: Rotate artificiale, Format_desc, gli eventi, EOF, poi la connessione si chiude
+            size_t fl = strlen(file);
+            memset(pk, 0, sizeof(pk));
+            pk[0] = 0x12; pk[1] = 4; pk[5] = 1; pk[7] = 2;
+            memcpy(pk + 11, file, fl);
+            rp_.seq = 0;
+            CHECK(my_wr(&rp_, pk, 11 + fl), "replication: dump sent");
+            char types[256] = "";
+            size_t tn = 0;
+            bool rot_ok = false, eof = false;
+            while (!eof && my_rd(&rp_, &p, &n)) {
+                if (p[0] == 0xfe && n < 9) eof = true;
+                else if (p[0] == 0 && n >= 20) {
+                    const uint8_t* ev = p + 1;
+                    uint8_t t = ev[4];
+                    if (tn + 4 < sizeof(types)) tn += (size_t)snprintf(types + tn, sizeof(types) - tn, "%s%u", tn ? "," : "", t);
+                    if (!tn || (tn <= 2 && t == 4)) {
+                        uint64_t rp = 0;
+                        for (int k = 0; k < 8; k++) rp |= (uint64_t)ev[19 + k] << (8 * k);
+                        size_t nl = n - 1 - 19 - 8 - 4;
+                        rot_ok = !ev[0] && !ev[1] && !ev[2] && !ev[3] && ev[17] == 0x20 && rp == 4 && nl == fl && !memcmp(ev + 27, file, fl);
+                    }
+                }
+                free(p);
+            }
+            CHECK(eof && rot_ok && !strncmp(types, "4,15,", 5) && strstr(types, ",2,") && strstr(types, ",19,30,16"),
+                  "replication: non-blocking dump: eof %d rotate %d types %s", eof, rot_ok, types);
+            CHECK(!my_rd(&rp_, &p, &n), "replication: connection closed after the dump");
+            close(rp_.fd);
+
+            // dump in attesa dalla posizione corrente: il Format_desc con log_pos 0, poi la transazione di un'altra connessione
+            CHECK(my_connect(&rp_, mp, "root", "tok4", NULL, re, sizeof(re)), "replication: replica login 2: %s", re);
+            setsockopt(rp_.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            memset(pk, 0, sizeof(pk));
+            pk[0] = 0x12;
+            for (int k = 0; k < 4; k++) pk[1 + k] = (uint8_t)(mpos >> (8 * k));
+            pk[7] = 3;
+            memcpy(pk + 11, file, fl);
+            rp_.seq = 0;
+            CHECK(my_wr(&rp_, pk, 11 + fl), "replication: blocking dump sent");
+            bool fde0 = false;
+            for (int k = 0; k < 2 && my_rd(&rp_, &p, &n); k++) {
+                if (k == 1) fde0 = p[0] == 0 && n > 20 && p[1 + 4] == 15 && !p[1 + 13] && !p[1 + 14] && !p[1 + 15] && !p[1 + 16];
+                free(p);
+            }
+            CHECK(fde0, "replication: Format_desc with log_pos 0 past position 4");
+            my_query(&m, "INSERT INTO rpl VALUES (2, 'due')", ro, sizeof(ro));
+            tn = 0; types[0] = '\0';
+            bool row = false;
+            while (my_rd(&rp_, &p, &n)) {
+                uint8_t t = p[0] == 0 && n > 20 ? p[1 + 4] : 0;
+                if (t == 27) { free(p); continue; }                    // heartbeat
+                if (tn + 4 < sizeof(types)) tn += (size_t)snprintf(types + tn, sizeof(types) - tn, "%s%u", tn ? "," : "", t);
+                if (t == 30 && n > 25 && memmem(p, n, "due", 3)) row = true;
+                free(p);
+                if (t == 16 || !t) break;
+            }
+            CHECK(!strcmp(types, "2,19,30,16") && row, "replication: live events: %s row %d", types, row);
+            // la connessione del dump compare nei processi re KILL la chiude
+            my_query(&m, "SHOW PROCESSLIST", ro, sizeof(ro));
+            const char* bd = strstr(ro, "Binlog Dump");
+            const char* rs = bd;
+            while (rs && rs > ro && rs[-1] != ';') rs--;
+            CHECK(bd, "replication: dump in the process list: %s", ro);
+            if (bd) {
+                char kq[64];
+                snprintf(kq, sizeof(kq), "KILL %d", atoi(rs));
+                my_query(&m, kq, ro, sizeof(ro));
+                CHECK(!my_rd(&rp_, &p, &n), "replication: KILL ends the dump");
+            }
+            close(rp_.fd);
+
+            // file sconosciuto re utente senza privilegi
+            CHECK(my_connect(&rp_, mp, "root", "tok4", NULL, re, sizeof(re)), "replication: replica login 3: %s", re);
+            setsockopt(rp_.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            memset(pk, 0, sizeof(pk));
+            pk[0] = 0x12; pk[1] = 4; pk[5] = 1;
+            memcpy(pk + 11, "binlog.999999", 13);
+            rp_.seq = 0;
+            CHECK(my_wr(&rp_, pk, 24) && my_rd(&rp_, &p, &n) && p[0] == 0xff && (p[1] | p[2] << 8) == 1236, "replication: unknown file is error 1236");
+            free(p);
+            close(rp_.fd);
+            CHECK(my_connect(&rp_, mp, "mia", "mia-pass", "t", re, sizeof(re)), "replication: plain user login: %s", re);
+            rp_.seq = 0;
+            CHECK(my_wr(&rp_, reg, sizeof(reg)) && my_rd(&rp_, &p, &n) && p[0] == 0xff && (p[1] | p[2] << 8) == 1227, "replication: register refused without privileges");
+            free(p);
+            memset(pk, 0, sizeof(pk));
+            pk[0] = 0x12; pk[1] = 4; pk[5] = 1;
+            rp_.seq = 0;
+            CHECK(my_wr(&rp_, pk, 11) && my_rd(&rp_, &p, &n) && p[0] == 0xff && (p[1] | p[2] << 8) == 1227, "replication: dump refused without privileges");
+            free(p);
+            my_query(&rp_, "SELECT 1", ro, sizeof(ro));
+            CHECK(!strcmp(ro, "1"), "replication: connection still usable after the refusal: %s", ro);
+            close(rp_.fd);
+            my_query(&m, "DROP TABLE rpl", ro, sizeof(ro));
+            my_query(&m, "SET GLOBAL log_bin = OFF", ro, sizeof(ro));
+        }
         close(m2.fd);
         close(m.fd);
         if (s4) { sv_server_stop(s4); pthread_join(th4, NULL); sv_server_free(s4); }

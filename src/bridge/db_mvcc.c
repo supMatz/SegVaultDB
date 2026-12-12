@@ -139,6 +139,15 @@ QueryResult* exec_one_in(ASTNode* stmt) {
                 snprintf(why, sizeof(why), "cannot change wal_archive");
             if (why[0]) { db_result_free(result); result = result_error(why); }
         }
+        if (stmt->set_logbin != -1 && result && result->success) {            // P4.4 fase 3: SET GLOBAL log_bin
+            char why[200] = "";
+            if (stmt->set_logbin == -2) snprintf(why, sizeof(why), "log_bin must be ON or OFF");
+            else if (g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change log_bin");
+            else if (!db_log_bin_set(stmt->set_logbin == 1, why, sizeof(why)) && !why[0])
+                snprintf(why, sizeof(why), "cannot change log_bin");
+            if (why[0]) { db_result_free(result); result = result_error(why); }
+        }
         if (stmt->set_iso != -1 && result && result->success) {                // livello di isolamento (P1.19)
             char why[160] = "";
             if (stmt->set_iso == -2)

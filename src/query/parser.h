@@ -244,6 +244,7 @@ enum { INS_NORMAL, INS_IGNORE, INS_REPLACE };
 
 typedef struct ASTNode {
     StmtType type;
+    char*    src_text;         // testo dello statement (solo non DML: il binlog scrive le DDL come QUERY), heap
     bool     if_exists;        // DROP ... IF EXISTS / CREATE ... IF NOT EXISTS
     char     qual_db[SV_MAX_NAME_LEN];      // database dei nomi qualificati (shop.prodotto); "" = quello corrente
     bool     qual_mixed;       // anche tabelle senza database: valide solo se il corrente è qual_db
@@ -253,6 +254,7 @@ typedef struct ASTNode {
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
     int      set_evsched;      // NODE_SET: event_scheduler = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato)
     int      set_walarch;      // NODE_SET: wal_archive = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato), P4.4
+    int      set_logbin;       // NODE_SET: log_bin = OFF 0 / ON 1 (-1 / -2 come sopra), P4.4 fase 3
     long     set_walarch_mb;   // NODE_SET: wal_archive_max_mb = MB (-1 = non nominato, -2 = valore sbagliato), P4.4
     int      set_sync;         // NODE_SET: synchronous = OFF 0 / NORMAL 1 / FULL 2 (-1 = non nominato, -2 = valore sbagliato)
     long     set_cache_mb;     // NODE_SET: cache_size = MB (-1 = non nominato, -2 = valore sbagliato)

@@ -1,6 +1,7 @@
 // Testo DDL delle tabelle (SHOW CREATE, dump), SHOW e DESCRIBE
 // Separato da executor.c (CR-M6); tipi e funzioni condivisi in exec_int.h
 #include "exec_int.h"
+#include "../tx/binlog.h"
 
 // ═════════════════════════════════════════════════════════════════
 //  Script DDL di una tabella e SHOW
@@ -288,6 +289,69 @@ static QueryResult* exec_show_extra(ExecCtx* ctx, ASTNode* n) {
             if (!text_row(r, &cap, v)) { db_result_free(r); return result_error_msg("Out of memory"); }
             lim--;
         }
+        return r;
+    }
+    // P4.4 fase 3: il log binario. Come MySQL vogliono un permesso globale (qui: amministratore)
+    if (!strcmp(kind, "BINARY LOGS") || !strcmp(kind, "MASTER STATUS") || !strcmp(kind, "BINLOG EVENTS")) {
+        if (ctx->user && ctx->user[0] && ctx->priv_off <= 0 && !auth_is_admin(ctx->user))
+            return result_error_msg("Access denied; you need (at least one of) the SUPER, REPLICATION CLIENT privilege(s) for this operation");
+        if (!strcmp(kind, "MASTER STATUS")) {                 // col binlog spento nessuna riga, come MySQL
+            static const char* const NAMES[] = { "File", "Position", "Binlog_Do_DB", "Binlog_Ignore_DB", "Executed_Gtid_Set" };
+            QueryResult* r = text_result(5, NAMES);
+            if (!r) return result_error_msg("Out of memory");
+            int64_t pos = 0;
+            if (bl_status(a, sizeof(a), &pos)) {
+                snprintf(b2, sizeof(b2), "%lld", (long long)pos);
+                const char* v[5] = { a, b2, "", "", "" };
+                if (!text_row(r, &cap, v)) { db_result_free(r); return result_error_msg("Out of memory"); }
+            }
+            return r;
+        }
+        BlFile files[256];
+        int nf = bl_list(files, 256);
+        if (!strcmp(kind, "BINARY LOGS")) {                   // i file che ci sono (anche col binlog spento)
+            static const char* const NAMES[] = { "Log_name", "File_size", "Encrypted" };
+            QueryResult* r = text_result(3, NAMES);
+            if (!r) return result_error_msg("Out of memory");
+            for (int i = 0; i < nf; i++) {
+                snprintf(b2, sizeof(b2), "%lld", (long long)files[i].size);
+                const char* v[3] = { files[i].name, b2, "No" };
+                if (!text_row(r, &cap, v)) { db_result_free(r); return result_error_msg("Out of memory"); }
+            }
+            return r;
+        }
+        // SHOW BINLOG EVENTS [IN 'file'] [FROM pos] [LIMIT [o,] n]: un solo file (senza IN il primo), come MySQL
+        static const char* const NAMES[] = { "Log_name", "Pos", "Event_type", "Server_id", "End_log_pos", "Info" };
+        QueryResult* r = text_result(6, NAMES);
+        if (!r) return result_error_msg("Out of memory");
+        // nessun file di log (binlog mai acceso): insieme vuoto, come MySQL con log_bin = OFF
+        if (nf <= 0) return r;
+        const char* fname = n->select_stmt.table_alias[0] ? n->select_stmt.table_alias : files[0].name;
+        int64_t from = n->select_stmt.show_like[0] ? strtoll(n->select_stmt.show_like, NULL, 10) : 4;
+        BlReader* rd = bl_reader_open(fname, from, false);
+        if (!rd) { db_result_free(r); return result_error_msg("Error when executing command SHOW BINLOG EVENTS: Could not find target log"); }
+        int skip = n->select_stmt.offset, lim = n->select_stmt.has_limit ? n->select_stmt.limit : INT32_MAX;
+        const uint8_t* ev;
+        uint32_t len;
+        int rc = 0;
+        while (lim > 0 && (rc = bl_reader_next(rd, &ev, &len, 0)) == 1) {
+            if (len < 19) { rc = -1; break; }
+            if (skip > 0) { skip--; continue; }
+            uint32_t sid = (uint32_t)ev[5] | (uint32_t)ev[6] << 8 | (uint32_t)ev[7] << 16 | (uint32_t)ev[8] << 24;
+            uint32_t sz  = (uint32_t)ev[9] | (uint32_t)ev[10] << 8 | (uint32_t)ev[11] << 16 | (uint32_t)ev[12] << 24;
+            uint32_t end = (uint32_t)ev[13] | (uint32_t)ev[14] << 8 | (uint32_t)ev[15] << 16 | (uint32_t)ev[16] << 24;
+            char pos[24], ids[24], ends[24];
+            snprintf(pos, sizeof pos, "%lld", (long long)end - (long long)sz);
+            snprintf(ids, sizeof ids, "%u", sid);
+            snprintf(ends, sizeof ends, "%u", end);
+            bl_event_info(ev, len, c3, sizeof(c3));
+            const char* v[6] = { fname, pos, bl_event_name(ev[4]), ids, ends, c3 };
+            if (!text_row(r, &cap, v)) { rc = -2; break; }
+            lim--;
+        }
+        bl_reader_close(rd);
+        if (rc == -1) { db_result_free(r); return result_error_msg("Error when executing command SHOW BINLOG EVENTS: Wrong offset or I/O error"); }
+        if (rc == -2) { db_result_free(r); return result_error_msg("Out of memory"); }
         return r;
     }
     if (!db) return result_error_msg("No database selected");

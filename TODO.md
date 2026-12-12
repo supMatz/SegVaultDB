@@ -67,7 +67,7 @@ parallelo, C alla fine.
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [~] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova;
       `bench/soak.c` fatto il 2026-12-05, ha trovato due blocchi scritture/letture, corretti)
-- [ ] **P4.4** binlog, replica, ripristino a un istante
+- [x] **P4.4** binlog, replica, ripristino a un istante (chiusa il 2026-12-12)
 
 ### Fase B — prodotto
 - [x] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
@@ -180,7 +180,7 @@ processo caricamento ×0,61, ROLLBACK ×0,57, intervalli ×0,90, prima ricerca d
 ×0,98; contro MariaDB solo pari entro il rumore sui commit limitati dall'fsync. Funzioni che MySQL / MariaDB hanno e noi
 no: una DDL (anche `CREATE TABLE` di una tabella nuova) aspetta ogni transazione aperta di ogni sessione (lock globale
 S tenuto fino al COMMIT; MySQL usa metadata lock per tabella); lock di riga solo con chiave primaria di una colonna (niente chiavi composte, niente `FOR UPDATE`
-per righe: la coda dei job di Laravel resta in fila); niente binlog / replica (P4.4); alberi degli indici non
+per righe: la coda dei job di Laravel resta in fila); alberi degli indici non
 mantenuti su disco (P1.15).
 
 (Al 2026-12-02. L'elenco aggiornato di ciò che resta è il **Piano per finire** qui sopra.)
@@ -1216,7 +1216,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     e `SHOW CREATE TRIGGER` riscritti su `information_schema.TRIGGERS` (colonne di MySQL; `ACTION_STATEMENT` senza
     "FOR EACH ROW"), `information_schema.COLUMN_STATISTICS` (vuota: niente istogrammi), `SHOW CREATE TABLE` di una
     vista come MySQL, colonne di `information_schema.FILES`, `FLUSH ...` accettato (non `WITH READ LOCK`), `SHOW MASTER /
-    BINARY LOG STATUS` vuoti (niente binlog, P4.4). Provato con la sequenza di query di mysqldump contro il server.
+    BINARY LOG STATUS` vuoti con il binlog spento (dal 2026-12-12 c'è, P4.4). Provato con la sequenza di query di mysqldump contro il server.
   - **2026-12-06, Adminer 6.3.2** (a mano, con `--users`: con `--open` o con lo stesso utente del sistema Adminer vede
     che "il server accetta qualsiasi password" e rifiuta il login, giustamente): login, elenco, struttura, dati,
     inserimento / modifica / cancellazione di righe, comando SQL, creazione e modifica di tabelle, procedure e funzioni
@@ -1362,7 +1362,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | ✓ `ST_*` functions (WKT / WKB / GeoJSON, distances, MBR), in-memory R-tree SPATIAL index (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
 | DB — EVENT scheduler | ✓ `CREATE` / `ALTER` / `DROP EVENT`, `event_scheduler`, `SHOW EVENTS`, dump / import (P4.1) | ✓ | ✓ | ✓ |
-| DB — binlog / point-in-time recovery | Partial: restore to a point in time from `BACKUP TO` + archived WAL (`RESTORE … UNTIL`); no binlog / replication (P4.4) | ✓ | ✓ | ✓ |
+| DB — binlog / point-in-time recovery | Restore to a point in time from `BACKUP TO` + archived WAL (`RESTORE … UNTIL`); MySQL-format ROW binlog + `COM_BINLOG_DUMP` for replicas (P4.4) | ✓ | ✓ | ✓ |
 | DB — MySQL-size limits | Partial: 61 joins / 64 indexes / 16 key parts ✓; 32 function args ✓, 64-character names ✓ (P3.12) | ✓ | ✓ | ✓ |
 | DB — default connection budget | 64 shared with HTTP + SMTP (P2.16) | 151 [not-verified] | 151 [not-verified] | 151 [not-verified] |
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | phpMyAdmin 5.2.3 | phpMyAdmin / Adminer | n/d on pages read |
@@ -1465,7 +1465,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     punteggi (a 2e-6) in 15 su 15; test in `tests/test_sql.c` con i valori di MariaDB. **Resta:** l'indice invertito
     (ricerca che legge < 2 % delle pagine, oggi la tabella intera due volte).
 
-- [~] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
+- [x] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
   - **Fase 1 fatta (2026-12-07):** le variabili del binlog rispondono come un MySQL 8 con `log_bin = OFF`
     (`log_bin` 0, `server_id` 1, `binlog_format` ROW, `log_bin_basename` / `log_bin_index` vuote,
     `log_bin_trust_function_creators` 0, `binlog_expire_logs_seconds`, `max_binlog_size`, `sync_binlog`,
@@ -1488,6 +1488,19 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     nome), `SET GLOBAL wal_archive_max_mb = N` (1..16777216) e `@@wal_archive` / `@@wal_archive_max_mb` anche sul
     protocollo MySQL, GUI *Ripristina backup* con `cartella @ istante`. Test in `tests/test_backup.c` e
     `tests/test_sessions.c`. **Resta la fase 3** (`COM_BINLOG_DUMP`, flusso di righe).
+  - **Fase 3 fatta (2026-12-12), P4.4 chiusa:** `src/tx/binlog.c`, log binario nel formato di MySQL 8 (v4, ROW, CRC32)
+    in `<dati>/binlog/` (`binlog.000001` …, `binlog.index`), acceso con `SET GLOBAL log_bin = ON` (marcatore `ON`,
+    persistente). Le righe di una transazione si accumulano per sessione e si scrivono al COMMIT (BEGIN, TABLE_MAP,
+    WRITE/UPDATE/DELETE_ROWS v2, XID); ROLLBACK le scarta, ROLLBACK TO SAVEPOINT le tronca; DDL come QUERY;
+    rotazione a 1 GB. `SHOW BINARY LOGS`, `SHOW MASTER STATUS` / `BINARY LOG STATUS`, `SHOW BINLOG EVENTS` dai file;
+    `@@server_uuid` in `<dati>/auto.cnf`, `@@log_bin` vero anche in `information_schema`. Sul protocollo MySQL
+    `COM_REGISTER_SLAVE` e `COM_BINLOG_DUMP` (ROTATE artificiale, Format_desc con log_pos 0 oltre la posizione 4,
+    eventi dal file:pos, attesa dei nuovi con heartbeat ogni 15 s, EOF con `NON_BLOCK`; `Binlog Dump` nei processi,
+    `KILL` lo chiude; solo amministratori, 1227; file sconosciuto 1236). Test in `tests/test_binlog_rows.c` e
+    `tests/test_server.c`. **Fuori:** commit a due fasi col WAL (una caduta fra i due perde la transazione dal
+    binlog), `PURGE` / `FLUSH BINARY LOGS`, `sql_log_bin = 0`, GTID, righe delle tabelle temporanee filtrate,
+    `CREATE TABLE … SELECT` solo come QUERY, UPDATE senza immagine precedente completa, TIME2 con fsp 1–4,
+    heartbeat non configurabile (`@master_heartbeat_period`).
   - **Where:** missing — `src/query/parser.c:5100` rejects `SHOW BINARY LOGS` / `SHOW MASTER STATUS`; `@@log_bin`, `@@server_id`, `@@binlog_format` unknown (`executor.c:2772-2790`); the WAL (`src/tx/wal.c`) is physical (page / row images by RID), not a logical change stream.
   - **Why:** probe `eng.c`: all three statements error. MariaDB's binary log "contains a record of all changes to the databases" and is used "for replication and point-in-time recovery" (mariadb.com/kb/en/binary-log/). For a local stack the realistic needs are (a) point-in-time restore after a bad migration ("undo the last 10 minutes"), (b) CDC feeds for local dev of Debezium-style consumers, (c) tools that probe `@@log_bin` before dumping [not-verified which ones abort].
   - **Do:** phase 1 — answer the variables (`log_bin = OFF`, `server_id = 1`) and `SHOW MASTER STATUS` empty, so tools proceed; phase 2 — keep archived WAL segments after checkpoints (opt-in, size-capped) + `RESTORE … TO '2026-11-24 10:00'` replaying from the last `BACKUP TO`; phase 3 — a logical row-event stream (ROW format) over the MySQL replication protocol (`COM_BINLOG_DUMP`). Rejected: statement-based binlog (non-deterministic functions, diverges).

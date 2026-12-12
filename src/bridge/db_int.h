@@ -17,6 +17,7 @@
 #include "../query/executor.h"
 #include "../tx/transaction.h"
 #include "../tx/wal.h"
+#include "../tx/binlog.h"
 #include "platform_compat.h"
 #include <stdio.h>
 #include <string.h>
@@ -81,7 +82,7 @@ typedef struct { uint8_t* bits; uint32_t n; } TreeMarks;
 // lock X sui valori UNIQUE delle righe cancellate (uq_lock_deleted), così chi reinserisce quei valori aspetta l'esito
 typedef struct { bool on; int db; char lk_table[SV_MAX_NAME_LEN]; char table[SV_MAX_NAME_LEN]; char dbname[SV_MAX_NAME_LEN]; } UqPending;
 typedef struct { QueryResult* r; int cap; } MaintOut;
-typedef struct { char name[SV_MAX_NAME_LEN]; int64_t offset; uint64_t chg_seq; } SavepointRec;
+typedef struct { char name[SV_MAX_NAME_LEN]; int64_t offset; uint64_t chg_seq; size_t bl_mark; } SavepointRec;
 struct DbSession {
     bool         fk_off;            // SET FOREIGN_KEY_CHECKS = 0 in questa sessione
     UserVars*    uvars;             // variabili @x della sessione
@@ -101,6 +102,7 @@ struct DbSession {
     bool         rr_on;             // vista REPEATABLE READ della transazione (rr_install): inizio, contatori
     uint64_t     rr_S;
     unsigned     rr_epoch, rr_losses;
+    BlTx*        bl;                // righe della transazione per il binlog (P4.4), scritte al COMMIT
 };
 // (database, tabella) delle modifiche: un id piccolo invece di due nomi copiati in ogni voce (184 -> 56 byte
 // per riga modificata); l'elenco degli id si svuota quando non ci sono più modifiche in sospeso
@@ -337,6 +339,7 @@ extern atomic_int g_read_running;
 extern atomic_int g_rd_waiting;           // lettori fermi davanti al lock del motore;
 extern int g_open_tx;                     // transazioni aperte, di tutte le sessioni (con il lock del motore);
 extern int g_num_savepoints;
+extern BlTx* g_bl_tx;                   // righe per il binlog della sessione attiva (P4.4)
 extern _Thread_local int g_nsnaps;
 extern int       g_nended;                       // voci di transazioni finite ancora nell'elenco (g_ry_live);
 extern int g_lock_wait_ms;
@@ -388,6 +391,7 @@ bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t err
 bool db_wal_archive_set_mb(long long mb, char* err, size_t errn);   // SET GLOBAL wal_archive_max_mb (P4.4)
 int64_t db_now_us(void);          // microsecondi UTC dall'epoca (istanti di COMMIT e DDL nel log, P4.4)
 bool db_wal_archive_set(bool on, char* err, size_t errn);   // SET GLOBAL wal_archive (P4.4)
+bool db_log_bin_set(bool on, char* err, size_t errn);      // SET GLOBAL log_bin (P4.4 fase 3)
 void db_wal_archive_load(const char* data_dir);               // archivio acceso se c'è <dati>/wal-archive/max_mb
 const char* cur_db_name(void);
 int ctab_id(const char* db, const char* table, bool create);

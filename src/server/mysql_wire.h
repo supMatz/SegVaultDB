@@ -60,6 +60,8 @@ SCOPO: protocollo di rete di MySQL (client/server protocol 4.1) per segvault-ser
 #define MW_COM_STATISTICS  0x09
 #define MW_COM_CHANGE_USER 0x11
 #define MW_COM_SET_OPTION  0x1b
+#define MW_COM_BINLOG_DUMP 0x12
+#define MW_COM_REGISTER_SLAVE 0x15
 
 // pacchetti in uscita: header (3 byte di lunghezza + numero di sequenza) e contenuto
 typedef struct {

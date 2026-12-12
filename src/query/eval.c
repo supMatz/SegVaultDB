@@ -185,7 +185,7 @@ const char* const SYSVARS[][2] = {
         { "gtid_mode", "OFF" }, { "enforce_gtid_consistency", "OFF" }, { "log_bin", "0" }, { "net_read_timeout", "30" },
         // P4.4 fase 1: il binlog non c'è, ma gli strumenti leggono queste variabili prima di partire (mysqldump,
         // canali di replica, Debezium). Valori di un MySQL 8 con log_bin = OFF; server_id come MariaDB (1).
-        { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" }, { "log_bin_index", "" },
+        { "server_id", "1" }, { "server_uuid", "" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" }, { "log_bin_index", "" },
         { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
         { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
         { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
@@ -308,6 +308,12 @@ static bool eval_internal(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             return true;
         }
         if (!strcasecmp(vn, "cache_size")) { ev_int(out, db_cache_size()); return true; }
+        if (!strcasecmp(vn, "log_bin")) { ev_int(out, db_log_bin_on()); return true; }   // P4.4 fase 3
+        if (!strcasecmp(vn, "server_uuid")) {
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;
+            out->str = db_server_uuid();
+            return true;
+        }
         if (!strcasecmp(vn, "wal_archive_max_mb")) { ev_int(out, db_wal_archive_mb()); return true; }
         if (!strcasecmp(vn, "wal_archive")) {
             out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;

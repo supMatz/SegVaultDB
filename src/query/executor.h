@@ -128,6 +128,10 @@ typedef bool (*ExecChangeHook)(uint64_t tx_id, const char* db, const char* table
                                uint8_t* old, size_t old_len);
 void executor_set_change_hook(ExecChangeHook hook);
 
+// ogni riga scritta (anche fuori transazione, dopo il WAL): per il log binario (P4.4). db: il database corrente
+typedef void (*ExecRowHook)(const char* db, const TableSchema* ts, uint8_t type, const Tuple* newt, const Tuple* oldt);
+void executor_set_row_hook(ExecRowHook hook);
+
 // SET FOREIGN_KEY_CHECKS = 0 / 1 (dei dump di MySQL): con i controlli spenti una riga può riferire una
 // riga che non c'è ancora (i dati arrivano in qualunque ordine), come in MySQL
 // P4.1: eventi. Prossima esecuzione di un evento (secondi Unix): 0 = nessuna (disattivato), -1 = finito (va tolto o
