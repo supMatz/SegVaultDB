@@ -2,6 +2,19 @@
 
 ## Non rilasciato
 
+- **Designer veloce anche con centinaia di tabelle**: con molte tabelle lo schema ER/UML scendeva a pochi fotogrammi
+  al secondo e teneva la CPU al massimo. Il problema di prima, cioè 16 campioni per ogni pixel dei poligoni, non era
+  tornato. La causa era un'altra: linee diagonali, gomiti e rombi erano rasterizzati a mano, una richiesta al server
+  grafico per ogni pezzo di riga coperto, cioè circa 238 000 richieste per fotogramma con 300 tabelle. In più la
+  finestra si ridisegnava a ogni movimento del mouse. Ora le tabelle e le linee fuori dalla vista non si disegnano, i
+  rombi e le frecce sono un solo poligono con antialiasing di XRender (su Linux) e la finestra si ridisegna al massimo
+  circa 120 volte al secondo. Con 300 tabelle un fotogramma passa da 35 ms a 0,15 ms.
+- **Linee ER pulite**: nella modalità ER le relazioni facevano percorsi strani e saltavano mentre si spostavano le
+  tabelle. Ora sono solo segmenti orizzontali e verticali e partono dal lato sinistro o destro dell'entità: a Z se c'è
+  spazio fra le tabelle, a C altrimenti. Il tipo di percorso cambia con un margine, così non oscilla quando una tabella
+  è vicina alla soglia, e con lo spostamento di un pixel la linea si sposta di pochi pixel e non salta. Il nuovo
+  `test_schema_view` verifica la forma delle linee, la continuità durante il trascinamento e il numero di operazioni di
+  disegno.
 - **Scritture più veloci con molte sessioni e nelle transazioni grandi**: il cambio di sessione copiava ogni volta
   tutto l'elenco dei savepoint (64 posti, ~5 KB) anche quando era vuoto; ora copia solo quelli aperti. La tabella dei
   lock cercava le voci scorrendole tutte, quindi una transazione con migliaia di righe bloccate (per esempio 10 000

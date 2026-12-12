@@ -103,6 +103,8 @@ void ui_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c) {
     if (!(minx == minx) || !(maxx == maxx) || !(miny == miny) || !(maxy == maxy)) return;   // NaN
     // coordinate assurde (zoom estremo): niente da disegnare in modo sensato
     if (minx < -1e6f || maxx > 1e6f || miny < -1e6f || maxy > 1e6f) return;
+    // se il backend sa disegnarlo da sé è una sola operazione (XRender usa coordinate a 16 bit)
+    if (minx > -15000 && maxx < 15000 && miny > -15000 && maxy < 15000 && platform_fill_polygon(win, xy, n, c)) return;
     int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx);
     int y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
 
@@ -160,11 +162,55 @@ void ui_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c) {
     }
 }
 
+// lungo un asse: al più tre tratti (bordo parziale, interno pieno, bordo parziale) con la loro copertura
+static int aa_span(float a, float b, int* pos, int* len, float* cov) {
+    int n = 0;
+    int fa = (int)floorf(a), fb = (int)floorf(b);
+    if (fa == fb) {                                  // tutto dentro un pixel
+        pos[0] = fa; len[0] = 1; cov[0] = b - a;
+        return 1;
+    }
+    int ia = (int)ceilf(a), ib = fb;                 // [ia, ib) pixel pieni
+    if ((float)ia > a) { pos[n] = fa; len[n] = 1; cov[n] = (float)ia - a; n++; }
+    if (ib > ia)       { pos[n] = ia; len[n] = ib - ia; cov[n] = 1.0f; n++; }
+    if (b > (float)ib) { pos[n] = ib; len[n] = 1; cov[n] = b - (float)ib; n++; }
+    return n;
+}
+
+// rettangolo con bordi sfumati: al più 9 riempimenti, qualunque sia la sua grandezza
+static void aa_rect(PlatformWindow* win, float x0, float y0, float x1, float y1, Color c) {
+    if (!(x0 == x0) || !(y0 == y0) || !(x1 == x1) || !(y1 == y1)) return;   // NaN
+    if (x0 < -1e6f || x1 > 1e6f || y0 < -1e6f || y1 > 1e6f) return;
+    if (x1 - x0 <= 0.0f || y1 - y0 <= 0.0f) return;
+    int xp[3], xl[3], yp[3], yl[3];
+    float xc[3], yc[3];
+    int nx = aa_span(x0, x1, xp, xl, xc), ny = aa_span(y0, y1, yp, yl, yc);
+    for (int j = 0; j < ny; j++)
+        for (int i = 0; i < nx; i++) {
+            float k = xc[i] * yc[j];
+            Color pc = c;
+            if (k < 0.999f) {
+                pc.a = (uint8_t)(c.a * k + 0.5f);
+                if (!pc.a) continue;
+            }
+            platform_fill_rect(win, (Rect){xp[i], yp[j], xl[i], yl[j]}, pc);
+        }
+}
+
 void ui_line(PlatformWindow* win, float x0, float y0, float x1, float y1, float thickness, Color c) {
     float dx = x1 - x0, dy = y1 - y0;
     float len = sqrtf(dx * dx + dy * dy);
     if (len < 0.001f) return;
     float h  = thickness / 2.0f;
+    // orizzontale o verticale: un rettangolo, non la rasterizzazione riga per riga
+    if (fabsf(dy) < 1e-3f) {
+        aa_rect(win, fminf(x0, x1) - h * 0.5f, y0 - h, fmaxf(x0, x1) + h * 0.5f, y0 + h, c);
+        return;
+    }
+    if (fabsf(dx) < 1e-3f) {
+        aa_rect(win, x0 - h, fminf(y0, y1) - h * 0.5f, x0 + h, fmaxf(y0, y1) + h * 0.5f, c);
+        return;
+    }
     float nx = -dy / len * h, ny = dx / len * h;
     // estende leggermente gli estremi per giunzioni pulite
     float ex = dx / len * h * 0.5f, ey = dy / len * h * 0.5f;

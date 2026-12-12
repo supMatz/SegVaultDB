@@ -144,6 +144,8 @@ int main(int argc, char** argv) {
     sEvent evt;
     int running = 1;
     bool dirty = true;
+    uint64_t last_draw = 0;
+    enum { FRAME_MS = 8 };                                 // ~120 fotogrammi al secondo al massimo
 
     while (running) {
         if (g_quit_requested) break;
@@ -179,11 +181,18 @@ int main(int argc, char** argv) {
             platform_tray_update(win, tray_state ? "SegVault - server running" : "SegVault - server stopped", tray_state);
         }
 
+        // al massimo un disegno ogni FRAME_MS: i movimenti del mouse arrivati
+        // nel frattempo si sommano in un solo frame invece di uno per evento
+        int wait_ms = 40;
         if (dirty) {
-            app_window_draw(app);
-            dirty = false;
+            uint64_t el = platform_time_ms() - last_draw;
+            if (el >= FRAME_MS) {
+                app_window_draw(app);
+                dirty = false;
+                last_draw = platform_time_ms();
+            } else wait_ms = (int)(FRAME_MS - el);
         }
-        platform_wait_event(win, 40);
+        platform_wait_event(win, wait_ms);
     }
 
     printf("[SegVault] Closing...\n");
