@@ -58,8 +58,11 @@ parallelo, C alla fine.
 - [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati;
       2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
-- [~] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio; dal 2026-12-11
-      intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano l'albero anche dopo le scritture, anche su testi e date)
+- [x] **P1.15** alberi degli indici aggiornati dalle scritture (2026-12-12: il checkpoint fonde l'overlay nell'albero
+      copy-on-write, 17 pagine scritte invece di ricostruire; intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano
+      l'albero anche dopo le scritture, anche su testi e date)
+- [ ] **P1.24** dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono: la prima
+      query le legge per intero (nuova, resto di P1.15)
 - [x] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
       LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11,
       finestre e lettura condivisa del buffer pool il 2026-12-12; resta aperto solo il join su disco a partizioni)
@@ -181,7 +184,7 @@ processo caricamento ×0,61, ROLLBACK ×0,57, intervalli ×0,90, prima ricerca d
 no: una DDL (anche `CREATE TABLE` di una tabella nuova) aspetta ogni transazione aperta di ogni sessione (lock globale
 S tenuto fino al COMMIT; MySQL usa metadata lock per tabella); lock di riga solo con chiave primaria di una colonna (niente chiavi composte, niente `FOR UPDATE`
 per righe: la coda dei job di Laravel resta in fila); alberi degli indici non
-mantenuti su disco (P1.15).
+mantenuti su disco (P1.15, chiusa il 2026-12-12; dopo un crash vedi P1.24).
 
 (Al 2026-12-02. L'elenco aggiornato di ciò che resta è il **Piano per finire** qui sopra.)
 
@@ -278,7 +281,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 
 ## P1 — Core Engine Performance & ACID Architecture
 
-- [~] **P1.15 `[ENGINE]` On-disk B+tree maintained by writes (P1.6 step 2)** — [code] · **Size:** XL · **Deps:** P1.6
+- [x] **P1.15 `[ENGINE]` On-disk B+tree maintained by writes (P1.6 step 2)** — [code] · **Size:** XL · **Deps:** P1.6
   - **2026-12-01:** un DDL butta gli indici in memoria, quindi dopo un import seguito da `CREATE INDEX` la chiusura
     non scriveva nessun albero e ogni riavvio ricostruiva ogni indice con una scansione: su 5 milioni di righe la
     prima ricerca per chiave costava 1,6 s e +900 MB. Ora la chiusura costruisce gli alberi mancanti (indice, albero,
@@ -355,6 +358,34 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     unsigned above 2^63) compare every result with the plain sort / scan, after restart (~16 pages instead of
     ~130) and after writes. Still open: composite keys, the tree rewritten inside the transaction.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
+  - **2026-12-12, chiusa: l'albero su disco segue le scritture.** Scelta diversa dal "Do" qui sopra, più semplice e
+    con le stesse garanzie: invece di scrivere nell'albero dentro ogni transazione (immagini di pagina, undo, split
+    atomici), le scritture restano nell'overlay in memoria e il checkpoint le fonde nell'albero **copy-on-write**
+    (`bpt_apply` in `src/index/bptree.c`: operazioni ordinate, solo i cammini toccati vengono copiati, n == 0 toglie
+    la chiave; `tree_apply_lazy` in `src/query/memindex.c`, anche per gli alberi con una voce per riga). Le pagine
+    vecchie non cambiano mai: tornano libere solo dopo che il catalogo con le radici nuove è sul disco
+    (`trees_free_garbage`, anche le pagine interne con `executor_trees_garbage_pages`; VACUUM le svuota), quindi una
+    caduta in qualsiasi punto lascia l'albero vecchio o quello nuovo, mai uno a metà. Si ricostruisce per intero solo
+    se le chiavi cambiate superano 1/16 delle righe. Il checkpoint automatico ogni 16 MB di log limita l'overlay
+    (quindi la RSS cresce con le modifiche dall'ultimo checkpoint, non con la dimensione dell'indice). Misure e test
+    (`tests/test_durability.c`, `tests/test_btree.c` `apply_check` contro la forza bruta): checkpoint dopo 4
+    scritture su 60 000 righe = 17 pagine scritte; alberi giusti dopo il riavvio; **caduta di corrente a ogni
+    scrittura di due checkpoint copy-on-write** (236 punti): dopo il recupero gli alberi danno le stesse righe della
+    lettura completa, anche dopo un altro giro di scritture, checkpoint (che riusa le pagine liberate) e riapertura.
+    **Resta fuori, in P1.24:** dopo un arresto non pulito le tabelle scritte dall'ultimo checkpoint ripartono senza
+    alberi (risultati giusti, prima query con una lettura completa).
+
+- [ ] **P1.24 `[ENGINE]` Dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono** — `[code]` · **Size:** `L` · **Deps:** `P1.15`
+  - **Dove:** `src/bridge/db_api.c` (`on_trees_dropped`: il delta del catalogo scritto alla prima scrittura toglie gli
+    alberi della tabella), `src/tx/wal.c` (recupero), `src/query/memindex.c` (overlay).
+  - **Perché:** al recupero si riapplica quel delta, quindi la tabella torna senza alberi e la prima query la legge per
+    intero (su una tabella di qualche GB: secondi e memoria). I risultati sono giusti.
+  - **Fare:** tenere gli alberi del checkpoint nel delta e rifare l'overlay dal log al recupero. I record del log sono a
+    livello di pagina / slot e non dicono la tabella, e l'intestazione della pagina non ha un proprietario: serve la
+    mappa pagina → tabella (catene delle tabelle al recupero, oppure l'id della tabella nei record LOG_INSERT /
+    DELETE / UPDATE). Le immagini "prima" ci sono già per togliere le chiavi vecchie.
+  - **Fatto quando:** dopo `kill -9` a metà di un carico misto, la prima ricerca per chiave su una tabella scritta legge
+    ≤ 4 pagine; caduta di corrente a ogni scrittura del recupero.
 
 - [x] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
   - **2026-12-05, join in pipeline:** ogni combinazione passa subito al passo dopo e alla fine a un "pozzo" (`JoinSink`

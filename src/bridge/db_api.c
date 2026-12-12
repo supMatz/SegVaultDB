@@ -457,6 +457,10 @@ void trees_free_garbage(void) {
     uint64_t lsn = (uint64_t)wal_size(g_db.wal);
     for (int i = 0; i < n; i++) bpt_pages(g_db.bp, roots[i], free_tree_page, &lsn);
     free(roots);
+    uint32_t* pages = NULL;                              // (P1.15) pagine lasciate dagli alberi aggiornati sul posto
+    n = executor_trees_garbage_pages(&pages);
+    for (int i = 0; i < n; i++) bp_free_page_now(g_db.bp, pages[i], lsn);
+    free(pages);
 }
 
 // alberi degli indici in memoria (CHECKPOINT, chiusura): solo senza transazioni aperte

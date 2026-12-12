@@ -1679,14 +1679,96 @@ int main(void) {
             txk_checks(false);
             #undef TXT
         }
+        // P1.15: checkpoint dopo poche scritture: l'albero nuovo è quello vecchio con le sole pagine toccate copiate
+        // (copy-on-write), non una ricostruzione da tutte le chiavi. Anche l'albero con una voce per riga (dupt)
+        CHECK(ok("CHECKPOINT"), "checkpoint that merges the writes so far");
+        {
+            long long p0 = stat_num("pages_written");
+            ok("UPDATE big SET email = 'cow@example.com' WHERE id = 777");
+            ok("INSERT INTO big (id, email, pad) VALUES (50003, 'cow2@example.com', 'p')");
+            ok("UPDATE dupt SET st = 'draft' WHERE id = 3");
+            ok("DELETE FROM dupt WHERE id = 5");
+            CHECK(ok("CHECKPOINT"), "checkpoint after four writes");
+            long long p1 = stat_num("pages_written");
+            printf("on-disk index: checkpoint after 4 writes on trees of 20 000 and 3 000 rows wrote %lld pages\n", p1 - p0);
+            CHECK(p1 - p0 < 60, "copy-on-write update of the trees, not a rebuild (%lld pages)", p1 - p0);
+        }
         db_shutdown();
         CHECK(db_init(TB), "reopen after writes over on-disk indexes");
         ok("USE d");
         CHECK(num("SELECT id FROM big WHERE id = 50001") == 50001 && num("SELECT id FROM big WHERE email = 'upd@example.com'") == 1234 &&
               num("SELECT COUNT(*) FROM big WHERE id = 4321") == 0 && num("SELECT id FROM big WHERE email = 'User17@Example.com'") == 17 &&
               stat_num("in_memory_indexes") == 0, "the tree written at shutdown merges the base and the writes");
+        CHECK(num("SELECT id FROM big WHERE email = 'cow@example.com'") == 777 && num("SELECT COUNT(*) FROM big WHERE email = 'User777@Example.com'") == 0 &&
+              num("SELECT id FROM big WHERE email = 'cow2@example.com'") == 50003 && num("SELECT COUNT(*) FROM dupt WHERE st = 'Published'") == 999 &&
+              num("SELECT COUNT(*) FROM dupt WHERE st = 'draft'") == 1000 && num("SELECT COUNT(*) FROM dupt WHERE st = 'trash'") == 999 &&
+              num("SELECT COUNT(*) FROM dupt WHERE st = 'draft' AND id = 3") == 1, "trees updated in place are right after the restart");
+        ok("DELETE FROM big WHERE id = 50003");                    // i controlli seguenti contano le righe di big
         CHECK(ok("INSERT INTO ai (v) VALUES (3)") && num("SELECT id FROM ai WHERE v = 3") == 102, "AUTO_INCREMENT after the merged tree");
         db_shutdown();
+        // P1.15: caduta di corrente a ogni scrittura di due checkpoint che aggiornano gli alberi copy-on-write. Le
+        // pagine vecchie non cambiano e tornano libere solo dopo il catalogo nuovo: dopo il recupero gli alberi
+        // (vecchi o nuovi) danno le stesse righe della lettura completa, anche dopo un altro giro di scritture
+        {
+            #define TC BASE "_cow"
+            #define SAME(t, col, val) (num("SELECT COUNT(*) FROM " t " WHERE " col " = '" val "'") == num("SELECT COUNT(*) FROM " t "_scan WHERE " col "_scan = '" val "'"))
+            int points = 0, cdone = 0, bad = 0;
+            for (int k = 1; k < 3000 && !cdone && bad < 3; k += (k < 120 ? 1 : 5)) {
+                sh("rm -rf " TC " && cp -r " TB " " TC);
+                remove(POWER_JOURNAL);
+                pid_t pp = fork();
+                if (pp == 0) {
+                    if (!db_init(TC)) _exit(2);
+                    ok("USE d");
+                    ok("SET GLOBAL synchronous = FULL");
+                    if (!ok("UPDATE big SET email = 'pc@example.com' WHERE id = 778") || !ok("DELETE FROM big WHERE id = 779") ||
+                        !ok("INSERT INTO big (id, email, pad) VALUES (50004, 'pc2@example.com', 'p')") ||
+                        !ok("UPDATE dupt SET st = 'trash' WHERE id = 7")) _exit(4);
+                    g_power = true;
+                    g_power_at = k;
+                    ok("CHECKPOINT");
+                    ok("UPDATE big SET email = 'pc3@example.com' WHERE id = 780");
+                    ok("DELETE FROM dupt WHERE id = 8");
+                    ok("CHECKPOINT");                                   // libera le pagine del primo
+                    g_power = false;
+                    _exit(3);
+                }
+                int ps;
+                waitpid(pp, &ps, 0);
+                if (WIFEXITED(ps) && WEXITSTATUS(ps) == 3) cdone = 1;
+                power_restore();
+                CHECK(WIFEXITED(ps) && WEXITSTATUS(ps) != 2 && WEXITSTATUS(ps) != 4, "writes before the power cut at write %d", k);
+                if (!db_init(TC)) { CHECK(false, "restart after a power cut in a checkpoint at write %d: %s", k, db_init_error()); bad++; continue; }
+                ok("USE d");
+                ok("CREATE OR REPLACE VIEW big_scan AS SELECT id, CONCAT(email, '') AS email_scan FROM big");
+                ok("CREATE OR REPLACE VIEW dupt_scan AS SELECT id, CONCAT(st, '') AS st_scan FROM dupt");
+                bool good = true;
+                for (int round = 0; round < 2 && good; round++) {
+                    good = num("SELECT id FROM big WHERE email = 'pc@example.com'") == 778 && num("SELECT COUNT(*) FROM big WHERE id = 779") == 0 &&
+                           num("SELECT id FROM big WHERE email = 'pc2@example.com'") == 50004 && num("SELECT COUNT(*) FROM dupt WHERE st = 'trash' AND id = 7") == 1 &&
+                           SAME("big", "email", "pc3@example.com") && SAME("big", "email", "User780@Example.com") &&
+                           SAME("big", "email", "User779@Example.com") && SAME("dupt", "st", "trash") && SAME("dupt", "st", "draft") &&
+                           num("SELECT SUM(id) FROM big WHERE id BETWEEN 700 AND 900") == num("SELECT SUM(id) FROM big WHERE id + 0 BETWEEN 700 AND 900") &&
+                           num("SELECT COUNT(*) FROM dupt WHERE id BETWEEN 1 AND 20") == num("SELECT COUNT(*) FROM dupt WHERE id + 0 BETWEEN 1 AND 20");
+                    // un altro giro: scrittura, checkpoint (riusa le pagine liberate), riapertura
+                    ok("UPDATE big SET email = 'pc4@example.com' WHERE id = 781");
+                    ok("CHECKPOINT");
+                    db_shutdown();
+                    if (!db_init(TC)) { good = false; break; }
+                    ok("USE d");
+                    good = good && num("SELECT id FROM big WHERE email = 'pc4@example.com'") == 781 && SAME("big", "email", "User781@Example.com");
+                }
+                CHECK(good, "power cut at write %d of a copy-on-write checkpoint: trees agree with the table after recovery", k);
+                if (!good) bad++;
+                db_shutdown();
+                points++;
+            }
+            CHECK(cdone, "the two checkpoints eventually complete without a power cut");
+            printf("on-disk index: power cut in a copy-on-write checkpoint, %d points checked\n", points);
+            sh("rm -rf " TC);
+            #undef SAME
+            #undef TC
+        }
         // P1.15: coda della catena dal catalogo. Dopo un riavvio la prima scrittura parte dall'ultima pagina nota; la
         // mappa dello spazio libero si completa un po' alla volta, poi lo spazio dei DELETE torna utilizzabile
         {

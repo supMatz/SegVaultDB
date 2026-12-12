@@ -120,6 +120,7 @@ bool do_vacuum(int* freed) {
         free(lr);
     }
     { uint32_t* g = NULL; executor_trees_garbage(&g); free(g); }   // liberate qui (non due volte; quelle in uso restano)
+    { uint32_t* g = NULL; executor_trees_garbage_pages(&g); free(g); }
     // una catena interrotta (pagina danneggiata) farebbe sembrare libere le pagine dopo: niente VACUUM
     if (heap_damage(NULL, 0)) {
         heap_damage_clear();
