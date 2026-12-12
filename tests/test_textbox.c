@@ -13,6 +13,7 @@
 uint64_t platform_time_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
 void platform_fill_rect(PlatformWindow* w, Rect r, Color c) { (void)w; (void)r; (void)c; }
 void platform_fill_rect_rounded(PlatformWindow* w, Rect r, Color c, int rad) { (void)w; (void)r; (void)c; (void)rad; }
+bool platform_fill_polygon(PlatformWindow* w, const float* xy, int n, Color c) { (void)w; (void)xy; (void)n; (void)c; return false; }
 void platform_set_clip(PlatformWindow* w, Rect r) { (void)w; (void)r; }
 void platform_reset_clip(PlatformWindow* w) { (void)w; }
 // i pezzi disegnati, registrati quando g_rec (testo e x) per controllare dove cade ogni carattere

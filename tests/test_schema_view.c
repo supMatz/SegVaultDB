@@ -1,0 +1,186 @@
+// Designer (diagramma ER): percorsi delle relazioni e costo di un frame con molte tabelle.
+//  - ogni linea ER è fatta di tratti orizzontali e verticali e parte dal lato di un'entità;
+//  - spostando una tabella di un pixel le linee si muovono di poco (niente salti), e vicino alla
+//    soglia tra percorso a Z e a C l'isteresi impedisce che il percorso cambi a ogni pixel;
+//  - un frame con 300 tabelle chiede alla piattaforma poche migliaia di rettangoli (prima 238 mila:
+//    ventole al massimo), sia con i poligoni disegnati dalla piattaforma sia senza (Windows).
+// Piattaforma finta: conta le chiamate, non disegna niente.
+#include "src/widgets/schema_view.c"
+#include "harness.h"
+#include <time.h>
+
+static long n_fill, n_poly;
+static bool poly_ok = true;
+
+uint64_t platform_time_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
+void platform_fill_rect(PlatformWindow* w, Rect r, Color c) { (void)w; (void)r; (void)c; n_fill++; }
+bool platform_fill_polygon(PlatformWindow* w, const float* xy, int n, Color c) { (void)w; (void)xy; (void)n; (void)c; n_poly++; return poly_ok; }
+void platform_fill_rect_rounded(PlatformWindow* w, Rect r, Color c, int rad) { (void)w; (void)r; (void)c; (void)rad; n_fill++; }
+void platform_draw_rect(PlatformWindow* w, Rect r, Color c, int t) { (void)w; (void)r; (void)c; (void)t; n_fill++; }
+void platform_set_clip(PlatformWindow* w, Rect r) { (void)w; (void)r; }
+void platform_reset_clip(PlatformWindow* w) { (void)w; }
+int platform_draw_text_ex(PlatformWindow* w, const char* t, int len, Point p, Color c, int size, FontStyle st) {
+    (void)w; (void)c; (void)st; (void)p; if (len < 0) len = (int)strlen(t); return size * len / 2; }
+float platform_ui_scale(PlatformWindow* w) { (void)w; return 1; }
+int platform_measure_text_ex(PlatformWindow* w, const char* t, int len, int size, FontStyle st) {
+    (void)w; (void)st; return size * (len < 0 ? (int)strlen(t) : len) / 2; }
+int platform_text_height(PlatformWindow* w, int size, FontStyle st) { (void)w; (void)st; return size + 4; }
+void platform_set_clipboard(PlatformWindow* w, const char* t) { (void)w; (void)t; }
+char* platform_get_clipboard(PlatformWindow* w) { (void)w; return NULL; }
+void platform_set_cursor(PlatformWindow* w, CursorKind c) { (void)w; (void)c; }
+bool platform_read_pixels(PlatformWindow* w, Rect r, uint32_t* px) { (void)w; (void)r; (void)px; return false; }
+
+static void run(const char* sql) {
+    QueryResult* r = db_execute(sql);
+    if (!r || !r->success) printf("setup failed: %s -> %s\n", sql, r ? r->error : "null");
+    db_result_free(r);
+}
+
+static bool near(float a, float b) { return fabsf(a - b) < 0.01f; }
+
+// tratti orizzontali o verticali; estremi sul lato sinistro o destro delle due entità
+static int check_shapes(SchemaView* v) {
+    int bad = 0;
+    for (int k = 0; k < v->m.nr; k++) {
+        const SmRel* r = &v->m.r[k];
+        RelGeo g;
+        rel_geo(v, k, &g);
+        for (int i = 0; i + 1 < g.n; i++)
+            if (!near(g.p[i][0], g.p[i + 1][0]) && !near(g.p[i][1], g.p[i + 1][1])) {
+                if (bad++ < 3) printf("  %s -> %s: oblique segment %d\n", v->m.t[r->child].name, v->m.t[r->parent].name, i);
+            }
+        if (r->child == r->parent) continue;
+        float ax, ay, aw, ah, bx, by, bw, bh;
+        anchor(v, r->child, &ax, &ay, &aw, &ah);
+        anchor(v, r->parent, &bx, &by, &bw, &bh);
+        const float* s = g.p[0];
+        const float* e = g.p[g.n - 1];
+        bool sa = (near(s[0], ax) || near(s[0], ax + aw)) && s[1] >= ay - 0.01f && s[1] <= ay + ah + 0.01f;
+        bool eb = (near(e[0], bx) || near(e[0], bx + bw)) && e[1] >= by - 0.01f && e[1] <= by + bh + 0.01f;
+        if (!sa || !eb) {
+            if (bad++ < 3) printf("  %s -> %s: end not on an entity side\n", v->m.t[r->child].name, v->m.t[r->parent].name);
+        }
+    }
+    return bad;
+}
+
+// il punto della spezzata più lontano dalla volta prima (stesso numero di punti)
+static float moved(const RelGeo* a, const RelGeo* b) {
+    if (a->n != b->n) return 1e9f;
+    float d = fmaxf(fabsf(a->mx - b->mx), fabsf(a->my - b->my));
+    for (int i = 0; i < a->n; i++) d = fmaxf(d, fmaxf(fabsf(a->p[i][0] - b->p[i][0]), fabsf(a->p[i][1] - b->p[i][1])));
+    return d;
+}
+
+// sposta la tabella c a pixel e controlla le relazioni k che la toccano: senza cambio di percorso
+// nessun punto salta; restituisce lo spostamento più grande, conta i cambi di percorso
+static float sweep(SchemaView* v, int c, int dx, int dy, int steps, int* switches) {
+    float worst = 0;
+    RelGeo* prev = calloc((size_t)v->m.nr, sizeof(RelGeo));
+    int* mode = calloc((size_t)v->m.nr, sizeof(int));
+    for (int k = 0; k < v->m.nr; k++) { rel_geo(v, k, &prev[k]); mode[k] = v->ri[k].mode; }
+    for (int s = 0; s < steps; s++) {
+        v->m.t[c].x += dx; v->m.t[c].y += dy;
+        for (int k = 0; k < v->m.nr; k++) {
+            if (v->m.r[k].child != c && v->m.r[k].parent != c) continue;
+            RelGeo g;
+            rel_geo(v, k, &g);
+            if (v->ri[k].mode != mode[k]) (*switches)++;
+            else worst = fmaxf(worst, moved(&prev[k], &g));
+            prev[k] = g;
+            mode[k] = v->ri[k].mode;
+        }
+    }
+    free(prev);
+    free(mode);
+    return worst;
+}
+
+static double frame_ms(SchemaView* v, Rect r, int frames) {
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int f = 0; f < frames; f++) {
+        sEvent e = { .type = EVT_MOUSE_MOVE, .mouse_x = 300 + f * 37, .mouse_y = 200 + f * 23 };
+        schema_view_event(v, &e);
+        schema_view_draw(v, r);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    return ((double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6) / frames;
+}
+
+int main(void) {
+    test_enter_tmpdir();
+    if (system("rm -rf sv_view_test && mkdir -p sv_view_test") != 0) return 1;
+    if (!db_init("sv_view_test")) return 1;
+    run("CREATE DATABASE big");
+    run("USE big");
+    const int N = 300;
+    for (int i = 0; i < N; i++) {
+        char q[400];
+        if (i == 0) snprintf(q, sizeof q, "CREATE TABLE t%03d (id INT PRIMARY KEY, nome VARCHAR(40), descr VARCHAR(80))", i);
+        else snprintf(q, sizeof q, "CREATE TABLE t%03d (id INT PRIMARY KEY, nome VARCHAR(40), a INT, b INT, "
+                      "FOREIGN KEY (a) REFERENCES t%03d(id), FOREIGN KEY (b) REFERENCES t%03d(id))", i, (i - 1) / 2, i / 3);
+        run(q);
+    }
+    run("CREATE TABLE capo (id INT PRIMARY KEY, sopra INT, FOREIGN KEY (sopra) REFERENCES capo(id))");          // anello
+    run("CREATE TABLE ponte (x INT, y INT, PRIMARY KEY (x, y), FOREIGN KEY (x) REFERENCES t001(id), "
+        "FOREIGN KEY (y) REFERENCES t002(id))");                                                               // collegamento
+
+    SchemaView* v = schema_view_create((PlatformWindow*)1);
+    schema_view_set_data_dir(v, "sv_view_test");
+    schema_view_show_db(v, "big", NULL);
+    schema_view_sync(v);
+    Rect area = { 0, 0, 1600, 900 };
+    schema_view_draw(v, area);
+    CHECK(v->loaded && v->m.nt == N + 2, "schema loaded (%d tables)", v->m.nt);
+    CHECK(v->notation == NOT_ER && v->ri != NULL, "ER is the default notation");
+
+    // ── forma dei percorsi, nel layout automatico ──
+    CHECK(check_shapes(v) == 0, "ER relationship lines are orthogonal and start on an entity side");
+
+    // ── continuità: t001 (figlia di t000 due volte, genitore di molte) spostata a pixel in ogni direzione ──
+    int c = -1;
+    for (int i = 0; i < v->m.nt; i++) if (!strcmp(v->m.t[i].name, "t001")) c = i;
+    CHECK(c >= 0, "t001 found");
+    if (c >= 0) {
+        int sw = 0;
+        float w = 0;
+        w = fmaxf(w, sweep(v, c, 1, 0, 700, &sw));
+        w = fmaxf(w, sweep(v, c, 0, 1, 500, &sw));
+        w = fmaxf(w, sweep(v, c, -1, 0, 1400, &sw));
+        w = fmaxf(w, sweep(v, c, 0, -1, 1000, &sw));
+        w = fmaxf(w, sweep(v, c, 1, 1, 600, &sw));
+        CHECK(w <= 8.0f, "dragging a table one pixel moves no line point by more than 8 px (max %.1f)", w);
+        CHECK(check_shapes(v) == 0, "lines stay orthogonal after the drag");
+        int long_sw = sw;
+        // avanti e indietro di un pixel per 200 volte in ogni punto di un tratto: l'isteresi tiene il percorso
+        int flip = 0;
+        for (int s = 0; s < 120; s++) {
+            int before = flip;
+            for (int j = 0; j < 100; j++) sweep(v, c, (j & 1) ? -1 : 1, 0, 1, &flip);
+            if (flip - before > 2) { CHECK(false, "route flips while a table shakes by one pixel (%d changes)", flip - before); break; }
+            sweep(v, c, -3, 0, 1, &flip);
+        }
+        printf("  drag: max step %.1f px, %d route changes over 4200 px\n", w, long_sw);
+    }
+
+    // ── costo di un frame (vista adattata, tutte le 302 tabelle visibili) ──
+    schema_view_draw(v, area);
+    n_fill = n_poly = 0;
+    poly_ok = true;
+    double ms = frame_ms(v, area, 10);
+    long fill = n_fill / 10, poly = n_poly / 10;
+    printf("  frame with polygons from the platform: %.2f ms, %ld rects, %ld polygons\n", ms, fill, poly);
+    CHECK(fill < 6000, "a frame with %d tables draws few rects (%ld)", N, fill);
+    n_fill = n_poly = 0;
+    poly_ok = false;                                     // Windows: i rombi passano dal rasterizzatore
+    ms = frame_ms(v, area, 10);
+    fill = n_fill / 10;
+    printf("  frame without platform polygons: %.2f ms, %ld rects\n", ms, fill);
+    CHECK(fill < 60000, "a frame without platform polygons stays under 60k rects (%ld; before the fix 238k)", fill);
+
+    schema_view_destroy(v);
+    db_shutdown();
+    if (system("rm -rf sv_view_test")) {}
+    return test_summary("schema_view");
+}

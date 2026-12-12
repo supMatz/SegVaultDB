@@ -141,6 +141,10 @@ void platform_draw_rect(PlatformWindow* win, Rect r, Color c, int thickness);
 // rettangolo con angoli arrotondati
 void platform_fill_rect_rounded(PlatformWindow* win, Rect r, Color c, int radius);
 
+// poligono pieno con bordi sfumati (xy: n coppie x, y). Ritorna false se il backend non lo sa fare:
+// allora chi chiama lo rasterizza da sé (ui_fill_polygon).
+bool platform_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c);
+
 // linea tra due punti
 void platform_draw_line(PlatformWindow* win, Point a, Point b, Color c, int thickness);
 

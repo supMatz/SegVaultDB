@@ -54,12 +54,21 @@ static const char* menu_label(int id) {
     }
 }
 
+// ER: dati di una relazione che non cambiano spostando le tabelle (calcolati in measure)
+typedef struct {
+    float hw;            // mezza larghezza del rombo (0 se la figlia è una tabella di collegamento)
+    float gw;            // la più larga tra le relazioni che uniscono le stesse due tabelle
+    int   idx, same;     // posizione tra quelle relazioni, quante sono; per un anello: quale anello
+    int   mode;          // percorso scelto l'ultima volta: 0 nessuno, 1 a Z, 2 a C (isteresi)
+} RelInfo;
+
 struct SchemaView {
     PlatformWindow* win;
     char        data_dir[512];
     char        db[SV_MAX_NAME_LEN];
     SchemaModel m;
     int*        entw;                 // ER: larghezza del rettangolo dell'entità (per tabella)
+    RelInfo*    ri;                   // una per relazione
     bool        loaded, invalid, sizes_dirty, need_fit, had_positions;
     int         notation;
     float       zoom, pan_x, pan_y;
@@ -182,6 +191,7 @@ void schema_view_destroy(SchemaView* v) {
     if (v->view_dirty) save_positions(v);
     sm_free(&v->m);
     free(v->entw);
+    free(v->ri);
     free(v->sql);
     if (v->newdb) widget_destroy((Widget*)v->newdb);
     if (v->exp_path) widget_destroy((Widget*)v->exp_path);
@@ -250,6 +260,8 @@ void schema_view_sync(SchemaView* v) {
     sm_free(&v->m);
     free(v->entw);
     v->entw = NULL;
+    free(v->ri);
+    v->ri = NULL;
     v->loaded = v->db[0] && sm_load(&v->m, v->db);
     v->sel_rel = -1;
     v->sel_table = v->loaded && sel[0] ? sm_find(&v->m, sel) : -1;
@@ -258,6 +270,7 @@ void schema_view_sync(SchemaView* v) {
     v->link_src = -1;
     if (!v->loaded) return;
     v->entw = calloc((size_t)(v->m.nt ? v->m.nt : 1), sizeof(int));
+    v->ri = calloc((size_t)(v->m.nr ? v->m.nr : 1), sizeof(RelInfo));
     char p[600];
     positions_path(v, p, sizeof(p));
     v->had_positions = sm_load_positions(&v->m, p);
@@ -289,6 +302,47 @@ static float diamond_hw(float text_w, float text_h, float hh) {
     return (text_w / 2 + 10) / (k > 0.25f ? k : 0.25f);
 }
 
+static const char* rel_label(const SchemaView* v, const SmRel* r);
+
+static const SchemaModel* rel_sort_m;
+static int rel_pair_cmp(const void* a, const void* b) {
+    const SmRel *p = &rel_sort_m->r[*(const int*)a], *q = &rel_sort_m->r[*(const int*)b];
+    int plo = SV_MIN(p->child, p->parent), phi = SV_MAX(p->child, p->parent);
+    int qlo = SV_MIN(q->child, q->parent), qhi = SV_MAX(q->child, q->parent);
+    if (plo != qlo) return plo < qlo ? -1 : 1;
+    if (phi != qhi) return phi < qhi ? -1 : 1;
+    return *(const int*)a < *(const int*)b ? -1 : 1;
+}
+
+// relazioni tra le stesse due tabelle (linee parallele) e larghezza dei rombi: una volta sola,
+// non a ogni fotogramma; l'ordine (idx) segue quello delle relazioni, che non cambia
+static void measure_rels(SchemaView* v) {
+    int nr = v->m.nr;
+    if (!v->ri || nr == 0) return;
+    int* ord = malloc(sizeof(int) * (size_t)nr);
+    if (!ord) { memset(v->ri, 0, sizeof(RelInfo) * (size_t)nr); return; }
+    float th = (float)platform_text_height(v->win, F_ROW, FONT_UI_BOLD);
+    for (int k = 0; k < nr; k++) {
+        ord[k] = k;
+        const SmRel* r = &v->m.r[k];
+        v->ri[k].hw = v->notation == NOT_ER && !v->m.t[r->child].link
+                    ? diamond_hw((float)tw(v, rel_label(v, r), F_ROW, FONT_UI_BOLD), th, E_DIAM) : 0;
+        v->ri[k].mode = 0;
+    }
+    rel_sort_m = &v->m;
+    qsort(ord, (size_t)nr, sizeof(int), rel_pair_cmp);
+    for (int a = 0; a < nr;) {
+        const SmRel* r = &v->m.r[ord[a]];
+        int lo = SV_MIN(r->child, r->parent), hi = SV_MAX(r->child, r->parent), b = a;
+        float gw = 0;
+        while (b < nr && SV_MIN(v->m.r[ord[b]].child, v->m.r[ord[b]].parent) == lo
+                      && SV_MAX(v->m.r[ord[b]].child, v->m.r[ord[b]].parent) == hi) gw = fmaxf(gw, v->ri[ord[b++]].hw);
+        for (int j = a; j < b; j++) { v->ri[ord[j]].idx = j - a; v->ri[ord[j]].same = b - a; v->ri[ord[j]].gw = gw; }
+        a = b;
+    }
+    free(ord);
+}
+
 static void measure(SchemaView* v) {
     for (int i = 0; i < v->m.nt; i++) {
         SmTable* t = &v->m.t[i];
@@ -317,6 +371,7 @@ static void measure(SchemaView* v) {
             t->h = EH(t) + (n ? 10 + n * E_ROW : 0);
         }
     }
+    measure_rels(v);
 }
 
 // rettangolo a cui si attaccano le relazioni (ER: solo l'entità, senza gli attributi)
@@ -426,7 +481,78 @@ static void rect_exit(float x, float y, float w, float h, float cx, float cy, fl
     *oy = cy + dy * t;
 }
 
-static void diamond_half(SchemaView* v, const SmRel* r, float* hw, float* hh);
+// mezze misure del rombo ER di una relazione (calcolate in measure_rels)
+static void diamond_half(const SchemaView* v, int k, float* hw, float* hh) {
+    *hh = E_DIAM;
+    *hw = v->ri ? v->ri[k].hw : 0;
+}
+
+#define ER_PAD 12.0f     // distanza minima tra un rombo e un'entità
+
+// ER: percorsi ortogonali. Le linee escono dai lati dell'entità (sotto ci sono gli attributi,
+// appesi a sinistra e scritti verso destra) e cambiano con continuità mentre si sposta una tabella.
+//  - a Z, se tra le due entità c'è posto per il rombo: dal lato destro di quella a sinistra
+//    al lato sinistro dell'altra, con il tratto verticale nel corridoio tra le due;
+//  - a C, altrimenti (una sopra l'altra): dal lato sinistro di entrambe, dove non ci sono attributi.
+static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
+    const SmRel* r = &v->m.r[k];
+    RelInfo* ri = &v->ri[k];
+    int same = SV_MAX(1, ri->same);
+    float c = (float)ri->idx - (float)(same - 1) / 2;       // posizione tra le parallele, centrata
+    float ax, ay, aw, ah, bx, by, bw, bh;
+    anchor(v, r->child, &ax, &ay, &aw, &ah);
+    anchor(v, r->parent, &bx, &by, &bw, &bh);
+    bool alink = er_link(v, r->child);
+    float hw = ri->hw, gw = fmaxf(ri->gw, hw);
+    float acy = ay + ah / 2, bcy = by + bh / 2;
+    // L = l'entità a sinistra, R = l'altra
+    bool a_left = ax + aw / 2 <= bx + bw / 2;
+    float lx = a_left ? ax : bx, lw = a_left ? aw : bw, ly = a_left ? ay : by, lh = a_left ? ah : bh;
+    float rx = a_left ? bx : ax, rh = a_left ? bh : ah, ry = a_left ? by : ay;
+    const SmTable* L = &v->m.t[a_left ? r->child : r->parent];
+    float gap = rx - (lx + lw), step = 2 * gw + 12;
+    float need = 2 * ER_PAD + 2 * gw + (float)(same - 1) * step;
+    // isteresi: vicino alla soglia il percorso non salta avanti e indietro
+    float thr = need + (ri->mode == 1 ? 0.0f : ri->mode == 2 ? 24.0f : 12.0f);
+    float ya, yb;
+    if (gap >= thr) {
+        ri->mode = 1;
+        float yl = ly + lh / 2, yr = ry + rh / 2;
+        // parallele senza incroci: scendendo verso destra, la più esterna è quella più in alto
+        float sg = yr > yl ? -1.0f : 1.0f;
+        float ol = fmaxf(-lh / 2 + 4, fminf(lh / 2 - 4, sg * c * 6)), orr = fmaxf(-rh / 2 + 4, fminf(rh / 2 - 4, sg * c * 6));
+        yl += ol; yr += orr;
+        // corridoio: a metà, oppure dopo gli attributi di L se la linea scende accanto ad essi
+        float base = (lx + lw + rx) / 2;
+        float lim = rx - ER_PAD - hw - (float)(same - 1) * step / 2;
+        float far = fmaxf(base, fminf((float)(L->x + L->w) + ER_PAD + hw, lim));
+        float wgt = fmaxf(0, fminf(1, (yr - (ly + lh)) / 24));
+        float X = base + wgt * (far - base) + c * step;
+        float pts[4][2] = { { lx + lw, yl }, { X, yl }, { X, yr }, { rx, yr } };
+        if (a_left) memcpy(g->p, pts, sizeof(pts));
+        else for (int i = 0; i < 4; i++) { g->p[i][0] = pts[3 - i][0]; g->p[i][1] = pts[3 - i][1]; }
+        g->n = 4;
+        if (alink) g->p[0][1] = acy;          // dal vertice del rombo dell'entità
+        g->mx = X;
+        g->my = (g->p[0][1] + g->p[3][1]) / 2;
+        return;
+    }
+    ri->mode = 2;
+    // a C sul lato sinistro: le più esterne aprono di più, così non si incrociano
+    bool a_up = acy <= bcy;
+    float s = c * 6;
+    ya = acy + (a_up ? -s : s);
+    yb = bcy + (a_up ? s : -s);
+    ya = fmaxf(ay + 4, fminf(ay + ah - 4, ya));
+    yb = fmaxf(by + 4, fminf(by + bh - 4, yb));
+    if (alink) ya = acy;
+    float X = fminf(ax, bx) - ER_PAD - gw - (float)ri->idx * step;
+    float pts[4][2] = { { ax, ya }, { X, ya }, { X, yb }, { bx, yb } };
+    memcpy(g->p, pts, sizeof(pts));
+    g->n = 4;
+    g->mx = X;
+    g->my = (ya + yb) / 2;
+}
 
 static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
     const SmRel* r = &v->m.r[k];
@@ -434,9 +560,7 @@ static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
     anchor(v, r->child, &ax, &ay, &aw, &ah);
     anchor(v, r->parent, &bx, &by, &bw, &bh);
     if (r->child == r->parent) {     // anello sull'angolo in alto a destra
-        int nth = 0;
-        for (int i = 0; i < k; i++) nth += v->m.r[i].child == r->child && v->m.r[i].parent == r->child;
-        float o = (float)nth * 16;
+        float o = (float)(v->ri ? v->ri[k].idx : 0) * 16;
         g->n = 5;
         float y0 = ay + fminf(14, ah / 3), xr = ax + aw + 34 + o, yt = ay - 30 - o, xl = ax + aw - 30 - o;
         float pts[5][2] = { { ax + aw, y0 }, { xr, y0 }, { xr, yt }, { xl, yt }, { xl, ay } };
@@ -445,31 +569,10 @@ static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
         g->my = yt;
         return;
     }
-    // più relazioni tra le stesse tabelle: linee parallele
-    int same = 0, idx = 0;
-    for (int i = 0; i < v->m.nr; i++) {
-        const SmRel* q = &v->m.r[i];
-        bool pair = (q->child == r->child && q->parent == r->parent) || (q->child == r->parent && q->parent == r->child);
-        if (!pair) continue;
-        if (i < k) idx++;
-        same++;
-    }
+    if (v->notation == NOT_ER && v->ri) { rel_geo_er(v, k, g); return; }
+    // UML: linea dritta tra i centri; più relazioni tra le stesse tabelle: linee parallele
+    int same = v->ri ? SV_MAX(1, v->ri[k].same) : 1, idx = v->ri ? v->ri[k].idx : 0;
     float acx = ax + aw / 2, acy = ay + ah / 2, bcx = bx + bw / 2, bcy = by + bh / 2;
-    if (v->notation == NOT_ER && fabsf(bcx - acx) < fabsf(bcy - acy)) {
-        // ER, una sopra l'altra: a gomito dal lato destro, così la linea non passa sugli attributi
-        const SmTable *A = &v->m.t[r->child], *B = &v->m.t[r->parent];
-        float hw = 0, hh;
-        if (!er_link(v, r->child)) diamond_half((SchemaView*)v, r, &hw, &hh);
-        float xr = (float)SV_MAX(A->x + A->w, B->x + B->w) + 30 + hw + (float)idx * 18;
-        float ya = acy + ((float)idx - (float)(same - 1) / 2) * 6, yb = bcy + ((float)idx - (float)(same - 1) / 2) * 6;
-        g->n = 4;
-        float pts[4][2] = { { ax + aw, ya }, { xr, ya }, { xr, yb }, { bx + bw, yb } };
-        memcpy(g->p, pts, sizeof(pts));
-        if (er_link(v, r->child)) g->p[0][1] = acy;
-        g->mx = xr;
-        g->my = (ya + yb) / 2;
-        return;
-    }
     float dx = bcx - acx, dy = bcy - acy, len = sqrtf(dx * dx + dy * dy);
     if (len < 1) { dx = 1; dy = 0; len = 1; }
     dx /= len; dy /= len;
@@ -480,11 +583,6 @@ static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
     g->n = 2;
     rect_exit(ax, ay, aw, ah, sax, say, dx, dy, &g->p[0][0], &g->p[0][1]);
     rect_exit(bx, by, bw, bh, sbx, sby, -dx, -dy, &g->p[1][0], &g->p[1][1]);
-    if (er_link(v, r->child)) {      // uscita dal rombo, dal centro
-        float t = 1.0f / (fabsf(dx) / (aw / 2) + fabsf(dy) / (ah / 2));
-        g->p[0][0] = acx + dx * t;
-        g->p[0][1] = acy + dy * t;
-    }
     g->mx = (g->p[0][0] + g->p[1][0]) / 2;
     g->my = (g->p[0][1] + g->p[1][1]) / 2;
 }
@@ -507,10 +605,6 @@ static const char* rel_label(const SchemaView* v, const SmRel* r) {
     return n;
 }
 
-static void diamond_half(SchemaView* v, const SmRel* r, float* hw, float* hh) {
-    *hh = E_DIAM;
-    *hw = diamond_hw((float)tw(v, rel_label(v, r), F_ROW, FONT_UI_BOLD), (float)platform_text_height(v->win, F_ROW, FONT_UI_BOLD), *hh);
-}
 
 static float seg_dist(float px, float py, float ax, float ay, float bx, float by) {
     float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
@@ -542,7 +636,7 @@ static int rel_at(SchemaView* v, int sx, int sy) {
                          (float)SX(v, g.p[s + 1][0]), (float)SY(v, g.p[s + 1][1])) < 6) return k;
         if (v->notation == NOT_ER && !er_link(v, v->m.r[k].child)) {
             float hw, hh;
-            diamond_half(v, &v->m.r[k], &hw, &hh);
+            diamond_half(v, k, &hw, &hh);
             float dx = fabsf(WX(v, sx) - g.mx) / hw, dy = fabsf(WY(v, sy) - g.my) / hh;
             if (dx + dy <= 1) return k;
         }
@@ -725,10 +819,29 @@ static void canvas_line(SchemaView* v, float x0, float y0, float x1, float y1, f
     ui_line(v->win, x0 + d[0] * t0, y0 + d[1] * t0, x0 + d[0] * t1, y0 + d[1] * t1, th, c);
 }
 
+// rettangolo (in pixel) che contiene un rettangolo del diagramma più un margine: tocca la tela?
+static bool on_canvas(const SchemaView* v, float x0, float y0, float x1, float y1, float margin) {
+    float m = margin * v->zoom;
+    return (float)SX(v, x1) + m >= (float)v->canvas.x && (float)SX(v, x0) - m <= (float)(v->canvas.x + v->canvas.w)
+        && (float)SY(v, y1) + m >= (float)v->canvas.y && (float)SY(v, y0) - m <= (float)(v->canvas.y + v->canvas.h);
+}
+
+// la relazione (linee, rombo, cardinalità) cade almeno in parte nell'area visibile?
+static bool rel_visible(const SchemaView* v, int k, const RelGeo* g) {
+    float x0 = g->mx, y0 = g->my, x1 = g->mx, y1 = g->my;
+    for (int s = 0; s < g->n; s++) {
+        x0 = fminf(x0, g->p[s][0]); y0 = fminf(y0, g->p[s][1]);
+        x1 = fmaxf(x1, g->p[s][0]); y1 = fmaxf(y1, g->p[s][1]);
+    }
+    float hw = v->ri ? v->ri[k].hw : 0;
+    return on_canvas(v, fminf(x0, g->mx - hw), fminf(y0, g->my - E_DIAM), fmaxf(x1, g->mx + hw), fmaxf(y1, g->my + E_DIAM), 50);
+}
+
 static void draw_rel(SchemaView* v, int k) {
     const SmRel* r = &v->m.r[k];
     RelGeo g;
     rel_geo(v, k, &g);
+    if (!rel_visible(v, k, &g)) return;
     bool sel = k == v->sel_rel, hov = k == v->hover_rel;
     Color c = sel ? TH_ACCENT : hov ? TH_TEXT : TH_TEXT_DIM;
     float th = fmaxf(1.0f, v->zoom * (sel ? 2.2f : 1.4f));
@@ -736,10 +849,6 @@ static void draw_rel(SchemaView* v, int k) {
         canvas_line(v, (float)SX(v, g.p[s][0]), (float)SY(v, g.p[s][1]), (float)SX(v, g.p[s + 1][0]), (float)SY(v, g.p[s + 1][1]), th, c);
     float ax = g.p[0][0], ay = g.p[0][1], bx = g.p[g.n - 1][0], by = g.p[g.n - 1][1];
     float adx = g.p[1][0] - ax, ady = g.p[1][1] - ay, bdx = g.p[g.n - 2][0] - bx, bdy = g.p[g.n - 2][1] - by;
-    if (g.n == 4) {   // a gomito: le cardinalità accanto al tratto verticale, vicino agli angoli
-        ax = g.p[1][0]; ay = g.p[1][1]; adx = 0; ady = g.p[2][1] - ay;
-        bx = g.p[2][0]; by = g.p[2][1]; bdx = 0; bdy = g.p[1][1] - by;
-    }
     Color lc = sel ? TH_ACCENT_TEXT : TH_TEXT_MUTED;
     float cax, cay, caw, cah, pbx, pby, pbw, pbh;
     anchor(v, r->child, &cax, &cay, &caw, &cah);
@@ -763,7 +872,7 @@ static void draw_rel(SchemaView* v, int k) {
         card_label(v, ax, ay, adx, ady, r->optional ? "(0,1)" : "(1,1)", lc, cax, cay, caw, cah);
         card_label(v, bx, by, bdx, bdy, r->one_to_one ? "(0,1)" : "(0,N)", lc, pbx, pby, pbw, pbh);
         float hw, hh;
-        diamond_half(v, r, &hw, &hh);
+        diamond_half(v, k, &hw, &hh);
         float cx = (float)SX(v, g.mx), cy = (float)SY(v, g.my), w = hw * v->zoom, h = hh * v->zoom;
         float outer[8] = { cx - w - 1, cy, cx, cy - h - 1, cx + w + 1, cy, cx, cy + h + 1 };
         float inner[8] = { cx - w + 1.5f, cy, cx, cy - h + 1.2f, cx + w - 1.5f, cy, cx, cy + h - 1.2f };
@@ -968,6 +1077,8 @@ static void draw_diagram(SchemaView* v) {
     for (int k = 0; k < v->m.nr; k++) if (k != v->sel_rel) draw_rel(v, k);
     if (v->sel_rel >= 0 && v->sel_rel < v->m.nr) draw_rel(v, v->sel_rel);
     for (int i = 0; i < v->m.nt; i++) {
+        const SmTable* t = &v->m.t[i];
+        if (!on_canvas(v, (float)t->x, (float)t->y, (float)(t->x + t->w), (float)(t->y + t->h), 40)) continue;
         bool sel = i == v->sel_table, hov = i == v->hover_table && v->drag == DRAG_NONE;
         bool target = v->drag == DRAG_LINK && i == v->link_target;
         if (v->notation == NOT_UML) draw_table_uml(v, i, sel, hov, target);
@@ -994,7 +1105,7 @@ static void diagram_bounds(SchemaView* v, float* x0, float* y0, float* x1, float
         }
         if (v->notation == NOT_ER && !er_link(v, v->m.r[k].child)) {
             float hw, hh;
-            diamond_half(v, &v->m.r[k], &hw, &hh);
+            diamond_half(v, k, &hw, &hh);
             *x0 = fminf(*x0, g.mx - hw); *x1 = fmaxf(*x1, g.mx + hw);
             *y0 = fminf(*y0, g.my - hh); *y1 = fmaxf(*y1, g.my + hh);
         }

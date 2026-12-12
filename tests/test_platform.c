@@ -151,6 +151,24 @@ static void test_scale(PlatformWindow* w) {
     platform_set_ui_scale(w, 1.0f);
 }
 
+// poligono con antialiasing via XRender (rombi del Designer): pieno dentro, vuoto fuori, bordo sfumato
+static void test_polygon(PlatformWindow* w) {
+    platform_clear(w, (Color){0, 0, 0, 255});
+    const float xy[] = { 20, 4, 36, 20, 20, 36, 4, 20 };          // rombo centrato in (20,20)
+    CHECK(platform_fill_polygon(w, xy, 4, (Color){255, 255, 255, 255}), "polygon not drawn by XRender");
+    uint32_t px[40 * 40];
+    CHECK(platform_read_pixels(w, (Rect){0, 0, 40, 40}, px), "read_pixels");
+    unsigned in = px[20 * 40 + 20] & 0xff, out = px[5 * 40 + 5] & 0xff, out2 = px[35 * 40 + 35] & 0xff;
+    int partial = 0;
+    for (int i = 0; i < 40 * 40; i++) { unsigned g = px[i] & 0xff; if (g > 20 && g < 235) partial++; }
+    CHECK(in == 255 && out == 0 && out2 == 0, "diamond pixels: inside %u, outside %u %u", in, out, out2);
+    CHECK(partial > 10, "diamond edges are not antialiased (%d partial pixels)", partial);
+    // semitrasparente sopra il nero: circa metà
+    platform_clear(w, (Color){0, 0, 0, 255});
+    platform_fill_polygon(w, xy, 4, (Color){255, 255, 255, 128});
+    CHECK(platform_read_pixels(w, (Rect){20, 20, 1, 1}, px) && abs((int)(px[0] & 0xff) - 128) <= 3, "alpha polygon %u", px[0] & 0xff);
+}
+
 int main(void) {
     Display* probe = XOpenDisplay(NULL);
     if (!probe) { printf("test_platform: no X display, skipped\n"); return 0; }
@@ -160,6 +178,7 @@ int main(void) {
     if (!w) { printf("FAIL window\n"); return 1; }
     test_input(w);
     test_scale(w);
+    test_polygon(w);
     platform_window_destroy(w);
     printf("test_platform: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
