@@ -80,10 +80,177 @@ static int overwrite_check(void) {
     return bad;
 }
 
+// ── P1.15: bpt_apply (aggiornamento copy-on-write) contro un modello in memoria ──
+#define AM 40000                                          // chiavi possibili
+typedef struct { int n; RID r[4]; } AVal;                 // n = 0: chiave assente
+static AVal g_model[AM];
+static char g_akey[AM][200];
+
+static void akey_init(void) {
+    for (int i = 0; i < AM; i++) {
+        int pad = (i * 37) % 150;                            // lunghezze diverse: pagine con numeri di voci diversi
+        int l = snprintf(g_akey[i], sizeof(g_akey[i]), "a%08d", i);
+        memset(g_akey[i] + l, 'x', (size_t)pad);
+        g_akey[i][l + pad] = 0;
+    }
+}
+
+static bool rids_eq(const RID* a, const RID* b, int n) {          // campo per campo (RID ha byte di riempimento)
+    for (int q = 0; q < n; q++) if (a[q].page_id != b[q].page_id || a[q].slot_id != b[q].slot_id) return false;
+    return true;
+}
+typedef struct { int next, bad, n; } ACmp;
+static bool acmp_fn(void* ctx, const char* key, const RID* r, int n) {
+    ACmp* c = ctx;
+    while (c->next < AM && g_model[c->next].n == 0) c->next++;
+    if (c->next >= AM || strcmp(key, g_akey[c->next]) || n != g_model[c->next].n ||
+        !rids_eq(r, g_model[c->next].r, n)) { if (getenv("ADBG")) printf("diverge: got %.12s n=%d, want %.12s n=%d\n", key, n, c->next < AM ? g_akey[c->next] : "-", c->next < AM ? g_model[c->next].n : -1); c->bad++; return false; }
+    c->next++;
+    c->n++;
+    return true;
+}
+// l'albero contiene esattamente le chiavi del modello
+static bool tree_eq_model(BufferPool* bp, uint32_t root) {
+    ACmp c = { 0, 0, 0 };
+    if (!bpt_iterate(bp, root, acmp_fn, &c) || c.bad) return false;
+    while (c.next < AM && g_model[c.next].n == 0) c.next++;
+    return c.next == AM;
+}
+
+// tutte le chiavi presenti alla stessa profondità (albero bilanciato); -1 se no
+static int tree_depth(BufferPool* bp, uint32_t root) {
+    int d = -1;
+    for (int i = 0; i < AM; i++) {
+        if (!g_model[i].n) continue;
+        RID* r = NULL; int n = 0, reads = 0;
+        int f = bpt_lookup(bp, root, g_akey[i], &r, &n, &reads);
+        free(r);
+        if (f != 1) return -1;
+        if (d < 0) d = reads; else if (d != reads) return -1;
+    }
+    return d < 0 ? 0 : d;                                // albero vuoto: bilanciato
+}
+
+static int tree_pages(BufferPool* bp, uint32_t root) { g_pages = 0; return bpt_pages(bp, root, count_page, NULL) ? g_pages : -1; }
+
+static void free_list(BufferPool* bp, uint32_t* f, int nf) { for (int q = 0; q < nf; q++) bp_free_page_now(bp, f[q], 1); free(f); }
+
+static void apply_check(void) {
+    const char* path = "sv_bptree_apply.db";
+    remove(path);
+    int fd = sv_open(path, SV_O_RDWR | SV_O_CREAT | SV_O_TRUNC, 0600);
+    if (fd < 0) { check(0, "open apply db", 0); return; }
+    BufferPool* bp = bp_create(16, fd);
+    akey_init();
+    memset(g_model, 0, sizeof g_model);
+    uint32_t root = 0, nr = 0, *fr = NULL;
+    int nf = 0, wr = 0;
+    check(bpt_build(bp, NULL, 0, 1, &root, NULL) == SV_OK, "apply: empty tree", 0);
+    int pages = tree_pages(bp, root);
+    static BptEntry ops[AM];
+    static AVal opv[AM];
+    srand(4242);
+    long maxw1 = 0;
+    for (int round = 0; round < 400; round++) {
+        // fasi: crescita, rimescolamento, svuotamento quasi completo, ricrescita, cancellazione di tutto
+        int phase = round < 120 ? 0 : round < 220 ? 1 : round < 300 ? 2 : round < 380 ? 0 : 3;
+        int batch = phase == 3 ? AM : (rand() % 4 == 0 ? 1 + rand() % 3 : rand() % 8 == 0 ? 500 + rand() % 1500 : 1 + rand() % 120);
+        int nops = 0, start = phase == 3 ? 0 : rand() % AM;
+        int step = phase == 3 ? 1 : 1 + rand() % 7;
+        for (int k = 0, i = start; k < batch && i < AM; k++, i += step) {
+            int put = phase == 0 ? rand() % 10 < 8 : phase == 1 ? rand() % 2 : phase == 2 ? rand() % 10 < 1 : 0;
+            AVal v = { 0 };
+            if (put) {
+                v.n = 1 + rand() % 4;
+                for (int q = 0; q < v.n; q++) v.r[q] = (RID){ (uint32_t)(round * 10 + q), (uint16_t)i };
+            }
+            opv[nops] = v;
+            ops[nops] = (BptEntry){ g_akey[i], opv[nops].r, v.n };
+            nops++;
+        }
+        bool snapshot = round % 25 == 0;                     // l'albero vecchio resta intero finché non si libera
+        static AVal old[AM];
+        if (snapshot) memcpy(old, g_model, sizeof g_model);
+        int rc = bpt_apply(bp, root, ops, nops, 1, &nr, &fr, &nf, &wr);
+        check(rc == SV_OK, "apply: SV_OK", round);
+        if (rc != SV_OK) break;
+        for (int k = 0; k < nops; k++) g_model[atoi(ops[k].key + 1)] = opv[k];
+        if (snapshot && nr != root) {
+            static AVal now[AM];
+            memcpy(now, g_model, sizeof g_model);
+            memcpy(g_model, old, sizeof g_model);
+            check(tree_eq_model(bp, root), "apply: old tree unchanged", round);
+            memcpy(g_model, now, sizeof g_model);
+        }
+        int np = tree_pages(bp, nr);
+        check(np == pages + wr - nf, "apply: pages = old + written - replaced", round);
+        pages = np;
+        free_list(bp, fr, nf);
+        root = nr;
+        if (nops == 1) { if (wr > maxw1) maxw1 = wr; }
+        if (round % 5 == 0 || phase == 3 || nops == 1) {
+            check(tree_eq_model(bp, root), "apply: tree = model", round);
+            check(tree_depth(bp, root) >= 0, "apply: balanced", round);
+        }
+    }
+    check(tree_eq_model(bp, root) && tree_pages(bp, root) == 1, "apply: everything deleted = one empty leaf", pages);
+    // carico grande, poi inserimenti singoli: poche pagine riscritte (il cammino, più uno split)
+    int nops = 0;
+    for (int i = 0; i < AM; i += 2) {
+        g_model[i].n = 1; g_model[i].r[0] = (RID){ 7, (uint16_t)i };
+        ops[nops++] = (BptEntry){ g_akey[i], g_model[i].r, 1 };
+    }
+    check(bpt_apply(bp, root, ops, nops, 1, &nr, &fr, &nf, &wr) == SV_OK, "apply: bulk load", nops);
+    free_list(bp, fr, nf);
+    root = nr;
+    int depth = tree_depth(bp, root), worst = 0;
+    pages = tree_pages(bp, root);
+    for (int i = 1; i < AM; i += 97) {
+        g_model[i].n = 1; g_model[i].r[0] = (RID){ 9, (uint16_t)i };
+        BptEntry one = { g_akey[i], g_model[i].r, 1 };
+        if (bpt_apply(bp, root, &one, 1, 1, &nr, &fr, &nf, &wr) != SV_OK) { check(0, "apply: single insert", i); break; }
+        int np = tree_pages(bp, nr);
+        check(np == pages + wr - nf, "apply: single insert page balance", i);
+        pages = np;
+        free_list(bp, fr, nf);
+        root = nr;
+        if (wr > worst) worst = wr;
+    }
+    check(depth > 1 && worst <= 2 * depth + 1, "apply: single insert rewrites O(depth) pages", worst);
+    check(tree_eq_model(bp, root) && tree_depth(bp, root) == depth, "apply: same depth after single inserts", depth);
+    // riempimento: non molto peggio di un albero ricostruito da capo
+    static BptEntry all[AM];
+    int na = 0;
+    for (int i = 0; i < AM; i++) if (g_model[i].n) all[na++] = (BptEntry){ g_akey[i], g_model[i].r, g_model[i].n };
+    uint32_t fresh = 0;
+    int fpages = 0;
+    check(bpt_build(bp, all, na, 1, &fresh, &fpages) == SV_OK, "apply: rebuild for comparison", na);
+    check(pages <= fpages * 2 + 2, "apply: fill factor", pages);
+    // rifiuti: nessuna pagina allocata, albero com'era
+    int free0 = bp_free_count(bp);
+    BptEntry bad2[2] = { { g_akey[5], g_model[0].r, 1 }, { g_akey[3], g_model[0].r, 1 } };
+    check(bpt_apply(bp, root, bad2, 2, 1, &nr, &fr, &nf, &wr) == SV_ERR && nr == root && !fr, "apply: unsorted ops refused", 0);
+    static char longk[BPT_MAX_KEY + 10];
+    memset(longk, 'z', sizeof(longk) - 1);
+    BptEntry bad1 = { longk, g_model[0].r, 1 };
+    check(bpt_apply(bp, root, &bad1, 1, 1, &nr, &fr, &nf, &wr) == SV_FULL && nr == root, "apply: key too long refused", 0);
+    check(bp_free_count(bp) == free0 && tree_eq_model(bp, root), "apply: refusals leave nothing behind", 0);
+    // dopo il flush e lo svuotamento della cache l'albero si rilegge dal disco
+    check(bp_flush_all(bp) == SV_OK, "apply: flush", 0);
+    bp_remove_all(bp);
+    check(tree_eq_model(bp, root), "apply: tree read back from disk", 0);
+    printf("apply: depth %d, %d pages (rebuild %d), single insert rewrites at most %d pages\n", depth, pages, fpages, worst);
+    (void)maxw1;
+    bp_destroy(bp);
+    sv_close(fd);
+    remove(path);
+}
+
 int main(void) {
     if (overwrite_check()) { printf("FAIL: page_overwrite_slot\n"); return 1; }
     if (crc_check()) { printf("FAIL: page CRC differs from the reference CRC-32C\n"); return 1; }
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
+    apply_check();
     const char* path = "sv_bptree_test.db";
     remove(path);
     int fd = sv_open(path, SV_O_RDWR | SV_O_CREAT | SV_O_TRUNC, 0600);

@@ -2,6 +2,14 @@
 
 ## Non rilasciato
 
+- **Gli indici su disco seguono le scritture** (P1.15 chiusa): dopo la prima scrittura una tabella usava l'indice su
+  disco più un elenco in memoria delle modifiche, e al checkpoint ogni albero toccato veniva riscritto da capo. Ora il
+  checkpoint fonde le modifiche nell'albero esistente copiando solo i cammini toccati: dopo 4 scritture su una tabella
+  di 60 000 righe scrive 17 pagine invece di tutto l'indice. Le pagine vecchie non vengono mai sovrascritte e tornano
+  libere solo dopo che il catalogo nuovo è salvato. Così una caduta di corrente in qualsiasi punto del checkpoint lascia
+  l'albero vecchio o quello nuovo, mai uno a metà: il test la prova a ogni scrittura (236 punti). L'albero si
+  ricostruisce da capo solo se è cambiata più di una chiave su 16. Limite: dopo un arresto non pulito le tabelle
+  scritte dall'ultimo checkpoint ripartono senza indice su disco, e la prima query le legge per intero (P1.24).
 - **Log binario e replica MySQL** (P4.4, fase 3: P4.4 chiusa): `SET GLOBAL log_bin = ON` (resta acceso anche dopo il
   riavvio) scrive un binlog nel formato di MySQL 8 in `<dati>/binlog/binlog.000001`, con `binlog.index`, eventi a
   righe (ROW) e CRC32. Ogni transazione finisce nel file solo al COMMIT: BEGIN, TABLE_MAP e WRITE/UPDATE/DELETE_ROWS

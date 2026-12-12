@@ -176,6 +176,7 @@ int  executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing);
 int  executor_trees_shrink(ExecCtx* ctx, uint64_t lsn, size_t over);
 size_t executor_index_bytes(void);
 int  executor_trees_garbage(uint32_t** roots);
+int  executor_trees_garbage_pages(uint32_t** pages);   // pagine lasciate dagli aggiornamenti copy-on-write (P1.15)
 void executor_trees_drop_all(Catalog* c);
 void executor_trees_count(Catalog* c);
 int  executor_lazy_roots(uint32_t** roots);     // basi su disco degli indici pigri in memoria (P1.15)

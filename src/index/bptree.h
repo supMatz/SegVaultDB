@@ -2,10 +2,11 @@
 #define BPTREE_H
 
 /*
-SCOPO: indici B+tree su disco, di sola lettura (P1.6, passo 1).
+SCOPO: indici B+tree su disco (P1.6, P1.15).
        Un albero si costruisce in una volta dalle chiavi già ordinate (bottom-up: nessuno split), al checkpoint,
-       dall'indice in memoria della tabella; non si modifica mai: la prima scrittura sulla tabella lo invalida
-       (vedi executor.c, "alberi su disco") e il checkpoint successivo ne scrive uno nuovo.
+       dall'indice in memoria della tabella. Le pagine di un albero non si modificano mai: al checkpoint le chiavi
+       cambiate entrano con bpt_apply, che riscrive in pagine nuove solo i nodi sul loro cammino (copy-on-write) e
+       condivide il resto con l'albero vecchio, che resta leggibile finché qualcuno lo usa.
        Pagine con PAGE_FLAG_INDEX (foglie) o PAGE_FLAG_INDEX | PAGE_FLAG_INNER (nodi interni), voci negli slot
        della pagina in ordine di chiave:
          foglia:  [u16 lunghezza chiave][chiave][u16 numero di RID][RID: u32 pagina + u16 slot]...
@@ -53,6 +54,15 @@ bool bpt_iterate(BufferPool* bp, uint32_t root, bool (*fn)(void* ctx, const char
 // ferma la visita. false se una pagina non si legge
 bool bpt_range(BufferPool* bp, uint32_t root, const char* lo, const char* hi, bool desc,
                bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx);
+
+// P1.15: aggiornamento copy-on-write. ops in ordine di chiave (key_cmp), chiavi distinte: n > 0 mette la chiave con
+// quei RID (o li sostituisce), n == 0 la toglie (se c'è). Le pagine dell'albero vecchio non cambiano: le nuove restano
+// sporche nella cache e condividono con il vecchio i sottoalberi senza modifiche. *newroot = radice nuova (root se
+// nops == 0); *freed (malloc'd) / *nfreed = pagine del vecchio che il nuovo non usa più, da liberare quando nessuno
+// legge più il vecchio; *written = pagine nuove (può essere NULL). SV_OK; SV_FULL chiave o lista troppo lunga;
+// SV_ERR ops non ordinate, albero illeggibile o memoria: in entrambi i casi nessuna pagina resta allocata
+int bpt_apply(BufferPool* bp, uint32_t root, const BptEntry* ops, int nops, uint64_t lsn,
+              uint32_t* newroot, uint32_t** freed, int* nfreed, int* written);
 
 // chiama fn per ogni pagina dell'albero (liberazione, VACUUM). false se una pagina non si legge
 bool bpt_pages(BufferPool* bp, uint32_t root, void (*fn)(void* ctx, uint32_t page), void* ctx);

@@ -389,3 +389,279 @@ bool bpt_range(BufferPool* bp, uint32_t root, const char* lo, const char* hi, bo
     Range q = { lo, lo ? strlen(lo) : 0, hi, hi ? strlen(hi) : 0, desc, fn, ctx };
     return range_page(bp, root, 0, &q) >= 0;
 }
+
+// ── aggiornamento copy-on-write (P1.15) ─────────────────────────
+// Si riscrivono solo le pagine sul cammino delle chiavi cambiate: ogni nodo toccato diventa una o più pagine nuove,
+// i sottoalberi senza modifiche restano condivisi con l'albero vecchio, che non cambia mai (chi lo legge ancora
+// continua a vederlo intero; un errore lascia tutto com'era, basta restituire le pagine nuove).
+
+#define BPT_PAGE_CAP  ((size_t)(SV_PAGE_SIZE - SV_PAGE_HEADER_SIZE))
+#define BPT_UNDERFLOW (BPT_PAGE_CAP / 4)                 // un gruppo riscritto sotto questa soglia assorbe un vicino
+
+typedef struct {                                         // voci copiate (foglia o interne), in ordine di chiave
+    uint8_t*  buf;
+    int       nb, capb;
+    int*      off;
+    int       n, cap;
+    size_t    bytes;                                     // spazio che occupano in una pagina (voce + slot)
+} Recs;
+
+static void recs_free(Recs* r) { free(r->buf); free(r->off); memset(r, 0, sizeof *r); }
+static uint16_t recs_len(const Recs* r, int i) { return (uint16_t)((i + 1 < r->n ? r->off[i + 1] : r->nb) - r->off[i]); }
+static const uint8_t* recs_at(const Recs* r, int i) { return r->buf + r->off[i]; }
+
+static bool recs_add(Recs* r, const uint8_t* rec, uint16_t len) {
+    if (!grow_any((void**)&r->buf, &r->capb, r->nb + len, 1) ||
+        !grow_any((void**)&r->off, &r->cap, r->n + 1, sizeof(int))) return false;
+    memcpy(r->buf + r->nb, rec, len);
+    r->off[r->n++] = r->nb;
+    r->nb += len;
+    r->bytes += (size_t)len + SV_SLOT_ENTRY_SIZE;
+    return true;
+}
+
+static void recs_pop(Recs* r) {
+    r->n--;
+    r->bytes -= (size_t)(r->nb - r->off[r->n]) + SV_SLOT_ENTRY_SIZE;
+    r->nb = r->off[r->n];
+}
+
+// voce interna (chiave, figlio)
+static bool recs_add_child(Recs* r, const uint8_t* key, uint16_t klen, uint32_t page) {
+    uint8_t rec[2 + BPT_MAX_KEY + 4];
+    put16(rec, klen);
+    memcpy(rec + 2, key, klen);
+    put32(rec + 2 + klen, page);
+    return recs_add(r, rec, (uint16_t)(2 + klen + 4));
+}
+
+typedef struct {
+    BufferPool*     bp;
+    uint64_t        lsn;
+    const BptEntry* ops;
+    const size_t*   olen;
+    uint32_t*       fresh;                               // pagine nuove (restituite se qualcosa va storto)
+    int             nfresh, capfresh;
+    uint32_t*       freed;                               // pagine dell'albero vecchio sostituite
+    int             nfreed, capfreed;
+    uint8_t*        rec;                                 // una voce di foglia
+} Apply;
+
+static bool apply_freed(Apply* A, uint32_t pid) {
+    if (!grow_any((void**)&A->freed, &A->capfreed, A->nfreed + 1, sizeof(uint32_t))) return false;
+    A->freed[A->nfreed++] = pid;
+    return true;
+}
+
+static Page* apply_new_page(Apply* A, bool leaf, uint32_t* id) {
+    if (!grow_any((void**)&A->fresh, &A->capfresh, A->nfresh + 1, sizeof(uint32_t))) return NULL;
+    if (bp_new_page(A->bp, id) != SV_OK) return NULL;
+    A->fresh[A->nfresh++] = *id;
+    Page* p = bp_fetch(A->bp, *id);
+    bp_unpin(A->bp, *id, false);                         // il pin di bp_new_page (resta quello di bp_fetch)
+    if (!p) return NULL;
+    p->flags = (uint16_t)(PAGE_FLAG_INDEX | (leaf ? 0 : PAGE_FLAG_INNER));
+    page_set_next(p, 0);
+    return p;
+}
+
+// distribuisce le voci su pagine nuove riempite in modo uniforme; per ogni pagina una voce (prima chiave, pagina)
+// in out
+static int apply_pack(Apply* A, const Recs* g, bool leaf, Recs* out) {
+    if (g->n == 0) return SV_OK;
+    size_t np = (g->bytes + BPT_PAGE_CAP - 1) / BPT_PAGE_CAP;
+    size_t target = (g->bytes + np - 1) / np, used = 0, made = 0;
+    Page* p = NULL;
+    uint32_t id = 0;
+    for (int k = 0; k < g->n; k++) {
+        const uint8_t* r = recs_at(g, k);
+        uint16_t len = recs_len(g, k);
+        size_t cost = (size_t)len + SV_SLOT_ENTRY_SIZE;
+        if (p && used + cost > target && made < np) { bp_unpin(A->bp, id, true); p = NULL; }
+        if (p && page_insert(p, r, len) >= 0) { used += cost; continue; }
+        if (p) { bp_unpin(A->bp, id, true); p = NULL; }
+        if (!(p = apply_new_page(A, leaf, &id))) return SV_ERR;
+        made++;
+        if (page_insert(p, r, len) < 0 || !recs_add_child(out, r + 2, get16(r), id)) { bp_unpin(A->bp, id, true); return SV_ERR; }
+        used = cost;
+    }
+    if (p) bp_unpin(A->bp, id, true);
+    return SV_OK;
+}
+
+static int apply_expand(Apply* A, uint32_t pid, int depth, int a, int b, Recs* out, int* kind);
+
+// le operazioni [*i, ...) che cadono nel figlio s (fino alla chiave del figlio seguente, esclusa)
+static int ops_upto(const Apply* A, const Recs* kids, int s, int i, int b) {
+    if (s + 1 >= kids->n) return b;
+    const uint8_t* nk = recs_at(kids, s + 1);
+    while (i < b && key_cmp(nk + 2, get16(nk), A->ops[i].key, A->olen[i]) > 0) i++;
+    return i;
+}
+
+static uint32_t child_of(const Recs* kids, int s) { const uint8_t* r = recs_at(kids, s); return get32(r + 2 + get16(r)); }
+
+// le voci del nodo pid dopo le operazioni [a, b) (foglia: le voci unite; interno: le voci dei figli, riscritti o
+// condivisi), aggiunte a out. *kind: 1 foglia, 2 interno (deve essere uguale a quello già in out). Il nodo vecchio
+// finisce fra le pagine sostituite
+static int apply_expand(Apply* A, uint32_t pid, int depth, int a, int b, Recs* out, int* kind) {
+    if (depth > 16) return SV_ERR;
+    Page* p = bp_fetch(A->bp, pid);
+    if (!p) return SV_ERR;
+    if (!(p->flags & PAGE_FLAG_INDEX)) { bp_unpin(A->bp, pid, false); return SV_ERR; }
+    bool inner = (p->flags & PAGE_FLAG_INNER) != 0;
+    int k = inner ? 2 : 1;
+    if (*kind && *kind != k) { bp_unpin(A->bp, pid, false); return SV_ERR; }   // livelli diversi: albero storto
+    *kind = k;
+    int ns = p->num_slots, rc = SV_OK;
+    Recs kids = { 0 };
+    for (int s = 0, j = a; (s < ns || (!inner && j < b)) && rc == SV_OK; ) {
+        const uint8_t *key = NULL, *rest = NULL;
+        uint16_t klen = 0, restlen = 0;
+        if (s < ns) {
+            if (!slot_key(p, s, &key, &klen, &rest, &restlen) || klen > BPT_MAX_KEY) { rc = SV_ERR; break; }
+            if (inner ? restlen < 4 : (restlen < 2 || (size_t)restlen < 2 + 6 * (size_t)get16(rest))) { rc = SV_ERR; break; }
+        }
+        if (inner) {                                     // i figli si visitano dopo, senza tenere la pagina
+            if (!recs_add(&kids, key - 2, (uint16_t)(2 + klen + restlen))) rc = SV_ERR;
+            s++;
+            continue;
+        }
+        int c = s >= ns ? 1 : j >= b ? -1 : key_cmp(key, klen, A->ops[j].key, A->olen[j]);
+        if (c < 0) {
+            if (!recs_add(out, key - 2, (uint16_t)(2 + klen + restlen))) rc = SV_ERR;
+            s++;
+            continue;
+        }
+        const BptEntry* e = &A->ops[j];
+        if (e->n > 0) {                                  // la chiave entra (o prende il posto della vecchia)
+            uint8_t* r = A->rec;
+            size_t len = 0;
+            put16(r, (uint16_t)A->olen[j]); len = 2;
+            memcpy(r + len, e->key, A->olen[j]); len += A->olen[j];
+            put16(r + len, (uint16_t)e->n); len += 2;
+            for (int q = 0; q < e->n; q++) { put32(r + len, e->rids[q].page_id); put16(r + len + 4, e->rids[q].slot_id); len += 6; }
+            if (!recs_add(out, r, (uint16_t)len)) rc = SV_ERR;
+        }
+        j++;
+        if (c == 0) s++;
+    }
+    bp_unpin(A->bp, pid, false);
+    if (rc == SV_OK && !apply_freed(A, pid)) rc = SV_ERR;
+    if (rc != SV_OK || !inner) { recs_free(&kids); return rc; }
+
+    bool prev_kept = false;                              // l'ultima voce di out è un figlio condiviso
+    for (int s = 0, i = a; s < kids.n && rc == SV_OK; ) {
+        int e = ops_upto(A, &kids, s, i, b);
+        if (e == i) {                                    // figlio senza modifiche: resta condiviso
+            const uint8_t* r = recs_at(&kids, s);
+            if (!recs_add(out, r, recs_len(&kids, s))) rc = SV_ERR;
+            prev_kept = true;
+            s++;
+            continue;
+        }
+        Recs g = { 0 };
+        int gk = 0;
+        rc = apply_expand(A, child_of(&kids, s), depth + 1, i, e, &g, &gk);
+        i = e;
+        s++;
+        // gruppo troppo vuoto: assorbe i fratelli seguenti, o per l'ultimo figlio il precedente rimasto condiviso
+        while (rc == SV_OK && g.n > 0 && g.bytes < BPT_UNDERFLOW && s < kids.n) {
+            e = ops_upto(A, &kids, s, i, b);
+            rc = apply_expand(A, child_of(&kids, s), depth + 1, i, e, &g, &gk);
+            i = e;
+            s++;
+        }
+        if (rc == SV_OK && g.n > 0 && g.bytes < BPT_UNDERFLOW && prev_kept) {
+            const uint8_t* last = recs_at(out, out->n - 1);
+            uint32_t prev = get32(last + 2 + get16(last));
+            recs_pop(out);
+            Recs h = { 0 };
+            rc = apply_expand(A, prev, depth + 1, 0, 0, &h, &gk);
+            for (int q = 0; q < g.n && rc == SV_OK; q++) if (!recs_add(&h, recs_at(&g, q), recs_len(&g, q))) rc = SV_ERR;
+            recs_free(&g);
+            g = h;
+        }
+        if (rc == SV_OK) rc = apply_pack(A, &g, gk == 1, out);
+        recs_free(&g);
+        prev_kept = false;
+    }
+    recs_free(&kids);
+    return rc;
+}
+
+int bpt_apply(BufferPool* bp, uint32_t root, const BptEntry* ops, int nops, uint64_t lsn,
+              uint32_t* newroot, uint32_t** freed, int* nfreed, int* written) {
+    *newroot = root;
+    *freed = NULL;
+    *nfreed = 0;
+    if (written) *written = 0;
+    if (nops <= 0) return SV_OK;
+    size_t* olen = sv_try_malloc(sizeof(size_t) * (size_t)nops);
+    if (!olen) return SV_ERR;
+    int rc = SV_OK;
+    for (int i = 0; i < nops && rc == SV_OK; i++) {
+        olen[i] = strlen(ops[i].key);
+        if (olen[i] > BPT_MAX_KEY || ops[i].n > BPT_MAX_RIDS || ops[i].n < 0) rc = SV_FULL;
+        else if (i > 0 && key_cmp((const uint8_t*)ops[i - 1].key, (uint16_t)olen[i - 1], ops[i].key, olen[i]) >= 0) rc = SV_ERR;
+    }
+    if (rc != SV_OK) { free(olen); return rc; }
+
+    Apply A = { .bp = bp, .lsn = lsn, .ops = ops, .olen = olen };
+    A.rec = sv_try_malloc(4 + BPT_MAX_KEY + 6 * BPT_MAX_RIDS + 8);
+    Recs top = { 0 }, lvl = { 0 };
+    int kind = 0;
+    uint32_t r = 0;
+    if (!A.rec) rc = SV_ERR;
+    if (rc == SV_OK) rc = apply_expand(&A, root, 0, 0, nops, &top, &kind);
+    if (rc == SV_OK) {
+        if (kind == 2) { lvl = top; memset(&top, 0, sizeof top); }      // voci dei figli della radice: già un livello
+        else rc = apply_pack(&A, &top, true, &lvl);
+    }
+    if (rc == SV_OK && lvl.n == 0) {                                     // nessuna chiave: una foglia vuota
+        uint32_t id;
+        Page* p = apply_new_page(&A, true, &id);
+        if (!p) rc = SV_ERR;
+        else { bp_unpin(bp, id, true); if (!recs_add_child(&lvl, (const uint8_t*)"", 0, id)) rc = SV_ERR; }
+    }
+    while (rc == SV_OK && lvl.n > 1) {                                   // livelli interni sopra, fino a una pagina
+        Recs up = { 0 };
+        rc = apply_pack(&A, &lvl, false, &up);
+        recs_free(&lvl);
+        lvl = up;
+    }
+    if (rc == SV_OK) r = child_of(&lvl, 0);
+    // una radice interna con un figlio solo non serve: la radice diventa il figlio (le pagine nuove tornano subito
+    // libere, quelle vecchie vanno fra le sostituite)
+    for (int guard = 0; rc == SV_OK && guard < 16; guard++) {
+        Page* p = bp_fetch(bp, r);
+        if (!p) { rc = SV_ERR; break; }
+        const uint8_t *k, *rest;
+        uint16_t klen, restlen;
+        bool one = (p->flags & PAGE_FLAG_INNER) && p->num_slots == 1 && slot_key(p, 0, &k, &klen, &rest, &restlen) && restlen >= 4;
+        uint32_t child = one ? get32(rest) : 0;
+        bp_unpin(bp, r, false);
+        if (!one) break;
+        int f = -1;
+        for (int q = 0; q < A.nfresh; q++) if (A.fresh[q] == r) { f = q; break; }
+        if (f >= 0) { A.fresh[f] = A.fresh[--A.nfresh]; bp_free_page_now(bp, r, lsn); }
+        else if (!apply_freed(&A, r)) { rc = SV_ERR; break; }
+        r = child;
+    }
+    recs_free(&top);
+    recs_free(&lvl);
+    free(A.rec);
+    free(olen);
+    if (rc != SV_OK) {
+        for (int q = 0; q < A.nfresh; q++) bp_free_page_now(bp, A.fresh[q], lsn);
+        free(A.fresh);
+        free(A.freed);
+        return rc;
+    }
+    *newroot = r;
+    *freed = A.freed;
+    *nfreed = A.nfreed;
+    if (written) *written = A.nfresh;
+    free(A.fresh);
+    return SV_OK;
+}
