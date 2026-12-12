@@ -73,8 +73,11 @@ bool key_text(char* buf, size_t cap, const char* s) {
 
 // Protezione: la lista si legge / allunga con g_mi_lock; gli indici cambiano (insert / delete / free)
 // solo con il motore in esclusiva (db_lock), quando nessuna lettura parallela è in corso.
+// P1.23: con le corsie di scrittura (più UPDATE su tabelle diverse insieme, g_lane) gli indici di una tabella cambiano
+// solo nella corsia che ha la tabella; la lista si scorre col lock in lettura e si accorcia con quello in scrittura.
 MemIndex* g_mem_indexes;
 static MemIndex* g_mi_zombies;          // tolti dalla lista con letture in parallelo possibili: liberati in esclusiva
+static SvRwLock g_mi_lock;
 
 static void ij_forget_index(const MemIndex* ix);
 static uint64_t (*g_ij_seq)(void);       // (diario degli indici, più sotto)
@@ -112,6 +115,18 @@ void executor_invalidate_table(BufferPool* bp, const char* db, const char* table
 }
 
 void mi_invalidate_table(const char* db, const char* table) {
+    if (g_lane) {                                      // altre corsie scorrono la lista: fuori ora, liberati in esclusiva
+        sp_invalidate_table(db, table);
+        sv_rw_wr(&g_mi_lock);
+        MemIndex** pp = &g_mem_indexes;
+        while (*pp) {
+            MemIndex* ix = *pp;
+            if (!strcasecmp(ix->db, db) && !strcasecmp(ix->table, table)) { *pp = ix->next; ix->next = g_mi_zombies; g_mi_zombies = ix; }
+            else pp = &ix->next;
+        }
+        sv_rw_wrunlock(&g_mi_lock);
+        return;
+    }
     mi_free_zombies();                                 // (motore in esclusiva: nessuna lettura in corso)
     sp_invalidate_table(db, table);
     MemIndex** pp = &g_mem_indexes;
@@ -723,14 +738,15 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
 
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sp_on_write(db, ts, NULL, rid, t, rid);
-    for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
+    bool lost = false;
+    sv_rw_rd(&g_mi_lock);
+    for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
-        if (!mi_add_tuple(ix, ts, t, rid)) {
-            mi_invalidate_table(db, ts->name);   // memoria esaurita: meglio ricostruire che usarlo incompleto
-            return;
-        }
-        ij_note(ix, ts, t, rid, true);
+        if (!mi_add_tuple(ix, ts, t, rid)) lost = true;   // memoria esaurita: meglio ricostruire che usarlo incompleto
+        else ij_note(ix, ts, t, rid, true);
     }
+    sv_rw_rdunlock(&g_mi_lock);
+    if (lost) mi_invalidate_table(db, ts->name);
 }
 
 // UPDATE: negli indici la cui chiave non cambia, con la riga allo stesso posto, niente (prima via e di nuovo dentro,
@@ -738,7 +754,9 @@ void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
 void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid) {
     sp_on_write(db, ts, old, rid, nt, nrid);
     bool same_rid = rid.page_id == nrid.page_id && rid.slot_id == nrid.slot_id;
-    for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
+    bool lost = false;
+    sv_rw_rd(&g_mi_lock);
+    for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
         if (same_rid) {
             char ko[KEY_BUF], kn[KEY_BUF];
@@ -748,7 +766,7 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
                 int64_t po = 0, pn = 0;
                 bool hpo = row_pk(ix, ts, old, &po), hpn = row_pk(ix, ts, nt, &pn);
                 if (ho && (hpo != hpn || po != pn)) {          // chiave primaria cambiata: l'ordine non vale più
-                    if (ix->base_root && !mi_fault_in(ix, kn)) { mi_invalidate_table(db, ts->name); return; }
+                    if (ix->base_root && !mi_fault_in(ix, kn)) { lost = true; continue; }
                     SMSlot* sl = sm_slot(&ix->map, kn, false);
                     if (sl && sl->val >= 0) ix->lists[sl->val].pk_sorted = false;
                 }
@@ -757,18 +775,22 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
         }
         mi_remove_tuple(ix, ts, old, rid);
         ij_note(ix, ts, old, rid, false);
-        if (!mi_add_tuple(ix, ts, nt, nrid)) { mi_invalidate_table(db, ts->name); return; }
+        if (!mi_add_tuple(ix, ts, nt, nrid)) { lost = true; continue; }
         ij_note(ix, ts, nt, nrid, true);
     }
+    sv_rw_rdunlock(&g_mi_lock);
+    if (lost) mi_invalidate_table(db, ts->name);
 }
 
 void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sp_on_write(db, ts, t, rid, NULL, rid);
+    sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
         mi_remove_tuple(ix, ts, t, rid);
         ij_note(ix, ts, t, rid, false);
     }
+    sv_rw_rdunlock(&g_mi_lock);
 }
 
 // ── alberi su disco (P1.6, passo 1) ─────────────────────────────
@@ -938,7 +960,8 @@ static void trees_adopt(ExecCtx* ctx, TableSchema* ts) {
 void trees_on_write(ExecCtx* ctx, TableSchema* ts) {
     bool any = false;
     if (ts->ntrees) { trees_adopt(ctx, ts); trees_drop(ts); any = true; }
-    if (g_trees_live > 0 && (g_tw_ts != ts || g_tw_gen != g_stmt_gen)) {      // ts copia di lavoro: quella del catalogo
+    // (corsia: la tabella del catalogo non ha alberi, verificato sotto il lock; nessuno li crea mentre scorre)
+    if (!g_lane && g_trees_live > 0 && (g_tw_ts != ts || g_tw_gen != g_stmt_gen)) {      // ts copia di lavoro: quella del catalogo
         g_tw_ts = ts;
         g_tw_gen = g_stmt_gen;
         Database* db = catalog_current_db(ctx->catalog);

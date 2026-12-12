@@ -132,6 +132,11 @@ void heap_cache_forget(BufferPool* bp, uint32_t root_page_id);
 // Viene attivato solo durante le query in sola lettura, mai a metà di una modifica.
 #include <stdatomic.h>
 extern atomic_int g_sv_scan_cancel;
+// P1.23: il thread sta eseguendo una scrittura in corsia (db_session_write, più scrittori su tabelle diverse insieme).
+// In corsia ciò che la corsia non sa fare in parallelo (riga che non resta nel suo slot, catene di overflow, pagina
+// con modifiche aperte, più righe) non tocca nulla: alza g_lane_bail e lo statement si rifà nella via esclusiva
+extern _Thread_local bool g_lane;
+extern _Thread_local bool g_lane_bail;
 // scadenza delle letture di questo thread (ms di sv_get_time_ms, 0 = nessuna)
 void sv_scan_set_deadline(double deadline_ms);
 // la lettura in corso va interrotta? (annullamento globale o scadenza del thread)

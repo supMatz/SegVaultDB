@@ -339,7 +339,11 @@ static void* worker(void* a) {
         sqlite3_open(path, &lite);
         sqlite3_busy_timeout(lite, 10000);
         sqlite3_exec(lite, "PRAGMA synchronous = NORMAL", NULL, NULL, NULL);   // vale per connessione
-    } else if (w->writer) ds = db_session_new();
+    } else if (w->writer) {
+        char err[128];
+        ds = db_session_new();
+        db_session_use(ds, "b", NULL, err, sizeof(err));     // una sessione nuova non ha un database corrente
+    }
     long k = 0;
     while (!atomic_load(w->stop)) {
         long i = (k * 7919L + w->tid * 104729L) % w->rows;
@@ -349,6 +353,17 @@ static void* worker(void* a) {
         bool ok;
         if (lite) ok = sqlite3_exec(lite, q, NULL, NULL, NULL) == SQLITE_OK;
         else if (w->writer) {
+            // prima la corsia di scrittura (P1.23, come fa il server): autocommit su una riga, in parallelo con le
+            // altre tabelle; rifiutato (statement fuori corsia, motore occupato) si passa dalla sessione esclusiva
+            bool refused = false;
+            QueryResult* r = db_session_write(ds, q, NULL, &refused);
+            if (!refused) {
+                ok = r && r->success;
+                db_result_free(r);
+                if (ok) atomic_fetch_add(w->done, 1);
+                k++;
+                continue;
+            }
             bool in = false;
             for (;;) {                                       // occupato: si dorme finché una sessione esce
                 unsigned long long seq = db_session_seq();
@@ -356,8 +371,7 @@ static void* worker(void* a) {
                 db_session_wait(seq, 10);
             }
             if (!in) break;                                  // (entrata: si esce sempre con db_session_leave)
-            if (k == 0) db_result_free(db_execute("USE b"));   // una sessione nuova non ha un database corrente
-            QueryResult* r = db_execute(q);
+            r = db_execute(q);
             ok = r && r->success;
             db_result_free(r);
             db_session_leave(ds);

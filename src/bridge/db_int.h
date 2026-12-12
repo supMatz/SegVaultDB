@@ -303,6 +303,7 @@ bool page_guard(uint32_t pid);
 uint64_t owner_tx(const void* owner);
 long long named_lock_hook(int op, const char* name);
 void maybe_checkpoint(void);
+bool checkpoint_due(void);                      // (P1.23) la corsia di scrittura cede alla via normale quando la manutenzione è dovuta
 bool log_durable(uint64_t* epoch_out);
 bool locking_read(const TokenList* tl);
 const void* lock_owner(void);
@@ -345,7 +346,7 @@ extern int       g_nended;                       // voci di transazioni finite a
 extern int g_lock_wait_ms;
 extern _Thread_local int g_lock_safe;     // > 0: chi prende il motore fa solo cose sicure (o le controlla dopo);
 extern _Thread_local int g_lock_depth;
-extern double g_last_sync;
+extern _Atomic double g_last_sync;
 extern bool g_iso_next_fresh;           // appena impostato: lo statement SET stesso non lo consuma;
 extern int  g_iso_next;
 extern int  g_iso_global;

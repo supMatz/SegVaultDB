@@ -189,6 +189,18 @@ void maybe_checkpoint(void) {
     }
 }
 
+// P1.23: una corsia di scrittura (db_session_write) non fa manutenzione: se c'è da fare un VACUUM o un checkpoint
+// rifiuta, e lo statement va per la via normale, che la fa dopo di sé. Gli indici in memoria non si misurano qui
+// (le corsie li cambiano insieme): una corsia ogni LANE_MAINT_EVERY va comunque per la via normale
+#define LANE_MAINT_EVERY 4096
+bool checkpoint_due(void) {
+    static atomic_uint lane_n;
+    if ((atomic_fetch_add_explicit(&lane_n, 1, memory_order_relaxed) + 1) % LANE_MAINT_EVERY == 0) return true;
+    if (g_open_tx == 0 && atomic_load(&g_sv_abandoned_pages) > SV_AUTO_VACUUM_PAGES) return true;
+    int64_t b = wal_bytes(g_db.wal);
+    return b > g_ckpt_bytes && b > 2 * g_ckpt_kept;
+}
+
 int64_t g_tx_start;      // transazione attiva: posizione del suo BEGIN nel log
 bool g_tx_ddl;           // ... e se ha cambiato lo schema (o eseguito procedure)
 bool g_chg_lost;         // una modifica non è stata registrata (memoria): ROLLBACK invalida tutto

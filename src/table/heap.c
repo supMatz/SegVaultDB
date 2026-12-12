@@ -660,7 +660,14 @@ int heap_update(HeapFile* hf, RID rid, Tuple* t, TableSchema* schema, RID* out_n
         // spazio: quello della riga vecchia più quello recuperabile della pagina (P1.18: in una pagina con modifiche
         // aperte di un'altra transazione solo quello della riga vecchia; altrimenti la riga si sposta)
         bool guarded = g_page_guard && g_page_guard(rid.page_id);
-        if (need <= (uint32_t)olen + (guarded ? 0u : (uint32_t)page_usable_space(p))) {
+        bool fits = need <= (uint32_t)olen + (guarded ? 0u : (uint32_t)page_usable_space(p));
+        if (g_lane && (big || guarded || !fits || ov_is_stub(old, olen, NULL, NULL))) {   // corsia: prima di toccare
+            bp_unpin(hf->bp, rid.page_id, false);
+            free(nd);
+            g_lane_bail = true;
+            return SV_ERR;
+        }
+        if (fits) {
             uint32_t ovtotal = 0, ovfirst = 0;
             bool was_stub = ov_is_stub(old, olen, &ovtotal, &ovfirst);
             uint8_t stubb[OV_STUB_LEN];
@@ -699,6 +706,7 @@ int heap_update(HeapFile* hf, RID rid, Tuple* t, TableSchema* schema, RID* out_n
         bp_unpin(hf->bp, rid.page_id, false);
         free(nd);
     }
+    if (g_lane) { g_lane_bail = true; return SV_ERR; }
     // delete + insert: la riga può cambiare posizione (il WAL registra il nuovo RID)
     int rc = heap_delete(hf, rid);
     if (rc != SV_OK) return rc;
@@ -756,6 +764,8 @@ static void scan_load_orgs(HeapScan* scan, uint32_t pid) {
 
 atomic_int g_sv_scan_cancel = 0;
 atomic_int g_sv_abandoned_pages = 0;
+_Thread_local bool g_lane;
+_Thread_local bool g_lane_bail;
 static _Thread_local double g_scan_deadline;
 static _Thread_local unsigned g_scan_ticks;
 

@@ -486,6 +486,24 @@ void lk_release_all(const void* owner) {
     mx_unlock();
 }
 
+void lk_release(const void* owner, const LkReq* req, int n) {
+    mx_lock();
+    bool changed = false;
+    for (int i = 0; i < n; i++) {
+        LkEntry* e = find(req[i].db, req[i].table, false);
+        for (int j = 0; e && j < e->nh; j++)
+            if (e->h[j].owner == owner) {
+                if (e->h[j].mode & LK_W) atomic_fetch_sub(&g_nwriters, 1);
+                e->h[j] = e->h[--e->nh];
+                changed = true;
+                break;
+            }
+        if (e && e->nh == 0) { free(e->h); entry_remove((int)(e - g_e)); }
+    }
+    if (changed) { g_seq++; cv_broadcast(); }
+    mx_unlock();
+}
+
 void lk_modes(const void* owner, const LkReq* req, int n, uint8_t* out) {
     mx_lock();
     for (int i = 0; i < n; i++) out[i] = held_mode(find(req[i].db, req[i].table, false), owner);

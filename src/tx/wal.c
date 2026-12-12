@@ -73,32 +73,51 @@ WAL* wal_create(const char* path) {
         sv_lseek(wal->fd, 0, SEEK_END);
     }
     wal->last_lsn = -1;
+    sv_mx_init(&wal->mx);
+    sv_cond_init(&wal->cv);
+    atomic_init(&wal->end, wal->fsize);
+    atomic_init(&wal->writing, 0);
     wal->bcap = 1u << 20;
     wal->buf = sv_try_malloc(wal->bcap);
     if (!wal->buf) wal->bcap = 0;               // senza buffer: ogni voce scritta subito
     return wal;
 }
 
+// (le funzioni _nl si chiamano con wal->mx preso)
+static int64_t lsn_of_pos(const WAL* wal, int64_t pos) { return wal->ver == 1 ? pos : wal->base + (pos - wal->contig); }
+static int64_t size_nl(const WAL* wal) { return lsn_of_pos(wal, wal->fsize) + (int64_t)(wal->inflight + wal->blen); }
+static void publish_nl(WAL* wal) { atomic_store_explicit(&wal->end, wal->fsize + (int64_t)(wal->inflight + wal->blen), memory_order_relaxed); }
+// aspetta la fine della scrittura in corso (wal_write_buffer_at): il mutex si libera durante l'attesa
+static void io_wait_nl(WAL* wal) { while (wal->inflight) sv_cond_wait(&wal->cv, &wal->mx); }
+static int write_buffer_nl(WAL* wal);
+
 int64_t wal_size(WAL* wal) {
     if (!wal) return 0;
-    if (wal->ver == 1) return wal->fsize + (int64_t)wal->blen;
-    return wal->base + (wal->fsize - wal->contig) + (int64_t)wal->blen;
+    sv_mx_lock(&wal->mx);
+    int64_t r = size_nl(wal);
+    sv_mx_unlock(&wal->mx);
+    return r;
 }
 
-int64_t wal_bytes(WAL* wal) { return wal ? wal->fsize + (int64_t)wal->blen : 0; }
+// senza mutex: la chiamano tutte le corsie a ogni statement (checkpoint_due), basta un valore recente
+int64_t wal_bytes(WAL* wal) {
+    return wal ? atomic_load_explicit(&wal->end, memory_order_relaxed) : 0;
+}
 
-int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
-              SVRID rid, const uint8_t* data, uint32_t data_len,
-              const uint8_t* old_data, uint32_t old_data_len) {
-    if (!wal) return SV_ERR;
+static int write_nl(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
+                    SVRID rid, const uint8_t* data, uint32_t data_len,
+                    const uint8_t* old_data, uint32_t old_data_len, int64_t* lsn_out) {
     if (wal->failed) return SV_IO_ERROR;
     // le lunghezze nell'intestazione devono corrispondere ai byte scritti davvero
     if (!data) data_len = 0;
     if (!old_data) old_data_len = 0;
     if (data_len > MAX_PAYLOAD || old_data_len > MAX_PAYLOAD) return SV_ERR;
-    int64_t lsn = wal_size(wal);
+    size_t hl = wal->ver == 1 ? V1_HDR : WAL_REC_HDR;
+    size_t need = hl + (size_t)data_len + (size_t)old_data_len;
+    // il posto prima dell'LSN: write_buffer_nl può attendere (mutex libero) e intanto altri appendono
+    if (wal->blen + need > wal->bcap && write_buffer_nl(wal) != SV_OK) return SV_IO_ERROR;
+    int64_t lsn = size_nl(wal);
     uint8_t hdr[WAL_REC_HDR];
-    size_t hl;
     if (wal->ver == 1) {
         hdr[0] = type;
         memcpy(hdr + 1, &tx_id, 8);
@@ -106,7 +125,6 @@ int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
         memcpy(hdr + 13, &rid.slot_id, 2);
         memcpy(hdr + 15, &data_len, 4);
         memcpy(hdr + 19, &old_data_len, 4);
-        hl = V1_HDR;
     } else {
         put_u32(hdr, (uint32_t)(WAL_REC_HDR + data_len + old_data_len));
         put_u64(hdr + 8, (uint64_t)lsn);
@@ -120,17 +138,15 @@ int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
         if (data_len) crc = sv_crc32c(crc, data, data_len);
         if (old_data_len) crc = sv_crc32c(crc, old_data, old_data_len);
         put_u32(hdr + 4, crc);
-        hl = WAL_REC_HDR;
     }
     wal->unsynced = true;
-    size_t need = hl + (size_t)data_len + (size_t)old_data_len;
-    if (wal->blen + need > wal->bcap && wal_write_buffer(wal) != SV_OK) return SV_IO_ERROR;
-    if (need > wal->bcap) {                       // voce più grande del buffer: scritta subito
+    if (need > wal->bcap) {                       // voce più grande del buffer: scritta subito (buffer vuoto, nessuna write in corso)
         if (!sv_write_full(wal->fd, hdr, hl) ||
             (data_len > 0 && !sv_write_full(wal->fd, data, data_len)) ||
             (old_data_len > 0 && !sv_write_full(wal->fd, old_data, old_data_len))) {
             fprintf(stderr, "[SegVault] cannot write the transaction log (disk full?)\n");
             wal->failed = true;
+            publish_nl(wal);
             return SV_IO_ERROR;
         }
         wal->fsize += (int64_t)need;
@@ -142,9 +158,27 @@ int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
         if (old_data_len) memcpy(wal->buf + wal->blen + hl + data_len, old_data, old_data_len);
         wal->blen += need;
     }
+    publish_nl(wal);
     wal->last_lsn = lsn;
     wal->sequence++;
+    if (lsn_out) *lsn_out = lsn;
     return SV_OK;
+}
+
+int wal_write_at(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
+                 SVRID rid, const uint8_t* data, uint32_t data_len,
+                 const uint8_t* old_data, uint32_t old_data_len, int64_t* lsn_out) {
+    if (!wal) return SV_ERR;
+    sv_mx_lock(&wal->mx);
+    int r = write_nl(wal, type, tx_id, page_id, rid, data, data_len, old_data, old_data_len, lsn_out);
+    sv_mx_unlock(&wal->mx);
+    return r;
+}
+
+int wal_write(WAL* wal, uint8_t type, uint64_t tx_id, uint32_t page_id,
+              SVRID rid, const uint8_t* data, uint32_t data_len,
+              const uint8_t* old_data, uint32_t old_data_len) {
+    return wal_write_at(wal, type, tx_id, page_id, rid, data, data_len, old_data, old_data_len, NULL);
 }
 
 // Un errore di scrittura o di fsync del log è definitivo (wal->failed): dopo un fsync fallito il
@@ -165,8 +199,9 @@ static void tail_add(WAL* wal, const uint8_t* b, size_t n) {
     wal->tlen += n;
 }
 
-int wal_write_buffer(WAL* wal) {
-    if (!wal) return SV_ERR;
+// scrive il buffer tenendo il mutex (dopo la write in corso, se c'è: le scritture restano in ordine nel file)
+static int write_buffer_nl(WAL* wal) {
+    io_wait_nl(wal);
     if (wal->failed) return SV_IO_ERROR;
     if (!wal->blen) return SV_OK;
     if (!sv_write_full(wal->fd, wal->buf, wal->blen)) {
@@ -180,18 +215,88 @@ int wal_write_buffer(WAL* wal) {
     return SV_OK;
 }
 
+// La write fuori dal mutex (P1.23): le corsie intanto appendono i loro record nel buffer di scorta. Chi arriva
+// durante una write aspetta la sua fine e spesso trova i propri byte già scritti (scrittura di gruppo); se no
+// scrive lui tutto quello che si è accumulato, con una write sola. Le write restano una alla volta e in ordine:
+// fsize avanza solo quando i byte sono nel file, come vuole il group commit (fpos da rendere durevole).
+int wal_write_buffer_at(WAL* wal, int64_t* fpos_out) {
+    if (!wal) return SV_ERR;
+    sv_mx_lock(&wal->mx);
+    int64_t want = wal->fsize + (int64_t)(wal->inflight + wal->blen);   // i byte appesi fin qui
+    // la write in corso dura pochi microsecondi: addormentarsi e risvegliarsi costa di più (ed era il limite delle
+    // corsie parallele). Si gira fuori dal mutex finché finisce, poi si dorme solo se non è bastato
+    for (int spin = 1; wal->inflight && wal->fsize < want; spin = 0) {
+        if (!spin) { sv_cond_wait(&wal->cv, &wal->mx); continue; }
+        sv_mx_unlock(&wal->mx);
+        for (int i = 0; i < 4000 && atomic_load_explicit(&wal->writing, memory_order_acquire); i++) sv_cpu_relax();
+        sv_mx_lock(&wal->mx);
+    }
+    int r = wal->failed ? SV_IO_ERROR : SV_OK;
+    if (r == SV_OK && wal->fsize < want) {
+        if (!wal->spare) wal->spare = sv_try_malloc(wal->bcap);
+        if (!wal->spare) r = write_buffer_nl(wal);              // (senza memoria: col mutex, come prima)
+        else {
+            uint8_t* b = wal->buf;
+            size_t n = wal->blen;
+            wal->buf = wal->spare;
+            wal->spare = NULL;
+            wal->blen = 0;
+            wal->inflight = n;
+            atomic_store_explicit(&wal->writing, 1, memory_order_relaxed);
+            sv_mx_unlock(&wal->mx);
+            bool ok = sv_write_full(wal->fd, b, n);
+            sv_mx_lock(&wal->mx);
+            if (ok) {
+                tail_add(wal, b, n);
+                wal->fsize += (int64_t)n;
+            } else {
+                fprintf(stderr, "[SegVault] cannot write the transaction log (disk full?)\n");
+                wal->failed = true;
+                r = SV_IO_ERROR;
+            }
+            wal->spare = b;
+            wal->inflight = 0;
+            atomic_store_explicit(&wal->writing, 0, memory_order_release);
+            sv_cond_broadcast(&wal->cv);
+        }
+    }
+    if (fpos_out) *fpos_out = wal->fsize;
+    sv_mx_unlock(&wal->mx);
+    return r;
+}
+
+int wal_write_buffer(WAL* wal) { return wal_write_buffer_at(wal, NULL); }
+
+static void note_synced_nl(WAL* wal, int64_t fpos) {
+    int64_t lsn = lsn_of_pos(wal, fpos);
+    if (lsn > wal->synced_lsn) wal->synced_lsn = lsn;
+    wal->unsynced = size_nl(wal) > wal->synced_lsn;
+}
+
+void wal_note_synced(WAL* wal, int64_t fpos) {
+    if (!wal) return;
+    sv_mx_lock(&wal->mx);
+    note_synced_nl(wal, fpos);
+    sv_mx_unlock(&wal->mx);
+}
+
+// l'fsync fuori dal mutex: le altre corsie intanto scrivono nel buffer (sono su disco con il prossimo)
 int wal_flush(WAL* wal) {
     if (!wal) return SV_ERR;
-    int r = wal_write_buffer(wal);
+    sv_mx_lock(&wal->mx);
+    int r = write_buffer_nl(wal);
+    int64_t upto = wal->fsize;
+    sv_mx_unlock(&wal->mx);
     if (r != SV_OK) return r;
-    if (sv_fsync(wal->fd) != 0) {
-        fprintf(stderr, "[SegVault] cannot sync the transaction log to disk\n");
+    int rc = sv_fsync(wal->fd);
+    sv_mx_lock(&wal->mx);
+    if (rc != 0) {
+        if (!wal->failed) fprintf(stderr, "[SegVault] cannot sync the transaction log to disk\n");
         wal->failed = true;
-        return SV_IO_ERROR;
-    }
-    wal->unsynced = false;
-    wal->synced_lsn = wal_size(wal);
-    return SV_OK;
+        r = SV_IO_ERROR;
+    } else note_synced_nl(wal, upto);
+    sv_mx_unlock(&wal->mx);
+    return r;
 }
 
 int wal_log_page_image(WAL* wal, const void* page) {
@@ -481,7 +586,7 @@ static int read_log_ex(const char* path, const WAL* mem, int64_t from, uint64_t 
     LogFile lf;
     int rc;
     // la copia del file + il buffer non ancora scritto, uno dopo l'altro nell'area della copia (che non li conta)
-    bool inmem = mem && mem->ver == 2 && mem->tail && from >= mem->base && mem->tlen + mem->blen <= mem->tcap &&
+    bool inmem = mem && mem->ver == 2 && mem->tail && !mem->inflight && from >= mem->base && mem->tlen + mem->blen <= mem->tcap &&
                  mem->tpos + (int64_t)mem->tlen == mem->fsize && mem->contig + (from - mem->base) >= mem->tpos;
     if (inmem) {
         memset(&lf, 0, sizeof(lf));
@@ -1418,6 +1523,7 @@ int wal_truncate(WAL* wal) {
     }
     int64_t next = wal_size(wal);                      // l'LSN continua
     wal->blen = 0;
+    wal->inflight = 0;
     // prima via i record, poi l'intestazione nuova: una caduta in mezzo lascia un log vuoto
     if (sv_ftruncate(wal->fd, WAL_HDR) != 0) { wal->failed = true; return SV_IO_ERROR; }
     uint8_t h[WAL_HDR];
@@ -1429,6 +1535,7 @@ int wal_truncate(WAL* wal) {
     wal->base = next;
     wal->contig = WAL_HDR;
     wal->fsize = WAL_HDR;
+    publish_nl(wal);
     tail_reset(wal);
     wal->unsynced = false;
     wal->checkpoints++;
@@ -1508,6 +1615,7 @@ int wal_checkpoint_keep(WAL* wal, const uint64_t* active, int n) {
     if (wal->fd < 0) { wal->failed = true; return SV_IO_ERROR; }
     if (rr != 0) { remove(tmp); sv_lseek(wal->fd, 0, SEEK_END); return SV_IO_ERROR; }   // resta il log di prima
     wal->fsize = sv_lseek(wal->fd, 0, SEEK_END);
+    publish_nl(wal);
     tail_reset(wal);
     wal->base = next;
     wal->contig = WAL_HDR + kept;
@@ -1520,6 +1628,7 @@ void wal_destroy(WAL* wal) {
     if (!wal) return;
     wal_write_buffer(wal);
     free(wal->buf);
+    free(wal->spare);
     free(wal->tail);
     if (wal->fd >= 0) sv_close(wal->fd);
     free(wal);

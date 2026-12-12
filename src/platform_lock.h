@@ -54,4 +54,42 @@ SCOPO: lock lettori/scrittori portabile per il motore (SRWLOCK su Windows, pthre
   static inline bool sv_rw_tryrd(SvRwLock* l)     { return pthread_rwlock_tryrdlock(&l->rw) == 0; }
 #endif
 
+/* Mutex con variabile di condizione, per le attese brevi senza scadenza (es. il lock di fase
+   delle corsie di scrittura). Inizializzazione statica a zero su Windows, con sv_mx_init altrove. */
+#ifdef _WIN32
+  #if !defined(_WINDOWS_)
+    __declspec(dllimport) int __stdcall SleepConditionVariableSRW(void** cv, void** lock, unsigned long ms, unsigned long flags);
+    __declspec(dllimport) void __stdcall WakeAllConditionVariable(void** cv);
+    typedef struct { void* srw; } SvMutex;
+    typedef struct { void* cv; } SvCond;
+  #else
+    typedef struct { SRWLOCK srw; } SvMutex;
+    typedef struct { CONDITION_VARIABLE cv; } SvCond;
+  #endif
+  static inline void sv_mx_init(SvMutex* m)       { *(void**)&m->srw = 0; }
+  static inline void sv_mx_lock(SvMutex* m)       { AcquireSRWLockExclusive((void*)&m->srw); }
+  static inline void sv_mx_unlock(SvMutex* m)     { ReleaseSRWLockExclusive((void*)&m->srw); }
+  static inline void sv_cond_init(SvCond* c)      { *(void**)&c->cv = 0; }
+  static inline void sv_cond_wait(SvCond* c, SvMutex* m) { SleepConditionVariableSRW((void*)&c->cv, (void*)&m->srw, 0xFFFFFFFFul, 0); }
+  static inline void sv_cond_broadcast(SvCond* c) { WakeAllConditionVariable((void*)&c->cv); }
+#else
+  typedef struct { pthread_mutex_t mx; } SvMutex;
+  typedef struct { pthread_cond_t cv; } SvCond;
+  static inline void sv_mx_init(SvMutex* m)       { pthread_mutex_init(&m->mx, NULL); }
+  static inline void sv_mx_lock(SvMutex* m)       { pthread_mutex_lock(&m->mx); }
+  static inline void sv_mx_unlock(SvMutex* m)     { pthread_mutex_unlock(&m->mx); }
+  static inline void sv_cond_init(SvCond* c)      { pthread_cond_init(&c->cv, NULL); }
+  static inline void sv_cond_wait(SvCond* c, SvMutex* m) { pthread_cond_wait(&c->cv, &m->mx); }
+  static inline void sv_cond_broadcast(SvCond* c) { pthread_cond_broadcast(&c->cv); }
+#endif
+
+/* Un giro di attesa attiva (PAUSE / YIELD della CPU): per le attese di pochi microsecondi, prima di dormire */
+static inline void sv_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
 #endif

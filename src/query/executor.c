@@ -1159,9 +1159,10 @@ void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const T
     size_t nl = serl, ol = 0;
     uint8_t* ns = ser ? ser : newt ? tuple_serialize((Tuple*)newt, ts, &nl) : NULL;
     uint8_t* os = oldt ? tuple_serialize((Tuple*)oldt, ts, &ol) : NULL;
-    if (wal_write(ctx->wal, type, ctx->tx_id, rid.page_id, (SVRID){rid.page_id, rid.slot_id},
-                  ns, (uint32_t)nl, os, (uint32_t)ol) == SV_OK)
-        bp_note_lsn(ctx->bp, rid.page_id, ctx->wal->last_lsn);      // LSN della pagina (redo, doppia scrittura)
+    int64_t lsn;
+    if (wal_write_at(ctx->wal, type, ctx->tx_id, rid.page_id, (SVRID){rid.page_id, rid.slot_id},
+                     ns, (uint32_t)nl, os, (uint32_t)ol, &lsn) == SV_OK)
+        bp_note_lsn(ctx->bp, rid.page_id, lsn);                     // LSN della pagina (redo, doppia scrittura)
     free(ns);
     if (!change_notify(ctx, type, rid, rid, os, ol, ts)) free(os);   // (la riga di prima passa al registro, senza copia)
 }
@@ -1181,10 +1182,11 @@ static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* ne
         memcpy(data, &new_rid.page_id, 4);
         memcpy(data + 4, &new_rid.slot_id, 2);
         memcpy(data + 6, ns, nl);
-        if (wal_write(ctx->wal, LOG_UPDATE_MOVE, ctx->tx_id, old_rid.page_id, (SVRID){old_rid.page_id, old_rid.slot_id},
-                      data, (uint32_t)(nl + 6), os, (uint32_t)ol) == SV_OK) {
-            bp_note_lsn(ctx->bp, old_rid.page_id, ctx->wal->last_lsn);
-            bp_note_lsn(ctx->bp, new_rid.page_id, ctx->wal->last_lsn);
+        int64_t lsn;
+        if (wal_write_at(ctx->wal, LOG_UPDATE_MOVE, ctx->tx_id, old_rid.page_id, (SVRID){old_rid.page_id, old_rid.slot_id},
+                         data, (uint32_t)(nl + 6), os, (uint32_t)ol, &lsn) == SV_OK) {
+            bp_note_lsn(ctx->bp, old_rid.page_id, lsn);
+            bp_note_lsn(ctx->bp, new_rid.page_id, lsn);
         }
     }
     free(data);
@@ -1648,6 +1650,8 @@ void executor_set_yield_hook(void (*fn)(void)) { g_yield_hook = fn; }
 int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail) {
     int direct = 0;
     *fail = NULL;
+    // corsia (P1.23): una sola riga aggiornata, prima di toccare qualcosa
+    if (g_lane && (cs->n > 1 || (cs->n == 1 && !cs->v[0].nt))) { g_lane_bail = true; *fail = "lane"; return 0; }
     for (int i = 0; i < cs->n; i++) {
         if (i && !(i & 63) && g_yield_hook && !cs->x->trig_depth) g_yield_hook();   // (fra una modifica e l'altra)
         Change* ch = &cs->v[i];
@@ -1662,6 +1666,7 @@ int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail) {
         } else {
             RID nrid = ch->rid;
             if (heap_update(hf, ch->rid, ch->nt, T, &nrid) != SV_OK) {
+                if (g_lane_bail) { *fail = "lane"; free(hf); break; }    // niente toccato: si rifà in esclusiva
                 mi_invalidate_table(cs->db->name, T->name);
                 snprintf(msg, mn, "Failed to update row %d of %d (the previous rows were updated)", i + 1, cs->n);
                 *fail = msg;

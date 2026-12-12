@@ -57,7 +57,7 @@ parallelo, C alla fine.
       con UNIQUE oltre la chiave
 - [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati;
       2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
-- [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
+- [ ] **P1.23** più scrittori insieme nel motore: corsie di scrittura per gli UPDATE in autocommit, 4 scrittori ~2,7× uno (manca il 3×)
 - [x] **P1.15** alberi degli indici aggiornati dalle scritture (2026-12-12: il checkpoint fonde l'overlay nell'albero
       copy-on-write, 17 pagine scritte invece di ricostruire; intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano
       l'albero anche dopo le scritture, anche su testi e date)
@@ -823,6 +823,12 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     163 k, `writers_4` 123 k → 134 k: guadagno modesto, perché il parser è ~0,8 µs su ~5,4 µs di un UPDATE puntuale.
     Il resto (esecuzione, heap, indici, WAL) resta serializzato: per il 3× serve lo stato di sessione per thread
     (oggi una sola sessione attiva, `g_active`) e i latch per tabella e per l'append del log.
+  - **2026-12-12 — passo 2, corsie di scrittura:** `db_session_write` esegue un UPDATE in autocommit con
+    `g_writer_mx` in lettura, la fase D e il lock X della tabella (`lk_try`, rilascio mirato con `lk_release`); il log
+    ha un doppio buffer con la write() fuori dal mutex e un'attesa breve delle altre corsie (`LANE_DELAY_SPINS`).
+    Misure (UPDATE puntuali, tabelle diverse, btrfs): 1 thread ~145 k/s, 4 thread ~390 k/s = ~2,7× (su tmpfs 2,8×).
+    Resta: la write() di btrfs è serializzata dall'inode (~69% del tempo con 4 corsie). Scartata la coda del log
+    mappata in memoria: chi legge il file vivo usa la sua dimensione fisica e vedrebbe zeri, più SIGBUS su ENOSPC.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
