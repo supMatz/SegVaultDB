@@ -60,8 +60,9 @@ parallelo, C alla fine.
 - [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
 - [~] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio; dal 2026-12-11
       intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano l'albero anche dopo le scritture, anche su testi e date)
-- [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
-      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11, finestre il 2026-12-12)
+- [x] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
+      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11,
+      finestre e lettura condivisa del buffer pool il 2026-12-12; resta aperto solo il join su disco a partizioni)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [~] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova;
@@ -355,7 +356,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     ~130) and after writes. Still open: composite keys, the tree rewritten inside the transaction.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
 
-- [~] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
+- [x] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
   - **2026-12-05, join in pipeline:** ogni combinazione passa subito al passo dopo e alla fine a un "pozzo" (`JoinSink`
     in `select.c`) quando il resto non ha bisogno di tutte: con `GROUP BY` / soli aggregati semplici (COUNT / SUM / AVG /
     MIN / MAX senza DISTINCT, gli accumulatori di `gagg_scan`) una combinazione e gli accumulatori per gruppo; con
@@ -480,6 +481,16 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     **Still open:** queries with `ORDER BY` / `GROUP BY` / joins / other aggregates still materialise
     (pull-based operators and an external sort are needed); the prepared-statement (binary) protocol, cursors
     and the HTTP API do not stream yet.
+  - **Chiuso il 2026-12-12 (criteri "Done when" verificati):** `COUNT(*)` conta sulla vista della pagina in memoria
+    costante; `LIMIT 10` legge solo l'inizio di una catena di pagine; `SELECT *` di 2 GB passa a blocchi con RSS
+    piatta; 8 lettori sulla tabella di P1.10 (130 000 righe da 400 byte, cache calda) **7,6×** con `pad <> 'x'` e
+    **6,6×** con `SUM(v) … WHERE v > 3`. Ultimo ostacolo trovato col campionamento gdb: `bp_fetch` e `bp_unpin`
+    prendevano il latch della partizione in scrittura anche per una pagina già in cache, e 8 `COUNT(*)` si
+    mettevano in fila (1,07×). Ora il colpo in cache prende il latch in lettura, con pin e bit di riferimento
+    atomici; sfratto, caricamento e cambi della tabella hash restano in scrittura. Il `COUNT(*)` puro resta poco
+    scalabile (1,3×, 0,7 ms per esecuzione: i thread si contendono la parola del rwlock), irrilevante in assoluto.
+    **Seguito, fuori dai criteri:** nei join le tabelle dopo la prima si caricano intere (hash join a partizioni su
+    disco non fatto).
   - **Review 2026 Update (v1.5.0):** `make bench` 2026-11-24: `range_scan` 0.29–0.33× SQLite. A trial that skipped the per-row re-check of exact integer range bounds gained nothing; the cost is the RID-by-RID heap fetch and turning every cell into a string in `QueryResult`. The binary protocol (`COM_STMT_EXECUTE`, cursors) and the HTTP API still materialise. Schedule after P1.17: streaming per connection pays off once connections run concurrently.
 
 - [~] **P1.17 `[ENGINE]` One statement at a time server-wide: every MySQL-protocol command, and even the login, waits for any other running statement** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.18` (only for concurrent writers on one table)

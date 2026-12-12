@@ -277,8 +277,30 @@ static void frame_install(BpPart* pt, int idx, Page* p, uint32_t pid, bool loadi
     pt->num_used++;
 }
 
+// pagina già in cache, sotto il latch in lettura: pin e bit di riferimento atomici. Chi sfratta o cambia la tabella
+// hash tiene il latch in scrittura, quindi non vede mai un pin a metà. Prima ogni lettura di pagina prendeva il latch
+// in scrittura: 8 lettori di `COUNT(*)` sulla stessa tabella si mettevano in fila (1,07x il lavoro di uno)
+static Page* part_hit(BpPart* pt, uint32_t page_id) {
+    for (;;) {
+        sv_rw_rd(&pt->latch);
+        int idx = part_find(pt, page_id);
+        if (idx < 0) { sv_rw_rdunlock(&pt->latch); return NULL; }
+        Frame* f = &pt->frames[idx];
+        if (f->loading) { sv_rw_rdunlock(&pt->latch); yield_cpu(); continue; }   // un altro thread la sta leggendo
+        __atomic_fetch_add(&f->pin_count, 1, __ATOMIC_RELAXED);
+        if (!__atomic_load_n(&f->ref, __ATOMIC_RELAXED)) __atomic_store_n(&f->ref, true, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&pt->stats.requests, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&pt->stats.hits, 1, __ATOMIC_RELAXED);
+        Page* r = f->page;
+        sv_rw_rdunlock(&pt->latch);
+        return r;
+    }
+}
+
 Page* bp_fetch(BufferPool* bp, uint32_t page_id) {
     BpPart* pt = part_of(bp, page_id);
+    Page* hit = part_hit(pt, page_id);
+    if (hit) return hit;
     sv_rw_wr(&pt->latch);
     for (;;) {
         pt->stats.requests++;
@@ -342,9 +364,9 @@ int bp_prefetch(BufferPool* bp, uint32_t start, int n) {
     if (n <= 1 || !start) return 0;
     {
         BpPart* pt = part_of(bp, start);
-        sv_rw_wr(&pt->latch);
+        sv_rw_rd(&pt->latch);
         bool have = part_find(pt, start) >= 0;
-        sv_rw_wrunlock(&pt->latch);
+        sv_rw_rdunlock(&pt->latch);
         if (have) return 0;                             // in cache: niente da anticipare
     }
     if (n > 64) n = 64;
@@ -390,6 +412,17 @@ int bp_prefetch(BufferPool* bp, uint32_t start, int n) {
 
 void bp_unpin(BufferPool* bp, uint32_t page_id, bool dirty) {
     BpPart* pt = part_of(bp, page_id);
+    if (!dirty) {                                       // (lettori: latch in lettura, pin atomico come in part_hit)
+        sv_rw_rd(&pt->latch);
+        int idx = part_find(pt, page_id);
+        if (idx >= 0) {
+            int* pc = &pt->frames[idx].pin_count;
+            int c = __atomic_load_n(pc, __ATOMIC_RELAXED);
+            while (c > 0 && !__atomic_compare_exchange_n(pc, &c, c - 1, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+        }
+        sv_rw_rdunlock(&pt->latch);
+        return;
+    }
     sv_rw_wr(&pt->latch);
     int idx = part_find(pt, page_id);
     if (idx >= 0) {

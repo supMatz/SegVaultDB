@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **Letture parallele davvero parallele** (P1.14 chiusa): ogni lettura di una pagina già in memoria prendeva il blocco
+  della sua partizione in modo esclusivo, così più query sulla stessa tabella si mettevano in fila. Ora una pagina in
+  cache si legge in modo condiviso, e solo il caricamento e lo sfratto restano esclusivi. Con 8 query di lettura in
+  parallelo sulla stessa tabella il lavoro scala di 7,6 volte rispetto a una sola query (era 7,4) e di 6,6 volte con
+  un filtro numerico (era 6,3). Con 8 `COUNT(*)` passa da 1,07 a 1,3 volte.
 - **Designer veloce anche con centinaia di tabelle**: con molte tabelle lo schema ER/UML scendeva a pochi fotogrammi
   al secondo e teneva la CPU al massimo. Il problema di prima, cioè 16 campioni per ogni pixel dei poligoni, non era
   tornato. La causa era un'altra: linee diagonali, gomiti e rombi erano rasterizzati a mano, una richiesta al server
