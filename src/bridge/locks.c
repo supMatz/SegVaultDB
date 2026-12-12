@@ -30,11 +30,15 @@ SCOPO: gestore dei lock delle tabelle (vedi locks.h).
   static void cv_init(void) {}
 #else
   #include <pthread.h>
+  #include "../platform_lock.h"
   #include <time.h>
   #include <errno.h>
   static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
   static pthread_cond_t  g_cv;
-  static void mx_lock(void)   { pthread_mutex_lock(&g_mx); }
+  static void mx_lock(void) {                             // sezioni brevi: qualche giro prima del futex (vedi sv_mx_lock)
+      for (int i = 0; i < SV_MX_SPINS; i++) { if (pthread_mutex_trylock(&g_mx) == 0) return; sv_cpu_relax(); }
+      pthread_mutex_lock(&g_mx);
+  }
   static void mx_unlock(void) { pthread_mutex_unlock(&g_mx); }
   static void cv_init(void) {
       pthread_condattr_t a;

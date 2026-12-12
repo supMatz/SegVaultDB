@@ -2,15 +2,17 @@
 
 ## Non rilasciato
 
-- **Corsie di scrittura** (P1.23, passo 2): un UPDATE in autocommit su una tabella senza chiavi esterne, trigger,
+- **Corsie di scrittura** (P1.23, passi 2 e 3): un UPDATE in autocommit su una tabella senza chiavi esterne, trigger,
   colonne generate o alberi su disco non prende più il motore in esclusiva. Gira accanto agli UPDATE delle altre
   connessioni su altre tabelle, separato dagli scrittori esclusivi da un lock in lettura, dalle letture parallele dalla
   fase D e dalle altre corsie dal lock X della tabella. Se manca una condizione lo statement passa dalla via normale
   prima di aver scritto qualcosa. Il log ha un doppio buffer: la write() avviene fuori dal mutex e una sola write()
   porta le voci di tutte le corsie in attesa, con una breve attesa come `commit_delay` di PostgreSQL. `synchronous`
   FULL e NORMAL restano invariati (fsync di gruppo). Il rilascio dei lock della corsia è mirato, senza scorrere tutta
-  la tabella dei lock. Su btrfs 4 scrittori su tabelle diverse fanno ~2,7× uno solo (prima 2,2×, prima ancora meno di
-  uno); il limite rimasto è la write() di btrfs, che mette in fila le scritture sullo stesso file.
+  la tabella dei lock. Il mutex del log e quello della tabella dei lock girano qualche centinaio di volte su un
+  trylock prima di addormentarsi sul futex (passo 3: le sospensioni costavano il 10-18% della CPU delle corsie). Su
+  btrfs 4 scrittori su tabelle diverse fanno ~3,2× uno solo (prima 2,7×, poi 2,2×, all'inizio meno di uno). 4
+  scrittori sulla stessa tabella restano a ~0,45× di uno solo (P1.25).
 
 - **Gli indici su disco seguono le scritture** (P1.15 chiusa): dopo la prima scrittura una tabella usava l'indice su
   disco più un elenco in memoria delle modifiche, e al checkpoint ogni albero toccato veniva riscritto da capo. Ora il
