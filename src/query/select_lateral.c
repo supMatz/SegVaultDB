@@ -291,7 +291,7 @@ const char* lateral_join_step(SelectPlan* p, EvalCtx* ec, Combos* in, Combos* ou
             base[k] = NULL;
             if (!ok) continue;
             matched = true;
-            if (!combos_push(out, base, k, rows[r])) { free(rows); return out->n >= MAX_JOIN_ROWS ? "The JOIN produces too many rows (over 10 million)" : "Out of memory"; }
+            if (!combos_push(out, base, k, rows[r])) { free(rows); return combos_full(out) ? combos_full_msg(out, false) : "Out of memory"; }
         }
         free(rows);
         if (!matched && keep_left && !combos_push(out, COMBO(in, i), k, NULL)) return "Out of memory";

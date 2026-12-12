@@ -32,6 +32,7 @@ typedef struct {
 
 struct XSort {
     int          nout, nkeys, ncols;
+    int          nemit;                               // colonne date da xsort_next (nout, o ncols con le chiavi)
     const bool*  desc;
     const char*  nulls;
     ORows        run;                                 // run in memoria (testi nell'arena)
@@ -173,12 +174,15 @@ XSort* xsort_new(int nout, int nkeys, const bool* desc, const char* nulls) {
     s->nout = nout;
     s->nkeys = nkeys;
     s->ncols = nout + nkeys;
+    s->nemit = nout;
     s->desc = desc;
     s->nulls = nulls;
     s->run.ncols = s->ncols;
     s->run.sarena = true;
     return s;
 }
+
+void xsort_keep_keys(XSort* s) { s->nemit = s->ncols; }
 
 const char* xsort_error(const XSort* s) { return s->err[0] ? s->err : "Out of memory"; }
 
@@ -334,12 +338,12 @@ static bool out_copy(ORows* out, const OVal* src, int n) {
 }
 
 int xsort_next(XSort* s, ORows* out, int max) {
-    out->ncols = s->nout;
+    out->ncols = s->nemit;
     if (!out->nrows) out->sarena = true;
     int n = 0;
     if (!s->merging) {
         while (n < max && s->pos < s->run.nrows) {
-            if (!out_copy(out, orow(&s->run, s->order[s->pos]), s->nout)) { snprintf(s->err, sizeof(s->err), "Out of memory"); return -1; }
+            if (!out_copy(out, orow(&s->run, s->order[s->pos]), s->nemit)) { snprintf(s->err, sizeof(s->err), "Out of memory"); return -1; }
             s->pos++;
             n++;
         }
@@ -347,7 +351,7 @@ int xsort_next(XSort* s, ORows* out, int max) {
     }
     const OVal* row;
     while (n < max && (row = heap_top(s)) != NULL) {
-        if (!out_copy(out, row, s->nout)) { snprintf(s->err, sizeof(s->err), "Out of memory"); return -1; }
+        if (!out_copy(out, row, s->nemit)) { snprintf(s->err, sizeof(s->err), "Out of memory"); return -1; }
         n++;
         if (!heap_advance(s)) return -1;
     }

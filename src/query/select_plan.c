@@ -237,7 +237,7 @@ static bool source_materialize(ExecCtx* x, Source* s, ASTNode* q, int depth, con
     SelectPlan* sp = plan_prepare(x, q, depth + 1, NULL, scope, perr, sizeof(perr));
     t_mat_yield = false;
     ORows rows = {0};
-    if (!sp || !query_exec(sp, NULL, 0, &rows)) {
+    if (!sp || !query_exec_all(sp, NULL, &rows)) {
         snprintf(err, errn, "%s '%.64s': %.200s", what, s->table, sp ? sp->err : perr);
         orows_free(&rows);
         plan_free(sp);

@@ -26,6 +26,77 @@ static bool plan_streamable(const SelectPlan* p, bool ordered) {
            !n->select_stmt.distinct && !p->nwins && !n->select_stmt.has_limit && !n->select_stmt.calc_found;
 }
 
+// prepara il blocco successivo della sorgente 0 (false = era l'ultimo): le righe di questo non servono più,
+// le sorgenti 1.. (join) restano lette
+static bool stream_advance(SelectPlan* p) {
+    Source* S = &p->src[0];
+    if (!S->bmore) return false;
+    arena_free(&S->arena);
+    free(S->rows);
+    free(S->rids);
+    S->rows = NULL;
+    S->rids = NULL;
+    S->n = 0;
+    S->arena_rows = false;
+    S->loaded = false;
+    p->loaded = false;
+    p->stream_next = true;
+    return true;
+}
+
+// righe di un blocco in coda a out (il primo blocco diventa out)
+static bool rows_move(ORows* out, ORows* blk) {
+    if (!out->v) { orows_free(out); *out = *blk; memset(blk, 0, sizeof(*blk)); return true; }
+    bool ok = true;
+    for (int i = 0; ok && i < blk->nrows; i++) ok = rows_append(out, blk, i);
+    orows_free(blk);
+    return ok;
+}
+
+// tutte le righe di p (tabelle derivate, viste, WITH): a blocchi della sorgente 0 quando il piano lo permette, così un
+// JOIN grande non passa per tutte le combinazioni insieme e la memoria resta quella delle righe che escono. Con ORDER BY
+// i blocchi passano per l'ordinamento esterno. Stesse righe, nello stesso ordine, di query_exec
+bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* out) {
+    bool ordered = plan_streamable(p, true);
+    if (outer || (!ordered && !plan_streamable(p, false))) return query_exec(p, outer, 0, out);
+    p->batch = STREAM_BATCH;
+    XSort* xs = NULL;
+    const ASTNode* n = p->n;
+    if (ordered) {
+        p->sort_keys_out = true;
+        xs = xsort_new(p->nout, n->select_stmt.num_order, n->select_stmt.order_desc, n->select_stmt.order_nulls);
+        if (!xs) { snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+    }
+    bool ok = true;
+    while (ok) {
+        ORows blk = {0};
+        ok = query_exec(p, NULL, 0, &blk);
+        if (ok && xs) {
+            ok = xsort_add(xs, &blk);
+            if (!ok) sv_strlcpy(p->err, sizeof(p->err), xsort_error(xs));
+            orows_free(&blk);
+        } else if (ok) {
+            ok = rows_move(out, &blk);
+            if (!ok) snprintf(p->err, sizeof(p->err), "Out of memory");
+        } else orows_free(&blk);
+        if (!ok || !stream_advance(p)) break;
+    }
+    if (ok && xs) {
+        ok = xsort_finish(xs);
+        while (ok) {
+            ORows blk = {0};
+            int got = xsort_next(xs, &blk, STREAM_BATCH);
+            if (got < 0) { orows_free(&blk); ok = false; break; }
+            if (!rows_move(out, &blk)) { snprintf(p->err, sizeof(p->err), "Out of memory"); ok = false; break; }
+            if (got < STREAM_BATCH) break;
+        }
+        if (!ok && !p->err[0]) sv_strlcpy(p->err, sizeof(p->err), xsort_error(xs));
+    }
+    if (out->ncols == 0) out->ncols = p->nout;
+    xsort_free(xs);
+    return ok;
+}
+
 // un blocco di righe al sink (first: prima manda le colonne)
 static bool stream_block(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink, ORows* rows, bool* first,
                          long long* total, char* err, size_t errsz) {
@@ -63,18 +134,7 @@ static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecR
             orows_free(&rows);
             if (!ok) { sv_strlcpy(err, sizeof(err), xsort_error(xs)); break; }
         } else if (!stream_block(ctx, p, n, sink, &rows, &first, &total, err, sizeof(err))) break;
-        Source* S = &p->src[0];
-        if (!S->bmore) break;
-        arena_free(&S->arena);                      // il blocco successivo: le righe di questo non servono più
-        free(S->rows);
-        free(S->rids);
-        S->rows = NULL;
-        S->rids = NULL;
-        S->n = 0;
-        S->arena_rows = false;
-        S->loaded = false;
-        p->loaded = false;
-        p->stream_next = true;                      // le sorgenti 1.. (join) restano lette
+        if (!stream_advance(p)) break;
     }
     if (xs && !err[0]) {                            // righe ordinate, a blocchi
         if (!xsort_finish(xs)) sv_strlcpy(err, sizeof(err), xsort_error(xs));

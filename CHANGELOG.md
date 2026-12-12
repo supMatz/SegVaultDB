@@ -20,6 +20,13 @@
   lock cercava le voci scorrendole tutte, quindi una transazione con migliaia di righe bloccate (per esempio 10 000
   `INSERT` fra `BEGIN` e `COMMIT`) rallentava in modo quadratico; ora ha un indice hash. Con UPDATE in autocommit si
   passa da circa 163 000 a 178 000 operazioni al secondo con una connessione, e da 143 000 a 156 000 con quattro.
+- **Funzioni finestra anche sui join grandi** (P1.14): `ROW_NUMBER`, `RANK`, `SUM(…) OVER`, `LAG` e le altre
+  ordinavano in memoria tutte le righe con le loro chiavi. Ora le righe passano per l'ordinamento su disco e si
+  calcolano scorrendole in ordine: `ROW_NUMBER` / `RANK` / `DENSE_RANK` non tengono nulla, gli aggregati senza
+  cornice tengono solo le righe pari, le altre funzioni una partizione alla volta. Su un join di 20 milioni di
+  combinazioni la memoria scende da 2 418 a 1 197 MB (8,1 → 9,6 s). Anche le tabelle derivate, le viste e le `WITH`
+  con JOIN si costruiscono a blocchi, e il limite dei join materializzati non è più fisso a 10 milioni di
+  combinazioni ma dipende dal numero di tabelle (circa 134 milioni con due); il messaggio d'errore dice il limite.
 - **`GROUP_CONCAT … ORDER BY` anche sui join grandi** (P1.14): con un `ORDER BY` dentro `GROUP_CONCAT` la query
   raccoglieva tutte le combinazioni del join prima di aggregare e oltre 10 milioni si fermava con un errore. Ora ogni
   gruppo tiene i pezzi in un mucchio limitato (si scartano subito quelli che finirebbero oltre il limite di 1 MB) e

@@ -61,7 +61,7 @@ parallelo, C alla fine.
 - [~] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio; dal 2026-12-11
       intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano l'albero anche dopo le scritture, anche su testi e date)
 - [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
-      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11)
+      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11, finestre il 2026-12-12)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [~] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova;
@@ -406,7 +406,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     disco. `GROUP_CONCAT … ORDER BY` (2026-12-12) ha un mucchio limitato per gruppo (si scartano i pezzi che
     finirebbero oltre 1 MB) e va anche lui nel pozzo dei join: 20 M combinazioni, prima errore, ora 11,5 s / +583 MB;
     NULL per primi in ASC, pareggi nell'ordine di lettura; fuzzer con SQLite (ordine totale) e contro la strada
-    vecchia. **Resta:** finestre su join grandi, le tabelle dopo la prima caricate intere.
+    vecchia. Le funzioni finestra (2026-12-12, `select_window.c`) passano per l'ordinamento su disco e scorrono le
+    righe ordinate: ROW_NUMBER / RANK / DENSE_RANK non tengono nulla, gli aggregati senza cornice il gruppo di pari, le
+    altre la partizione; 20 M combinazioni 2 418 → 1 197 MB (8,1 → 9,6 s). Tabelle derivate, viste e WITH a blocchi
+    (`query_exec_all`); limite dei join in puntatori (2 GiB) e non più 10 M combinazioni. **Resta:** le tabelle dopo
+    la prima caricate intere (niente hash join a partizioni su disco).
   - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
     un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o
     posizione di una colonna non pura (`RAND()`, `UUID()`, funzioni dell'utente, subquery, aggregati) la chiave è il valore

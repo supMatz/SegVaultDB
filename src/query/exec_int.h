@@ -374,6 +374,14 @@ static inline void arena_free(Arena* a) {
     while (a->head) { ArenaBlk* n = a->head->next; free(a->head); a->head = n; }
 }
 
+// svuota l'arena tenendo il blocco più recente, riusato dalle allocazioni successive
+static inline void arena_reset(Arena* a) {
+    if (!a->head) return;
+    for (ArenaBlk* b = a->head->next; b; ) { ArenaBlk* n = b->next; free(b); b = n; }
+    a->head->next = NULL;
+    a->head->used = 0;
+}
+
 typedef struct {
     char         name[SV_MAX_NAME_LEN];    // nome con cui la si qualifica (alias o nome)
     char         table[SV_MAX_NAME_LEN];   // nome reale
@@ -884,6 +892,7 @@ static inline bool int_signed_order(const Column* c) {
 void need_minus(uint8_t* need, int s, const struct ASTExpr* e);
 static inline OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (size_t)(r->ncols > 0 ? r->ncols : 1); }
 void orows_free(ORows* r);
+void orows_set(ORows* r, SortKey* k, const EvalVal* v);   // nell'arena di r se sarena, altrimenti key_set
 bool plan_add_window(SelectPlan* p, ASTExpr* w);
 void plan_free(SelectPlan* p);
 void join_stream_free(SelectPlan* p);
@@ -897,6 +906,7 @@ int plan_width(const SelectPlan* p);
 bool probe_text_ci(const EvalVal* v, DataType col, char* buf, size_t n, bool ci);
 bool query_exec(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res);
 QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
+bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* res);                         // a blocchi se si può (P1.14)
 QueryResult* stream_select_try(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth);   // NULL = non in streaming
 QueryResult* run_select(ExecCtx* ctx, ASTNode* n, int depth, bool explain);
 void source_free(Source* s);
@@ -905,10 +915,14 @@ bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_ind
 extern void (*g_yield_hook)(void);     // P1.17 fase 2: cessione del motore alle letture (executor.c)
 
 #define MAX_VIEW_DEPTH   16           // viste dentro viste
-#define MAX_JOIN_ROWS    10000000     // combinazioni tenute in memoria da un join materializzato
+#define MAX_JOIN_PTRS    (1L << 28)   // puntatori tenuti in memoria da un join materializzato (2 GiB)
 
 // combinazioni di righe (una tupla per sorgente) e stato di un ramo della SELECT (select.c)
 typedef struct { Tuple** v; int n, cap, w; } Combos;
+// quante combinazioni di w tuple stanno nel budget: 268 milioni di righe da una tabella, 134 milioni da due...
+static inline int combos_max(const Combos* c) { return (int)(MAX_JOIN_PTRS / (c->w > 0 ? c->w : 1)); }
+static inline bool combos_full(const Combos* c) { return c->n >= combos_max(c); }
+const char* combos_full_msg(const Combos* c, bool groups);   // "...too many rows (over N million)"
 
 #define COMBO(c, i) ((c)->v + (size_t)(i) * (size_t)(c)->w)
 
