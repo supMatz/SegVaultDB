@@ -2055,6 +2055,56 @@ int main(void) {
             db_result_free(mr); db_result_free(sr);
             free(want.buf); free(got.buf);
         }
+        // ── 14. P1.14: funzioni finestra con l'ordinamento esterno: con run minuscoli (file temporanei, più
+        //        passate di fusione) stesso risultato dell'ordinamento in memoria, per ogni tipo di funzione ──
+        static const char* ws[] = {
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY a ORDER BY b DESC, id) FROM s ORDER BY id",
+            "SELECT id, RANK() OVER (ORDER BY a), DENSE_RANK() OVER (PARTITION BY b ORDER BY a DESC) FROM s ORDER BY id",
+            "SELECT id, ROW_NUMBER() OVER () FROM s WHERE id < 50 ORDER BY id",
+            "SELECT id, SUM(a) OVER (PARTITION BY id % 7 ORDER BY a), COUNT(*) OVER (PARTITION BY a) FROM s ORDER BY id",
+            "SELECT id, MIN(b) OVER (PARTITION BY a ORDER BY id), MAX(c) OVER (PARTITION BY a), AVG(a) OVER () FROM s ORDER BY id",
+            "SELECT id, SUM(c) OVER (ORDER BY id ROWS BETWEEN 3 PRECEDING AND 2 FOLLOWING) FROM s ORDER BY id",
+            "SELECT id, MAX(b) OVER (PARTITION BY a ORDER BY id ROWS BETWEEN 5 PRECEDING AND CURRENT ROW) FROM s ORDER BY id",
+            "SELECT id, COUNT(c) OVER (ORDER BY a RANGE BETWEEN 2 PRECEDING AND 1 FOLLOWING) FROM s ORDER BY id",
+            "SELECT id, COUNT(*) OVER (ORDER BY id ROWS 4 PRECEDING), COUNT(*) OVER (PARTITION BY a ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING) FROM s ORDER BY id",
+            "SELECT id, LAG(b, 2, 'none') OVER (PARTITION BY a ORDER BY id), LEAD(c) OVER (ORDER BY c, id) FROM s ORDER BY id",
+            "SELECT id, FIRST_VALUE(b) OVER (PARTITION BY a ORDER BY c DESC, id), LAST_VALUE(id) OVER (PARTITION BY a) FROM s ORDER BY id",
+            "SELECT id, NTILE(4) OVER (PARTITION BY a ORDER BY id), NTH_VALUE(b, 3) OVER (PARTITION BY a ORDER BY id) FROM s ORDER BY id",
+            "SELECT id, PERCENT_RANK() OVER (PARTITION BY a ORDER BY c), CUME_DIST() OVER (ORDER BY b) FROM s ORDER BY id",
+            "SELECT a, COUNT(*) FROM (SELECT a, ROW_NUMBER() OVER (PARTITION BY a ORDER BY id DESC) AS rn FROM s) AS t WHERE rn <= 3 GROUP BY a ORDER BY a",
+        };
+        static const size_t wbudgets[] = { 64, 4096 };
+        for (size_t qi = 0; qi < sizeof(ws) / sizeof(ws[0]); qi++) {
+            xsort_set_budget(0);
+            QueryResult* mr = db_execute(ws[qi]);
+            RowText want = { 0 };
+            if (mr && mr->success) rt_add(&want, mr);
+            for (size_t bi = 0; bi < sizeof(wbudgets) / sizeof(wbudgets[0]); bi++) {
+                xsort_set_budget(wbudgets[bi]);
+                QueryResult* sr = db_execute(ws[qi]);
+                RowText got = { 0 };
+                if (sr && sr->success) rt_add(&got, sr);
+                bool same = mr && mr->success && mr->num_rows > 0 && sr && sr->success && sr->num_rows == mr->num_rows
+                         && want.len == got.len && memcmp(want.buf, got.buf, want.len) == 0;
+                CHECK(same, "window with sort runs of %ld bytes matches the in-memory sort: %s (%s)", (long)wbudgets[bi], ws[qi],
+                      sr && !sr->success ? sr->error : mr && !mr->success ? mr->error : "differs");
+                db_result_free(sr);
+                free(got.buf);
+            }
+            db_result_free(mr);
+            free(want.buf);
+        }
+        xsort_set_budget(64);
+        // il primo di ogni partizione è uno per valore distinto; COUNT(*) OVER (PARTITION BY) è la dimensione del gruppo
+        CHECK(num("SELECT COUNT(*) FROM (SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY id) AS rn FROM s) AS t WHERE rn = 1")
+              == num("SELECT COUNT(*) FROM (SELECT DISTINCT a FROM s) AS x"), "ROW_NUMBER restarts in every partition (spilled sort)");
+        CHECK(num("SELECT SUM(n) FROM (SELECT DISTINCT a, COUNT(*) OVER (PARTITION BY a) AS n FROM s) AS t") == num("SELECT COUNT(*) FROM s"),
+              "COUNT(*) OVER (PARTITION BY) sums to the table size (spilled sort)");
+        CHECK(num("SELECT MAX(rn) FROM (SELECT ROW_NUMBER() OVER (ORDER BY b) AS rn FROM s) AS t") == num("SELECT COUNT(*) FROM s"),
+              "ROW_NUMBER over the whole table reaches the row count (spilled sort)");
+        CHECK(err_has("SELECT id, NTILE(0) OVER (ORDER BY id) FROM s", "NTILE needs a positive number of groups"), "NTILE(0) is an error");
+        CHECK(err_has("SELECT id, NTH_VALUE(b, 0) OVER (ORDER BY id) FROM s", "NTH_VALUE needs a positive row number"), "NTH_VALUE(x, 0) is an error");
+        xsort_set_budget(0);
         db_shutdown();
         sh("rm -rf " TO);
         #undef TO

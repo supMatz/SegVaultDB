@@ -279,7 +279,7 @@ OVal* orows_add(ORows* r) {
 
 // key_set per una riga di r: il testo nell'arena di r se r usa l'arena (una malloc e una free in meno per valore:
 // un intervallo di 1 000 righe passava un terzo del tempo in malloc / free)
-static void orows_set(ORows* r, SortKey* k, const EvalVal* v) {
+void orows_set(ORows* r, SortKey* k, const EvalVal* v) {
     if (!r->sarena) { key_set(k, v); return; }
     k->null = v->null; k->is_num = v->is_num; k->is_int = v->is_int; k->inum = v->inum; k->num = v->num; k->ci = v->ci && !v->is_num;
     k->is_dec = !v->null && v->is_dec;
@@ -1427,10 +1427,18 @@ static bool plan_load(SelectPlan* p) {
 
 static void combos_free(Combos* c) { free(c->v); c->v = NULL; c->n = c->cap = 0; }
 
+const char* combos_full_msg(const Combos* c, bool groups) {
+    static _Thread_local char m[96];
+    snprintf(m, sizeof(m), groups ? "Too many groups (over %d million)" : "The JOIN produces too many rows (over %d million)",
+             combos_max(c) / 1000000);
+    return m;
+}
+
 bool combos_push(Combos* c, Tuple** base, int k, Tuple* row) {
-    if (c->n >= MAX_JOIN_ROWS) return false;
+    if (combos_full(c)) return false;
     if (c->n >= c->cap) {
-        int nc = c->cap ? c->cap * 2 : 256;
+        int mx = combos_max(c);
+        int nc = c->cap ? (c->cap > mx / 2 ? mx : c->cap * 2) : 256;
         Tuple** nv = sv_realloc(c->v, sizeof(Tuple*) * (size_t)nc * (size_t)c->w);
         if (!nv) return false;
         c->v = nv;
@@ -1516,7 +1524,7 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
             if (!ok) continue;
             matched = true;
             if (right_hit) right_hit[r] = true;
-            if (!combos_push(out, base, k, rows[r])) { fail = out->n >= MAX_JOIN_ROWS ? "The JOIN produces too many rows (over 10 million)" : "Out of memory"; break; }
+            if (!combos_push(out, base, k, rows[r])) { fail = combos_full(out) ? combos_full_msg(out, false) : "Out of memory"; break; }
             base = COMBO(in, i);
         }
         if (!fail && !matched && keep_left && !combos_push(out, base, k, NULL)) fail = "Out of memory";
@@ -1709,7 +1717,7 @@ static int limit_emit(JoinSink* k, Tuple** combo) {
     s->ec->cur = combo;
     if (s->resid->n && !xv_all_true(s->resid, s->ec)) return s->ec->err[0] ? -1 : 1;
     if (s->ec->err[0]) return -1;
-    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = s->out->n >= MAX_JOIN_ROWS ? "The JOIN produces too many rows (over 10 million)" : "Out of memory"; return -1; }
+    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = combos_full(s->out) ? combos_full_msg(s->out, false) : "Out of memory"; return -1; }
     return s->out->n >= s->need ? 0 : 1;
 }
 
@@ -1768,7 +1776,7 @@ static int agg_emit(JoinSink* k, Tuple** combo) {
             if (!g->blocks[g->nblocks]) return -1;
             g->nblocks++;
         }
-        if (!combos_push(s->out, combo, -1, NULL)) { k->fail = s->out->n >= MAX_JOIN_ROWS ? "Too many groups (over 10 million)" : "Out of memory"; return -1; }
+        if (!combos_push(s->out, combo, -1, NULL)) { k->fail = combos_full(s->out) ? combos_full_msg(s->out, true) : "Out of memory"; return -1; }
         for (int i = 0; i < ng; i++) key_set(&s->gk[(size_t)ngroups * (size_t)ng + (size_t)i], &s->kv[i]);
         if (!hmap_put(&s->gm, h, ngroups)) return -1;
         for (int i = 0; i < g->nagg; i++) agg_acc_init(gagg_acc(g, ngroups, i), g->agg[i]);
@@ -1833,7 +1841,7 @@ static int distinct_emit(JoinSink* k, Tuple** combo) {
     if (!sl) return -1;
     if (sl->val >= 0) return 1;                             // già vista
     sl->val = s->out->n;
-    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = s->out->n >= MAX_JOIN_ROWS ? "The JOIN produces too many rows (over 10 million)" : "Out of memory"; return -1; }
+    if (!combos_push(s->out, combo, -1, NULL)) { k->fail = combos_full(s->out) ? combos_full_msg(s->out, false) : "Out of memory"; return -1; }
     return s->need > 0 && s->out->n >= s->need ? 0 : 1;
 }
 
@@ -1967,7 +1975,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         const char* f = lateral_rows(p, 0, none, outer, &lrows, &lnr, lerr, sizeof(lerr));
         if (f) { free(lrows); AFAIL("%s", f); }
         for (int i = 0; i < lnr; i++)
-            if (!combos_push(&st.combos, NULL, 0, lrows[i])) { free(lrows); AFAIL("%s", st.combos.n >= MAX_JOIN_ROWS ? "Too many rows" : "Out of memory"); }
+            if (!combos_push(&st.combos, NULL, 0, lrows[i])) { free(lrows); AFAIL("%s", combos_full(&st.combos) ? combos_full_msg(&st.combos, false) : "Out of memory"); }
         free(lrows);
     }
     // P1.14: join in pipeline verso un pozzo quando il resto non ha bisogno di tutte le combinazioni (vedi JoinSink)
@@ -2078,7 +2086,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         resid_done = true;
     } else
     for (int i = 0; p->nsrc > 0 && i < st.fn[0]; i++)
-        if (!combos_push(&st.combos, NULL, 0, st.frows[0][i])) AFAIL("%s", st.combos.n >= MAX_JOIN_ROWS ? "Too many rows" : "Out of memory");
+        if (!combos_push(&st.combos, NULL, 0, st.frows[0][i])) AFAIL("%s", combos_full(&st.combos) ? combos_full_msg(&st.combos, false) : "Out of memory");
     for (int j = 0; !resid_done && j < n->select_stmt.num_joins; j++) {
         Combos next = { NULL, 0, 0, w };
         const char* f = p->src[j + 1].lateral
