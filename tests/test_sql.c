@@ -2493,7 +2493,23 @@ int main(void) {
         }
         // agg(DISTINCT ...) e GROUP_CONCAT durante la lettura (accumulatori): prima tutte le righe in memoria
         t("SELECT g, COUNT(DISTINCT id % 7), GROUP_CONCAT(id) FROM tn WHERE id < 25 GROUP BY g ORDER BY g LIMIT 3", "0|3|0,10,20;1|3|1,11,21;2|3|2,12,22");
-        t("SELECT GROUP_CONCAT(DISTINCT g ORDER BY g DESC) FROM tn WHERE id < 30", "9,8,7,6,5,4,3,2,1,0");   // ORDER BY: strada vecchia
+        t("SELECT GROUP_CONCAT(DISTINCT g ORDER BY g DESC) FROM tn WHERE id < 30", "9,8,7,6,5,4,3,2,1,0");
+        // GROUP_CONCAT ... ORDER BY con l'accumulatore: a parità l'ordine delle righe, NULL per primi in ASC, le due
+        // strade (scansione che aggrega e righe del gruppo, forzata da HAVING con una sottoquery) uguali
+        t("SELECT g, GROUP_CONCAT(id ORDER BY id % 3, id DESC) FROM tn WHERE id < 40 GROUP BY g ORDER BY g LIMIT 2",
+          "0|30,0,10,20;1|21,31,1,11");
+        t("SELECT g, GROUP_CONCAT(id ORDER BY id % 3, id DESC) FROM tn WHERE id < 40 GROUP BY g HAVING (SELECT 1) = 1 ORDER BY g LIMIT 2",
+          "0|30,0,10,20;1|21,31,1,11");
+        t("SELECT GROUP_CONCAT(id ORDER BY g) FROM tn WHERE id IN (5, 3, 12, 1, 15, 22)", "1,12,22,3,5,15");   // parità: righe in ordine
+        t("SELECT GROUP_CONCAT(id ORDER BY NULLIF(id % 4, 0) DESC SEPARATOR '') FROM tn WHERE id < 9", "372615048");
+        t("SELECT GROUP_CONCAT(id ORDER BY NULLIF(id % 4, 0) SEPARATOR '') FROM tn WHERE id < 9", "048152637");
+        t("SELECT LENGTH(GROUP_CONCAT(s ORDER BY id DESC)) = LENGTH(GROUP_CONCAT(s)), "
+          "LEFT(GROUP_CONCAT(id ORDER BY id DESC), 12) FROM tn", "1|19999,19998,");
+        // oltre il limite di 1 MB: i pezzi che cadrebbero dopo il taglio si scartano già durante la lettura
+        t("SELECT LENGTH(g), RIGHT(g, 16) FROM (SELECT GROUP_CONCAT(CONCAT(REPEAT('x', 50), id) ORDER BY id DESC) AS g FROM tn) q",
+          "1048576|1117,xxxxxxxxxxx");
+        t("SELECT RIGHT(GROUP_CONCAT(CONCAT(REPEAT('x', 50), id) ORDER BY id DESC), 16) FROM tn HAVING (SELECT 1) = 1",
+          "1117,xxxxxxxxxxx");
         t("SELECT COUNT(DISTINCT g, id % 2), SUM(DISTINCT g), AVG(DISTINCT g) FROM tn", "10|45|4.5000");
         t("SELECT g, GROUP_CONCAT(DISTINCT id % 3 SEPARATOR '') FROM tn WHERE g < 2 GROUP BY g", "0|012;1|120");
         t("SELECT GROUP_CONCAT(s) FROM tn WHERE id < 0", "NULL");

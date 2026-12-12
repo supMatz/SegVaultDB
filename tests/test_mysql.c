@@ -473,6 +473,8 @@ int main(void) {
     t("SELECT k, GROUP_CONCAT(v) FROM g GROUP BY k ORDER BY k", "1|b,a,a;2|c");
     t("SELECT k, GROUP_CONCAT(DISTINCT v ORDER BY v DESC SEPARATOR '|') FROM g GROUP BY k ORDER BY k", "1|b|a;2|c");
     t("SELECT GROUP_CONCAT(v, n ORDER BY n DESC SEPARATOR ';') FROM g WHERE k = 1", "a3;b2;a1");
+    t("SELECT GROUP_CONCAT(n ORDER BY v) FROM g", "1,1,3,2,5");                 // NULL per primi, poi a (a parità le righe), b, c
+    t("SELECT GROUP_CONCAT(n ORDER BY v DESC, n) FROM g", "5,2,1,3,1");
     t("SELECT GROUP_CONCAT(v) FROM g WHERE k = 99", "NULL");
 
     // ── collation _ci: confronti senza maiuscole (solo per le tabelle create con una collation _ci) ──

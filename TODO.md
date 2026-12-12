@@ -403,8 +403,10 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. I join senza GROUP BY / DISTINCT / LIMIT
     vanno al client a blocchi di 2 048 righe della prima tabella (2026-12-11, `select_stream.c`; le altre tabelle
     caricate una volta, hash tenuti fra i blocchi, code di RIGHT / FULL alla fine), con `ORDER BY` nell'ordinamento su
-    disco. **Resta:** GROUP BY / DISTINCT con `ORDER BY` sui join, `GROUP_CONCAT … ORDER BY` / finestre su join
-    grandi, le tabelle dopo la prima caricate intere.
+    disco. `GROUP_CONCAT … ORDER BY` (2026-12-12) ha un mucchio limitato per gruppo (si scartano i pezzi che
+    finirebbero oltre 1 MB) e va anche lui nel pozzo dei join: 20 M combinazioni, prima errore, ora 11,5 s / +583 MB;
+    NULL per primi in ASC, pareggi nell'ordine di lettura; fuzzer con SQLite (ordine totale) e contro la strada
+    vecchia. **Resta:** finestre su join grandi, le tabelle dopo la prima caricate intere.
   - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
     un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o
     posizione di una colonna non pura (`RAND()`, `UUID()`, funzioni dell'utente, subquery, aggregati) la chiave è il valore
@@ -422,7 +424,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     usato da tutti e due i modi (stessi risultati: somme DECIMAL esatte, overflow, collation di MIN / MAX). 5 M righe:
     824 ms / +858 MB → 563 ms / +113 MB (solo la cache delle pagine); fuzzer differenziale 1 050 000 query, 0 diverse.
     `ORDER BY … LIMIT` e `MIN` / `MAX` su colonne intere indicizzate dall'albero su disco (P1.15). **Resta:** join e
-    `ORDER BY` senza indice materializzano ancora; GROUP_CONCAT / DISTINCT negli aggregati.
+    `ORDER BY` senza indice materializzano ancora (GROUP_CONCAT / DISTINCT negli aggregati: fatti, vedi sopra).
   - **Intervalli interi esatti:** colonna intera, estremi interi e condizioni inclusive (`>=`, `<=`, `BETWEEN`): le due
     condizioni non si ricontrollano riga per riga (gli altri filtri sì; estremi decimali o di testo e condizioni
     esclusive sì): intervalli di 1 000 righe 4,0 → 5,1 milioni di righe/s. Gli interi del risultato senza `snprintf`;

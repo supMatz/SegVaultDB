@@ -892,7 +892,7 @@ static bool gagg_collect(ASTExpr* e, struct GroupAggs* g) {
     if (!e) return true;
     if (e->type == EXPR_WINDOW || e->type == EXPR_SUBQUERY) return false;
     if (e->type == EXPR_AGG) {
-        // anche DISTINCT e GROUP_CONCAT senza ORDER BY (agg_streamable); argomenti senza aggregati né subquery
+        // anche DISTINCT e GROUP_CONCAT, con o senza ORDER BY (agg_streamable); argomenti senza aggregati né subquery
         if (!agg_streamable(e)) return false;
         for (int i = 0; i < e->nargs; i++) if (!gagg_plain(e->args[i])) return false;
         for (int i = 0; i < g->nagg; i++) if (g->agg[i] == e) return true;

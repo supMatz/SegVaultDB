@@ -495,7 +495,7 @@ static void run_diff(void) {
     gen_cond(cond, sizeof(cond), 0);
     gen_expr(e1, sizeof(e1), 1);
     gen_expr(e2, sizeof(e2), 1);
-    int form = (int)rn(15);
+    int form = (int)rn(16);
     // P1.14: join (in pipeline verso gli aggregati o il LIMIT, oppure materializzati): INNER / LEFT / RIGHT / FULL,
     // uguaglianza (hash) o confronto (cicli annidati), tre tabelle
     static const char* jt[] = { "", "LEFT ", "RIGHT ", "FULL " };
@@ -512,6 +512,7 @@ static void run_diff(void) {
     else if (form == 12) snprintf(sql, sizeof(sql), "SELECT COUNT(*) FROM (SELECT DISTINCT dt.b, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s LIMIT %d) q", J, O, cond, (int)rn(12));
     else if (form == 13) snprintf(sql, sizeof(sql), "SELECT b, COUNT(DISTINCT %s), SUM(DISTINCT c), COUNT(DISTINCT a, c), LENGTH(GROUP_CONCAT(%s)), LENGTH(GROUP_CONCAT(DISTINCT c)) FROM dt WHERE %s GROUP BY b", e1, e2, cond);
     else if (form == 14) snprintf(sql, sizeof(sql), "SELECT dt.b, COUNT(DISTINCT dt2.v), LENGTH(GROUP_CONCAT(dt2.k)), MIN(DISTINCT %s) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);
+    else if (form == 15) snprintf(sql, sizeof(sql), "SELECT dt.b, GROUP_CONCAT(dt2.v ORDER BY %s DESC, dt.id, dt2.k, dt2.v), GROUP_CONCAT(dt.id ORDER BY dt2.v DESC, dt.a, dt.id) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);   // ordine totale: stesso testo di SQLite
     else if (form == 8) snprintf(sql, sizeof(sql), "SELECT dt.id, dt2.k, dt2.v FROM dt %sJOIN dt2 ON %s WHERE %s", J, O, cond);
     else if (form == 0) snprintf(sql, sizeof(sql), "SELECT id, %s, %s FROM dt WHERE %s", e1, e2, cond);
     else if (form == 1) snprintf(sql, sizeof(sql), "SELECT %s, COUNT(*), SUM(%s), MIN(%s), MAX(c) FROM dt WHERE %s GROUP BY %s", "b", e1, e2, cond, "b");
@@ -533,9 +534,11 @@ static void run_diff(void) {
     ra[0] = rb[0] = 0;
     if (rn(6) == 0) {
         // P1.14: aggregati durante la lettura / nel pozzo del join contro i gruppi di righe (HAVING con una subquery
-        // costringe la strada vecchia): stessi gruppi, stessi valori, anche l'ordine dentro GROUP_CONCAT
+        // costringe la strada vecchia): stessi gruppi, stessi valori, anche l'ordine dentro GROUP_CONCAT (con e senza ORDER BY)
         char qa[3000], qb[3100];
         if (rn(2)) snprintf(qa, sizeof(qa), "SELECT b, COUNT(DISTINCT %s), GROUP_CONCAT(%s), GROUP_CONCAT(DISTINCT c SEPARATOR '/'), SUM(DISTINCT a), AVG(c), MAX(%s) FROM dt WHERE %s GROUP BY b", e1, e2, e1, cond);
+        else if (rn(2)) snprintf(qa, sizeof(qa), "SELECT b, GROUP_CONCAT(%s ORDER BY a DESC, c), GROUP_CONCAT(DISTINCT b ORDER BY b DESC SEPARATOR ';'), GROUP_CONCAT(c, a ORDER BY %s) FROM dt WHERE %s GROUP BY b", e1, e2, cond);
+        else if (rn(2)) snprintf(qa, sizeof(qa), "SELECT dt.b, GROUP_CONCAT(dt2.v ORDER BY dt2.k, %s DESC), GROUP_CONCAT(DISTINCT dt2.k ORDER BY dt2.k DESC SEPARATOR ''), COUNT(*) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);
         else snprintf(qa, sizeof(qa), "SELECT dt.b, COUNT(*), GROUP_CONCAT(dt2.v, '-', dt2.k), COUNT(DISTINCT dt2.k, c), SUM(DISTINCT %s) FROM dt %sJOIN dt2 ON %s WHERE %s GROUP BY dt.b", e1, J, O, cond);
         snprintf(qb, sizeof(qb), "%s HAVING (SELECT 1) = 1", qa);
         QueryResult* r1 = db_execute(qa);
