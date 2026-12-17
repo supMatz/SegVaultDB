@@ -813,6 +813,7 @@ struct SelectPlan {
     int       nout, cap_out;
     ASTExpr** sel;               // le loro espressioni (stessa capacità di out)
     bool      grouped;
+    bool      row_having;        // HAVING senza GROUP BY né aggregati: filtra riga per riga (un gruppo per riga, come MySQL)
     struct GroupAggs* gaggs;    // P1.14: aggregati calcolati durante la scansione (NULL = sui gruppi di righe)
     bool      correlated;        // usa colonne di una query esterna: rieseguita per ogni riga esterna
     bool      compound;          // primo ramo di UNION / INTERSECT / EXCEPT

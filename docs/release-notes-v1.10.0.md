@@ -59,7 +59,9 @@ com'è. Come sempre, fate un backup prima di aggiornare.
 - **Compatibilità.**
   - Adminer e phpMyAdmin sono provati nella CI, con esportazione e reimportazione. `SHOW PRIVILEGES` e `SHOW GRANTS`
     per l'amministratore rispondono come MySQL.
-  - Connector/J (Java) trova tutte le variabili che legge alla connessione.
+  - Connector/J (Java) trova tutte le variabili che legge alla connessione, e `DatabaseMetaData.getTables` elenca le
+    tabelle: in `HAVING` un alias della SELECT vale prima di una colonna omonima e, senza `GROUP BY` né aggregati,
+    `HAVING` filtra riga per riga come in MySQL.
 - **Correzioni.**
   - `BIGINT UNSIGNED` oltre 2^63 con `ORDER BY … LIMIT`, `MIN` / `MAX` e intervalli su una colonna indicizzata.
   - Un trigger `BEFORE` con `SET NEW.c = NEW.c` leggeva memoria già liberata (trovato dal fuzz notturno).

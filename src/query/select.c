@@ -2130,7 +2130,8 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         SortKey* gk = NULL;                       // chiavi di ogni gruppo
         int capg = 0;
         bool ok = group_of && kv;
-        for (int i = 0; ok && i < st.combos.n; i++) {
+        if (ok && p->row_having) for (int i = 0; i < st.combos.n; i++) group_of[i] = ngroups++;
+        for (int i = 0; ok && !p->row_having && i < st.combos.n; i++) {
             ec.cur = COMBO(&st.combos, i);
             uint64_t h = 0x84222325cbf29ce4ULL;
             for (int g = 0; g < ng; g++) {
@@ -2163,7 +2164,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         free(kv);
         hmap_free(&gm);
         ec.cur = NULL;
-        if (ok && n->select_stmt.num_group == 0 && ngroups == 0) ngroups = 1;   // solo aggregati: un gruppo anche vuoto
+        if (ok && n->select_stmt.num_group == 0 && !p->row_having && ngroups == 0) ngroups = 1;   // solo aggregati: un gruppo anche vuoto
         st.group_start = sv_calloc((size_t)ngroups + 1, sizeof(int));
         st.group_size  = sv_calloc((size_t)ngroups + 1, sizeof(int));
         st.groups_buf  = sv_malloc(sizeof(Tuple**) * (size_t)(st.combos.n ? st.combos.n : 1));

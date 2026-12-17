@@ -15,6 +15,11 @@ una cartella della 1.9.x si apre così com'è.
 - **La CI gira su ogni ramo** (P3.18): non più solo su `main`; un gruppo `concurrency` per ramo annulla le esecuzioni
   superate. I job `compat` (client MySQL veri), `windows-native` e `macos` ora possono far fallire l'esecuzione;
   resta informativo solo `analyze`.
+- **`HAVING` come MySQL**: un alias della SELECT vale prima di una colonna omonima, e senza `GROUP BY` né aggregati
+  `HAVING` filtra riga per riga (prima teneva al più una riga). Sistema `DatabaseMetaData.getTables` di
+  MySQL Connector/J, che non trovava nessuna tabella.
+- Correzioni emerse dalla CI: `KILL` su una connessione in dump del binlog senza corsa dati (TSan), `qsort` con
+  puntatore nullo nell'indice in memoria (UBSan), avviso `-Wmaybe-uninitialized` nel parser con GCC della dist.
 
 - **Corsie di scrittura** (P1.23, passi 2 e 3): un UPDATE in autocommit su una tabella senza chiavi esterne, trigger,
   colonne generate o alberi su disco non prende più il motore in esclusiva. Gira accanto agli UPDATE delle altre

@@ -808,7 +808,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     sapere:** una DDL di un'altra sessione rinnova la fotografia di una transazione REPEATABLE READ aperta
     (`g_unsafe_epoch`, come gli statement non sicuri): prima la DDL aspettava. `CREATE DATABASE` aspetta ancora tutti.
 
-- [ ] **P1.23 `[ENGINE]` Nel motore scrive una transazione alla volta: più scrittori non vanno più veloci di uno** — `[measured]` · **Size:** `XL` · **Deps:** `CR-M5`, `P1.18`
+- [x] **P1.23 `[ENGINE]` Nel motore scrive una transazione alla volta: più scrittori non vanno più veloci di uno** — `[measured]` · **Size:** `XL` · **Deps:** `CR-M5`, `P1.18`
   - **Dove:** `src/bridge/db_api.c` (`db_lock`: `g_writer_mx` + `g_db_rw` in esclusiva per ogni scrittura; sessioni
     scambiate in globali con `session_save` / `session_load`, `g_active`; `g_db.exec_ctx` unico).
   - **Perché:** `make bench` del 3 dicembre: `writers_4` 99 k scritture/s contro `writers_1` 113 k (4 connessioni vanno
@@ -847,6 +847,9 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `test_durability` 1173/1173, `make test` 131 suite su 131, `make test-tsan` 6 suite su 6 con zero avvisi.
     Restano fuori: 4 scrittori sulla **stessa** tabella fanno 62–64 k/s contro 137–140 k di uno (0,45×, vedi P1.25);
     le corsie valgono solo per gli UPDATE in autocommit. 2026-12-17: P3.17 chiusa, `make check-sizes` di nuovo verde.
+  - **2026-12-17 — chiusa in 1.10.0:** sulla stessa tabella la corsia prende IX (non X fino alla fsync) e una striscia
+    di 64 mutex serializza solo `executor_run`: la fsync di una corsia si sovrappone allo statement della successiva.
+    `writers_4` (stessa tabella) 147 k/s = 7,7× SQLite, 1,13× `writers_1`; il resto è P1.25 (lock di riga).
 
 - [ ] **P1.25 `[PERF]` Four writers on the same table barely beat one writer (1.13×)** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.23`
   - **Where:** `src/bridge/db_api.c:2451-2459` (a write lane takes the table X lock with `lk_try`, without waiting: a second writer on the same table leaves the lane and falls back to the exclusive path), `src/bridge/db_api.c:2484-2603` (`db_session_write`), `bench/suite.c:396-416` (rows `writers_1`, `writers_4`, `writers_4_tables`; binary `bench_suite`).
