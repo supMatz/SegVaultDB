@@ -404,4 +404,20 @@ int cache_frames(long mb);
 bool backup_target_ok(const char* dir, char* err, size_t errn);
 extern const char* const ISO_NAMES[];
 
+// condivisi fra db_api.c e db_session_rw.c (vie di lettura e corsie di scrittura, P3.17)
+extern _Thread_local bool g_ro_wait_stmt;
+extern _Thread_local int g_rd_depth;
+extern uint64_t g_engine_gen;
+extern int g_npf;
+bool db_rd_lock(void);
+void db_rd_unlock(bool taken);
+bool phase_d_try(void);
+void phase_d_exit(void);
+int gc_fsync_fd(int fd);
+int session_db_index(const DbSession* s);
+extern uint64_t g_schema_gen;
+extern unsigned long long g_prep_runs;
+bool prep_parse(DbPrepared* p);
+bool prep_bind(ASTExpr* e, const char* lit);
+
 #endif

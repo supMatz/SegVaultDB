@@ -124,6 +124,7 @@ ENGINE_SRCS = \
 	src/bridge/db_api.c \
 	src/bridge/db_maint.c \
 	src/bridge/db_mvcc.c \
+	src/bridge/db_session_rw.c \
 	src/bridge/db_locks.c \
 	src/bridge/db_backup.c \
 	src/bridge/db_admin.c \
