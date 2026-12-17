@@ -2514,6 +2514,11 @@ int main(void) {
         t("SELECT g, GROUP_CONCAT(DISTINCT id % 3 SEPARATOR '') FROM tn WHERE g < 2 GROUP BY g", "0|012;1|120");
         t("SELECT GROUP_CONCAT(s) FROM tn WHERE id < 0", "NULL");
         t("SELECT g FROM tn GROUP BY g HAVING g > 7", "8;9");                           // senza aggregati: una riga per gruppo
+        // in HAVING l'alias della SELECT vale prima della colonna omonima (Connector/J getTables)
+        t("SELECT id, CASE WHEN id = 1 THEN 9 ELSE 0 END AS id FROM tn WHERE id < 3 HAVING id = 9", "1|9");
+        t("SELECT id FROM tn WHERE id < 5 HAVING id > 2 ORDER BY id", "3;4");          // senza GROUP BY né aggregati: per riga
+        t("SELECT id FROM tn WHERE id < 0 HAVING id > 2", "");
+        t("SELECT COUNT(*) FROM tn WHERE id < 0 HAVING COUNT(*) = 0", "0");
         t("SELECT g, s FROM tn WHERE id < 3 GROUP BY g, s ORDER BY g", "0|s00000;1|s00037;2|s00074");
         {   // ORDER BY alias / posizione di una colonna non pura: la colonna mostrata è quella ordinata (RAND() una volta
             // per riga, come MySQL; prima si ricalcolava per l'output: valori fuori ordine)

@@ -914,6 +914,11 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
             e->outer = 0;
             e->rt_const = false;
             int s = 0, c = 0;
+            // in HAVING un alias della SELECT vale prima di una colonna con lo stesso nome (MySQL; Connector/J
+            // getTables fa `CASE … END AS TABLE_TYPE … HAVING TABLE_TYPE IN (…)`)
+            if (b->clause && !strcmp(b->clause, "HAVING") && !b->in_agg && !e->table_name[0])
+                for (int k = 0; k < b->nsel; k++)
+                    if (b->sel[k]->alias[0] && !b->sel[k]->alias_auto && !strcasecmp(b->sel[k]->alias, e->col_name)) { e->bound = -(k + 1); return; }
             int r = find_column(b, e->table_name, e->col_name, &s, &c);
             int rk, rc;
             if (r == 1 && !e->table_name[0] && b->plan && plan_joined_copy(b->plan, s, c, &rk, &rc) == JOIN_FULL) {

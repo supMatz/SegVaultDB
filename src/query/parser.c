@@ -2610,10 +2610,10 @@ ASTNode* parse_statement(ParserState* ps) {
             parse_delete(ps, n);
             break;
         }
-        case TOK_CREATE: { ASTNode* r_; if (pst_create(ps, n, t, &r_)) return r_; break; }
-        case TOK_ALTER: { ASTNode* r_; if (pst_alter(ps, n, t, &r_)) return r_; break; }
-        case TOK_DROP: { ASTNode* r_; if (pst_drop(ps, n, t, &r_)) return r_; break; }
-        case TOK_SET: { ASTNode* r_; if (pst_set(ps, n, t, &r_)) return r_; break; }
+        case TOK_CREATE: { ASTNode* r_ = NULL; if (pst_create(ps, n, t, &r_)) return r_; break; }
+        case TOK_ALTER: { ASTNode* r_ = NULL; if (pst_alter(ps, n, t, &r_)) return r_; break; }
+        case TOK_DROP: { ASTNode* r_ = NULL; if (pst_drop(ps, n, t, &r_)) return r_; break; }
+        case TOK_SET: { ASTNode* r_ = NULL; if (pst_set(ps, n, t, &r_)) return r_; break; }
         case TOK_USE: {
             consume(ps);
             n->type = NODE_USE;
@@ -2621,7 +2621,7 @@ ASTNode* parse_statement(ParserState* ps) {
             copy_text(ps, n->use_stmt.db_name, sizeof(n->use_stmt.db_name), dn.text);
             break;
         }
-        case TOK_SHOW: { ASTNode* r_; if (pst_show(ps, n, t, &r_)) return r_; break; }
+        case TOK_SHOW: { ASTNode* r_ = NULL; if (pst_show(ps, n, t, &r_)) return r_; break; }
         case TOK_DESCRIBE: {
             consume(ps);
             n->type = NODE_DESCRIBE;
@@ -2697,7 +2697,7 @@ ASTNode* parse_statement(ParserState* ps) {
             copy_text(ps, n->delete_stmt.table_name, sizeof(n->delete_stmt.table_name), tn.text);
             break;
         }
-        default: { ASTNode* r_; if (pst_default(ps, n, t, &r_)) return r_; break; }
+        default: { ASTNode* r_ = NULL; if (pst_default(ps, n, t, &r_)) return r_; break; }
     }
     parse_returning(ps, n);
     return n;

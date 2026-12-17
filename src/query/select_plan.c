@@ -1394,6 +1394,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         else                                                               ast_expr_format(e, oc->name, sizeof(oc->name));
     }
     p->grouped = has_agg || n->select_stmt.num_group > 0 || n->select_stmt.having;
+    p->row_having = !has_agg && !n->select_stmt.num_group && n->select_stmt.having;
 
     // 4. dove applicare le condizioni (quelle che chiamano funzioni dell'utente per ultime: costano
     // un'esecuzione della funzione per riga, meglio dopo i filtri e i join che riducono le righe)

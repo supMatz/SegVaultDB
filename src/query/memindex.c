@@ -1610,7 +1610,7 @@ bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
         if (!k || (lo && strcmp(k, lo) < 0) || (hi && strcmp(k, hi) > 0)) continue;
         w.ov[w.nov++] = (OvKey){ k, i };
     }
-    qsort(w.ov, (size_t)w.nov, sizeof(OvKey), desc ? ovkey_cmp_desc : ovkey_cmp);
+    if (w.nov > 1) qsort(w.ov, (size_t)w.nov, sizeof(OvKey), desc ? ovkey_cmp_desc : ovkey_cmp);
     bool ok = bpt_range(ix->bp, ix->base_root, lo, hi, desc, lw_cb, &w);
     if (!ok && !w.stop) {
         tree_mark_bad(ix->base_root);

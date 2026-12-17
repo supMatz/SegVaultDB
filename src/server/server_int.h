@@ -330,7 +330,8 @@ typedef struct {
 // scansioni del motore del suo thread (sv_scan_set_cancel). Si gestiscono senza entrare nel motore: la
 // connessione da fermare può essere proprio quella che lo sta usando.
 typedef struct MyProc {
-    bool       used, busy, kill_conn;
+    bool       used, busy;
+    atomic_bool kill_conn;              // scritto da KILL sotto conn_mx, letto senza dal ciclo del binlog dump
     uint32_t   id;
     char       user[64], host[64], db[SV_MAX_NAME_LEN];
     double     since;                   // inizio del comando in corso (o della connessione)
