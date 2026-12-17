@@ -71,6 +71,7 @@ static void db_mutex_init(void) {
     sv_rw_init(&g_writer_mx);
     sv_rw_init(&g_stmt_rw);
     sv_mx_init(&g_phase_mx);
+    lane_mx_init();
     sv_cond_init(&g_phase_cv);
     lk_init();
     executor_set_change_hook(chg_hook);

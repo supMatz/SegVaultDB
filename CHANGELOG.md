@@ -2,17 +2,34 @@
 
 ## Non rilasciato
 
+## 1.10.0 — 2026-12-17
+
+Release notes: [docs/release-notes-v1.10.0.md](docs/release-notes-v1.10.0.md). Corsie di scrittura (4 scrittori su
+tabelle diverse 3,2× uno), letture parallele che scalano, indici su disco aggiornati dal checkpoint, binlog e replica
+MySQL, ripristino a un istante, `ORDER BY` / funzioni finestra / JOIN a memoria costante. Formati su disco invariati:
+una cartella della 1.9.x si apre così com'è.
+
+- **`db_api.c` diviso** (P3.17): le vie di lettura delle sessioni, le corsie di scrittura e le prepared in lettura
+  passano in `src/bridge/db_session_rw.c`; `db_api.c` scende da 3 203 a 2 767 righe e `make check-sizes` (passo
+  bloccante della CI) torna verde. Nessun cambiamento di comportamento.
+- **La CI gira su ogni ramo** (P3.18): non più solo su `main`; un gruppo `concurrency` per ramo annulla le esecuzioni
+  superate. I job `compat` (client MySQL veri), `windows-native` e `macos` ora possono far fallire l'esecuzione;
+  resta informativo solo `analyze`.
+
 - **Corsie di scrittura** (P1.23, passi 2 e 3): un UPDATE in autocommit su una tabella senza chiavi esterne, trigger,
   colonne generate o alberi su disco non prende più il motore in esclusiva. Gira accanto agli UPDATE delle altre
   connessioni su altre tabelle, separato dagli scrittori esclusivi da un lock in lettura, dalle letture parallele dalla
-  fase D e dalle altre corsie dal lock X della tabella. Se manca una condizione lo statement passa dalla via normale
+  fase D, dagli statement della via normale e dai lettori dal lock IX della tabella; due corsie sulla stessa tabella
+  eseguono in fila su una striscia di mutex, solo durante lo statement. Se manca una condizione lo statement passa dalla via normale
   prima di aver scritto qualcosa. Il log ha un doppio buffer: la write() avviene fuori dal mutex e una sola write()
   porta le voci di tutte le corsie in attesa, con una breve attesa come `commit_delay` di PostgreSQL. `synchronous`
   FULL e NORMAL restano invariati (fsync di gruppo). Il rilascio dei lock della corsia è mirato, senza scorrere tutta
   la tabella dei lock. Il mutex del log e quello della tabella dei lock girano qualche centinaio di volte su un
   trylock prima di addormentarsi sul futex (passo 3: le sospensioni costavano il 10-18% della CPU delle corsie). Su
-  btrfs 4 scrittori su tabelle diverse fanno ~3,2× uno solo (prima 2,7×, poi 2,2×, all'inizio meno di uno). 4
-  scrittori sulla stessa tabella restano a ~0,45× di uno solo (P1.25).
+  btrfs 4 scrittori su tabelle diverse fanno ~3,2× uno solo (prima 2,7×, poi 2,2×, all'inizio meno di uno). Sulla
+  stessa tabella la corsia teneva il lock X fino all'fsync e la seconda ripiegava sulla via esclusiva perdendo il
+  commit di gruppo (`writers_4` -22% rispetto a SQLite, fermato da `make bench`): con IX e la striscia l'fsync di
+  una corsia si sovrappone allo statement della successiva, `writers_4` 147 k op/s, 7,7× SQLite e 1,13× uno solo.
 
 - **Gli indici su disco seguono le scritture** (P1.15 chiusa): dopo la prima scrittura una tabella usava l'indice su
   disco più un elenco in memoria delle modifiche, e al checkpoint ogni albero toccato veniva riscritto da capo. Ora il

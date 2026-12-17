@@ -19,6 +19,11 @@ vs 382 MB; fsync-bound commits level (×0.96-×1.06). In-process against SQLite 
 a million rows, one writer completes 19 197 short transactions in 2 s instead of 9. Full tables in
 [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md) (Italian).
 
+**New in 1.10.0:** autocommit UPDATEs on different tables run in parallel (4 writers 3.2× one; 4 on the same table no longer slower than one), reads on the same
+table scale 7.6× with 8 queries, on-disk indexes follow the writes, a MySQL 8 binary log that replicas and Debezium
+can stream, point-in-time restore, and constant-memory `ORDER BY`, window functions and JOIN results. Notes in
+[docs/release-notes-v1.10.0.md](docs/release-notes-v1.10.0.md) (Italian).
+
 ## Download and start
 
 Packages for Windows and Linux are attached to every [release](https://github.com/supMatz/SegVaultDB/releases).
