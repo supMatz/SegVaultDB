@@ -256,7 +256,8 @@ QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, in
 // delle altre connessioni su altre tabelle, senza il motore in esclusiva:
 //  - dagli scrittori esclusivi (DDL, transazioni, manutenzione) lo separa g_writer_mx, preso in lettura;
 //  - dalle letture parallele la fase D (phase_d_try: nessuna lettura in corso; le nuove aspettano l'uscita);
-//  - dalle altre corsie sulla stessa tabella il lock X della tabella (lk_try, senza attesa).
+//  - dagli statement della via normale e dai lettori il lock IX della tabella (lk_try, senza attesa); dalle altre
+//    corsie sulla stessa tabella una striscia di mutex, solo durante lo statement.
 // Tutto si prova senza aspettare: qualunque condizione manchi (tabella con chiavi esterne, alberi su disco, colonne
 // generate, trigger, log binario, archivio del log, transazioni aperte, manutenzione dovuta, una riga che non sta
 // nel suo posto: g_lane_bail) e lo statement va per la via normale, prima di aver scritto qualcosa. Le voci del log
@@ -271,6 +272,19 @@ static _Atomic int g_lanes_busy;
 #ifndef LANE_DELAY_SPINS
 #define LANE_DELAY_SPINS 2000
 #endif
+// Stessa tabella: le corsie prendono IX (in conflitto con S e X, non con IX), quindi due corsie sulla stessa tabella
+// non si escludono dal lock e i lettori aspettano comunque l'fsync. L'esecuzione di due corsie sulla stessa tabella
+// va in fila su una striscia di mutex (per tabella), tenuta solo durante lo statement: l'fsync di gruppo di una
+// corsia si sovrappone allo statement della successiva. Prima X fino a fsync fatto: la seconda corsia ripiegava sulla
+// via esclusiva, che aspettava tenendo tutto (writers_4 da 1,6x a 0,95x SQLite)
+#define LANE_STRIPES 64
+static SvMutex g_lane_mx[LANE_STRIPES];
+void lane_mx_init(void) { for (int i = 0; i < LANE_STRIPES; i++) sv_mx_init(&g_lane_mx[i]); }
+static SvMutex* lane_stripe(int db, const char* lower_table) {
+    uint32_t h = 2166136261u ^ (uint32_t)(db + 1);
+    for (const char* p = lower_table; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    return &g_lane_mx[h % LANE_STRIPES];
+}
 static bool lane_table_ok(const Catalog* c, const Database* d, const TableSchema* ts) {
     if (!ts || ts->ntrees) return false;                 // alberi su disco: trees_on_write li adotta (motore in esclusiva)
     for (int i = 0; i < ts->num_columns; i++) if (ts->columns[i].flags & (COLF_GENERATED | COLF_ON_UPDATE_NOW)) return false;
@@ -329,7 +343,7 @@ QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, b
         req[0].db = idx;
         for (size_t i = 0; i < l; i++) req[0].table[i] = (char)tolower((unsigned char)tn[i]);
         req[0].table[l] = '\0';
-        req[0].mode = LK_X;
+        req[0].mode = LK_IX;
         req[1] = (LkReq){ .db = -1, .table = "*", .mode = LK_IS };
         req[2].db = idx;                                  // i metadati della tabella (come stmt_locks: ls_add_mdl)
         snprintf(req[2].table, sizeof(req[2].table), "\x1d%.192s", req[0].table);
@@ -349,8 +363,11 @@ QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, b
         ctx.auth_hook = NULL;
         g_lane = true;
         g_lane_bail = false;
+        SvMutex* smx = lane_stripe(idx, req[0].table);
         atomic_fetch_add_explicit(&g_lanes_busy, 1, memory_order_relaxed);
+        sv_mx_lock(smx);
         r = executor_run(&ctx, st);
+        sv_mx_unlock(smx);
         atomic_fetch_sub_explicit(&g_lanes_busy, 1, memory_order_release);
         g_lane = false;
         catalog_set_thread_db(-2);

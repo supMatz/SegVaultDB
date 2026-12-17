@@ -1,12 +1,13 @@
 # SegVaultDB — Engineering Roadmap
 
-## Stato attuale — versione 1.9.0 + non rilasciato, aggiornato al 2026-12-12
+## Stato attuale — versione 1.10.0, aggiornato al 2026-12-17
 
 **Revisione 2026-12-12** (architettura + confronto con XAMPP / UniServerZ / Laragon, revisione `0ea8561` + passo 3 di
 P1.23 non ancora in commit). Voci nuove: **P0: 0 · P1: 1 · P2: 0 · P3: 4 · P4: 7** (P1.25; P3.17–P3.20;
 P4.25–P4.31). Punti "Review 2026-12-12" aggiunti a P1.23, P4.5, P4.6. Matrice e piano in tre release in testa a P4.
-Attenzione: a `0ea8561` `make check-sizes` fallisce (P3.17), quindi la CI della prossima push sarà rossa.
+2026-12-17: P3.17 chiusa (`db_session_rw.c`), `make check-sizes` di nuovo verde; P1.23 spuntata; stessa tabella: le corsie prendono IX + una striscia di mutex, `writers_4` 147 k op/s = 7,7× SQLite, 1,13× un writer.
 
+**1.10.0** (17 dicembre): note in `docs/release-notes-v1.10.0.md` (P1.14, P1.15, P1.23, P4.4 chiuse; P3.17).
 **1.9.0** (11 dicembre): note in `docs/release-notes-v1.9.0.md`.
 
 **1.8.1** (3 dicembre): letture su più tabelle e dentro le transazioni che non fermano né aspettano gli scrittori,
@@ -64,7 +65,7 @@ parallelo, C alla fine.
       con UNIQUE oltre la chiave
 - [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati;
       2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
-- [ ] **P1.23** più scrittori insieme nel motore: corsie di scrittura per gli UPDATE in autocommit, 4 scrittori su tabelle diverse 3,2× uno (2026-12-12, nell'albero di lavoro; resta P3.17, `make check-sizes` rosso)
+- [x] **P1.23** più scrittori insieme nel motore: corsie di scrittura per gli UPDATE in autocommit, 4 scrittori su tabelle diverse 3,2× uno (2026-12-12; casella spuntata il 2026-12-17 con P3.17 chiusa)
 - [x] **P1.15** alberi degli indici aggiornati dalle scritture (2026-12-12: il checkpoint fonde l'overlay nell'albero
       copy-on-write, 17 pagine scritte invece di ricostruire; intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano
       l'albero anche dopo le scritture, anche su testi e date)
@@ -845,11 +846,11 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     `writers_4_tables` 439 794 / 451 252 = **3,2×**. Verifiche del «Fatto quando»: `test_sessions` 399/399,
     `test_durability` 1173/1173, `make test` 131 suite su 131, `make test-tsan` 6 suite su 6 con zero avvisi.
     Restano fuori: 4 scrittori sulla **stessa** tabella fanno 62–64 k/s contro 137–140 k di uno (0,45×, vedi P1.25);
-    le corsie valgono solo per gli UPDATE in autocommit; `make check-sizes` è rosso da `0ea8561` (vedi P3.17), quindi
-    la casella si spunta quando P3.17 è chiuso.
+    le corsie valgono solo per gli UPDATE in autocommit. 2026-12-17: P3.17 chiusa, `make check-sizes` di nuovo verde.
 
-- [ ] **P1.25 `[PERF]` Four writers on the same table run at 0.45× of one writer** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.23`
+- [ ] **P1.25 `[PERF]` Four writers on the same table barely beat one writer (1.13×)** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.23`
   - **Where:** `src/bridge/db_api.c:2451-2459` (a write lane takes the table X lock with `lk_try`, without waiting: a second writer on the same table leaves the lane and falls back to the exclusive path), `src/bridge/db_api.c:2484-2603` (`db_session_write`), `bench/suite.c:396-416` (rows `writers_1`, `writers_4`, `writers_4_tables`; binary `bench_suite`).
+  - **Update 2026-12-17 (1.10.0):** lanes now take the table in IX and serialize only `executor_run` on a striped mutex, so one lane's fsync overlaps the next statement: `writers_4` went from 0.45× to 1.13× `writers_1` (147 k op/s, 7.7× SQLite). Row locks below are still needed for the ≥ 2× target.
   - **Why:** measured on 2026-12-12 with the bench suite, two runs: `writers_1` 136 907 / 140 404 ops/s, `writers_4` (same table) 62 362 / 64 191 ops/s. Adding connections makes the same table slower, not faster. That is the normal shape of a web application (every request updates `sessions`, `orders`, a counter row), so the 3.2× of P1.23 on different tables does not reach it. MySQL / InnoDB in XAMPP and Laragon scales here with row locks `[not-verified: no MySQL run on this machine]`.
   - **Do:** let lanes share a table when their rows are different: take the table lock in IX and the row lock in X through the existing lock table (`src/bridge/locks.c`, row locks from P1.18), and protect the page with the buffer-pool page latch for the in-place update only; keep the fall-back to the exclusive path for anything that moves a row, touches an index tree on disk, or has triggers / foreign keys (the conditions `lane_table_ok` already checks). Then extend lanes from autocommit `UPDATE` to single-row `INSERT` and `DELETE`. Rejected: a per-table writer queue with batching (it raises throughput but keeps one writer at a time and adds latency to every statement); optimistic retry without row locks (wrong under `REPEATABLE READ`).
   - **Done when:** `bench_suite` reports `writers_4` (same table, different rows) ≥ 2× `writers_1` on two runs in a row; `make test-tsan` clean; a new case in `tests/test_sessions.c` has 4 threads updating disjoint rows of one table 100 000 times each and the final sums match.
@@ -1397,17 +1398,19 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     (php-cgi 8.5 sul runner, blocco su macOS); (3) testo della release 1.8.0 con il rimando alla 1.8.1; (4) checkout v7
     gira su Node 24; (5) job `dist` in `ci.yml`: `make dist` su ubuntu-24.04 come la release, senza avvisi.
 
-- [ ] **P3.17 `[OPS]` `make check-sizes` fails at `0ea8561`: `src/bridge/db_api.c` is 3 203 lines, the blocking CI step would stop the build** — `[reproduced]` · **Size:** `S` · **Deps:** `none`
+- [x] **P3.17 `[OPS]` `make check-sizes` fails at `0ea8561`: `src/bridge/db_api.c` is 3 203 lines, the blocking CI step would stop the build** — `[reproduced]` · **Size:** `S` · **Deps:** `none`
   - **Where:** `src/bridge/db_api.c` (3 203 lines; 2 998 at `8a9b9a7`, +205 with the write lanes of P1.23 step 2: lane helpers at `:2451-2482`, `db_session_write` at `:2484-2603`), `tools/check_sizes.sh:10` (`MAX=3000`), `.github/workflows/ci.yml:32-33` (step "No source file over 3 000 lines (CR-M6)" in the blocking `build` job), `.github/workflows/ci.yml:4-6` (CI runs only on pushes to `main` and on pull requests, so the push to `php-fastcgi` did not show it).
   - **Why:** reproduced on 2026-12-12: `make check-sizes` prints `src/bridge/db_api.c: 3203 lines (limit 3000): split it by responsibility (CR-M6)` and exits 2. The pull request of `php-fastcgi` into `main` goes red on its first run and no release can be cut from it (the project rule is "release only with every check green"). Next candidates: `src/query/parser.c` 2 984, `src/widgets/window.c` 2 934, `src/query/select.c` 2 872, `src/server/server.c` 2 842.
   - **Do:** move the session read / write paths (`db_statement_is_read` at `:2206` through `db_session_write` ending at `:2603`: `readonly_run`, `db_execute_readonly`, `db_session_read`, the lane helpers, ~400 lines) from `db_api.c` to a new `src/bridge/db_session_rw.c`, sharing state through `db_int.h` exactly like `db_mvcc.c`, `db_locks.c`, `db_maint.c` and `db_backup.c` already do; add the file to the source lists in the `Makefile`. Rejected: raising `MAX` (the limit is the point of CR-M6); an exception in `check_sizes.sh` (its header says "do not add more").
   - **Done when:** `make check-sizes` exits 0; `make test` and `make test-tsan` stay green; `wc -l src/bridge/db_api.c` < 2 800 so the next change does not hit the limit again.
+  - **Done 2026-12-17:** `src/bridge/db_session_rw.c` (443 lines) holds the read paths, the write lanes and `db_session_read_prepared`; `db_api.c` is 2 767 lines; `make check-sizes` exits 0, `make test` and `make test-tsan` green.
 
-- [ ] **P3.18 `[OPS]` CI does not run on feature branches and four jobs cannot fail the run** — `[code]` · **Size:** `S` · **Deps:** `P3.17`
+- [x] **P3.18 `[OPS]` CI does not run on feature branches and four jobs cannot fail the run** — `[code]` · **Size:** `S` · **Deps:** `P3.17`
   - **Where:** `.github/workflows/ci.yml:4-6` (`push: branches: [main]` + `pull_request`), `:89` (`windows-native`), `:106` (`macos`), `:130` (`analyze`), `:163` (`compat`): all `continue-on-error: true`.
   - **Why:** `0ea8561` was pushed to `origin/php-fastcgi` with a check that fails (P3.17) and nothing reported it. The native Windows job, the macOS job, cppcheck and the real-client compatibility job (`tests/compat/run.sh`: Node `mysql2`, PyMySQL, SQLAlchemy, PDO, `mysqli`, JDBC, `mysqldump`, plus Adminer and phpMyAdmin in `tests/compat/webapps.sh`) are green in the pull-request summary even when they fail, so a regression in exactly the areas sold as parity (Windows, macOS, framework compatibility) reaches `main` unnoticed.
   - **Do:** widen the trigger to `push: branches: ['**']` and add a `concurrency` group per ref with `cancel-in-progress: true` (the workflow has none today), so a branch that also has a pull request does not pay twice; remove `continue-on-error` from `compat` first (its comment at `:160-161` already says "then remove it"), then from `windows-native` and `macos` once each has been green for 10 runs in a row; keep `analyze` informational until P3.20 trims its noise. Rejected: a required-status list in branch protection only (it does not help a solo maintainer pushing to a branch).
   - **Done when:** a push to a non-`main` branch starts the workflow; a deliberately failing `tests/compat/run.sh` turns the run red; `rg -c "continue-on-error" .github/workflows/ci.yml` prints at most 1.
+  - **Done 2026-12-17:** `push: branches: ['**']` plus a `concurrency` group per branch (`github.head_ref || github.ref_name`, so the push and the pull request of one branch share it); `continue-on-error` removed from `compat`, `windows-native` and `macos` (the last 12 runs had no failure on either, only two cancellations); only `analyze` stays informational until P3.20.
 
 - [ ] **P3.19 `[SECURITY]` Six network- or file-facing parsers have no fuzz target** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `tests/fuzz/fuzz.c:692-705` (14 targets: `sql json login page catalog exec http h2 smtp htaccess regex sqljson csv diff`), `.github/workflows/fuzz.yml:24` (same list, 600 s each, nightly). Not reached by any target: the MySQL command phase after login (`src/server/mysql_server.c`: `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` binary parameters, `COM_BINLOG_DUMP`), the Redis protocol reader (`src/server/resp.c`), FastCGI records coming back from `php-cgi` (`src/server/fastcgi.c`), WAL recovery of a damaged log (`src/tx/wal.c:1329` `wal_recovery`, `:962-1042` `replay_*`), binary-log event reading for `mysqlbinlog` / point-in-time recovery (`src/tx/binlog.c`), and the Apache vhost reader of the migration wizard (`src/app/migrate.c:190` `parse_vhosts`).
@@ -1479,18 +1482,18 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | Security — signed binaries / SBOM | ✗ (P4.18) | ✗ n/d | ✗ SHA1 sums | ✓ code-signed since 8.0 |
 | Security — fuzzing and sanitizers in CI | Partial: 14 fuzz targets; 6 parsers have none (P3.19); TSan skips the threaded code (P3.20) | n/a | n/a | n/a |
 | **Ops — crash / power-loss safety** | ✓ WAL, page CRC, double write, fault injection | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
-| Ops — CI gate | Partial: `check-sizes` fails at HEAD (P3.17); feature branches are not built and 4 jobs cannot fail the run (P3.18) | n/a | n/a | n/a |
+| Ops — CI gate | Yes: every branch is built and every job but `analyze` can fail the run (P3.17, P3.18 closed 2026-12-17) | n/a | n/a | n/a |
 | Ops — platforms | Partial: Windows and Linux; macOS only in a CI job that cannot fail (P4.17) | ✓ Windows, Linux, macOS | Partial: Windows | Partial: Windows |
 | Ops — licence / price | ✓ licence file (P4.20) | ✓ free | ✓ free | Partial: v7+ paid, $49 or $69 a year commercial |
 
 ### Execution roadmap — v1.9.1 → v1.10.0 → v2.0.0 (2026-12-12)
 
-The memory note "Obiettivo 2.0.0" plans to cut 2.0.0 as soon as P1.23 reaches 3×. If that still holds, ship v1.9.1 below as 2.0.0 and shift the later versions up by one.
+**2026-12-17 decision (owner):** 1.10.0 shipped as soon as P3.17 closed, with P1.14, P1.15, P1.23 and P4.4. Every remaining item below (the rest of "v1.9.1" and all of "v1.10.0") now goes into **2.0.0**, released when they are all done.
 
 **v1.9.1 — Stability & core engine fixes.**
-- **P3.17** splits `db_api.c` so CI turns green again.
-- **P1.23** step 3 gets committed.
-- **P3.18** makes CI run on feature branches, and makes the Windows and compat jobs able to fail the run.
+- ~~**P3.17** splits `db_api.c` so CI turns green again.~~ Done 2026-12-17.
+- ~~**P1.23** step 3 gets committed.~~ Done.
+- ~~**P3.18** makes CI run on feature branches, and makes the Windows and compat jobs able to fail the run.~~ Done 2026-12-17.
 - **P3.20** runs TSan and static analysis on the write lanes.
 - **P1.25** fixes writers on the same table.
 - **P3.19** adds fuzz targets for the six parsers.

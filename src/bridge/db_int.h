@@ -404,6 +404,7 @@ int cache_frames(long mb);
 bool backup_target_ok(const char* dir, char* err, size_t errn);
 extern const char* const ISO_NAMES[];
 
+void lane_mx_init(void);                              // strisce delle corsie (db_session_rw.c)
 // condivisi fra db_api.c e db_session_rw.c (vie di lettura e corsie di scrittura, P3.17)
 extern _Thread_local bool g_ro_wait_stmt;
 extern _Thread_local int g_rd_depth;
