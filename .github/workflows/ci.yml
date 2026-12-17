@@ -2,8 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']   # anche i rami di lavoro (P3.18)
   pull_request:
+
+# un ramo con una pull request aperta non paga due volte: l'ultima esecuzione annulla le precedenti
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -86,7 +91,6 @@ jobs:
 
   windows-native:
     runs-on: windows-latest
-    continue-on-error: true          # nuovo: informativo finché non è stabile sui runner
     defaults:
       run:
         shell: msys2 {0}
@@ -103,7 +107,6 @@ jobs:
 
   macos:
     runs-on: macos-latest
-    continue-on-error: true          # nuovo: informativo finché non è stabile sui runner
     timeout-minutes: 45              # test_durability restava bloccato fino al limite di 6 ore (1.5.1, 1.5.2)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,10 +160,8 @@ jobs:
   compat:
     # P3.13: client MySQL veri contro segvault-server (tests/compat/run.sh): Node mysql2 (prepared, pool), PyMySQL,
     # mysql-connector-python, SQLAlchemy (riflessione da SHOW CREATE TABLE), PHP PDO (prepare emulati e nativi) e
-    # mysqli, il client mysql e mysqldump -> import. Non bloccante finché i client non ancora provati sono verdi:
-    # poi va tolto continue-on-error
+    # mysqli, il client mysql e mysqldump -> import. Bloccante dal 2026-12-17 (P3.18)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install clients
