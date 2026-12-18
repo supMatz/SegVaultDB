@@ -38,6 +38,8 @@ bool bl_query(const char* db, const char* sql, size_t len);   // DDL: un QUERY a
 typedef struct { char name[32]; int64_t size; } BlFile;
 int  bl_list(BlFile* out, int max);                  // file in ordine; ritorna quanti
 bool bl_status(char* file, size_t fn, int64_t* pos); // file corrente e fine
+bool bl_purge(const char* to, int64_t before_us, char* err, size_t errn);   // to NULL: per data (us)
+bool bl_reset(char* err, size_t errn);               // RESET MASTER
 // lettore di eventi da file:pos (pos < 4: dal primo evento). follow: segue i ROTATE e attende i nuovi
 // eventi (COM_BINLOG_DUMP). next: 1 = evento in *ev (header + corpo + CRC, valido fino alla chiamata
 // successiva), 0 = niente (fine se !follow, o attesa di wait_ms scaduta), -1 = errore.

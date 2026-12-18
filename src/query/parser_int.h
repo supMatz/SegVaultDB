@@ -76,6 +76,9 @@ ASTNode* parse_statement(ParserState* ps);
 ASTNode* ps_load_data(ParserState* ps, ASTNode* n);     // parse_load.c
 void parse_merge(ParserState* ps, ASTNode* n);          // parse_load.c
 bool tf_here(ParserState* ps);                          // parse_tablefunc.c
+void ps_purge(ParserState* ps, ASTNode* n);
+void ps_txend(ParserState* ps, ASTNode* n);               // parse_compat.c
+bool ps_refused(ParserState* ps);                         // HANDLER, XA, TABLESAMPLE: errore con il nome
 TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap);
 void tf_free(TableFunc* t);
 void parse_table_alias(ParserState* ps, char* alias, size_t cap);

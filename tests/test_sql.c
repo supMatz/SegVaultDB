@@ -1963,9 +1963,22 @@ int main(void) {
     t("SELECT nome FROM dip WHERE (rep, stip) IN (('IT', 3000), ('HR', 2800)) ORDER BY id", "Ada;Carla");
     t("SELECT nome FROM dip WHERE (id, rep) = (2, 'IT')", "Bruno");
     t("SELECT nome FROM dip WHERE (id, rep) <> (2, 'IT') AND id < 3", "Ada");
-    t("SELECT nome FROM dip WHERE (id, rep) < (2, 'IT')", "ERR:Row values can be compared");
+    // P4.31: righe confrontate in ordine lessicografico, ROW(...), righe a sinistra di una sottoquery
+    t("SELECT nome FROM dip WHERE (id, rep) < (2, 'IT')", "Ada");
+    t("SELECT (1, 2) < (1, 3), (2, 0) > (1, 9), (1, 2) <= (1, 2), (1, 2, 3) >= (1, 2, 4), (1, NULL) < (2, 0)", "1|1|1|0|1");
+    t("SELECT ROW(1, 2) = ROW(1, 2), ROW(1, 2) IN (ROW(1, 2), ROW(3, 4))", "1|1");
+    t("SELECT (1, 2) < (1, 2, 3)", "ERR:same number of values");
+    t("SELECT nome FROM dip WHERE (id, rep) = (SELECT 2, 'IT')", "Bruno");
+    t("SELECT nome FROM dip WHERE (rep, stip) IN (SELECT rep, MAX(stip) FROM dip GROUP BY rep) ORDER BY id", "Ada;Carla");
+    t("SELECT COUNT(*) FROM dip WHERE (id, rep) NOT IN (SELECT 2, 'IT')", "4");
+    t("SELECT (1, NULL) IN (SELECT 1, 2), (1, NULL) IN (SELECT 2, 2), (1, 2) NOT IN (SELECT 1, NULL)", "NULL|0|NULL");
+    t("SELECT nome FROM dip WHERE (id, rep) IN (SELECT id FROM dip)", "ERR:Operand should contain 2 column(s)");
     t("SELECT y FROM (VALUES (1, 'a'), (2, 'b')) AS v(x, y) ORDER BY x DESC", "b;a");
     t("VALUES (1, 2), (3, 4)", "1|2;3|4");
+    t("VALUES ROW(1, 2), ROW(3, 4) ORDER BY 1 DESC", "3|4;1|2");
+    t("CREATE TABLE vrow (a INT, b INT)", "OK:0");
+    t("INSERT INTO vrow VALUES ROW(1, 2), ROW(3, 4)", "OK:2");
+    t("SELECT SUM(a + b) FROM vrow", "10");
     t("SELECT t.k FROM (SELECT id, nome FROM dip) AS t(k, n) WHERE t.k = 1", "1");
     t("TABLE dip ORDER BY id DESC LIMIT 1", "5|Elena|IT|2600.00");
     t("SELECT nome FROM dip USE INDEX (PRIMARY) WHERE id = 1", "Ada");

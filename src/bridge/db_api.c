@@ -2400,7 +2400,7 @@ QueryResult* db_describe(const char* sql) {
     ParseResult* pr = tk ? parser_parse(tk) : NULL;
     QueryResult* r = NULL;
     if (pr && !pr->success) r = result_error(pr->error);
-    else if (pr && pr->count == 1 && pr->statements[0]->type == NODE_SELECT && pr->statements[0]->select_stmt.num_into == 0) {
+    else if (pr && pr->count == 1 && pr->statements[0]->type == NODE_SELECT && pr->statements[0]->select_stmt.num_into == 0 && !pr->statements[0]->discard) {
         DB_LOCK_SAFE();
         char err[300];
         if (g_session_user[0] && !auth_check(g_session_user, pr->statements[0], cur_db_name(), err, sizeof(err))) r = result_error(err);

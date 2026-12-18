@@ -373,7 +373,7 @@ static void fmt_rec(const ASTExpr* e, char* out, size_t n, size_t* len, bool top
                     }
                 if (done) break;
             }
-            fmt_put(out, n, len, e->func);
+            if (strcmp(e->func, "__ROW")) fmt_put(out, n, len, e->func);   // una riga si scrive (a, b)
             fmt_put(out, n, len, "(");
             if (e->agg_distinct) fmt_put(out, n, len, "DISTINCT ");
             if (e->type == EXPR_AGG && e->nargs == 0) fmt_put(out, n, len, "*");
@@ -488,6 +488,7 @@ static void skip_index_hints(ParserState* ps) {
 void parse_table_alias(ParserState* ps, char* alias, size_t cap) {
     bool as = match(ps, TOK_AS);
     Token t = peek(ps);
+    if (!as && word_is(ps, "TABLESAMPLE")) { ps_refused(ps); return; }
     if (t.type != TOK_IDENTIFIER || alias_forbidden(ps) || (!as && index_hint_here(ps))) {
         if (as) parse_fail(ps, "Expected an alias after AS", t);
         skip_index_hints(ps);
@@ -495,6 +496,7 @@ void parse_table_alias(ParserState* ps, char* alias, size_t cap) {
     }
     consume(ps);
     copy_text(ps, alias, cap, t.text);
+    if (word_is(ps, "TABLESAMPLE")) { ps_refused(ps); return; }
     skip_index_hints(ps);
 }
 
@@ -599,6 +601,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
             apply = true;
         }
         else if (match(ps, TOK_JOIN))   jt = JOIN_INNER;
+        else if (!natural && ident_is(ps, "STRAIGHT_JOIN")) { consume(ps); jt = JOIN_INNER; }   // MySQL: solo un suggerimento sull'ordine
         else if (ident_is(ps, "INNER")) { consume(ps); expect(ps, TOK_JOIN); jt = JOIN_INNER; }
         else if (!natural && ident_is(ps, "CROSS")) { consume(ps); expect(ps, TOK_JOIN); jt = JOIN_CROSS; on_allowed = false; }
         else if (match(ps, TOK_LEFT))   { if (ident_is(ps, "OUTER")) consume(ps); expect(ps, TOK_JOIN); jt = JOIN_LEFT; }
@@ -1403,6 +1406,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
     // i valori sono in un unico array, riga dopo riga; nell'AST restano solo righe complete
     int cap = 0, total = 0;
     do {
+        match(ps, TOK_ROW);                                   // VALUES ROW(1, 2) di MySQL 8
         if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the values", peek(ps)); return; }
         int count = 0;
         bool ok = true;
@@ -2360,6 +2364,11 @@ static ASTNode* ps_maint(ParserState* ps, ASTNode* n) {
             return n;
         }
     } while (match(ps, TOK_COMMA));
+    if ((peek(ps).type == TOK_UPDATE || peek(ps).type == TOK_DROP) && peek2_ident(ps, "HISTOGRAM")) {
+        parse_fail(ps, "Histograms (ANALYZE TABLE ... UPDATE|DROP HISTOGRAM) are not supported: plain ANALYZE TABLE "
+                       "collects the column statistics", peek(ps));
+        return n;
+    }
     while (ident_is(ps, "QUICK") || ident_is(ps, "FAST") || ident_is(ps, "MEDIUM") || ident_is(ps, "EXTENDED") ||
            ident_is(ps, "CHANGED") || word_is(ps, "FOR") || ident_is(ps, "UPGRADE")) consume(ps);   // opzioni di MySQL
     return n;
@@ -2398,7 +2407,15 @@ static void parse_returning(ParserState* ps, ASTNode* n) {
 static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
     do {
         if (query_starts_p(ps, 0)) { free(n); { *ret = parse_query(ps); return true; } }   // WITH ...
+        if (ident_is(ps, "DO")) {   // MySQL: DO expr[, ...] = SELECT senza risultato
+            ps->tokens->tokens[ps->pos].type = TOK_SELECT;
+            free(n);
+            *ret = parse_query(ps);
+            if (*ret) (*ret)->discard = true;
+            return true;
+        }
         if (ident_is(ps, "CHECKPOINT")) { consume(ps); n->type = NODE_CHECKPOINT; break; }
+        if (ident_is(ps, "PURGE") || (ident_is(ps, "RESET") && peek2_ident(ps, "MASTER"))) { ps_purge(ps, n); break; }
         if (ident_is(ps, "VACUUM")) {
             consume(ps);
             n->type = NODE_VACUUM;
@@ -2411,6 +2428,7 @@ static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             n->insert_stmt.mode = INS_REPLACE;
             break;
         }
+        if (ps_refused(ps)) { free(n); *ret = NULL; return true; }
         snprintf(ps->result->error, sizeof(ps->result->error),
                  "Unexpected token: %.200s at line %d", t.text, t.line);
         ps->result->success = false;
@@ -2470,7 +2488,7 @@ ASTNode* parse_statement(ParserState* ps) {
     // TABLE t (standard) = SELECT * FROM t
     if (t.type == TOK_TABLE && next_is(ps, 1, TOK_IDENTIFIER)) return ps_table(ps, n, t);
     // VALUES (1, 2), (3, 4) come istruzione (standard): righe di costanti
-    if (t.type == TOK_VALUES && next_is(ps, 1, TOK_LPAREN)) { free(n); ASTNode* q = parse_values_rows(ps); if (q) parse_order_limit(ps, q); return q; }
+    if (t.type == TOK_VALUES && (next_is(ps, 1, TOK_LPAREN) || next_is(ps, 1, TOK_ROW))) { free(n); ASTNode* q = parse_values_rows(ps); if (q) parse_order_limit(ps, q); return q; }
     // RELEASE SAVEPOINT x, LOCK TABLES ..., UNLOCK TABLES: accettati (i lock li prendono già le transazioni)
     if ((ident_is(ps, "RELEASE") && next_is(ps, 1, TOK_SAVEPOINT)) ||
         ((ident_is(ps, "LOCK") || ident_is(ps, "UNLOCK")) && (peek2_ident(ps, "TABLES") || peek2_ident(ps, "TABLE")))) {
@@ -2491,7 +2509,8 @@ ASTNode* parse_statement(ParserState* ps) {
     // START TRANSACTION [READ WRITE | READ ONLY | WITH CONSISTENT SNAPSHOT] = BEGIN (MySQL)
     if (ident_is(ps, "START") && next_is(ps, 1, TOK_TRANSACTION)) return ps_start(ps, n, t);
     // CHECK | ANALYZE | OPTIMIZE | REPAIR  TABLE t [, t2 ...]   (manutenzione, come MySQL)
-    if ((ident_is(ps, "ANALYZE") || ident_is(ps, "OPTIMIZE") || ident_is(ps, "REPAIR") || ident_is(ps, "CHECK")) &&
+    if ((ident_is(ps, "ANALYZE") || ident_is(ps, "OPTIMIZE") || ident_is(ps, "REPAIR") || ident_is(ps, "CHECK") ||
+         ident_is(ps, "CHECKSUM")) &&
         next_is(ps, 1, TOK_TABLE)) return ps_maint(ps, n);
     if (ident_is(ps, "BACKUP")) return ps_backup(ps, n);   // BACKUP [DATABASE] TO 'cartella'
     if (ident_is(ps, "RESTORE") && (next_is(ps, 1, TOK_FROM) || next_is(ps, 1, TOK_DATABASE))) return ps_restore(ps, n);
@@ -2570,12 +2589,13 @@ ASTNode* parse_statement(ParserState* ps) {
         case TOK_COMMIT: {
             consume(ps);
             n->type = NODE_COMMIT;
-            if (ident_is(ps, "WORK")) consume(ps);
+            ps_txend(ps, n);
             break;
         }
         case TOK_ROLLBACK: {
             consume(ps);
             if (ident_is(ps, "WORK")) consume(ps);
+            if (!next_is(ps, 0, TOK_TO)) { n->type = NODE_ROLLBACK; ps_txend(ps, n); break; }
             if (match(ps, TOK_TO)) {
                 match(ps, TOK_SAVEPOINT);
                 n->type = NODE_ROLLBACK_TO;
@@ -2860,6 +2880,9 @@ void free_node(ASTNode* n) {
             break;
         case NODE_TABLE_MAINT:
             free(n->maint.tables);
+            break;
+        case NODE_PURGE_LOGS:
+            free_node(n->purge.before);
             break;
         case NODE_EVENT:
             ast_expr_free(n->event.at); ast_expr_free(n->event.every);

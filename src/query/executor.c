@@ -1009,6 +1009,10 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
             return;
         case EXPR_FUNC: {
             const FuncDef* f = find_func(e->func);
+            if (!f && !strcmp(e->func, "__ROW")) {               // riga a sinistra di IN (SELECT ...): il parser la ammette solo lì
+                for (int i = 0; i < e->nargs; i++) bind_expr(e->args[i], b);
+                return;
+            }
             if (!f) {
                 // funzione definita dall'utente (CREATE FUNCTION) nel database corrente
                 Database* udb = b->x ? catalog_current_db(b->x->catalog) : NULL;
@@ -1048,8 +1052,11 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
                 q->plan = sp;
                 q->plan_free = plan_free_void;
             }
-            if (e->subkind != SUBQ_EXISTS && plan_width((SelectPlan*)q->plan) != 1) {
-                snprintf(msg, sizeof(msg), "The subquery in %s must return exactly one column", b->clause);
+            bool row = e->left && e->left->type == EXPR_FUNC && !strcmp(e->left->func, "__ROW");
+            int want = row ? e->left->nargs : 1;
+            if (e->subkind != SUBQ_EXISTS && plan_width((SelectPlan*)q->plan) != want) {
+                if (row) snprintf(msg, sizeof(msg), "Operand should contain %d column(s)", want);
+                else snprintf(msg, sizeof(msg), "The subquery in %s must return exactly one column", b->clause);
                 bind_error(b, msg);
             }
             return;

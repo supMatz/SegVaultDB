@@ -2535,6 +2535,29 @@ static int cmp_truth(OpType op, const EvalVal* a, const EvalVal* b) {
 // classe di un valore per la tabella hash di IN: 1 numero, 2 testo
 static int val_class(const EvalVal* v) { return v->is_num ? 1 : 2; }
 
+// (a, b) IN / NOT IN (SELECT x, y ...) (P4.31): una riga è uguale se lo sono tutte le colonne, con i NULL di MySQL
+static void row_in_rows(const ASTExpr* e, EvalCtx* c, const ORows* rows, EvalVal* out) {
+    const ASTExpr* l = e->left;
+    bool any = e->subkind == SUBQ_ANY;
+    if (rows->nrows == 0) { ev_int(out, any ? 0 : 1); return; }
+    if (rows->ncols != l->nargs) { char n[16]; snprintf(n, sizeof n, "%d", l->nargs); ctx_error(c, "Operand should contain %s column(s)", n); ev_null(out); return; }
+    bool saw_null = false;
+    for (int i = 0; i < rows->nrows; i++) {
+        const OVal* r = orow(rows, i);
+        int eq = 1;                                          // 1 uguali, 0 diversi, -1 sconosciuto
+        for (int k = 0; k < l->nargs && eq != 0; k++) {
+            EvalVal a, b;
+            eval_expr(l->args[k], c, &a);
+            ev_from_oval(&b, &r[k]);
+            int t = cmp_truth(OP_EQ, &a, &b);
+            if (t <= 0) eq = t;
+        }
+        if (eq == 1) { ev_int(out, any ? 1 : 0); return; }
+        if (eq < 0) saw_null = true;
+    }
+    if (saw_null) ev_null(out); else ev_int(out, any ? 0 : 1);
+}
+
 void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     SelectPlan* p = e->subq ? (SelectPlan*)e->subq->plan : NULL;
     if (!p) { ctx_error(c, "%s", "Subquery was not prepared"); ev_null(out); return; }
@@ -2572,6 +2595,7 @@ void eval_subquery(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             }
             break;
         default: {                                            // ANY / ALL (IN, NOT IN)
+            if (e->left->type == EXPR_FUNC && !strcmp(e->left->func, "__ROW")) { row_in_rows(e, c, rows, out); break; }
             EvalVal a;
             eval_expr(e->left, c, &a);
             bool any = e->subkind == SUBQ_ANY;

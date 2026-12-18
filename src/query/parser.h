@@ -24,6 +24,7 @@ typedef enum {
     NODE_EVENT,        // P4.1: CREATE / ALTER / DROP EVENT (event.op)
     NODE_LOAD_DATA,    // P4.6: LOAD DATA [LOCAL] INFILE ... INTO TABLE (CSV/TSV, come MySQL)
     NODE_RESTORE,      // P4.4: RESTORE [DATABASE] FROM 'cartella' [TO 'YYYY-MM-DD HH:MM:SS'] (usa backup)
+    NODE_PURGE_LOGS,   // P4.31: PURGE {BINARY|MASTER} LOGS TO 'file' | BEFORE espr, RESET MASTER (usa purge)
 } StmtType;
 
 typedef enum { JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_CROSS, JOIN_FULL } JoinType;
@@ -246,6 +247,8 @@ typedef struct ASTNode {
     StmtType type;
     char*    src_text;         // testo dello statement (solo non DML: il binlog scrive le DDL come QUERY), heap
     bool     if_exists;        // DROP ... IF EXISTS / CREATE ... IF NOT EXISTS
+    bool     tx_chain;         // COMMIT / ROLLBACK AND CHAIN: subito una nuova transazione
+    bool     discard;          // DO expr: si valuta come SELECT, il risultato si butta
     char     qual_db[SV_MAX_NAME_LEN];      // database dei nomi qualificati (shop.prodotto); "" = quello corrente
     bool     qual_mixed;       // anche tabelle senza database: valide solo se il corrente è qual_db
     // tutti i database nominati (shop.prodotto JOIN uni.esame): i permessi si controllano su ognuno
@@ -491,6 +494,11 @@ typedef struct ASTNode {
             char       path[512];
             char       until[64];      // RESTORE ... TO 'istante' (vuoto = fino all'ultimo stato del backup)
         } backup;
+        struct {
+            char       to[64];         // PURGE ... TO 'binlog.000003' ("" = non detto)
+            void*      before;         // PURGE ... BEFORE espr: ASTNode* di una SELECT che dà l'istante (NULL = non detto)
+            bool       reset;          // RESET MASTER: tutti i file via, si riparte da binlog.000001
+        } purge;
         struct {
             int        op;             // 0 CREATE, 1 ALTER, 2 DROP
             char       name[SV_MAX_NAME_LEN];

@@ -1020,6 +1020,30 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(sql, sizeof(sql), "SELECT * FROM (SELECT VARIABLE_NAME AS `Variable_name`, VARIABLE_VALUE AS `Value` "
                  "FROM information_schema.GLOBAL_STATUS WHERE 1 = 1%s) AS v", like);
         if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
+    } else if (!full && ident_is(ps, "OPEN") && peek2_ident(ps, "TABLES")) {
+        // SHOW OPEN TABLES [FROM db] [LIKE | WHERE] (P4.31): ogni tabella è aperta, nessun lock di tabella
+        consume(ps);
+        consume(ps);
+        if (match(ps, TOK_FROM) || match(ps, TOK_IN)) { Token d = consume(ps); copy_text(ps, db, sizeof(db), d.text); sql_quote(schema, sizeof(schema), db); }
+        if (!show_filter(ps, "TABLE_NAME", like, sizeof(like), where, sizeof(where))) return NULL;
+        snprintf(sql, sizeof(sql), "SELECT TABLE_SCHEMA AS `Database`, TABLE_NAME AS `Table`, 0 AS `In_use`, 0 AS `Name_locked` "
+                 "FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE'%s%s%s ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                 db[0] ? " AND TABLE_SCHEMA = " : "", db[0] ? schema : "", like);
+    } else if (!full && word_is(ps, "ENGINE") && peek2_ident(ps, "INNODB")) {
+        // SHOW ENGINE INNODB STATUS | MUTEX (P4.31): una riga con i contatori di SHOW GLOBAL STATUS, che i monitor leggono
+        consume(ps);
+        consume(ps);
+        Token k = consume(ps);
+        if (k.type != TOK_IDENTIFIER || (strcasecmp(k.text, "STATUS") && strcasecmp(k.text, "MUTEX"))) { parse_fail(ps, "Expected STATUS or MUTEX", k); return NULL; }
+        if (!strcasecmp(k.text, "MUTEX"))
+            snprintf(sql, sizeof(sql), "SELECT '' AS `Type`, '' AS `Name`, '' AS `Status` FROM information_schema.SCHEMATA WHERE 1 = 0");
+        else
+            snprintf(sql, sizeof(sql), "SELECT 'InnoDB' AS `Type`, '' AS `Name`, GROUP_CONCAT(CONCAT(VARIABLE_NAME, ' ', VARIABLE_VALUE) "
+                     "SEPARATOR '\n') AS `Status` FROM information_schema.GLOBAL_STATUS");
+    } else if (!full && ident_is(ps, "PROFILES")) {
+        // SHOW PROFILES (P4.31): la profilazione per query non c'è, nessuna riga
+        consume(ps);
+        snprintf(sql, sizeof(sql), "SELECT 0 AS `Query_ID`, 0.0 AS `Duration`, '' AS `Query` FROM information_schema.SCHEMATA WHERE 1 = 0");
     } else if (!full && ident_is(ps, "PRIVILEGES")) {
         consume(ps);
         show_privileges_sql(sql, sizeof(sql));

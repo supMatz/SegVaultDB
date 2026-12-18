@@ -13,11 +13,13 @@
 #include "platform_compat.h"
 #include "platform_lock.h"
 #include "sv_alloc.h"
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 // ── tipi di evento ──
 enum {
@@ -770,6 +772,70 @@ bool bl_status(char* file, size_t fn, int64_t* pos) {
     *pos = g_pos;
     sv_rw_wrunlock(&g_lock);
     return true;
+}
+
+// cancella i file sotto stop (mai il corrente); g_first avanza fin dove la cancellazione è riuscita. Sotto g_lock.
+static bool purge_below_locked(int stop, char* err, size_t errn) {
+    char p[700];
+    while (g_first < stop && g_first < g_num) {
+        file_path(g_first, p, sizeof(p));
+        if (remove(p) != 0 && errno != ENOENT) { snprintf(err, errn, "Cannot remove binlog.%06d (file in use?)", g_first); break; }
+        g_first++;
+    }
+    if (!write_index_locked() && !*err) snprintf(err, errn, "Cannot rewrite binlog.index");
+    return !*err;
+}
+
+// PURGE BINARY LOGS TO 'file' | BEFORE before_us (to NULL). Il file corrente non si tocca mai.
+bool bl_purge(const char* to, int64_t before_us, char* err, size_t errn) {
+    *err = 0;
+    if (!bl_enabled()) { snprintf(err, errn, "You are not using binary logging"); return false; }
+    sv_rw_wr(&g_lock);
+    int stop = g_first;
+    if (to) {
+        int n = file_num(to);
+        char want[32];
+        file_name(n, want, sizeof(want));
+        if (!strncmp(to, "./", 2)) to += 2;
+        if (n < g_first || n > g_num || strcmp(to, want)) {
+            sv_rw_wrunlock(&g_lock);
+            snprintf(err, errn, "Target log not found in binlog index");
+            return false;
+        }
+        stop = n;
+    } else {
+        char p[700];
+        struct stat st;
+        for (stop = g_first; stop < g_num; stop++) {   // il primo file scritto a o dopo before resta
+            file_path(stop, p, sizeof(p));
+            if (stat(p, &st) == 0 && (int64_t)st.st_mtime * 1000000 >= before_us) break;
+        }
+    }
+    bool ok = purge_below_locked(stop, err, errn);
+    sv_rw_wrunlock(&g_lock);
+    return ok;
+}
+
+// RESET MASTER: tutti i file via, si riparte da binlog.000001.
+bool bl_reset(char* err, size_t errn) {
+    *err = 0;
+    if (!bl_enabled()) { snprintf(err, errn, "You are not using binary logging"); return false; }
+    sv_rw_wr(&g_lock);
+    bool ok = purge_below_locked(g_num, err, errn);
+    if (ok) {
+        char p[700];
+        if (g_fd >= 0) { sv_close(g_fd); g_fd = -1; }
+        file_path(g_num, p, sizeof(p));
+        remove(p);
+        g_first = 0;
+        if (!start_file_locked(1)) {               // senza un file aperto il binlog non può continuare
+            atomic_store(&g_on, false);
+            snprintf(err, errn, "Cannot start binlog.000001: binary logging disabled");
+            ok = false;
+        }
+    }
+    sv_rw_wrunlock(&g_lock);
+    return ok;
 }
 
 struct BlReader {

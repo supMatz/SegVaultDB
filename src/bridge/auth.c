@@ -989,7 +989,8 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
         case NODE_CREATE_PROCEDURE: need(&k, AUTH_CREATE, "*"); break;
         case NODE_TABLE_MAINT:
             for (int i = 0; i < stmt->maint.ntables; i++)
-                need(&k, strcmp(stmt->maint.op, "CHECK") && strcmp(stmt->maint.op, "ANALYZE") ? AUTH_ALTER : AUTH_SELECT, stmt->maint.tables[i]);
+                need(&k, strcmp(stmt->maint.op, "CHECK") && strcmp(stmt->maint.op, "ANALYZE") && strcmp(stmt->maint.op, "CHECKSUM")
+                         ? AUTH_ALTER : AUTH_SELECT, stmt->maint.tables[i]);
             break;
         case NODE_DROP_PROCEDURE: need(&k, AUTH_DROP, "*"); break;
         case NODE_EVENT: need(&k, stmt->event.op == 2 ? AUTH_DROP : AUTH_CREATE, "*"); break;   // P4.1

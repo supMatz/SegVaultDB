@@ -54,7 +54,8 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     }
     // solo una SELECT, in un database esistente, con un utente che esiste; il resto va per la via normale
     bool ok = parsed && parsed->success && parsed->count == 1 && parsed->statements[0]->type == NODE_SELECT &&
-              parsed->statements[0]->select_stmt.num_into == 0 && parsed->statements[0]->nqual_dbs <= 1 &&
+              parsed->statements[0]->select_stmt.num_into == 0 && !parsed->statements[0]->discard &&
+              parsed->statements[0]->nqual_dbs <= 1 &&
               (!dbname || !dbname[0] || idx >= 0 || idx == CATALOG_DB_INFOSCHEMA) && (!user || !user[0] || auth_user_exists(user));
     // @variabili (stato della sessione) e funzioni dell'utente (possono scrivere): via normale
     for (int i = 0; ok && tokens && i < tokens->count; i++) {

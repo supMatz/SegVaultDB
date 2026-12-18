@@ -177,6 +177,8 @@ QueryResult* exec_one_in(ASTNode* stmt) {
     } else if (stmt->type == NODE_RESTORE) {
         result = exec_restore(stmt);
         log0 = -1;                                   // il log di prima non c'è più (e, se non è ripartito, il motore)
+    } else if (stmt->type == NODE_PURGE_LOGS) {
+        result = exec_purge_logs(stmt);
     } else if (stmt->type == NODE_VACUUM) {
         int freed = 0;
         bool full = stmt->delete_stmt.num_targets == 1;
@@ -219,6 +221,12 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         }
         g_uq.on = false;
     }
+    if ((stmt->type == NODE_COMMIT || stmt->type == NODE_ROLLBACK) && stmt->tx_chain && result && result->success &&
+        !db_begin()) {                                    // AND CHAIN: la transazione successiva parte subito
+        db_result_free(result);
+        result = result_error("Failed to begin the chained transaction");
+    }
+    if (stmt->discard && result && result->success) { db_result_free(result); result = result_ok(0); }   // DO expr
     // DDL (o procedure, che possono contenerne) dentro una transazione: il suo ROLLBACK invalida tutta la cache
     if (g_db.exec_ctx.tx_id && stmt->type != NODE_SELECT && stmt->type != NODE_INSERT && stmt->type != NODE_UPDATE &&
         stmt->type != NODE_DELETE && stmt->type != NODE_MERGE && stmt->type != NODE_SET && stmt->type != NODE_SHOW &&
