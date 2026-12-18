@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Correzione: routine con nome qualificato.** `DROP PROCEDURE hr.p` lanciato da `shop` cancellava `shop.p`, perché il
+  `hr.` veniva scartato; anche `CREATE PROCEDURE hr.p` creava in `shop`. Ora `CREATE`/`DROP PROCEDURE|FUNCTION db.p` e
+  `CALL db.p` girano nel database indicato, con i permessi di quel database.
 - **Le 18 parole di privilegio di MySQL** (P4.29, terza parte): `GRANT EXECUTE`, `CREATE ROUTINE`, `ALTER ROUTINE`,
   `CREATE VIEW`, `SHOW VIEW`, `TRIGGER`, `INDEX`, `REFERENCES`, `EVENT`, `LOCK TABLES`, `CREATE TEMPORARY TABLES` e
   `GRANT OPTION` nella lista. Ogni comando chiede la sua parola, come in MySQL (`CALL` vuole `EXECUTE`, un trigger
