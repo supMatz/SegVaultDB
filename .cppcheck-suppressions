@@ -1,0 +1,18 @@
+# Falsi positivi di cppcheck verificati a mano (P3.20). Formato: id:file. Aggiungere solo con il perché.
+# localtime_r/gmtime_r riempiono la struct tm passata per indirizzo: cppcheck non conosce la funzione POSIX
+uninitvar:src/bridge/db_api.c
+uninitvar:src/server/api.c
+uninitvar:src/server/main.c
+uninitvar:src/server/server.c
+uninitvar:src/server/web.c
+legacyUninitvar:src/server/main.c
+# buffer riempiti da funzioni d'uscita (mw_*, act/cols assegnati in ogni ramo dello switch)
+uninitvar:src/server/mysql_wire.c
+uninitvar:src/bridge/db_locks.c
+# EXECUTE ... USING: args è NULL solo con na == 0, e il ciclo di EXEC_ARGS_FREE non lo tocca
+nullPointer:src/bridge/db_api.c
+# my_read assegna di nuovo pk.p prima del secondo free
+doubleFree:src/server/mysql_server.c
+# worker_alive: chi chiama esce dal ciclo di attesa solo con w != NULL
+nullPointerRedundantCheck:src/server/fastcgi.c
+ctunullpointer:src/server/fastcgi.c

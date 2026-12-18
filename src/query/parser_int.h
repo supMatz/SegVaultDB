@@ -62,6 +62,7 @@ char* text_dup(ParserState* ps, int from, int to);
 Token table_tok(ParserState* ps);
 bool stmt_take_quals(ParserState* ps, ASTNode* stmt);
 bool query_starts(ParserState* ps, int ahead);
+bool query_starts_p(ParserState* ps, int ahead);
 void qual_save(const ParserState* ps, QualSave* q);
 void qual_restore(ParserState* ps, const QualSave* q);
 void preg_add(ASTExpr* e);

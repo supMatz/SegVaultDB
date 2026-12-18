@@ -228,6 +228,8 @@ static QueryResult* exec_create_table(ExecCtx* ctx, ASTNode* n) {
                    : n->create_table.like_table[0] ? exec_create_table_like(ctx, n)
                    : exec_create_table_impl(ctx, n);
     if (temp && r && r->success) rt_temp_created(db->name, n->create_table.table_name);
+    if (r && r->success && n->create_table.partitioned)
+        executor_warning(1478, "Partitioning is ignored: table '%s' is stored unpartitioned", n->create_table.table_name);
     return r;
 }
 

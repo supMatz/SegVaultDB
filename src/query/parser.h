@@ -385,6 +385,7 @@ typedef struct ASTNode {
             char       collation[40];         // [DEFAULT] COLLATE x / CHARSET x
             long long  auto_increment;        // AUTO_INCREMENT = n
             bool       temporary;             // CREATE TEMPORARY TABLE
+            bool       partitioned;           // PARTITION BY ... letto e ignorato (P4.25): avviso alla creazione
             struct ASTNode* as_select;        // CREATE TABLE t AS SELECT ...
             char       like_table[SV_MAX_NAME_LEN];        // CREATE TABLE t LIKE s
         } create_table;
