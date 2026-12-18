@@ -149,7 +149,7 @@ bool default_is_now(const char* d) {
 // ora attuale come testo per una colonna DATE / DATETIME (UTC_TIMESTAMP: in UTC)
 void col_now_text(const char* fn, DataType t, char* out, size_t n) {
     time_t now = time(NULL);
-    struct tm tmv;
+    struct tm tmv = {0};
 #ifdef _WIN32
     if (fn && !strcasecmp(fn, "UTC_TIMESTAMP")) gmtime_s(&tmv, &now); else localtime_s(&tmv, &now);
 #else
@@ -1406,7 +1406,7 @@ const char* cs_cascade(ChangeSet* cs, char* msg, size_t mn) {
                     if (!tuple_key(T, cs->v[i].old, pcols, f->ncols, okey, sizeof(okey))) continue;
                     bool is_del = cs->v[i].nt == NULL;
                     if (!is_del && tuple_key(T, cs->v[i].nt, pcols, f->ncols, nkey, sizeof(nkey)) && !strcmp(okey, nkey)) continue;
-                    int fcols[SV_MAX_KEY_COLS];
+                    int fcols[SV_MAX_KEY_COLS] = {0};
                     for (int k = 0; k < f->ncols; k++) fcols[k] = f->cols[k];
                     MemIndex* cix = mi_get_cols(cs->x, db->name, C, fcols, f->ncols);
                     if (!cix) { fail = "Out of memory (foreign key index)"; break; }
@@ -1507,7 +1507,7 @@ static void fk_message(const TableSchema* C, const Constraint* f, const char* ke
     char shown[200], cols[200];
     snprintf(shown, sizeof(shown), "%.190s", key);
     for (char* p = shown; *p; p++) if (*p == '\x1f') *p = ',';
-    int fc[SV_MAX_KEY_COLS];
+    int fc[SV_MAX_KEY_COLS] = {0};
     for (int k = 0; k < f->ncols; k++) fc[k] = f->cols[k];
     key_cols_text(C, fc, f->ncols, cols, sizeof(cols));
     snprintf(msg, n, "Foreign key '%.40s' is violated: no row of '%.40s' has (%.60s) = (%.60s)", f->name, f->ref_table, cols, shown);
@@ -1629,7 +1629,7 @@ const char* cs_validate(ChangeSet* cs, char* msg, size_t mn) {
             for (int fi = 0; g_fk_checks && fi < T->num_constraints && !fail; fi++) {
                 const Constraint* f = &T->constraints[fi];
                 if (f->kind != CONS_FOREIGN) continue;
-                int fc[SV_MAX_KEY_COLS];
+                int fc[SV_MAX_KEY_COLS] = {0};
                 for (int k = 0; k < f->ncols; k++) fc[k] = f->cols[k];
                 char nkey[KEY_BUF], okey[KEY_BUF];
                 if (!tuple_key(T, ch->nt, fc, f->ncols, nkey, sizeof(nkey))) continue;     // con un NULL: non controllata
