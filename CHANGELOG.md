@@ -16,6 +16,8 @@ da sola.
 - Le ricerche `MATCH ... AGAINST` su una colonna con `FULLTEXT KEY` usano un indice invertito in memoria: leggono solo
   le righe che contengono le parole cercate invece dell'intera tabella, e il punteggio non rilegge più la tabella.
   EXPLAIN mostra "Full-text index scan" (P4.3).
+- Le viste di MariaDB si importano: `FROM ((a JOIN b ON ...) JOIN c ON ...)`, con i join tra parentesi come li
+  scrive SHOW CREATE VIEW, si legge (prima "Expected a table name after FROM").
 - Importazione da XAMPP: le colonne `BIT` del vecchio MySQL arrivano come numero (prima come stringa binaria, rifiutata
   dalla colonna).
 - I letterali di bit di MySQL (`b'0101'`, `0b101`) si leggono: l'importazione da MariaDB non si fermava più su

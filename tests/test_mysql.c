@@ -543,6 +543,10 @@ int main(void) {
     // P4.31: sintassi MySQL minore
     t("SELECT 'Robert' SOUNDS LIKE 'Rupert', 'Robert' SOUNDS LIKE 'Alice', 2 MEMBER OF ('[1, 2, 3]'), 7 MEMBER OF ('[1, 2, 3]'), 'a' MEMBER OF ('[\"a\"]')", "1|0|1|0|1");
     t("SELECT COUNT(*) FROM g a STRAIGHT_JOIN g b ON a.n = b.n", "7");
+    // join tra parentesi come in SHOW CREATE VIEW di MariaDB
+    t("SELECT COUNT(*) FROM (`g` `a` join `g` `b` on(`a`.`n` = `b`.`n`))", "7");
+    t("SELECT COUNT(*) FROM ((g a JOIN g b ON a.n = b.n) LEFT JOIN g c ON c.k = 99) WHERE a.k = 1", "4");
+    t("SELECT COUNT(*) FROM (g a JOIN g b ON a.n = b.n WHERE a.k = 1", "ERR:Expected ')' after the joins in FROM");
     t("BEGIN", "OK:0");
     t("INSERT INTO g VALUES (9, 'z', 9)", "OK:1");
     t("COMMIT AND CHAIN", "OK:0");                                          // la transazione successiva è già aperta

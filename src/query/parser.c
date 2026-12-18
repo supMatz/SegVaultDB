@@ -573,6 +573,10 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
     // FROM fonte [[AS] alias] { , fonte [[AS] alias]
     //   | [INNER | CROSS | LEFT [OUTER] | RIGHT [OUTER]] JOIN fonte [[AS] alias] [ON condizione] }
     // fonte := tabella | vista | '(' SELECT ... ')'
+    // FROM ((a JOIN b ON ...) JOIN c ON ...) di SHOW CREATE VIEW di MariaDB: parentesi di join in fila, che non
+    // cambiano il significato. shortcut: niente join annidati a destra (a JOIN (b JOIN c)), aggiungerli se servono
+    int nest = 0;
+    while (peek(ps).type == TOK_LPAREN && !query_starts_p(ps, 1) && !next_is(ps, 1, TOK_VALUES)) { consume(ps); nest++; }
     if (peek(ps).type == TOK_LPAREN && (query_starts_p(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
         n->select_stmt.from_sub = parse_derived(ps, n->select_stmt.table_name, sizeof(n->select_stmt.table_name));
         memcpy(n->select_stmt.table_alias, n->select_stmt.table_name, sizeof(n->select_stmt.table_alias));
@@ -588,6 +592,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
     }
 
     while (ps->result->success) {
+        while (nest > 0 && match(ps, TOK_RPAREN)) nest--;
         JoinType jt;
         bool on_allowed = true;
         bool natural = false;
@@ -668,6 +673,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
         }
         else if ((jt == JOIN_LEFT || jt == JOIN_RIGHT || jt == JOIN_FULL) && !j->lateral) parse_fail(ps, "LEFT, RIGHT and FULL JOIN need ON, USING or NATURAL", peek(ps));
     }
+    if (ps->result->success && nest > 0) parse_fail(ps, "Expected ')' after the joins in FROM", peek(ps));
 }
 
 // OVER nome -> copia della finestra definita con WINDOW nome AS (...); false = memoria esaurita
