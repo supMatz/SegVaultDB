@@ -337,12 +337,12 @@ test-win: tests/test_win.c $(ENGINE_SRCS)
 	$(WIN_CC) -std=c11 -D_GNU_SOURCE -O1 $(WIN_EXTRA) -I. $(BASE_INCLUDES) -o test_win.exe tests/test_win.c $(ENGINE_SRCS) -static $(WIN_STACK) -lws2_32 -ladvapi32
 	cd /tmp && $(WIN_RUN) $(CURDIR)/test_win.exe
 
-# fuzzer mutazionale sotto ASan + UBSan: make fuzz [FUZZ_TARGET=sql|json|login|page|catalog|exec|all] [FUZZ_SECS=60]
+# fuzzer mutazionale sotto ASan + UBSan: make fuzz [FUZZ_TARGET=sql|json|...|vhosts|all, elenco in tests/fuzz/fuzz.c] [FUZZ_SECS=60]
 FUZZ_TARGET ?= all
 FUZZ_SECS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c \
             src/server/mail.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c \
-            src/app/sql_text.c src/app/csv_import.c $(ENGINE_SRCS)
+            src/app/sql_text.c src/app/csv_import.c src/app/migrate.c src/app/sites.c $(ENGINE_SRCS)
 fuzz_sv: $(FUZZ_SRCS)
 	$(CC) -std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I. $(BASE_INCLUDES) -o fuzz_sv $(FUZZ_SRCS) -lsqlite3 -lm -pthread -ldl
 

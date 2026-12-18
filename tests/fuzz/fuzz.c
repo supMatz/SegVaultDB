@@ -1,6 +1,7 @@
 // Fuzzer mutazionale (P3.3), senza libFuzzer: da compilare con -fsanitize=address,undefined (make fuzz).
 //   ./fuzz TARGET SECONDI [SEED]       TARGET: sql | json | login | page | catalog | exec | http | h2 | smtp |
-//                                       htaccess | regex | sqljson | csv | diff | all
+//                                       htaccess | regex | sqljson | csv | resp | fcgi | wal | binlog | mycmd |
+//                                       vhosts | diff | all   (all = tutti tranne diff)
 // Parte da input validi (seed qui sotto), li muta (bit, byte, inserimenti, cancellazioni, incroci, parole
 // chiave) e li passa al parser. Un errore di memoria o un comportamento indefinito ferma tutto con il
 // rapporto del sanitizer; l'input che l'ha causato è in fuzz-crash.bin.
@@ -19,13 +20,22 @@
 #include "src/query/regex.h"
 #include "src/query/sqljson.h"
 #include "src/app/csv_import.h"
+#include "src/server/resp.h"
+#include "src/tx/wal.h"
+#include "src/tx/binlog.h"
+#include "src/app/migrate.h"
+#include "src/storage/crc32c.h"
+#include <poll.h>
 #include <sqlite3.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
@@ -122,6 +132,9 @@ static void save_crash(void) {
     FILE* f = fopen("fuzz-crash.bin", "wb");
     if (f) { fwrite(g_buf, 1, g_n, f); fclose(f); }
 }
+// UBSan senza recover esce senza passare dalla death callback: con abort_on_error arriva come SIGABRT, che salva l'input
+const char* __ubsan_default_options(void) { return "abort_on_error=1:print_stacktrace=1"; }
+static void on_abort(int sig) { save_crash(); signal(sig, SIG_DFL); raise(sig); }
 
 static void run_sql(void) {
     g_buf[g_n] = 0;
@@ -228,6 +241,7 @@ static void http_setup(void) {
     static SvServerConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.port = 0; cfg.quiet = true; cfg.static_dir = "fuzz-www"; cfg.default_db = "f"; cfg.timeout_ms = 2000; cfg.max_body = 1 << 20;
+    cfg.mysql = true;                                   // anche il protocollo MySQL, per mycmd (porta libera)
     char err[256];
     g_http = sv_server_start(&cfg, err, sizeof(err));
     if (!g_http) { printf("http server: %s\n", err); exit(1); }
@@ -249,6 +263,102 @@ static void run_http(void) {
     shutdown(fd, SHUT_WR);                        // fine dell'input: il server non aspetta altri byte
     char tmp[16384];
     while (recv(fd, tmp, sizeof(tmp), 0) > 0) {}
+    close(fd);
+}
+
+// ── MySQL: una sessione già entrata (modalità aperta) riceve comandi mutati. L'input è una serie di
+// [lunghezza 2 byte LE][comando]: l'imbustatura col numero di sequenza la fa il client, così le mutazioni
+// restano comandi (COM_QUERY, COM_STMT_*, COM_BINLOG_DUMP, …) e non pacchetti scartati per la lunghezza ──
+static uint8_t g_my_seed[2048];
+static size_t g_my_seed_n;
+static void my_seed_cmd(const void* p, size_t n) {
+    if (g_my_seed_n + 2 + n > sizeof(g_my_seed)) return;
+    g_my_seed[g_my_seed_n++] = (uint8_t)n; g_my_seed[g_my_seed_n++] = (uint8_t)(n >> 8);
+    memcpy(g_my_seed + g_my_seed_n, p, n); g_my_seed_n += n;
+}
+static void my_seed_str(uint8_t cmd, const char* text) {
+    uint8_t b[256];
+    size_t n = strlen(text) + 1 < sizeof(b) ? strlen(text) : sizeof(b) - 2;
+    b[0] = cmd; memcpy(b + 1, text, n);
+    my_seed_cmd(b, n + 1);
+}
+static void mycmd_seed(void) {
+    my_seed_str(MW_COM_QUERY, "SELECT * FROM t WHERE a > 5; SELECT COUNT(*) FROM u");
+    my_seed_str(MW_COM_STMT_PREPARE, "SELECT id, b, c, d FROM t WHERE a = ? AND b <> ?");              // id 1
+    static const uint8_t ex1[] = { MW_COM_STMT_EXECUTE, 1,0,0,0, 0, 1,0,0,0, 0x00, 1, 8,0, 0xfd,0,
+                                   10,0,0,0,0,0,0,0, 1,'x' };                                          // LONGLONG, VAR_STRING
+    my_seed_cmd(ex1, sizeof ex1);
+    static const uint8_t ex2[] = { MW_COM_STMT_EXECUTE, 1,0,0,0, 1, 1,0,0,0, 0x02, 0,
+                                   20,0,0,0,0,0,0,0 };                                                 // cursore, b NULL
+    my_seed_cmd(ex2, sizeof ex2);
+    static const uint8_t fe[] = { MW_COM_STMT_FETCH, 1,0,0,0, 2,0,0,0 };
+    my_seed_cmd(fe, sizeof fe);
+    static const uint8_t rs[] = { MW_COM_STMT_RESET, 1,0,0,0 }, cl[] = { MW_COM_STMT_CLOSE, 1,0,0,0 };
+    my_seed_cmd(rs, sizeof rs); my_seed_cmd(cl, sizeof cl);
+    my_seed_str(MW_COM_STMT_PREPARE, "INSERT INTO u (t_id, x) VALUES (?, ?)");                         // id 2
+    static const uint8_t ld[] = { MW_COM_STMT_SEND_LONG_DATA, 2,0,0,0, 1,0, 'l','o','n','g' };
+    my_seed_cmd(ld, sizeof ld);
+    static const uint8_t ex3[] = { MW_COM_STMT_EXECUTE, 2,0,0,0, 0, 1,0,0,0, 0x00, 1, 1,0, 0xfc,0, 2 };  // TINY, BLOB dai dati lunghi
+    my_seed_cmd(ex3, sizeof ex3);
+    my_seed_str(MW_COM_INIT_DB, "f");
+    my_seed_str(MW_COM_FIELD_LIST, "t");
+    static const uint8_t misc[][3] = { { MW_COM_PING }, { MW_COM_STATISTICS }, { MW_COM_SET_OPTION, 1, 0 }, { MW_COM_RESET_CONNECTION } };
+    for (size_t i = 0; i < 4; i++) my_seed_cmd(misc[i], i == 2 ? 3 : 1);
+    uint8_t dump[32] = { MW_COM_BINLOG_DUMP, 4,0,0,0, 1,0, 2,0,0,0 };
+    memcpy(dump + 11, "binlog.000001", 13);
+    my_seed_cmd(dump, 24);
+    my_seed_str(MW_COM_QUERY, "SHOW BINLOG EVENTS LIMIT 3");
+}
+static bool my_recv_pkt(int fd, uint8_t* b, size_t cap, size_t* n) {
+    uint8_t h[4];
+    if (recv(fd, h, 4, MSG_WAITALL) != 4) return false;
+    size_t len = h[0] | (size_t)h[1] << 8 | (size_t)h[2] << 16;
+    if (len > cap) return false;
+    *n = len;
+    return len == 0 || recv(fd, b, len, MSG_WAITALL) == (ssize_t)len;
+}
+static void run_mycmd(void) {
+    if (!g_http) {
+        http_setup();
+        db_result_free(db_execute("SET GLOBAL log_bin = ON"));     // un binlog da mandare a COM_BINLOG_DUMP
+        db_result_free(db_execute("INSERT IGNORE INTO t VALUES (9, 9, 'nine', 9, NULL, NULL)"));
+        db_result_free(db_execute("SET GLOBAL log_bin = OFF"));
+    }
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((unsigned short)sv_server_mysql_port(g_http)) };
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct timeval tv = { 3, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    static uint8_t b[1 << 17];
+    size_t n;
+    if (connect(fd, (struct sockaddr*)&a, sizeof(a)) != 0 || !my_recv_pkt(fd, b, sizeof b, &n)) { close(fd); return; }
+    uint32_t caps = MW_CLIENT_PROTOCOL_41 | MW_CLIENT_SECURE_CONNECTION | MW_CLIENT_PLUGIN_AUTH | MW_CLIENT_CONNECT_WITH_DB |
+                    MW_CLIENT_LOCAL_FILES | MW_CLIENT_MULTI_STATEMENTS | MW_CLIENT_MULTI_RESULTS | MW_CLIENT_TRANSACTIONS;
+    uint8_t lg[96] = { 0, 0, 0, 1 };                         // header: lunghezza dopo, sequenza 1
+    size_t ln = 4;
+    memcpy(lg + ln, &caps, 4); ln += 4;
+    lg[ln + 4] = 255; ln += 28;                               // max packet 0, charset utf8mb4, 23 byte a zero
+    memcpy(lg + ln, "root", 5); ln += 5;
+    lg[ln++] = 0;                                             // nessuna password
+    memcpy(lg + ln, "f", 2); ln += 2;
+    memcpy(lg + ln, "mysql_native_password", 22); ln += 22;
+    lg[0] = (uint8_t)(ln - 4);
+    if (send(fd, lg, ln, MSG_NOSIGNAL) != (ssize_t)ln || !my_recv_pkt(fd, b, sizeof b, &n) || !n || b[0] != 0) { close(fd); return; }
+    size_t bn = 0;
+    for (size_t i = 0; i + 2 <= g_n;) {
+        size_t len = g_buf[i] | (size_t)g_buf[i + 1] << 8;
+        i += 2;
+        if (len > g_n - i) len = g_n - i;
+        if (bn + 4 + len > sizeof b) break;
+        b[bn] = (uint8_t)len; b[bn + 1] = (uint8_t)(len >> 8); b[bn + 2] = 0; b[bn + 3] = 0;
+        memcpy(b + bn + 4, g_buf + i, len);
+        if (len > 5 && b[bn + 4] == MW_COM_BINLOG_DUMP) b[bn + 9] |= 1;   // NON_BLOCK: un dump in attesa fermerebbe il giro
+        bn += 4 + len;
+        i += len;
+    }
+    (void)!send(fd, b, bn, MSG_NOSIGNAL);
+    shutdown(fd, SHUT_WR);
+    while (recv(fd, b, sizeof b, 0) > 0) {}
     close(fd);
 }
 
@@ -294,6 +404,86 @@ static void run_h2(void) {
     close(sp[1]);
 }
 
+// ── FastCGI: un php-fpm finto risponde con l'input del fuzzer (record STDOUT/STDERR/END_REQUEST) a una
+//    richiesta .php vera; copre fcgi_talk, lo streaming della risposta e la lettura degli header CGI ──
+static SvServer* g_php;
+static int g_php_port, g_fpm_fd = -1;
+static atomic_long g_fpm_hits;  // 0 a fine giro = il server non ha mai parlato col backend: setup rotto, non "nessun errore"
+static uint8_t g_fcgi_seed[512];
+static size_t g_fcgi_seed_n;
+static size_t fcgi_rec(uint8_t* p, int type, const char* data, size_t len, int pad) {
+    uint8_t h[8] = { 1, (uint8_t)type, 0, 1, (uint8_t)(len >> 8), (uint8_t)len, (uint8_t)pad, 0 };
+    memcpy(p, h, 8);
+    memcpy(p + 8, data, len);
+    memset(p + 8 + len, 0, (size_t)pad);
+    return 8 + len + (size_t)pad;
+}
+static void fcgi_seed(void) {
+    static const char hdr[] = "Status: 404 Not Found\r\nContent-Type: text/html\r\nX-A: b\r\n\r\n<p>x</p>";
+    static const char end[8] = { 0 };
+    size_t k = 0;
+    k += fcgi_rec(g_fcgi_seed + k, 6, hdr, 30, 2);              // header spezzati su due record
+    k += fcgi_rec(g_fcgi_seed + k, 7, "PHP Warning: x\n", 15, 0);
+    k += fcgi_rec(g_fcgi_seed + k, 6, hdr + 30, sizeof(hdr) - 31, 5);
+    k += fcgi_rec(g_fcgi_seed + k, 6, "", 0, 0);
+    k += fcgi_rec(g_fcgi_seed + k, 3, end, 8, 0);
+    g_fcgi_seed_n = k;
+}
+static void* fpm_thread(void* a) {
+    (void)a;
+    for (;;) {
+        int c = accept(g_fpm_fd, NULL, NULL);
+        if (c < 0) { if (errno == EINTR) continue; return NULL; }
+        atomic_fetch_add(&g_fpm_hits, 1);
+        (void)!send(c, g_buf, g_n, MSG_NOSIGNAL);               // il client resta fermo finché la risposta non torna
+        shutdown(c, SHUT_WR);
+        char tmp[4096];
+        while (recv(c, tmp, sizeof(tmp), 0) > 0) {}
+        close(c);
+    }
+}
+static const char* const FCGI_WORDS[] = { "\r\n", "\r\n\r\n", "Status: ", "Status: 302", "Location: /", "Location: http://x/",
+    "Content-Type: ", "Content-Length: 0", "Set-Cookie: a=b", "X-Powered-By: PHP", ":", "\n" };
+static void fcgi_setup(void) {
+    engine_ready();
+    if (system("rm -rf fuzz-php fuzz-fcgi.sock && mkdir -p fuzz-php") != 0) exit(1);
+    fz_put("fuzz-php/x.php", "<?php echo 1;\n");
+    g_fpm_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un u = { .sun_family = AF_UNIX };
+    snprintf(u.sun_path, sizeof(u.sun_path), "fuzz-fcgi.sock");
+    if (g_fpm_fd < 0 || bind(g_fpm_fd, (struct sockaddr*)&u, sizeof(u)) != 0 || listen(g_fpm_fd, 16) != 0) { perror("fpm"); exit(1); }
+    pthread_t th;
+    pthread_create(&th, NULL, fpm_thread, NULL);
+    pthread_detach(th);
+    static SvServerConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.port = 0; cfg.quiet = true; cfg.static_dir = "fuzz-php"; cfg.default_db = "f"; cfg.timeout_ms = 2000; cfg.max_body = 1 << 20;
+    cfg.php_fcgi = "unix:fuzz-fcgi.sock";
+    char err[256];
+    g_php = sv_server_start(&cfg, err, sizeof(err));
+    if (!g_php) { printf("php server: %s\n", err); exit(1); }
+    g_php_port = sv_server_port(g_php);
+    pthread_create(&th, NULL, http_thread, g_php);
+    pthread_detach(th);
+}
+static void run_fcgi(void) {
+    if (!g_php) fcgi_setup();
+    static const char* const RQ[] = { "GET /x.php?a=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                                      "HEAD /x.php HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                                      "POST /x.php/info HTTP/1.0\r\nContent-Length: 3\r\n\r\nabc" };
+    const char* rq = RQ[rn(3)];
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((unsigned short)g_php_port) };
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct timeval tv = { 3, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (connect(fd, (struct sockaddr*)&a, sizeof(a)) != 0) { close(fd); return; }
+    (void)!send(fd, rq, strlen(rq), MSG_NOSIGNAL);
+    char tmp[16384];
+    while (recv(fd, tmp, sizeof(tmp), 0) > 0) {}
+    close(fd);
+}
+
 // ── SMTP e MIME: una sessione intera, poi le pagine del messaggio come le chiede il pannello ──
 static MailStore* g_mail;
 static const char* const SMTP_SEEDS[] = {
@@ -334,6 +524,163 @@ static void run_smtp(void) {
         free(out.data);
     }
     if (mail_count(g_mail) > 50) { JsonBuf out = {0}; const char* ct = NULL; const char* xh = NULL; mail_web(g_mail, "DELETE", "/api/messages", "", &out, &ct, &xh); free(out.data); }
+}
+
+// ── Redis (RESP2): una connessione intera su un archivio nuovo; il server in un thread, il client legge tutto ──
+static const char* const RESP_SEEDS[] = {
+    "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n*2\r\n$3\r\nGET\r\n$1\r\nk\r\n*5\r\n$3\r\nSET\r\n$1\r\nt\r\n$1\r\n1\r\n$2\r\nPX\r\n$2\r\n10\r\n"
+    "*2\r\n$4\r\nINCR\r\n$1\r\nn\r\n*3\r\n$6\r\nAPPEND\r\n$1\r\nk\r\n$2\r\nzz\r\n*4\r\n$8\r\nGETRANGE\r\n$1\r\nk\r\n$2\r\n-2\r\n$2\r\n-1\r\n",
+    "MULTI\r\nLPUSH l a b c\r\nRPUSH l d\r\nLRANGE l 0 -1\r\nEXEC\r\nWATCH l\r\nMULTI\r\nLPOP l\r\nDISCARD\r\nBLPOP l 0.01\r\nBRPOP nope 0.01\r\n",
+    "HSET h f 1 g 2\r\nHGETALL h\r\nHINCRBY h f 5\r\nHDEL h g\r\nSADD s a b\r\nSMEMBERS s\r\nSINTER s s\r\nZADD z 1 a 2.5 b -inf c\r\n"
+    "ZRANGE z 0 -1 WITHSCORES\r\nZRANGEBYSCORE z (1 +inf\r\nZINCRBY z nan a\r\nSCAN 0 MATCH * COUNT 2\r\nKEYS h*\r\nTYPE z\r\n",
+    "SELECT 3\r\nSET a 1 EX 100\r\nTTL a\r\nEXPIRE a -1\r\nSUBSCRIBE c1 c2\r\nPSUBSCRIBE c*\r\nPUBLISH c1 hi\r\nUNSUBSCRIBE\r\nPING\r\n"
+    "INFO\r\nDBSIZE\r\nFLUSHDB\r\nEVAL x 0\r\nCLIENT SETNAME a\r\nMSET a 1 b 2\r\nMGET a b c\r\nQUIT\r\n",
+};
+static const char* const RESP_WORDS[] = { "\r\n", "*", "$", "$-1\r\n", "*-1\r\n", ":", "+", "-", "*2\r\n", "$0\r\n\r\n",
+    "9223372036854775807", "-9223372036854775808", "nan", "inf", "-inf", "(", "MULTI\r\n", "EXEC\r\n", "BLPOP", "SUBSCRIBE",
+    "ZADD", "HSET", "SETRANGE k 99999 x\r\n", "INCRBYFLOAT", "SCAN", "MATCH", "[", "\\", "*?", "EX", "PX", "KEEPTTL" };
+typedef struct { RespStore* r; int fd; atomic_int* stop; } RespArg;
+static void* resp_thread(void* p) { RespArg* a = p; resp_serve(a->r, a->fd, a->stop); return NULL; }
+static void run_resp(void) {
+    int sp[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) != 0) return;
+    RespStore* r = resp_store_new(1 << 20);
+    atomic_int stop = 0;
+    RespArg a = { r, sp[1], &stop };
+    pthread_t th;
+    if (!r || pthread_create(&th, NULL, resp_thread, &a) != 0) { close(sp[0]); close(sp[1]); resp_store_free(r); return; }
+    (void)!send(sp[0], g_buf, g_n, MSG_NOSIGNAL);
+    shutdown(sp[0], SHUT_WR);
+    char tmp[16384];
+    for (;;) {
+        struct pollfd pf = { sp[0], POLLIN, 0 };
+        int k = poll(&pf, 1, 50);
+        if (k == 0) { atomic_store(&stop, 1); continue; }   // fermo su BLPOP o SUBSCRIBE: lo si sveglia
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 || recv(sp[0], tmp, sizeof(tmp), 0) <= 0) break;
+    }
+    atomic_store(&stop, 1);
+    pthread_join(th, NULL);
+    close(sp[0]);                                         // sp[1] lo chiude resp_serve
+    resp_store_free(r);
+}
+
+// ── recupero dal log (WAL): un log vero del motore, mutato, ripassato a wal_recovery su una copia dei file ──
+static uint8_t g_wal_seed[1 << 16], *g_wal_db, *g_wal_cat;
+static size_t g_wal_seed_n, g_wal_db_n, g_wal_cat_n;
+static uint8_t* fz_slurp(const char* path, size_t* n) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    rewind(f);
+    uint8_t* b = sz > 0 ? malloc((size_t)sz) : NULL;
+    *n = b ? fread(b, 1, (size_t)sz, f) : 0;
+    fclose(f);
+    return b;
+}
+static FILE* g_wal_quiet;                           // /dev/null per gli avvisi del recupero
+static void fz_write(const char* path, const void* p, size_t n) { FILE* f = fopen(path, "wb"); if (f) { fwrite(p, 1, n, f); fclose(f); } }
+static void wal_setup(void) {
+    engine_ready();
+    static const char* const Q[] = {
+        "CREATE TABLE fw (a INT PRIMARY KEY, b TEXT, c BLOB)",
+        "INSERT INTO fw VALUES (1, 'uno', X'00FF'), (2, 'due', NULL), (3, REPEAT('x', 300), X'01')",
+        "CHECKPOINT",                                   // il file del catalogo esiste solo dopo un checkpoint
+        "UPDATE fw SET b = REPEAT('y', 900) WHERE a = 2", "DELETE FROM fw WHERE a = 1", "ALTER TABLE fw ADD COLUMN d INT",
+        "BEGIN", "INSERT INTO fw VALUES (4, 'q', NULL, 7)", "SAVEPOINT s", "UPDATE fw SET b = REPEAT('z', 2000)", "ROLLBACK TO s",
+    };
+    for (size_t i = 0; i < sizeof(Q) / sizeof(Q[0]); i++) db_result_free(db_execute(Q[i]));
+    // la transazione resta aperta nel log copiato: il recupero deve anche annullarla
+    if (system("rm -rf fuzz-wal && mkdir -p fuzz-wal && cp fuzz-db/segvault.db fuzz-db/segvault.cat fuzz-wal/ "
+               "&& cp fuzz-db/segvault.wal fuzz-wal/seed.wal") != 0) exit(1);
+    db_result_free(db_execute("ROLLBACK"));
+    db_result_free(db_execute("DROP TABLE fw"));
+    FILE* f = fopen("fuzz-wal/seed.wal", "rb");
+    if (f) { g_wal_seed_n = fread(g_wal_seed, 1, sizeof(g_wal_seed), f); fclose(f); }
+    g_wal_db = fz_slurp("fuzz-wal/segvault.db", &g_wal_db_n);
+    g_wal_cat = fz_slurp("fuzz-wal/segvault.cat", &g_wal_cat_n);
+    // il recupero avvisa su stderr a ogni log tagliato: durante il giro lo stderr di stdio va a /dev/null. Solo il
+    // FILE* (glibc lo lascia assegnare): i sanitizer scrivono sul descrittore 2, che resta quello vero
+    g_wal_quiet = fopen("/dev/null", "w");
+    signal(SIGXFSZ, SIG_IGN);                           // oltre il tetto di run_wal la write fallisce, il processo resta
+    printf("fuzz wal: seed log %d bytes, data file %d bytes\n", (int)g_wal_seed_n, (int)g_wal_db_n);
+    if (!g_wal_db || !g_wal_cat || g_wal_seed_n <= WAL_HDR) { printf("fuzz wal: the seed log is empty (%d bytes)\n", (int)g_wal_seed_n); exit(1); }
+}
+static void run_wal(void) {
+    if (g_n >= WAL_HDR && memcmp(g_buf, "SVWAL2", 6) == 0 && rnd() % 2) {
+        // metà dei giri: somme rifatte, così le mutazioni arrivano oltre i controlli del CRC e dell'LSN
+        uint32_t c = sv_crc32c(0, g_buf, 32);
+        memcpy(g_buf + 32, &c, 4);
+        int64_t base, contig;
+        memcpy(&base, g_buf + 16, 8);
+        memcpy(&contig, g_buf + 24, 8);
+        for (size_t pos = WAL_HDR; pos + WAL_REC_HDR <= g_n;) {
+            uint32_t len;
+            memcpy(&len, g_buf + pos, 4);
+            if (len < WAL_REC_HDR || len > g_n - pos) break;
+            if ((int64_t)pos >= contig) {   // contig e base vengono dall'input: aritmetica senza segno, niente overflow
+                int64_t lsn = (int64_t)((uint64_t)base + ((uint64_t)pos - (uint64_t)contig));
+                memcpy(g_buf + pos + 8, &lsn, 8);
+            }
+            c = sv_crc32c(0, g_buf + pos + 8, len - 8);
+            memcpy(g_buf + pos + 4, &c, 4);
+            pos += len;
+        }
+    }
+    fz_write("fuzz-wal/x.db", g_wal_db, g_wal_db_n);
+    fz_write("fuzz-wal/x.cat", g_wal_cat, g_wal_cat_n);
+    fz_write("fuzz-wal/x.wal", g_buf, g_n);
+    // un numero di pagina enorme con il CRC giusto estende il file dei dati: tetto a 64 MB, oltre la write fallisce
+    struct rlimit old, lim;
+    getrlimit(RLIMIT_FSIZE, &old);
+    lim = old;
+    lim.rlim_cur = 64u << 20;
+    setrlimit(RLIMIT_FSIZE, &lim);
+    char err[300];
+    FILE* real = stderr;
+    if (g_wal_quiet) stderr = g_wal_quiet;
+    wal_recovery("fuzz-wal/x.wal", "fuzz-wal/x.db", "fuzz-wal/x.cat", err, sizeof(err));
+    stderr = real;
+    setrlimit(RLIMIT_FSIZE, &old);
+    remove("fuzz-wal/x.wal");
+}
+
+// ── log binario: un file di eventi vero (binlog acceso), mutato e riletto da SHOW BINLOG EVENTS e dal lettore ──
+static uint8_t g_bl_seed[1 << 16];
+static size_t g_bl_seed_n;
+static void binlog_setup(void) {
+    engine_ready();
+    static const char* const Q[] = {
+        "SET GLOBAL log_bin = ON",
+        "CREATE TABLE fb (a INT PRIMARY KEY, b VARCHAR(40), c DECIMAL(12,3), d DATETIME(3), e DOUBLE, f BLOB, g TINYINT, h TIME, i YEAR)",
+        "INSERT INTO fb VALUES (1, 'uno', 12.5, '2025-01-02 03:04:05.678', 1.5, X'00FF', -3, '12:34:56', 2024), (2, NULL, -0.001, NULL, NULL, NULL, 7, NULL, NULL)",
+        "BEGIN", "UPDATE fb SET b = REPEAT('y', 40), c = 999999999.999 WHERE a = 2", "DELETE FROM fb WHERE a = 1", "COMMIT",
+        "DROP TABLE fb", "SET GLOBAL log_bin = OFF",
+    };
+    for (size_t i = 0; i < sizeof(Q) / sizeof(Q[0]); i++) db_result_free(db_execute(Q[i]));
+    FILE* f = fopen("fuzz-db/binlog/binlog.000001", "rb");
+    if (f) { g_bl_seed_n = fread(g_bl_seed, 1, sizeof(g_bl_seed), f); fclose(f); }
+    printf("fuzz binlog: seed file %d bytes\n", (int)g_bl_seed_n);
+    if (g_bl_seed_n <= 4 + 19) exit(1);
+}
+static void run_binlog(void) {
+    fz_write("fuzz-db/binlog/binlog.000001", g_buf, g_n);
+    char q[96];
+    snprintf(q, sizeof q, "SHOW BINLOG EVENTS IN 'binlog.000001' FROM %u", g_n ? (unsigned)(rnd() % g_n) : 4u);
+    db_result_free(db_execute(rnd() % 2 ? "SHOW BINLOG EVENTS" : q));
+    // come COM_BINLOG_DUMP: ogni evento consegnato, l'FDE con log_pos azzerato e CRC rifatto su una copia
+    BlReader* r = bl_reader_open("binlog.000001", 4, rnd() % 2);   // follow: anche il passaggio dopo un ROTATE
+    const uint8_t* ev;
+    uint32_t len;
+    for (int k = 0; r && k < 4096 && bl_reader_next(r, &ev, &len, 0) == 1; k++) {
+        static uint8_t cp[1 << 16];
+        char info[300];
+        bl_event_info(ev, len, info, sizeof info);
+        (void)bl_event_name(len > 4 ? ev[4] : 0);
+        if (len <= sizeof cp) { memcpy(cp, ev, len); bl_event_zero_logpos(cp, len); }
+    }
+    bl_reader_close(r);
 }
 
 // ── .htaccess: regole mutate su richieste fisse ──
@@ -633,6 +980,37 @@ static void run_diff(void) {
     }
 }
 
+// ── migrazione da XAMPP/Laragon: lo stesso testo come httpd-vhosts.conf (o sites-enabled/*.conf) e come php.ini ──
+static const char* const VH_SEEDS[] = {
+    "Define ROOT \"C:/laragon/www\"\nDefine SITE \"app.test\"\n<VirtualHost *:80>\n    DocumentRoot \"${ROOT}/app\"\n    ServerName ${SITE}\n"
+    "    ServerAlias *.${SITE}\n</VirtualHost>\n# <VirtualHost *:443>\n<VirtualHost _default_:80>\nDocumentRoot \"C:/xampp/htdocs\"\n"
+    "ServerName localhost:80\n</VirtualHost>\n",
+    "<VirtualHost *:80>\n DocumentRoot ${US_ROOTF_WWW}/blog\n ServerName blog.test\n</VirtualHost>\n<VirtualHost *:80>\n"
+    " DocumentRoot \"/old/disk/htdocs/shop/\"\n ServerName \"shop.test\"\n</VirtualHost>\n<VirtualHost*:80>\n</VirtualHost>\n",
+    "memory_limit=128M\nmemory_limit = 512M\nextension=php_mysqli.dll\n;extension=gd\nextension=\"intl\"\nextension = /usr/lib/php/pdo_mysql.so\n"
+    "upload_max_filesize = 64M\npost_max_size=\"80M\"\nmax_execution_time=300 ; commento\ndate.timezone=Europe/Rome\n[PHP]\n",
+};
+static const char* const VH_WORDS[] = { "\n", "<VirtualHost *:80>\n", "</VirtualHost>\n", "DocumentRoot ", "ServerName ", "Define ",
+    "${", "}", "${ROOT}", "${US_ROOTF}", "\"", "\\", "/htdocs/", "/www/", "extension=", "=", ";", "#", " ", "\t", ":", "\xff" };
+static void run_vhosts(void) {
+    static bool ready;
+    if (!ready) {
+        if (system("rm -rf fuzz-mig && mkdir -p fuzz-mig/x/htdocs/blog fuzz-mig/x/htdocs/shop fuzz-mig/x/htdocs/dashboard fuzz-mig/x/apache/conf/extra "
+                   "fuzz-mig/x/php fuzz-mig/lg/www/app fuzz-mig/lg/www/blog fuzz-mig/lg/etc/apache2/sites-enabled fuzz-mig/lg/bin/php/php-8.3.1") != 0) exit(1);
+        fz_put("fuzz-mig/x/xampp-control.exe", "");
+        ready = true;
+    }
+    bool lg = rnd() % 2;
+    fz_write(lg ? "fuzz-mig/lg/etc/apache2/sites-enabled/auto.app.test.conf" : "fuzz-mig/x/apache/conf/extra/httpd-vhosts.conf", g_buf, g_n);
+    fz_write(lg ? "fuzz-mig/lg/bin/php/php-8.3.1/php.ini" : "fuzz-mig/x/php/php.ini", g_buf, g_n);
+    MigPlan p;
+    char err[300];
+    if (migrate_scan(lg ? "fuzz-mig/lg" : "fuzz-mig/x", NULL, NULL, &p, err, sizeof err)) {
+        FILE* f = fopen("/dev/null", "w");
+        if (f) { migrate_report(&p, f); fclose(f); }
+    }
+    migrate_free(&p);
+}
 typedef struct {
     const char* name;
     void (*run)(void);
@@ -647,6 +1025,8 @@ typedef struct {
 int main(int argc, char** argv) {
     const char* which = argc > 1 ? argv[1] : "all";
     if (__sanitizer_set_death_callback) __sanitizer_set_death_callback(save_crash);
+    signal(SIGABRT, on_abort);
+    setvbuf(stdout, NULL, _IOLBF, 0);                 // il sanitizer chiude con _exit: le righe già stampate non si perdono
     double secs = argc > 2 ? atof(argv[2]) : 10;
     if (argc > 3) g_rng = strtoull(argv[3], NULL, 10) | 1;
     // schema per decodificare le righe: un po' di tutti i tipi
@@ -688,6 +1068,10 @@ int main(int argc, char** argv) {
         memcpy(login_seed + login_n, "mysql_native_password", 22); login_n += 22;
     }
     h2_seed();
+    fcgi_seed();
+    if (!strcmp(which, "all") || !strcmp(which, "wal")) wal_setup();     // il seed viene dal motore: prima del vettore
+    if (!strcmp(which, "all") || !strcmp(which, "binlog")) binlog_setup();
+    mycmd_seed();
     Target T[] = {
         { "sql",      run_sql,      8000, NS(SQL_SEEDS),  NULL, 0, NS(SQL_WORDS), false },
         { "json",     run_json,     8000, NS(JSON_SEEDS), NULL, 0, NULL, 0, false },
@@ -702,9 +1086,15 @@ int main(int argc, char** argv) {
         { "regex",    run_regex,    200,  NS(RX_SEEDS),   NULL, 0, NULL, 0, false },
         { "sqljson",  run_sqljson,  4000, NS(SJ_SEEDS),   NULL, 0, NULL, 0, false },
         { "csv",      run_csv,      8000, NS(CSV_SEEDS),  NULL, 0, NULL, 0, false },
+        { "resp",     run_resp,     8000, NS(RESP_SEEDS), NULL, 0, NS(RESP_WORDS), false },
+        { "fcgi",     run_fcgi,     4096, NULL, 0, g_fcgi_seed, 0, NS(FCGI_WORDS), false },
+        { "wal",      run_wal,      sizeof(g_wal_seed), NULL, 0, g_wal_seed, 0, NULL, 0, false },
+        { "binlog",   run_binlog,   sizeof(g_bl_seed), NULL, 0, g_bl_seed, 0, NULL, 0, false },
+        { "mycmd",    run_mycmd,    8192, NULL, 0, g_my_seed, 0, NS(SQL_WORDS), false },
+        { "vhosts",   run_vhosts,   4000, NS(VH_SEEDS),   NULL, 0, NS(VH_WORDS), false },
         { "diff",     run_diff,     0,    NULL, 0, NULL, 0, NULL, 0, true },
     };
-    T[2].bseed_n = login_n; T[3].bseed_n = page_n; T[4].bseed_n = cat_n; T[7].bseed_n = g_h2_seed_n;
+    T[2].bseed_n = login_n; T[3].bseed_n = page_n; T[4].bseed_n = cat_n; T[7].bseed_n = g_h2_seed_n; T[14].bseed_n = g_fcgi_seed_n; T[15].bseed_n = g_wal_seed_n; T[16].bseed_n = g_bl_seed_n; T[17].bseed_n = g_my_seed_n;
     int nt = (int)(sizeof(T) / sizeof(T[0]));
     int fails = 0;
     for (int ti = 0; ti < nt; ti++) {
@@ -768,9 +1158,13 @@ int main(int argc, char** argv) {
     remove("fuzz-catalog.cat");
     remove("fuzz-catalog.cat.tmp");
     if (g_http) { sv_server_stop(g_http); usleep(200000); }
+    if (g_php) {
+        if (!atomic_load(&g_fpm_hits)) { printf("fuzz fcgi: the PHP backend was never reached\n"); fails++; }
+        sv_server_stop(g_php); usleep(200000);
+    }
     if (g_mail) mail_store_free(g_mail);
     if (g_lite) sqlite3_close(g_lite);
     if (g_exec_ready && !g_http) { db_shutdown(); if (system("rm -rf fuzz-db")) {} }
-    if (system("rm -rf fuzz-www fuzz-mail fuzz-hta")) {}
+    if (system("rm -rf fuzz-www fuzz-mail fuzz-hta fuzz-php fuzz-fcgi.sock fuzz-wal")) {}
     return fails ? 1 : 0;
 }

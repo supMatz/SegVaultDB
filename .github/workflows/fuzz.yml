@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [sql, json, login, page, catalog, exec, http, h2, smtp, htaccess, regex, sqljson, csv, diff]
+        target: [sql, json, login, page, catalog, exec, http, h2, smtp, htaccess, regex, sqljson, csv, resp, fcgi, wal, binlog, mycmd, vhosts, diff]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install dependencies
