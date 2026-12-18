@@ -324,6 +324,7 @@ int my_login(SvServer* s, Conn* c, InBuf* in, MwOut* o, const MwLogin* lg, const
         mw_auth_more(o, &fast_ok, 1);
     }
     // REQUIRE SSL (P4.29): il socket Unix non basta, come in MySQL; lo stesso "access denied" di una password sbagliata
+    if (r == 1 && !open && !root_tok && !c->mytls && db_user_requires_ssl(lg->user)) r = 0;
     if (r == 1 && !open && !root_tok) snprintf(user, un, "%s", lg->user);
     return r;
 }

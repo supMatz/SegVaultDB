@@ -68,6 +68,7 @@ void     auth_sha2_stage2(const char* password, uint8_t out[32]);
 bool     auth_sha2_check(const uint8_t stage2[32], const uint8_t nonce[20], const uint8_t* resp, size_t rlen);
 int      auth_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp, size_t rlen);
 bool     auth_has_native(const char* user);          // ha il verificatore mysql_native_password?
+bool     auth_requires_ssl(const char* user);       // REQUIRE SSL: login solo su una connessione cifrata (P4.29)
 unsigned long auth_users_version(void);   // cambia a ogni CREATE / ALTER / DROP USER, GRANT, REVOKE
 // nessun utente non amministratore ha uno dei permessi privs su db.table?
 bool     auth_only_admins(const char* db, const char* table, unsigned privs);

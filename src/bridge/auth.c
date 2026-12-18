@@ -258,7 +258,11 @@ typedef struct { char db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN]; unsigned priv
 // sha2: SHA256(SHA256(password)) per l'accesso veloce di caching_sha2_password, SOLO in memoria (come MySQL:
 // si riempie a ogni verifica riuscita della password in chiaro e si svuota al riavvio)
 typedef struct { char name[64], salt[33], hash[AUTH_HASH_MAX], native[41]; bool admin; Grant* g; int ng;
-                 uint8_t sha2[32]; bool has_sha2; } User;
+                 uint8_t sha2[32]; bool has_sha2; unsigned flags; } User;
+// P4.29: ACCOUNT LOCK, PASSWORD EXPIRE, REQUIRE SSL (sesto campo della riga "user"; le versioni vecchie lo ignorano)
+enum { UF_LOCKED = 1u, UF_EXPIRED = 2u, UF_SSL = 4u, UF_ALL = 7u };
+#define EXPIRED_MSG "You must reset your password using ALTER USER statement before executing this statement."
+
 
 static User* g_users;
 static int   g_nusers;
@@ -286,7 +290,7 @@ static bool save_users(void) {
     fprintf(f, "# SegVault users: do not edit by hand while the database is running\n");
     for (int i = 0; i < g_nusers; i++) {
         User* u = &g_users[i];
-        fprintf(f, "user %s %s %s %d %s\n", u->name, u->salt, u->hash, u->admin ? 1 : 0, u->native[0] ? u->native : "-");
+        fprintf(f, "user %s %s %s %d %s %u\n", u->name, u->salt, u->hash, u->admin ? 1 : 0, u->native[0] ? u->native : "-", u->flags);
         for (int k = 0; k < u->ng; k++) {          // nomi codificati: uno spazio nel nome non sposta i campi (CR-C1)
             char db[3 * SV_MAX_NAME_LEN], tb[3 * SV_MAX_NAME_LEN];
             name_encode(u->g[k].db, db, sizeof(db));
@@ -340,15 +344,16 @@ bool auth_init(const char* data_dir) {
         if (sscanf(line, "end %d", &end_count) == 1) continue;
         char a[64], b[SV_MAX_NAME_LEN], c[AUTH_HASH_MAX], d[80];
         int adm;
-        unsigned pr;
+        unsigned pr, fl = 0;
         d[0] = '\0';
-        int nf = sscanf(line, "user %63s %63s %95s %d %79s", a, b, c, &adm, d);
+        int nf = sscanf(line, "user %63s %63s %95s %d %79s %u", a, b, c, &adm, d, &fl);
         if (nf >= 4) {
             User* u = find_user(a) ? NULL : add_user(a);
             if (!u) continue;
             snprintf(u->salt, sizeof(u->salt), "%.32s", b);
             sv_strlcpy(u->hash, sizeof(u->hash), c);
-            if (nf == 5 && strlen(d) == 40) snprintf(u->native, sizeof(u->native), "%.40s", d);
+            if (nf >= 5 && strlen(d) == 40) snprintf(u->native, sizeof(u->native), "%.40s", d);
+            if (nf == 6) u->flags = fl & UF_ALL;
             u->admin = adm != 0;
         } else if (!strncmp(line, "grant", 5)) {
             // "grantx": nomi codificati; "grant" (fino alla 1.5): nomi così come sono, accettati solo se la riga
@@ -404,7 +409,7 @@ const char* auth_user_name(int i) { return i >= 0 && i < g_nusers ? g_users[i].n
 
 int auth_login_native(const char* user, const uint8_t scramble[20], const uint8_t* resp, size_t rlen) {
     User* u = find_user(user);
-    if (!u) return 0;
+    if (!u || (u->flags & UF_LOCKED)) return 0;   // bloccato: lo stesso "access denied" di una password sbagliata
     if (!u->native[0]) return -1;
     uint8_t stored[20];
     for (int i = 0; i < 20; i++) {
@@ -422,7 +427,7 @@ bool auth_login(const char* user, const char* password) {
 
 bool auth_user_secret(const char* user, char salt[33], char hash[AUTH_HASH_MAX]) {
     User* u = find_user(user);
-    if (!u) return false;
+    if (!u || (u->flags & UF_LOCKED)) return false;
     memcpy(salt, u->salt, 33);
     memcpy(hash, u->hash, AUTH_HASH_MAX);
     return true;
@@ -473,6 +478,7 @@ bool auth_password_verified(const char* user, const char* salt, const char* hash
 int auth_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp, size_t rlen) {
     User* u = find_user(user);
     if (!u || !u->has_sha2) return -2;            // utente sconosciuto: stesso percorso (nessun indizio dai tempi)
+    if (u->flags & UF_LOCKED) return 0;
     return auth_sha2_check(u->sha2, nonce, resp, rlen) ? 1 : 0;
 }
 
@@ -490,6 +496,8 @@ bool auth_sha2_check(const uint8_t stage2[32], const uint8_t nonce[20], const ui
 }
 
 bool auth_has_native(const char* user) { User* u = find_user(user); return u && u->native[0]; }
+bool auth_requires_ssl(const char* user) { User* u = find_user(user); return u && (u->flags & UF_SSL); }
+static bool expired_user(const char* user) { User* u = find_user(user); return u && (u->flags & UF_EXPIRED); }
 
 unsigned long auth_users_version(void) { return g_users_version; }   // cambia a ogni modifica degli utenti
 
@@ -700,33 +708,55 @@ static void grant_rows(QueryResult* r, const User* u) {
 
 static bool deny(char* err, size_t n, const char* msg) { snprintf(err, n, "%s", msg); return false; }
 
-bool auth_user_set(const char* session_user, const char* name, const char* pw, bool create, bool if_not_exists,
-                   bool native, char* err, size_t errn) {
+typedef struct { const char* pw; bool native; int lock, expire, ssl; } AcctOpts;   // -1 = invariato
+
+// CREATE / ALTER USER e SET PASSWORD. Chi non è amministratore cambia solo la propria password (anche scaduta);
+// chi ha la password scaduta non fa altro finché non la cambia (come MySQL, errore 1820)
+static bool user_apply(const char* session_user, const char* name, bool create, bool if_not_exists, const AcctOpts* o,
+                       char* err, size_t errn) {
+    bool self = session_user && session_user[0] && name && !strcasecmp(session_user, name);
+    bool own_pw = self && !create && o->pw && o->lock < 0 && o->expire < 0 && o->ssl < 0;
     bool admin = !session_user || !session_user[0] || auth_is_admin(session_user);
-    if (!admin) return deny(err, errn, "Access denied: only administrators can manage users");
+    if (!own_pw && session_user && expired_user(session_user)) return deny(err, errn, EXPIRED_MSG);
+    if (!admin && !own_pw) return deny(err, errn, "Access denied: only administrators can manage users");
     if (!name || !valid_user_name(name)) return deny(err, errn, "Expected a user name (letters, digits, _ . -)");
-    if (!pw || strlen(pw) < 4) return deny(err, errn, "The password needs at least 4 characters");
-    if (strlen(pw) >= 256) return deny(err, errn, "The password is too long (up to 255 bytes)");
+    if (!o->pw && create) return deny(err, errn, "Expected IDENTIFIED BY 'password'");
+    if (o->pw && strlen(o->pw) < 4) return deny(err, errn, "The password needs at least 4 characters");
+    if (o->pw && strlen(o->pw) >= 256) return deny(err, errn, "The password is too long (up to 255 bytes)");
+    if (self && o->lock == 1) return deny(err, errn, "You cannot lock your own user");
     User* us = find_user(name);
     if (create && us) { if (if_not_exists) return true; snprintf(err, errn, "User '%.63s' already exists", name); return false; }
     if (!create && !us) { snprintf(err, errn, "User '%.63s' does not exist", name); return false; }
     char salt[33];
-    if (!random_salt(salt)) return deny(err, errn, "Cannot get random bytes from the system for the password salt");
+    if (o->pw && !random_salt(salt)) return deny(err, errn, "Cannot get random bytes from the system for the password salt");
     if (!us) us = add_user(name);
     if (!us) return deny(err, errn, "Out of memory");
-    memcpy(us->salt, salt, sizeof(us->salt));
-    password_hash(us->salt, pw, us->hash);
-    auth_sha2_stage2(pw, us->sha2);
-    us->has_sha2 = true;
-    us->native[0] = '\0';
-    if (native) {
-        uint8_t s1[20], s2[20];
-        auth_sha1(pw, strlen(pw), s1);
-        auth_sha1(s1, 20, s2);
-        hex(s2, 20, us->native);
-        memset(s1, 0, sizeof(s1));
+    if (o->pw) {
+        memcpy(us->salt, salt, sizeof(us->salt));
+        password_hash(us->salt, o->pw, us->hash);
+        auth_sha2_stage2(o->pw, us->sha2);
+        us->has_sha2 = true;
+        us->native[0] = '\0';
+        us->flags &= ~UF_EXPIRED;
+        if (o->native) {
+            uint8_t s1[20], s2[20];
+            auth_sha1(o->pw, strlen(o->pw), s1);
+            auth_sha1(s1, 20, s2);
+            hex(s2, 20, us->native);
+            memset(s1, 0, sizeof(s1));
+        }
     }
+    if (o->lock >= 0)   us->flags = o->lock   ? us->flags | UF_LOCKED  : us->flags & ~UF_LOCKED;
+    if (o->expire >= 0) us->flags = o->expire ? us->flags | UF_EXPIRED : us->flags & ~UF_EXPIRED;
+    if (o->ssl >= 0)    us->flags = o->ssl    ? us->flags | UF_SSL     : us->flags & ~UF_SSL;
     return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
+bool auth_user_set(const char* session_user, const char* name, const char* pw, bool create, bool if_not_exists,
+                   bool native, char* err, size_t errn) {
+    if (!pw) return deny(err, errn, "The password needs at least 4 characters");
+    AcctOpts o = { pw, native, -1, -1, -1 };
+    return user_apply(session_user, name, create, if_not_exists, &o, err, errn);
 }
 
 bool auth_user_drop(const char* session_user, const char* name, bool if_exists, char* err, size_t errn) {
@@ -762,6 +792,67 @@ bool auth_grant(const char* session_user, bool grant, unsigned privs, const char
     return save_users() || deny(err, errn, "Cannot write the users file");
 }
 
+// utente di CREATE / ALTER / DROP USER: un nome, oppure USER() / CURRENT_USER[()] per quello della sessione
+static bool user_ref(Cur* c, const char* session_user, char* out, size_t n) {
+    const Token* t = tk(c);
+    const Token* nx = t && !at_end(c) && c->i + 1 < c->t->count ? &c->t->tokens[c->i + 1] : NULL;
+    bool cu = t && t->type != TOK_STRING && t->text && !strcasecmp(t->text, "CURRENT_USER");
+    if ((cu || (t && t->type != TOK_STRING && t->text && !strcasecmp(t->text, "USER"))) && nx && nx->type == TOK_LPAREN) {
+        if (c->i + 2 >= c->t->count || c->t->tokens[c->i + 2].type != TOK_RPAREN) return false;
+        c->i += 3;
+        cu = true;
+    } else if (cu) c->i++;
+    if (cu) { if (!session_user || !session_user[0]) return false; snprintf(out, n, "%s", session_user); return true; }
+    return name(c, out, n) && valid_user_name(out);
+}
+
+// IDENTIFIED [WITH plugin] BY 'password' (IDENTIFIED già letto): mysql_native_password conserva anche SHA1(SHA1(pw))
+// per i client MySQL che non conoscono caching_sha2_password (è un hash veloce senza sale: solo se chiesto)
+static bool identified(Cur* c, char* pw, AcctOpts* o, char* err, size_t errn) {
+    if (word(c, "WITH")) {
+        char plugin[64];
+        if (!name(c, plugin, sizeof(plugin))) return deny(err, errn, "Expected an authentication plugin after WITH");
+        if (!strcasecmp(plugin, "mysql_native_password")) o->native = true;
+        else if (strcasecmp(plugin, "caching_sha2_password") && strcasecmp(plugin, "sha256_password")) {
+            snprintf(err, errn, "Unknown authentication plugin '%.63s' (use caching_sha2_password or mysql_native_password)", plugin);
+            return false;
+        }
+    }
+    if (!word(c, "BY") || !tk(c) || tk(c)->type != TOK_STRING) return deny(err, errn, "Expected IDENTIFIED BY 'password'");
+    sv_strlcpy(pw, 256, tk(c)->text);
+    c->i++;
+    o->pw = pw;
+    return true;
+}
+
+// [REQUIRE NONE | SSL] [PASSWORD EXPIRE [DEFAULT | NEVER]] [ACCOUNT LOCK | UNLOCK], in qualsiasi ordine. Il resto
+// si rifiuta con un messaggio chiaro: mai una clausola accettata e ignorata
+static bool acct_options(Cur* c, AcctOpts* o, char* err, size_t errn) {
+    while (!at_end(c)) {
+        if (word(c, "REQUIRE")) {
+            if (word(c, "NONE")) o->ssl = 0;
+            else if (word(c, "SSL")) o->ssl = 1;
+            else return deny(err, errn, "Only REQUIRE SSL or REQUIRE NONE is supported (not X509, ISSUER, SUBJECT or CIPHER)");
+        } else if (word(c, "ACCOUNT")) {
+            if (word(c, "LOCK")) o->lock = 1;
+            else if (word(c, "UNLOCK")) o->lock = 0;
+            else return deny(err, errn, "Expected ACCOUNT LOCK or ACCOUNT UNLOCK");
+        } else if (word(c, "PASSWORD")) {
+            if (!word(c, "EXPIRE")) return deny(err, errn, "Only PASSWORD EXPIRE [DEFAULT | NEVER] is supported (no password history or reuse rules)");
+            if (word(c, "INTERVAL")) return deny(err, errn, "PASSWORD EXPIRE INTERVAL is not supported: passwords never expire by themselves");
+            if (!word(c, "NEVER") && !word(c, "DEFAULT")) o->expire = 1;   // NEVER / DEFAULT: già così, nessuna scadenza automatica
+        } else if (word(c, "WITH")) {
+            return deny(err, errn, "Resource limits (MAX_QUERIES_PER_HOUR, MAX_USER_CONNECTIONS, ...) are not supported yet");
+        } else {
+            const Token* t = tk(c);
+            snprintf(err, errn, "'%.40s' is not supported here (expected IDENTIFIED BY, REQUIRE, PASSWORD EXPIRE or ACCOUNT LOCK)",
+                     t && t->text ? t->text : "?");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool auth_statement(const void* tokens, const char* session_user, const char* cur_db, void** out) {
     const TokenList* tl = tokens;
     Cur c = { tl, 0 };
@@ -769,10 +860,12 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     if (!tl || tl->count == 0) return false;
     bool root = !session_user || !session_user[0];
     bool admin = root || auth_is_admin(session_user);
+    bool expired = !root && expired_user(session_user);
     char u[SV_MAX_NAME_LEN], pw[256], db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
 
     // SHOW USERS | SHOW GRANTS [FOR utente]
     if (word(&c, "SHOW")) {
+        if (expired && (word(&c, "USERS") || word(&c, "GRANTS"))) { *out = res_err("%s", EXPIRED_MSG); return true; }
         if (word(&c, "USERS")) {
             if (!admin) { *out = res_err("Access denied: only administrators can list users%s", ""); return true; }
             static const char* const N[3] = { "User", "Administrator", "Grants" };
@@ -818,40 +911,46 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     else if (word(&c, "DROP")) is_drop = true;
     if (is_create || is_alter || is_drop) {
         if (!word(&c, "USER")) return false;
-        if (!admin) { *out = res_err("Access denied: only administrators can manage users%s", ""); return true; }
+        if (!is_alter && !admin) { *out = res_err("Access denied: only administrators can manage users%s", ""); return true; }
+        if (!is_alter && expired) { *out = res_err("%s", EXPIRED_MSG); return true; }
         bool if_exists = false, if_not_exists = false;
         if (word(&c, "IF")) {
             if (word(&c, "NOT")) if_not_exists = true;
             else if_exists = true;
             word(&c, "EXISTS");
         }
-        if (!name(&c, u, sizeof(u)) || !valid_user_name(u)) { *out = res_err("Expected a user name (letters, digits, _ . -)%s", ""); return true; }
+        if (!user_ref(&c, session_user, u, sizeof(u))) { *out = res_err("Expected a user name (letters, digits, _ . -)%s", ""); return true; }
         char err[300];
         if (is_drop) {
             if (!at_end(&c)) { *out = res_err("Unexpected text after DROP USER %.63s", u); return true; }
             *out = auth_user_drop(session_user, u, if_exists, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
             return true;
         }
-        // IDENTIFIED [WITH plugin] BY 'password': mysql_native_password conserva anche SHA1(SHA1(pw)) per i client
-        // MySQL che non conoscono caching_sha2_password (è un hash veloce senza sale: solo se chiesto)
-        bool want_native = false;
-        if (!word(&c, "IDENTIFIED")) { *out = res_err("Expected IDENTIFIED BY 'password'%s", ""); return true; }
-        if (word(&c, "WITH")) {
-            char plugin[64];
-            if (!name(&c, plugin, sizeof(plugin))) { *out = res_err("Expected an authentication plugin after WITH%s", ""); return true; }
-            if (!strcasecmp(plugin, "mysql_native_password")) want_native = true;
-            else if (strcasecmp(plugin, "caching_sha2_password") && strcasecmp(plugin, "sha256_password")) {
-                *out = res_err("Unknown authentication plugin '%.63s' (use caching_sha2_password or mysql_native_password)", plugin);
-                return true;
-            }
-        }
-        if (!word(&c, "BY") || !tk(&c) || tk(&c)->type != TOK_STRING) {
-            *out = res_err("Expected IDENTIFIED BY 'password'%s", ""); return true;
-        }
+        AcctOpts o = { NULL, false, -1, -1, -1 };
+        if (is_alter && at_end(&c)) { *out = res_err("Expected IDENTIFIED BY, REQUIRE, PASSWORD EXPIRE or ACCOUNT after ALTER USER %.63s", u); return true; }
+        bool ok = (!word(&c, "IDENTIFIED") || identified(&c, pw, &o, err, sizeof(err))) && acct_options(&c, &o, err, sizeof(err)) &&
+                  user_apply(session_user, u, is_create, if_not_exists, &o, err, sizeof(err));
+        memset(pw, 0, sizeof(pw));
+        *out = ok ? res_new(0, NULL) : res_err("%s", err);
+        return true;
+    }
+
+    // SET PASSWORD [FOR utente] = 'password'
+    c.i = 0;
+    if (word(&c, "SET") && word(&c, "PASSWORD")) {
+        const char* who = session_user;
+        if (word(&c, "FOR")) { if (!user_ref(&c, session_user, u, sizeof(u))) { *out = res_err("Expected a user name after FOR%s", ""); return true; } who = u; }
+        if (!tk(&c) || tk(&c)->type != TOK_EQ) { *out = res_err("Expected SET PASSWORD [FOR user] = 'password'%s", ""); return true; }
+        c.i++;
+        if (!tk(&c) || tk(&c)->type != TOK_STRING) { *out = res_err("Expected SET PASSWORD [FOR user] = 'password'%s", ""); return true; }
         sv_strlcpy(pw, sizeof(pw), tk(&c)->text);
         c.i++;
-        if (!at_end(&c)) { memset(pw, 0, sizeof(pw)); *out = res_err("Unexpected text after the password%s", ""); return true; }
-        bool ok = auth_user_set(session_user, u, pw, is_create, if_not_exists, want_native, err, sizeof(err));
+        char err[300];
+        AcctOpts o = { pw, false, -1, -1, -1 };
+        bool ok = false;
+        if (!at_end(&c)) snprintf(err, sizeof(err), "Unexpected text after the password");
+        else if (!who || !who[0]) snprintf(err, sizeof(err), "SET PASSWORD needs FOR user (the desktop session has no password)");
+        else ok = user_apply(session_user, who, false, false, &o, err, sizeof(err));
         memset(pw, 0, sizeof(pw));
         *out = ok ? res_new(0, NULL) : res_err("%s", err);
         return true;
@@ -862,6 +961,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     c.i = 0;
     bool grant = word(&c, "GRANT"), revoke = !grant && word(&c, "REVOKE");
     if (!grant && !revoke) return false;
+    if (expired) { *out = res_err("%s", EXPIRED_MSG); return true; }
     if (!admin) { *out = res_err("Access denied: only administrators can grant or revoke%s", ""); return true; }
     unsigned privs = 0;
     bool option_only = false;
@@ -927,6 +1027,8 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
     if (!user || !user[0] || !stmt) return true;
     User* u = find_user(user);
     if (!u) { snprintf(err, errn, "User '%.63s' no longer exists", user); return false; }
+    // password scaduta: solo SET (i client mandano SET NAMES appena connessi) finché ALTER USER non la cambia
+    if ((u->flags & UF_EXPIRED) && stmt->type != NODE_SET) { snprintf(err, errn, "%s", EXPIRED_MSG); return false; }
     if (u->admin) return true;
     bool ep = false;
     if (stmt->type == NODE_CREATE_TABLE && is_endpoints_table(stmt->create_table.table_name)) {

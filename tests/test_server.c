@@ -1607,6 +1607,20 @@ int main(void) {
         }
         CHECK(!my_connect(&m, mp, "mia", "sbagliata", NULL, e, sizeof(e)) && strstr(e, "1045"), "wrong password refused: %s", e);
         close(m.fd);
+        {   // P4.29: REQUIRE SSL senza TLS = accesso negato (1045); password scaduta = 1820 fino a ALTER USER
+            QueryResult* q2 = db_execute("ALTER USER mia REQUIRE SSL"); db_result_free(q2);
+            CHECK(!my_connect(&m, mp, "mia", "mia-pass", "t", e, sizeof(e)) && strstr(e, "1045"), "REQUIRE SSL over plain TCP: %s", e);
+            close(m.fd);
+            q2 = db_execute("ALTER USER mia REQUIRE NONE PASSWORD EXPIRE"); db_result_free(q2);
+            CHECK(my_connect(&m, mp, "mia", "mia-pass", NULL, e, sizeof(e)), "expired password: login works: %s", e);
+            my_query(&m, "SELECT 1", out, sizeof(out));
+            CHECK(!strncmp(out, "ERR:1820", 8), "expired password: 1820: %s", out);
+            my_query(&m, "ALTER USER CURRENT_USER() IDENTIFIED BY 'mia-pass'", out, sizeof(out));
+            CHECK(!strncmp(out, "OK", 2), "expired password: ALTER USER own password: %s", out);
+            my_query(&m, "SELECT 1", out, sizeof(out));
+            CHECK(!strcmp(out, "1"), "after the new password: %s", out);
+            close(m.fd);
+        }
         CHECK(my_connect(&m, mp, "mia", "mia-pass", "t", e, sizeof(e)), "login: %s", e);
         my_query(&m, "SELECT COUNT(*) FROM p", out, sizeof(out));
         CHECK(!strcmp(out, "3"), "select: %s", out);
