@@ -94,6 +94,7 @@ ENGINE_SRCS = \
 	src/query/parse_expr.c \
 	src/query/parse_routine.c \
 	src/query/parse_load.c \
+	src/query/parse_tablefunc.c \
 	src/query/parse_ddl.c \
 	src/query/executor.c \
 	src/query/alter.c \
