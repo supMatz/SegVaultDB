@@ -2100,7 +2100,12 @@ int main(void) {
                 CHECK(!strcmp(out, "OK:0"), "%s: %s", kill, out);
                 pthread_join(kt, NULL);
                 CHECK(strstr(ka.out, "ERR") && strstr(ka.out, "cancel"), "killed statement reports the cancellation: %s", ka.out);
-                CHECK(now_ms() - tk0 < 5000, "killed within seconds (%.0f ms)", now_ms() - tk0);
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+                const double kill_budget = 15000;           // il sanitizer rallenta di 5-15x; SLEEP(30) resta ben sopra
+#else
+                const double kill_budget = 5000;
+#endif
+                CHECK(now_ms() - tk0 < kill_budget, "killed within seconds (%.0f ms)", now_ms() - tk0);
             }
             my_query(&m, "SELECT COUNT(*) FROM kq", out, sizeof(out));
             CHECK(!strcmp(out, "1500"), "the killed DELETE changed nothing: %s", out);
