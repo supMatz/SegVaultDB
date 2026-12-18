@@ -99,8 +99,6 @@ void        executor_drop_db_sequences(const char* db);
 QueryResult* executor_set_session_vars(ExecCtx* ctx, ASTNode* stmt);
 
 QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt);
-// codice d'errore MySQL e SQLSTATE dal messaggio (protocollo e GET DIAGNOSTICS)
-unsigned sv_errcode(const char* m, const char** state);
 
 // scarta gli indici in memoria (da chiamare dopo ROLLBACK o modifiche alle pagine fuori dall'executor)
 void executor_invalidate_indexes(void);

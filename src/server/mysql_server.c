@@ -7,7 +7,6 @@ SCOPO: il server del protocollo MySQL (login, comandi, prepared statement, curso
 #endif
 #include "server_int.h"
 #include "../tx/binlog.h"
-#include "../query/executor.h"
 
 // ── protocollo MySQL ────────────────────────────────────────────
 // Una connessione MySQL è una sessione del motore (database e transazione propri), con l'utente
