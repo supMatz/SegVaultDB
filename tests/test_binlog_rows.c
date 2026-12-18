@@ -224,6 +224,31 @@ int main(void) {
     CHECK(xids == 60, "all transactions readable across files: %d", xids);
     bl_set_max_size((int64_t)1 << 30);
 
+    // PURGE BINARY LOGS / RESET MASTER (P4.31)
+    {
+        BlFile f[64];
+        int nf = bl_list(f, 64);
+        char q[120];
+        CHECK(!ok("PURGE BINARY LOGS TO 'binlog.000099'") && strstr(g_err, "not found"), "purge to missing: %s", g_err);
+        CHECK(!ok("PURGE BINARY LOGS TO 'binlog.00000'") && strstr(g_err, "not found"), "purge to bad name: %s", g_err);
+        snprintf(q, sizeof(q), "PURGE BINARY LOGS TO './%s'", f[1].name);
+        CHECK(ok(q) && nfiles() == nf - 1, "purge to second: %s (%d)", g_err, nfiles());
+        bl_list(f, 64);
+        CHECK(!strcmp(f[0].name, "binlog.000002") && stat(DATA "/binlog/binlog.000001", &st) != 0, "first file gone: %s", f[0].name);
+        CHECK(!ok("PURGE BINARY LOGS TO 'binlog.000001'") && strstr(g_err, "not found"), "purged file no longer in index");
+        CHECK(ok("PURGE MASTER LOGS BEFORE '2000-01-01 00:00:00'") && nfiles() == nf - 1, "purge before old date keeps all: %s", g_err);
+        CHECK(ok("PURGE BINARY LOGS BEFORE NOW() + INTERVAL 1 DAY") && nfiles() == 1, "purge before future keeps current: %s (%d)", g_err, nfiles());
+        CHECK(!ok("PURGE BINARY LOGS BEFORE 'domani'") && strstr(g_err, "DATETIME"), "bad date: %s", g_err);
+        CHECK(ok("INSERT INTO p VALUES (60, 'dopo purge')") && nfiles() == 1, "writes go on after purge: %s", g_err);
+        CHECK(ok("RESET MASTER") && nfiles() == 1, "reset master: %s", g_err);
+        bl_list(f, 64);
+        CHECK(!strcmp(f[0].name, "binlog.000001") && f[0].size < 200, "reset restarts at 000001: %s %lld", f[0].name, (long long)f[0].size);
+        mark();
+        CHECK(ok("INSERT INTO p VALUES (61, 'dopo reset')"), "insert after reset");
+        trace(t, sizeof(t));
+        CHECK(!strcmp(t, "Query:BEGIN|Table_map|Write_rows|Xid"), "events after reset: %s", t);
+    }
+
     // spento: niente più eventi, il marcatore sparisce
     CHECK(ok("SET GLOBAL log_bin = OFF") && num("SELECT @@log_bin") == 0, "disable: %s", g_err);
     CHECK(stat(DATA "/binlog/ON", &st) != 0, "marker removed");
@@ -238,6 +263,8 @@ int main(void) {
         CHECK(r && r->success && r->num_rows == 0 && r->num_cols == 5, "master status empty while off");
         db_result_free(r);
     }
+    CHECK(!ok("PURGE BINARY LOGS TO 'binlog.000001'") && strstr(g_err, "not using binary"), "purge while off: %s", g_err);
+    CHECK(!ok("RESET MASTER") && strstr(g_err, "not using binary"), "reset while off: %s", g_err);
     db_shutdown();
     if (!db_init(DATA)) { printf("re-init failed\n"); return 1; }
     CHECK(num("SELECT @@log_bin") == 0, "still off after restart");

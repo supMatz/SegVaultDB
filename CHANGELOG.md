@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **Le istruzioni MySQL che mancavano** (P4.31): `DO expr`, `COMMIT|ROLLBACK AND [NO] CHAIN`, `SOUNDS LIKE`,
+  `STRAIGHT_JOIN`, `MEMBER OF`, `CHECKSUM TABLE`, `PURGE BINARY LOGS TO|BEFORE` e `RESET MASTER` sul binlog,
+  `SHOW OPEN TABLES`, `SHOW ENGINE INNODB STATUS`, `SHOW PROFILES`, `VALUES ROW(…)` (anche in `INSERT`), confronto
+  fra righe con `<`, `<=`, `>`, `>=` e `(a, b) = | IN | NOT IN (SELECT …)`. `HANDLER`, `XA`, `TABLESAMPLE` e gli
+  istogrammi danno un errore che dice cosa usare al loro posto.
 - **24 funzioni MySQL in più** (P4.30): `UUID_TO_BIN`/`BIN_TO_UUID`/`IS_UUID` (chiavi `BINARY(16)` di Laravel e
   Symfony), `INET6_ATON`/`INET6_NTOA`/`IS_IPV4`/`IS_IPV6`, `AES_ENCRYPT`/`AES_DECRYPT` (AES-128-ECB, senza OpenSSL),
   `JSON_VALUE`, `JSON_OVERLAPS`, `RANDOM_BYTES`, `BENCHMARK`, `PASSWORD`, `VALIDATE_PASSWORD_STRENGTH`, `BIT_COUNT`,

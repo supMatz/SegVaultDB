@@ -4,6 +4,7 @@ SCOPO: manutenzione: VACUUM (pagine di overflow e catene liberate), CHECK / ANAL
 */
 #include <stdatomic.h>
 #include "db_int.h"
+#include "sv_strbuf.h"
 
 // ── VACUUM: pagine di overflow non più usate -> riusabili ───────
 
@@ -348,7 +349,7 @@ QueryResult* exec_one(ASTNode* stmt) {
 // Risultato come MySQL: Table | Op | Msg_type | Msg_text, una riga per messaggio.
 
 
-static void maint_row(MaintOut* m, const char* table, const char* op, const char* type, const char* text) {
+static void maint_rowv(MaintOut* m, int n, const char* const* v) {
     if (!m->r) return;
     if (m->r->num_rows >= m->cap) {
         int nc = m->cap ? m->cap * 2 : 8;
@@ -357,8 +358,22 @@ static void maint_row(MaintOut* m, const char* table, const char* op, const char
         m->r->rows = nr;
         m->cap = nc;
     }
+    if (db_row_set(&m->r->rows[m->r->num_rows], n, v, NULL)) m->r->num_rows++;
+}
+static void maint_row(MaintOut* m, const char* table, const char* op, const char* type, const char* text) {
     const char* v[4] = { table, op, type, text };
-    if (db_row_set(&m->r->rows[m->r->num_rows], 4, v, NULL)) m->r->num_rows++;
+    maint_rowv(m, 4, v);
+}
+// risultato vuoto con le colonne names (VARCHAR); NULL se la memoria è finita
+static QueryResult* maint_result(const char* const* names, int n) {
+    QueryResult* r = sv_calloc(1, sizeof(QueryResult));
+    if (!r) return NULL;
+    r->success = true;
+    r->num_cols = n;
+    r->col_names = sv_calloc((size_t)n, sizeof(char*));
+    r->col_types = sv_calloc((size_t)n, sizeof(char*));
+    for (int i = 0; r->col_names && r->col_types && i < n; i++) { r->col_names[i] = sv_strdup(names[i]); r->col_types[i] = sv_strdup("VARCHAR"); }
+    return r;
 }
 
 // una query interna con un solo numero come risultato (-1 = errore, messaggio in err)
@@ -522,6 +537,37 @@ static void maint_check(MaintOut* m, const char* db, TableSchema* ts) {
     maint_row(m, ts->name, "check", errors ? "error" : "status", msg);
 }
 
+// CHECKSUM TABLE t [, ...]: Table (db.t) | Checksum. Somma dei CRC32 delle righe, ognuna come testo dei valori in
+// esadecimale ('N' per NULL): non dipende dall'ordine delle righe. Non è il numero di MySQL (calcolato sul formato
+// interno di InnoDB), ma due tabelle con le stesse righe hanno lo stesso; NULL se la tabella non esiste
+static QueryResult* maint_checksum(const ASTNode* stmt, const char* dbname) {
+    static const char* const NAMES[2] = { "Table", "Checksum" };
+    MaintOut m = { maint_result(NAMES, 2), 0 };
+    if (!m.r) return result_error("Out of memory");
+    for (int i = 0; i < stmt->maint.ntables; i++) {
+        const char* tn = stmt->maint.tables[i];
+        char full[2 * SV_MAX_NAME_LEN + 2], num[32], err[300];
+        snprintf(full, sizeof(full), "%s.%s", dbname, tn);
+        const char* v[2] = { full, NULL };
+        TableSchema* ts = catalog_get_table(engine_state_default()->catalog, dbname, tn);
+        if (ts) {
+            SvStrBuf q = { 0 };
+            svsb_puts(&q, "SELECT COALESCE(SUM(CRC32(CONCAT_WS(','");
+            for (int c = 0; c < ts->num_columns; c++) svsb_printf(&q, ", IFNULL(HEX(`%s`), 'N')", ts->columns[c].name);
+            svsb_printf(&q, "))), 0) FROM `%s`", ts->name);
+            char* sql = svsb_take(&q);
+            if (!sql) snprintf(err, sizeof(err), "Out of memory");
+            long long sum = sql ? maint_count(sql, err, sizeof(err)) : -1;
+            free(sql);
+            if (sum < 0) { db_result_free(m.r); return result_error(err); }
+            snprintf(num, sizeof(num), "%lld", sum);
+            v[1] = num;
+        }
+        maint_rowv(&m, 2, v);
+    }
+    return m.r;
+}
+
 QueryResult* exec_table_maint(ASTNode* stmt) {
     Database* d = catalog_current_db(engine_state_default()->catalog);
     if (!d) return result_error("No database selected");
@@ -533,14 +579,10 @@ QueryResult* exec_table_maint(ASTNode* stmt) {
     for (char* c = opl; *c; c++) *c = (char)tolower((unsigned char)*c);
     bool optimize = !strcmp(op, "OPTIMIZE");
     if ((optimize) && g_open_tx > 0) return result_error("OPTIMIZE TABLE is not allowed while a transaction is open");
-    MaintOut m = { sv_calloc(1, sizeof(QueryResult)), 0 };
-    if (!m.r) return result_error("Out of memory");
+    if (!strcmp(op, "CHECKSUM")) return maint_checksum(stmt, dbname);
     static const char* const NAMES[4] = { "Table", "Op", "Msg_type", "Msg_text" };
-    m.r->success = true;
-    m.r->num_cols = 4;
-    m.r->col_names = sv_calloc(4, sizeof(char*));
-    m.r->col_types = sv_calloc(4, sizeof(char*));
-    for (int i = 0; m.r->col_names && m.r->col_types && i < 4; i++) { m.r->col_names[i] = sv_strdup(NAMES[i]); m.r->col_types[i] = sv_strdup("VARCHAR"); }
+    MaintOut m = { maint_result(NAMES, 4), 0 };
+    if (!m.r) return result_error("Out of memory");
     bool vacuumed = false;
     for (int i = 0; i < stmt->maint.ntables; i++) {
         const char* tn = stmt->maint.tables[i];
@@ -624,9 +666,9 @@ bool implicit_commit_stmt(const ASTNode* s) {
         case NODE_DROP_TABLE:   return !s->drop_table.temporary;
         case NODE_CREATE_DB: case NODE_DROP_DB: case NODE_CREATE_INDEX: case NODE_DROP_INDEX: case NODE_CREATE_VIEW:
         case NODE_DROP_VIEW: case NODE_ALTER_TABLE: case NODE_TRUNCATE: case NODE_CREATE_TRIGGER: case NODE_DROP_TRIGGER:
-        case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE: case NODE_SEQUENCE: case NODE_TABLE_MAINT: case NODE_BEGIN:
-        case NODE_EVENT:
+        case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE: case NODE_SEQUENCE: case NODE_BEGIN: case NODE_EVENT:
             return true;
+        case NODE_TABLE_MAINT: return strcmp(s->maint.op, "CHECKSUM") != 0;   // CHECKSUM legge e basta
         default:
             return false;
     }

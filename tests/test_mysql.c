@@ -295,6 +295,22 @@ int main(void) {
     names("SHOW BINLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
     t("SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 0, 25", "");
     names("SHOW RELAYLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
+    // P4.31: SHOW OPEN TABLES, ENGINE INNODB STATUS, PROFILES
+    names("SHOW OPEN TABLES", "Database|Table|In_use|Name_locked");
+    t("SHOW OPEN TABLES FROM wp LIKE 'wp_posts'", "wp|wp_posts|0|0");
+    t("SHOW OPEN TABLES IN wp WHERE `Table` = 'wp_posts'", "wp|wp_posts|0|0");
+    t("SHOW OPEN TABLES FROM nessuno", "");
+    names("SHOW ENGINE INNODB STATUS", "Type|Name|Status");
+    t("SHOW ENGINE INNODB STATUS", "#1");
+    t("SHOW ENGINE INNODB MUTEX", "");
+    t("SHOW ENGINE INNODB FOO", "ERR:STATUS or MUTEX");
+    names("SHOW PROFILES", "Query_ID|Duration|Query");
+    t("SHOW PROFILES", "");
+    // P4.31 gruppo 3: rifiutati con un messaggio che nomina la funzione
+    t("HANDLER wp_posts OPEN", "ERR:HANDLER is not supported");
+    t("XA START 'x'", "ERR:XA transactions are not supported");
+    t("SELECT * FROM wp_posts TABLESAMPLE SYSTEM (10)", "ERR:TABLESAMPLE is not supported");
+    t("SELECT * FROM wp_posts AS p TABLESAMPLE BERNOULLI (5)", "ERR:TABLESAMPLE is not supported");
     names("SHOW BINARY LOGS", "Log_name|File_size|Encrypted");
     names("SHOW MASTER LOGS", "Log_name|File_size|Encrypted");
     // P4.4 fase 1: le variabili del binlog rispondono come un MySQL con log_bin = OFF (anche sul protocollo)
@@ -500,6 +516,37 @@ int main(void) {
     t("SELECT GROUP_CONCAT(n ORDER BY v) FROM g", "1,1,3,2,5");                 // NULL per primi, poi a (a parità le righe), b, c
     t("SELECT GROUP_CONCAT(n ORDER BY v DESC, n) FROM g", "5,2,1,3,1");
     t("SELECT GROUP_CONCAT(v) FROM g WHERE k = 99", "NULL");
+
+    // P4.31: sintassi MySQL minore
+    t("SELECT 'Robert' SOUNDS LIKE 'Rupert', 'Robert' SOUNDS LIKE 'Alice', 2 MEMBER OF ('[1, 2, 3]'), 7 MEMBER OF ('[1, 2, 3]'), 'a' MEMBER OF ('[\"a\"]')", "1|0|1|0|1");
+    t("SELECT COUNT(*) FROM g a STRAIGHT_JOIN g b ON a.n = b.n", "7");
+    t("BEGIN", "OK:0");
+    t("INSERT INTO g VALUES (9, 'z', 9)", "OK:1");
+    t("COMMIT AND CHAIN", "OK:0");                                          // la transazione successiva è già aperta
+    t("INSERT INTO g VALUES (9, 'y', 9)", "OK:1");
+    t("ROLLBACK WORK AND NO CHAIN", "OK:0");
+    t("SELECT v FROM g WHERE k = 9", "z");
+    t("DELETE FROM g WHERE k = 9", "OK:1");
+    t("COMMIT RELEASE", "ERR:not supported");
+    t("COMMIT AND NO CHAIN NO RELEASE", "OK:0");
+    t("DO 1 + 1, SLEEP(0)", "OK:0");                                       // DO: si valuta, il risultato si butta
+    t("DO @do_v := 5", "OK:0");
+    t("SELECT @do_v", "5");
+    t("DO nope_fn(1)", "ERR:Unknown function");
+    t("CREATE TABLE ck1 (a INT, b VARCHAR(10))", "OK:0");
+    t("CREATE TABLE ck2 (a INT, b VARCHAR(10))", "OK:0");
+    t("CREATE TABLE ck3 (a INT)", "OK:0");
+    t("INSERT INTO ck1 VALUES (1, 'x'), (2, NULL)", "OK:2");
+    t("INSERT INTO ck2 VALUES (2, NULL), (1, 'x')", "OK:2");
+    t("CHECKSUM TABLE ck3, nope", "wp.ck3|0;wp.nope|NULL");                 // vuota: 0, che non c'è: NULL
+    t("CHECKSUM TABLE ck1, ck2 EXTENDED", "#2");
+    t("ANALYZE TABLE ck1 UPDATE HISTOGRAM ON a", "ERR:Histograms");
+    t("DROP TABLE ck1, ck2, ck3", "OK:0");
+    t("PURGE BINARY LOGS TO 'binlog.000001'", "ERR:not using binary logging");
+    t("PURGE MASTER LOGS BEFORE NOW()", "ERR:not using binary logging");
+    t("RESET MASTER", "ERR:not using binary logging");
+    t("PURGE BINARY LOGS", "ERR:");
+    t("PURGE LOGS TO 'x'", "ERR:");
 
     // ── collation _ci: confronti senza maiuscole (solo per le tabelle create con una collation _ci) ──
     t("CREATE TABLE u (login VARCHAR(60) NOT NULL, nome VARCHAR(30), PRIMARY KEY (login), UNIQUE KEY em (nome)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci", "OK:0");

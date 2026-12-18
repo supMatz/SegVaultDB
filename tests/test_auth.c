@@ -121,6 +121,8 @@ int main(void) {
     CHECK(denied("CREATE TABLE nuova (id INT)"), "no create");
     CHECK(denied("ALTER TABLE prodotto ADD COLUMN c INT"), "no alter");
     CHECK(denied("CREATE USER x IDENTIFIED BY 'xxxx'") && denied("GRANT SELECT ON *.* TO anna"), "no user management");
+    CHECK(denied("PURGE BINARY LOGS TO 'binlog.000001'") && denied("RESET MASTER"), "no binlog purge or reset: %s", g_err);
+    CHECK(ok("CHECKSUM TABLE segreto"), "checksum needs only SELECT, not ALTER: %s", g_err);
     CHECK(has_row("SHOW GRANTS", "TO anna"), "own grants visible");
     CHECK(denied("SHOW GRANTS FOR bob"), "others' grants hidden");
     CHECK(denied("USE hr") && denied("CREATE DATABASE altro"), "other database");
@@ -140,6 +142,7 @@ int main(void) {
     db_set_user(NULL);
     CHECK(ok("SET GLOBAL event_scheduler = OFF") && ok("GRANT CREATE ON shop.* TO bob"), "grant create: %s", g_err);
     db_set_user("bob");
+    CHECK(ok("CHECKSUM TABLE prodotto") && denied("CHECKSUM TABLE segreto"), "checksum checks SELECT per table: %s", g_err);
     CHECK(ok("CREATE DEFINER = `root`@`localhost` EVENT e_bob ON SCHEDULE EVERY 1 HOUR STARTS '2030-01-01 00:00:00' "
              "DO INSERT INTO segreto VALUES (99, 'bob')"), "bob creates an event: %s", g_err);
     db_set_user(NULL);

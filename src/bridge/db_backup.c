@@ -212,6 +212,23 @@ static bool parse_when(const char* s, int64_t* us) {
     return true;
 }
 
+// PURGE {BINARY|MASTER} LOGS TO 'file' | BEFORE espr, RESET MASTER (P4.31)
+QueryResult* exec_purge_logs(const ASTNode* stmt) {
+    char err[300] = "";
+    if (stmt->purge.reset) return bl_reset(err, sizeof(err)) ? result_ok(0) : result_error(err);
+    if (stmt->purge.to[0]) return bl_purge(stmt->purge.to, 0, err, sizeof(err)) ? result_ok(0) : result_error(err);
+    g_db.exec_ctx.priv_off++;                         // espressione dell'utente, i permessi sono già di un admin
+    QueryResult* r = executor_run(&g_db.exec_ctx, (ASTNode*)stmt->purge.before);
+    g_db.exec_ctx.priv_off--;
+    int64_t us = 0;
+    bool ok = r && r->success && r->num_rows == 1 && r->num_cols == 1 && !r->rows[0].cells[0].is_null
+              && parse_when(r->rows[0].cells[0].value, &us);
+    if (!ok) snprintf(err, sizeof(err), "%.250s", r && !r->success ? r->error : "Incorrect DATETIME value in PURGE ... BEFORE");
+    db_result_free(r);
+    if (!ok) return result_error(err);
+    return bl_purge(NULL, us, err, sizeof(err)) ? result_ok(0) : result_error(err);
+}
+
 // alberi degli indici su disco via dal catalogo (le loro pagine non sono nel log: dopo il ripristino potrebbero
 // contenere altro). Le pagine restano occupate finché VACUUM non le recupera
 static bool cat_drop_trees(const char* cat_path) {

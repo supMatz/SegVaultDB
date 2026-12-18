@@ -1458,7 +1458,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — concurrent writers | Partial: 4 writers on different tables reach 3,2× one writer (P1.23); on the same table 0,45× (P1.25) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | DB — row-level locking | ✓ row locks for writes (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | DB — isolation | ✓ REPEATABLE READ by snapshot, plus READ COMMITTED and SERIALIZABLE (P1.19) | ✓ | ✓ | ✓ |
-| DB — MySQL dialect coverage | Partial: transactions in procedures, functional indexes and a few functions (`COMPRESS`, `WEIGHT_STRING`, `JSON_SCHEMA_VALID`) are refused (P4.26, P4.28, P4.31) | ✓ | ✓ | ✓ |
+| DB — MySQL dialect coverage | Partial: transactions in procedures, functional indexes and a few functions (`COMPRESS`, `WEIGHT_STRING`, `JSON_SCHEMA_VALID`) are refused (P4.26, P4.28) | ✓ | ✓ | ✓ |
 | DB — FULLTEXT | Partial: scans every row; relevance is not ranked (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | Partial: `ST_*` functions and an in-memory R-tree; `ST_Buffer` is missing (P4.2) | ✓ | ✓ | ✓ |
 | DB — events / binlog / point-in-time restore | ✓ EVENT (P4.1), ROW binlog + replica protocol, `RESTORE … UNTIL` (P4.4) | ✓ | ✓ | ✓ |
@@ -1498,7 +1498,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P3.17** splits `db_api.c` so CI turns green again.~~ Done 2026-12-17.
 - ~~**P1.23** step 3 gets committed.~~ Done.
 - ~~**P3.18** makes CI run on feature branches, and makes the Windows and compat jobs able to fail the run.~~ Done 2026-12-17.
-- **P3.20** runs TSan and static analysis on the write lanes.
+- ~~**P3.20** runs TSan and static analysis on the write lanes.~~ Done 2026-12-18.
 - **P1.25** fixes writers on the same table.
 - **P3.19** adds fuzz targets for the six parsers.
 - **P4.6** gets its review fixes: every import error is printed, and the `-d` trap is closed.
@@ -1506,12 +1506,12 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 *Why this order:* no release can go out while CI is red (rule: release only on green checks), and P3.17 is red at HEAD. The write lanes are new concurrent code, so TSan must cover them (P3.20) before P1.25 adds more locking. Fuzzing runs on parsers the v1.10 items will change.
 
 **v1.10.0 — Ecosystem & framework parity.**
-- **P4.25** partitioned dumps.
-- **P4.27** parenthesised query expressions.
+- ~~**P4.25** partitioned dumps.~~ Done.
+- ~~**P4.27** parenthesised query expressions.~~ Done.
 - **P4.26** migration DDL.
 - **P4.28** transactions and dynamic SQL in procedures.
-- **P4.30** missing functions.
-- **P4.31** remaining statements (needs P4.27 for `VALUES ROW`).
+- ~~**P4.30** missing functions.~~ Done 2026-12-18.
+- ~~**P4.31** remaining statements (needs P4.27 for `VALUES ROW`).~~ Done 2026-12-18.
 - **P4.29** accounts, roles and grants, then the **P4.5** `mysql` schema views on top of P4.29.
 - Remaining parts of P4.3 (FULLTEXT ranking), P4.2, P4.13, P4.14 and P4.15.
 
@@ -1946,11 +1946,12 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
   - **Done when:** a table-driven test (`tests/test_functions.c` or the existing builtin test) checks each added function against the MySQL 8.0 documented result for 2-3 inputs, including NULL; `AES_DECRYPT(AES_ENCRYPT(x,k),k) = x`; `LOAD_FILE` returns NULL when `secure_file_priv` is unset; `make test` green.
   - **Fatto 2026-12-18:** 24 funzioni in `src/query/eval_mysql.c` (blocco P4.30): `UUID_TO_BIN`/`BIN_TO_UUID` (con swap), `IS_UUID`, `INET6_ATON`/`INET6_NTOA`, `IS_IPV4`/`IS_IPV6`, `AES_ENCRYPT`/`AES_DECRYPT` (AES-128-ECB + PKCS7 in-tree, vettore FIPS-197), `BIT_COUNT`, `PERIOD_ADD`/`PERIOD_DIFF`, `FORMAT_BYTES`, `FORMAT_PICO_TIME`, `GET_FORMAT`, `NAME_CONST`, `COERCIBILITY`, `VALIDATE_PASSWORD_STRENGTH`, `PASSWORD`, `LOAD_FILE` (sempre NULL: `secure_file_priv` vuoto), `JSON_VALUE`, `JSON_OVERLAPS`, `RANDOM_BYTES`, `BENCHMARK` (interrompibile con KILL). Test in `tests/test_mysql.c` (445/445, anche ASan). Restano, rimandati al nuovo TODO: `COMPRESS`/`UNCOMPRESS` (deflate/inflate sono in `src/app`, fuori dal motore), `WEIGHT_STRING`, `JSON_SCHEMA_VALID`, `UPDATEXML`/`EXTRACTVALUE`, `NEXTVAL(seq)` senza virgolette (forma MariaDB).
 
-- [ ] **P4.31 `[COMPAT]` Long tail of MySQL statements and operators refused on the engine path** — `[reproduced]` · **Size:** `L` · **Deps:** `P4.27`
+- [x] **P4.31 `[COMPAT]` Long tail of MySQL statements and operators refused on the engine path** — `[reproduced]` · **Size:** `L` · **Deps:** `P4.27`
   - **Where:** `src/query/parser.c:1061` (`STRAIGHT_JOIN` only as a SELECT modifier), `:1502` ("Expected '(' before the values" for `VALUES ROW(…)`), `:1671` ("Expected SET" — `ANALYZE TABLE … UPDATE HISTOGRAM`), `:2371` (SHOW kinds list), `:2511` (generic "Unexpected token"); `src/query/parse_expr.c:1112` (row values only with `=`, `<>`, `IN`).
   - **Why:** engine probes 2026-12-12 (`t.sql`, `t2.sql`) — refused: `SELECT … FROM a STRAIGHT_JOIN b ON …`, `VALUES ROW(1,2), ROW(3,4)`, `INSERT … VALUES ROW(1,2)`, `(a,b) = (SELECT …)`, `ROW(a,b) < ROW(1,2)`, `x MEMBER OF (j)`, `a SOUNDS LIKE b`, `DO expr`, `COMMIT AND CHAIN`, `CHECKSUM TABLE t`, `HANDLER t OPEN/READ/CLOSE`, `XA START/END/PREPARE/COMMIT`, `PURGE BINARY LOGS TO …`, `RESET MASTER`, `SHOW ENGINE INNODB STATUS`, `SHOW OPEN TABLES`, `SHOW PROFILES`, `ANALYZE TABLE t UPDATE HISTOGRAM ON a`, `TABLESAMPLE`. Impact per statement is small, but monitoring tools (`SHOW ENGINE INNODB STATUS`, `SHOW OPEN TABLES` — phpMyAdmin "Status" and Adminer `[not-verified: tools not run]`), backup scripts (`PURGE BINARY LOGS`, `RESET MASTER` now that P4.4 ships a binlog), `CHECKSUM TABLE` (pt-table-checksum style verification) and Doctrine's `DO` keep-alive `[not-verified]` hit them. Only the engine path (HTTP API / GUI / `--import`) was probed; the wire layer does not special-case any of them (`rg` on `src/server/mysql_*.c`), so the same refusals are expected there `[not-verified]`.
   - **Do:** in one pass, by cost: (1) trivial accept: `DO expr[, …]` (evaluate and discard), `COMMIT|ROLLBACK AND [NO] CHAIN` / `[NO] RELEASE`, `SOUNDS LIKE` (= `SOUNDEX(a)=SOUNDEX(b)`, SOUNDEX exists), `STRAIGHT_JOIN` as `INNER JOIN` with the join order fixed; (2) small: `CHECKSUM TABLE` (CRC32 over the canonical row encoding, `NULL` for missing tables like MySQL), `PURGE BINARY LOGS TO|BEFORE` and `RESET MASTER` over the P4.4 binlog files, `SHOW OPEN TABLES` from the catalog, `SHOW ENGINE INNODB STATUS` returning one row with the buffer-pool / lock-table / WAL counters already exposed in `SHOW STATUS`, `MEMBER OF` via the JSON array search used by `JSON_CONTAINS`, `VALUES ROW(…)` as a table value constructor (after P4.27 makes query primaries recursive), full row comparison `<, <=, >, >=` lexicographic and `= (subquery)`; (3) refuse with a precise message: `HANDLER`, `XA`, histograms, `TABLESAMPLE` (accepting them silently would lie). Rejected: implementing XA (needs a durable prepared state in the WAL, no demand from local-dev users).
   - **Done when:** each statement in group 1-2 has a case in the matching test file returning MySQL's result shape; group 3 returns a message naming the feature; the probe file `t.sql`/`t2.sql` re-run shows only group-3 failures; `make test` green.
+  - **Fatto 2026-12-18:** gruppo 1: `DO`, `COMMIT|ROLLBACK [WORK] AND [NO] CHAIN` / `NO RELEASE` (`RELEASE` rifiutato), `SOUNDS LIKE`, `STRAIGHT_JOIN` come join interno. Gruppo 2: `CHECKSUM TABLE` (CRC32 per riga, somma indipendente dall'ordine; `NULL` per una tabella che non c'è), `PURGE BINARY|MASTER LOGS TO|BEFORE` e `RESET MASTER` sui file di P4.4 (`src/tx/binlog.c`), `SHOW OPEN TABLES`, `SHOW ENGINE INNODB STATUS|MUTEX`, `SHOW PROFILES` (vuoto), `MEMBER OF`, `VALUES ROW(…)` come istruzione e in `INSERT`, confronto fra righe `<`, `<=`, `>`, `>=` lessicografico (anche `ROW(…)`), `(a, b) = | IN | NOT IN (SELECT …)` con la logica a tre valori dei NULL. Gruppo 3 con un messaggio che nomina la funzione: `HANDLER`, `XA`, `TABLESAMPLE`, istogrammi. Test in `tests/test_mysql.c`, `tests/test_sql.c` e `tests/test_binlog_rows.c`. Limiti, rimandati al nuovo TODO: `PURGE … BEFORE` usa la data di modifica del file; il valore di `CHECKSUM TABLE` non coincide con quello di MySQL; `(a, b) IN (SELECT …)` scorre le righe senza tabella hash.
 
 ## Code review 2026-11-26 — voci ancora aperte
 
