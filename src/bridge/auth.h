@@ -87,6 +87,11 @@ bool     auth_sha2_check(const uint8_t stage2[32], const uint8_t nonce[20], cons
 int      auth_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp, size_t rlen);
 bool     auth_has_native(const char* user);          // ha il verificatore mysql_native_password?
 bool     auth_requires_ssl(const char* user);       // REQUIRE SSL: login solo su una connessione cifrata (P4.29)
+// limiti di risorse (P4.29): conta uno statement / una connessione; false (e il messaggio di MySQL in err) se oltre
+bool     auth_count_stmt(const char* user, bool update, char* err, size_t errn);
+bool     auth_stmt_limited(const char* user);       // ha MAX_QUERIES / MAX_UPDATES_PER_HOUR?
+bool     auth_conn_open(const char* user, char* err, size_t errn);
+void     auth_conn_close(const char* user);
 unsigned long auth_users_version(void);   // cambia a ogni CREATE / ALTER / DROP USER, GRANT, REVOKE
 // nessun utente non amministratore ha uno dei permessi privs su db.table?
 bool     auth_only_admins(const char* db, const char* table, unsigned privs);

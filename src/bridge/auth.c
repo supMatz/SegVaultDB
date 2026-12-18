@@ -12,6 +12,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <stdatomic.h>
 #include "sv_alloc.h"
 #ifndef _WIN32
   #include <fcntl.h>
@@ -258,7 +259,11 @@ typedef struct { char db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN]; unsigned priv
 // sha2: SHA256(SHA256(password)) per l'accesso veloce di caching_sha2_password, SOLO in memoria (come MySQL:
 // si riempie a ogni verifica riuscita della password in chiaro e si svuota al riavvio)
 typedef struct { char name[64], salt[33], hash[AUTH_HASH_MAX], native[41]; bool admin; Grant* g; int ng;
-                 uint8_t sha2[32]; bool has_sha2; unsigned flags; } User;
+                 uint8_t sha2[32]; bool has_sha2; unsigned flags;
+                 // P4.29: MAX_QUERIES_PER_HOUR, MAX_UPDATES_PER_HOUR, MAX_CONNECTIONS_PER_HOUR, MAX_USER_CONNECTIONS
+                 // (0 = nessun limite). I contatori sono solo in memoria, come in MySQL, e atomici: le letture
+                 // parallele contano senza il motore in esclusiva
+                 unsigned lim[4]; atomic_uint used[3]; atomic_llong win; atomic_int conns; } User;
 // P4.29: ACCOUNT LOCK, PASSWORD EXPIRE, REQUIRE SSL (sesto campo della riga "user"; le versioni vecchie lo ignorano)
 enum { UF_LOCKED = 1u, UF_EXPIRED = 2u, UF_SSL = 4u, UF_ALL = 7u };
 #define EXPIRED_MSG "You must reset your password using ALTER USER statement before executing this statement."
@@ -290,7 +295,8 @@ static bool save_users(void) {
     fprintf(f, "# SegVault users: do not edit by hand while the database is running\n");
     for (int i = 0; i < g_nusers; i++) {
         User* u = &g_users[i];
-        fprintf(f, "user %s %s %s %d %s %u\n", u->name, u->salt, u->hash, u->admin ? 1 : 0, u->native[0] ? u->native : "-", u->flags);
+        fprintf(f, "user %s %s %s %d %s %u %u %u %u %u\n", u->name, u->salt, u->hash, u->admin ? 1 : 0, u->native[0] ? u->native : "-",
+                u->flags, u->lim[0], u->lim[1], u->lim[2], u->lim[3]);   // i binari vecchi leggono i primi sei campi
         for (int k = 0; k < u->ng; k++) {          // nomi codificati: uno spazio nel nome non sposta i campi (CR-C1)
             char db[3 * SV_MAX_NAME_LEN], tb[3 * SV_MAX_NAME_LEN];
             name_encode(u->g[k].db, db, sizeof(db));
@@ -344,16 +350,17 @@ bool auth_init(const char* data_dir) {
         if (sscanf(line, "end %d", &end_count) == 1) continue;
         char a[64], b[SV_MAX_NAME_LEN], c[AUTH_HASH_MAX], d[80];
         int adm;
-        unsigned pr, fl = 0;
+        unsigned pr, fl = 0, lm[4] = { 0, 0, 0, 0 };
         d[0] = '\0';
-        int nf = sscanf(line, "user %63s %63s %95s %d %79s %u", a, b, c, &adm, d, &fl);
+        int nf = sscanf(line, "user %63s %63s %95s %d %79s %u %u %u %u %u", a, b, c, &adm, d, &fl, &lm[0], &lm[1], &lm[2], &lm[3]);
         if (nf >= 4) {
             User* u = find_user(a) ? NULL : add_user(a);
             if (!u) continue;
             snprintf(u->salt, sizeof(u->salt), "%.32s", b);
             sv_strlcpy(u->hash, sizeof(u->hash), c);
             if (nf >= 5 && strlen(d) == 40) snprintf(u->native, sizeof(u->native), "%.40s", d);
-            if (nf == 6) u->flags = fl & UF_ALL;
+            if (nf >= 6) u->flags = fl & UF_ALL;
+            if (nf == 10) memcpy(u->lim, lm, sizeof(lm));
             u->admin = adm != 0;
         } else if (!strncmp(line, "grant", 5) || !strncmp(line, "privs ", 6)) {
             // "privs" (dalla 1.11): nomi codificati, tutti i 18 permessi. Non comincia per "grant": un binario vecchio
@@ -501,6 +508,41 @@ bool auth_sha2_check(const uint8_t stage2[32], const uint8_t nonce[20], const ui
 bool auth_has_native(const char* user) { User* u = find_user(user); return u && u->native[0]; }
 bool auth_requires_ssl(const char* user) { User* u = find_user(user); return u && (u->flags & UF_SSL); }
 static bool expired_user(const char* user) { User* u = find_user(user); return u && (u->flags & UF_EXPIRED); }
+
+// ── limiti di risorse (P4.29): una finestra di un'ora per utente, dal primo conteggio ──
+static void limit_window(User* u) {
+    long long now = (long long)time(NULL), w = atomic_load(&u->win);
+    if (now - w >= 3600 && atomic_compare_exchange_strong(&u->win, &w, now))
+        for (int k = 0; k < 3; k++) atomic_store(&u->used[k], 0u);
+}
+static bool limit_hit(User* u, int k, const char* what, char* err, size_t errn) {
+    if (!u->lim[k] || atomic_fetch_add(&u->used[k], 1u) < u->lim[k]) return false;
+    snprintf(err, errn, "User '%s' has exceeded the '%s' resource (current value: %u)", u->name, what, u->lim[k]);
+    return true;
+}
+bool auth_stmt_limited(const char* user) { User* u = find_user(user); return u && (u->lim[0] | u->lim[1]); }
+bool auth_count_stmt(const char* user, bool update, char* err, size_t errn) {
+    User* u = find_user(user);
+    if (!u || !(u->lim[0] | u->lim[1])) return true;
+    limit_window(u);
+    return !limit_hit(u, 0, "max_questions", err, errn) && !(update && limit_hit(u, 1, "max_updates", err, errn));
+}
+bool auth_conn_open(const char* user, char* err, size_t errn) {
+    User* u = find_user(user);
+    if (!u) return true;
+    if (u->lim[2]) { limit_window(u); if (limit_hit(u, 2, "max_connections_per_hour", err, errn)) return false; }
+    int was = atomic_fetch_add(&u->conns, 1);
+    if (u->lim[3] && was >= (int)u->lim[3]) {
+        atomic_fetch_sub(&u->conns, 1);
+        snprintf(err, errn, "User %s already has more than 'max_user_connections' active connections", u->name);
+        return false;
+    }
+    return true;
+}
+void auth_conn_close(const char* user) {
+    User* u = find_user(user);
+    if (u && atomic_load(&u->conns) > 0) atomic_fetch_sub(&u->conns, 1);   // (utente ricreato nel frattempo: mai sotto zero)
+}
 
 unsigned long auth_users_version(void) { return g_users_version; }   // cambia a ogni modifica degli utenti
 
@@ -777,14 +819,15 @@ static void grant_rows(QueryResult* r, const User* u) {
 
 static bool deny(char* err, size_t n, const char* msg) { snprintf(err, n, "%s", msg); return false; }
 
-typedef struct { const char* pw; bool native; int lock, expire, ssl; } AcctOpts;   // -1 = invariato
+typedef struct { const char* pw; bool native; int lock, expire, ssl; long long lim[4]; } AcctOpts;   // -1 = invariato
+#define ACCT_KEEP -1, -1, -1, { -1, -1, -1, -1 }
 
 // CREATE / ALTER USER e SET PASSWORD. Chi non è amministratore cambia solo la propria password (anche scaduta);
 // chi ha la password scaduta non fa altro finché non la cambia (come MySQL, errore 1820)
 static bool user_apply(const char* session_user, const char* name, bool create, bool if_not_exists, const AcctOpts* o,
                        char* err, size_t errn) {
     bool self = session_user && session_user[0] && name && !strcasecmp(session_user, name);
-    bool own_pw = self && !create && o->pw && o->lock < 0 && o->expire < 0 && o->ssl < 0;
+    bool own_pw = self && !create && o->pw && o->lock < 0 && o->expire < 0 && o->ssl < 0 && (o->lim[0] & o->lim[1] & o->lim[2] & o->lim[3]) < 0;
     bool admin = !session_user || !session_user[0] || auth_is_admin(session_user);
     if (!own_pw && session_user && expired_user(session_user)) return deny(err, errn, EXPIRED_MSG);
     if (!admin && !own_pw) return deny(err, errn, "Access denied: only administrators can manage users");
@@ -818,13 +861,15 @@ static bool user_apply(const char* session_user, const char* name, bool create, 
     if (o->lock >= 0)   us->flags = o->lock   ? us->flags | UF_LOCKED  : us->flags & ~UF_LOCKED;
     if (o->expire >= 0) us->flags = o->expire ? us->flags | UF_EXPIRED : us->flags & ~UF_EXPIRED;
     if (o->ssl >= 0)    us->flags = o->ssl    ? us->flags | UF_SSL     : us->flags & ~UF_SSL;
+    for (int k = 0; k < 4; k++)
+        if (o->lim[k] >= 0) { us->lim[k] = (unsigned)o->lim[k]; if (k < 3) atomic_store(&us->used[k], 0u); }  // come MySQL: un nuovo limite azzera il contatore
     return save_users() || deny(err, errn, "Cannot write the users file");
 }
 
 bool auth_user_set(const char* session_user, const char* name, const char* pw, bool create, bool if_not_exists,
                    bool native, char* err, size_t errn) {
     if (!pw) return deny(err, errn, "The password needs at least 4 characters");
-    AcctOpts o = { pw, native, -1, -1, -1 };
+    AcctOpts o = { pw, native, ACCT_KEEP };
     return user_apply(session_user, name, create, if_not_exists, &o, err, errn);
 }
 
@@ -896,7 +941,7 @@ static bool identified(Cur* c, char* pw, AcctOpts* o, char* err, size_t errn) {
     return true;
 }
 
-// [REQUIRE NONE | SSL] [PASSWORD EXPIRE [DEFAULT | NEVER]] [ACCOUNT LOCK | UNLOCK], in qualsiasi ordine. Il resto
+// [REQUIRE NONE | SSL] [WITH limiti] [PASSWORD EXPIRE [DEFAULT | NEVER]] [ACCOUNT LOCK | UNLOCK], in qualsiasi ordine. Il resto
 // si rifiuta con un messaggio chiaro: mai una clausola accettata e ignorata
 static bool acct_options(Cur* c, AcctOpts* o, char* err, size_t errn) {
     while (!at_end(c)) {
@@ -912,8 +957,22 @@ static bool acct_options(Cur* c, AcctOpts* o, char* err, size_t errn) {
             if (!word(c, "EXPIRE")) return deny(err, errn, "Only PASSWORD EXPIRE [DEFAULT | NEVER] is supported (no password history or reuse rules)");
             if (word(c, "INTERVAL")) return deny(err, errn, "PASSWORD EXPIRE INTERVAL is not supported: passwords never expire by themselves");
             if (!word(c, "NEVER") && !word(c, "DEFAULT")) o->expire = 1;   // NEVER / DEFAULT: già così, nessuna scadenza automatica
-        } else if (word(c, "WITH")) {
-            return deny(err, errn, "Resource limits (MAX_QUERIES_PER_HOUR, MAX_USER_CONNECTIONS, ...) are not supported yet");
+        } else if (word(c, "WITH")) {          // WITH MAX_QUERIES_PER_HOUR n [MAX_UPDATES_PER_HOUR n ...] (0 = nessun limite)
+            static const char* const lims[4] = { "MAX_QUERIES_PER_HOUR", "MAX_UPDATES_PER_HOUR", "MAX_CONNECTIONS_PER_HOUR", "MAX_USER_CONNECTIONS" };
+            int got = 0;
+            for (;;) {
+                int k = 0;
+                while (k < 4 && !word(c, lims[k])) k++;
+                if (k == 4) break;
+                const Token* t = tk(c);
+                char* end = NULL;
+                long long v = t && t->type == TOK_INTEGER && t->text ? strtoll(t->text, &end, 10) : -1;
+                if (v < 0 || v > 4000000000LL || !end || *end) { snprintf(err, errn, "Expected a whole number after %s", lims[k]); return false; }
+                c->i++;
+                o->lim[k] = v;
+                got++;
+            }
+            if (!got) return deny(err, errn, "Expected WITH MAX_QUERIES_PER_HOUR, MAX_UPDATES_PER_HOUR, MAX_CONNECTIONS_PER_HOUR or MAX_USER_CONNECTIONS n");
         } else {
             const Token* t = tk(c);
             snprintf(err, errn, "'%.40s' is not supported here (expected IDENTIFIED BY, REQUIRE, PASSWORD EXPIRE or ACCOUNT LOCK)",
@@ -1036,7 +1095,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
             *out = auth_user_drop(session_user, u, if_exists, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
             return true;
         }
-        AcctOpts o = { NULL, false, -1, -1, -1 };
+        AcctOpts o = { NULL, false, ACCT_KEEP };
         if (is_alter && at_end(&c)) { *out = res_err("Expected IDENTIFIED BY, REQUIRE, PASSWORD EXPIRE or ACCOUNT after ALTER USER %.63s", u); return true; }
         bool ok = (!word(&c, "IDENTIFIED") || identified(&c, pw, &o, err, sizeof(err))) && acct_options(&c, &o, err, sizeof(err)) &&
                   user_apply(session_user, u, is_create, if_not_exists, &o, err, sizeof(err));
@@ -1065,7 +1124,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         sv_strlcpy(pw, sizeof(pw), tk(&c)->text);
         c.i++;
         char err[300];
-        AcctOpts o = { pw, false, -1, -1, -1 };
+        AcctOpts o = { pw, false, ACCT_KEEP };
         bool ok = false;
         if (!at_end(&c)) snprintf(err, sizeof(err), "Unexpected text after the password");
         else if (!who || !who[0]) snprintf(err, sizeof(err), "SET PASSWORD needs FOR user (the desktop session has no password)");

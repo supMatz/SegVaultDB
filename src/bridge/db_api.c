@@ -2357,6 +2357,8 @@ int db_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp
 }
 
 bool db_user_requires_ssl(const char* user) { DB_LOCK_SAFE(); bool r = user && auth_requires_ssl(user); db_unlock(); return r; }
+bool db_user_conn_open(const char* user, char* err, size_t errn) { DB_LOCK_SAFE(); bool r = !user || !user[0] || auth_conn_open(user, err, errn); db_unlock(); return r; }
+void db_user_conn_close(const char* user) { if (!user || !user[0]) return; DB_LOCK_SAFE(); auth_conn_close(user); db_unlock(); }
 
 bool db_user_has_native(const char* user) {
     DB_LOCK_SAFE();

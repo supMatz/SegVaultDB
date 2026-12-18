@@ -1294,8 +1294,10 @@ void serve_mysql(Conn* c) {
         return;
     }
     login_succeeded(s, lg.user, c->client);
+    // limiti di connessioni (P4.29). shortcut: valgono solo qui, non per le richieste HTTP (senza connessione)
+    if (!db_user_conn_open(user, why, sizeof(why))) { my_error(&o, why); my_send(c, &o); free(o.p); free(in.data); return; }
     DbSession* ds = db_session_new();                      // P1.17: il login non aspetta il motore
-    if (!ds) { mw_err(&o, 1040, "08004", "Too many connections"); my_send(c, &o); free(o.p); free(in.data); return; }
+    if (!ds) { db_user_conn_close(user); mw_err(&o, 1040, "08004", "Too many connections"); my_send(c, &o); free(o.p); free(in.data); return; }
     const char* first_db = lg.db[0] ? lg.db : s->default_db;
     bool ok = true;
     if (first_db && first_db[0]) {
@@ -1387,6 +1389,7 @@ void serve_mysql(Conn* c) {
                 free(pk.p);
                 break;                                     // come MySQL: la connessione si chiude
             }
+            if (!db_user_conn_open(nu, why2, sizeof(why2))) { my_error(&o, why2); my_send(c, &o); free(pk.p); break; }
             bool chg_ok = true;
             if (!my_enter(s, ds)) chg_ok = false;
             else {
@@ -1402,6 +1405,7 @@ void serve_mysql(Conn* c) {
                 }
                 my_leave(s, ds);
             }
+            db_user_conn_close(chg_ok ? user : nu);        // la connessione resta contata per un utente solo
             if (chg_ok) {
                 snprintf(user, sizeof(user), "%s", nu);
                 if (s->procs) { mx_lock(&s->conn_mx); snprintf(s->procs[c->slot].user, sizeof(s->procs[c->slot].user), "%s", nu); mx_unlock(&s->conn_mx); }
@@ -1483,6 +1487,7 @@ void serve_mysql(Conn* c) {
     }
 done:
     if (s->procs) { mx_lock(&s->conn_mx); s->procs[c->slot].used = false; mx_unlock(&s->conn_mx); db_set_thread_cancel(NULL); }
+    db_user_conn_close(user);
     stmts_free(&stmts);
     mx_lock(&s->exec_mx);
     db_session_end(ds);                                    // una transazione lasciata aperta viene annullata

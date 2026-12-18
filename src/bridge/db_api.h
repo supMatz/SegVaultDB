@@ -426,6 +426,9 @@ void         db_prepared_counts(unsigned long long* runs, unsigned long long* pa
 // caching_sha2_password, accesso veloce: 1 = giusto, 0 = sbagliato, -2 = serve la password in chiaro (db_login)
 int         db_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp, size_t rlen);
 bool        db_user_requires_ssl(const char* user);   // REQUIRE SSL: accesso solo su una connessione cifrata (P4.29)
+// MAX_CONNECTIONS_PER_HOUR / MAX_USER_CONNECTIONS (P4.29): una connessione aperta (false e il messaggio se oltre), chiusa
+bool        db_user_conn_open(const char* user, char* err, size_t errn);
+void        db_user_conn_close(const char* user);
 bool        db_user_has_native(const char* user);   // l'utente ha il verificatore mysql_native_password?
 bool        db_user_can_see(const char* user, const char* db, const char* table);
 bool        db_has_users(void);
