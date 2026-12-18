@@ -1468,7 +1468,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — admin schemas (`mysql`, `performance_schema`, `sys`) | ✗ only `information_schema` (P4.5) | ✓ | ✓ | ✓ |
 | DB — connection budget | ✓ 151 MySQL connections, separate from HTTP and SMTP (P2.16) | ✓ 151 `[not-verified]` | ✓ 151 `[not-verified]` | ✓ 151 `[not-verified]` |
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | ✓ phpMyAdmin 5.2.3 | ✓ phpMyAdmin / Adminer | ✗ n/d on pages read |
-| DB — backup and dump import | ✓ `BACKUP TO`, streaming `--import` / `--dump`; `--force` shows only the last error (P4.6) | Partial: server tools only | ✓ MySQLAutoBackup | ✓ automatic MySQL backup |
+| DB — backup and dump import | ✓ `BACKUP TO`, streaming `--import` / `--dump`; `--force` lists every failed statement (P4.6) | Partial: server tools only | ✓ MySQLAutoBackup | ✓ automatic MySQL backup |
 | **Web — PHP versions** | ✓ side by side, one version per site (P4.7) | Partial: one per installer | Partial: global switch | Partial: global switch |
 | Web — Xdebug toggle | ✓ (P4.8) | ✗ n/d | ✗ n/d | ✗ n/d |
 | Web — automatic virtual hosts / trusted HTTPS | ✓ `*.localhost`, `*.test`, local CA with one-click trust | ✗ manual vhosts | ✗ n/d | Partial: `*.test`, self-signed, trusted by hand |
@@ -1503,7 +1503,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P3.20** runs TSan and static analysis on the write lanes.~~ Done 2026-12-18.
 - **P1.25** fixes writers on the same table.
 - ~~**P3.19** adds fuzz targets for the six parsers.~~ Done 2026-12-18.
-- **P4.6** gets its review fixes: every import error is printed, and the `-d` trap is closed.
+- ~~**P4.6** gets its review fixes: every import error is printed, and the `-d` trap is closed.~~ Done 2026-12-18.
 
 *Why this order:* no release can go out while CI is red (rule: release only on green checks), and P3.17 is red at HEAD. The write lanes are new concurrent code, so TSan must cover them (P3.20) before P1.25 adds more locking. Fuzzing runs on parsers the v1.10 items will change.
 
@@ -1674,6 +1674,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     file corrotti. **Resta:** la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
     un import grande (alberi degli indici costruiti in memoria, P1.21).
   - **Review 2026-12-12:** `[code]` `segvault-server --import FILE --force` prints only the **last** error (`src/server/main.c:149`, `if (p.error[0]) fprintf(stderr, "import: %s\n", p.error);`) plus a count (`:150-151`); a dump with 40 refused statements (e.g. partitioned tables, P4.25) tells the user "40 errors" and shows one. Also a CLI trap seen during this audit: `-d` is the default **database name**, not the data directory (usage at `main.c:160-200`), so `segvault-server -d /some/dir --import x.sql` imports into the default `./data`. **Do:** print every error with its statement number and the first 80 characters of the statement (cap at 100 lines, then "… N more"), and refuse a `-d` value containing `/` or `\` with "did you mean the data directory? pass it as the last argument". **Done when:** a test imports a file with three bad statements under `--force` and stderr lists all three; `-d /tmp/x` exits non-zero with the hint.
+  - **Fatto (2026-12-18):** `SqlImportOptions.on_error` riceve ogni statement fallito ("statement N (near byte B):
+    errore -- primi 80 caratteri"); la CLI ne stampa fino a 100 e poi "... N more errors", `p->error` resta il primo
+    (GUI invariata). `-d` con `/` o `\` esce con 2 e il suggerimento. Test: tre errori sotto `--force` in
+    `tests/test_mysql_import.c` (79), `-d /tmp/x` nel target `make test`.
 - [x] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
   - **Where:** `src/server/server.h:48-49` (one `php_cgi` or one `php_fcgi` per server), `:17-23` (`SvSite` = name + target only), `src/server/fastcgi.c:452` (silent cap of 36 `-d` overrides per pool), `:714-716` (auto-detection knows `C:\xampp\php` and `C:\UniServerZ\core\php83`, not Laragon), `packaging/windows/get-php.cmd:10-13` (first of 8.5 / 8.4 / 8.3 that downloads, `…-latest.zip`, no SHA-256 check); documented limit `README.md:229-230`.
   - **Why:** XAMPP ships one PHP per installer (8.3.37, 8.4.28, 8.5.13 are separate downloads, apachefriends.org/download.html); UniServerZ switches 7.0–8.3 globally (SourceForge feature list); Laragon switches globally from "Menu > PHP > Version" and auto-adds the newest PHP (laragon.org/docs/multi-version; release 8.0.0). None documents a per-project version — real projects need it (a legacy WordPress on 8.2/8.3 next to a Laravel 12 app on 8.5; PHP 8.2 security support ends 31 Dec 2026 [not-verified: third-party guide forgekit.tools]).

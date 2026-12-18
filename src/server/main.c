@@ -135,8 +135,14 @@ static void import_progress(void* ud, const SqlImportProgress* p) {
     fprintf(stderr, "import: %.0f / %.0f MB (%.0f%%), %lld statements, %.1f MB/s\n", mb, tot,
             tot > 0 ? mb * 100.0 / tot : 100.0, p->statements, p->seconds > 0 ? mb / p->seconds : 0.0);
 }
+#define IMPORT_MAX_ERRORS 100
+static void import_error(void* ud, const char* msg) {
+    long long* n = ud;
+    if (++*n <= IMPORT_MAX_ERRORS) fprintf(stderr, "import: %s\n", msg);
+}
 static int run_import(const char* path, const char* db, bool force, long long from) {
     double last = -10;
+    long long shown = 0;
     SqlImportOptions o;
     memset(&o, 0, sizeof(o));
     o.database = db;
@@ -144,9 +150,12 @@ static int run_import(const char* path, const char* db, bool force, long long fr
     o.start_statement = from;
     o.progress = import_progress;
     o.ud = &last;
+    o.on_error = import_error;
+    o.error_ud = &shown;
     SqlImportProgress p;
     bool ok = sql_import_file(path, &o, &p);
-    if (p.error[0]) fprintf(stderr, "import: %s\n", p.error);
+    if (shown > IMPORT_MAX_ERRORS) fprintf(stderr, "import: ... %lld more errors\n", shown - IMPORT_MAX_ERRORS);
+    else if (!shown && p.error[0]) fprintf(stderr, "import: %s\n", p.error);   // errori fuori dagli statement (memoria, file)
     fprintf(stderr, "import %s: %lld statements%s, %lld rows, %lld errors, %lld skipped, %.1f s\n", ok ? "done" : "stopped",
             p.statements, p.mysql_dump ? " (MySQL dump)" : "", p.rows, p.errors, p.skipped, p.seconds);
     if (p.resumed) fprintf(stderr, "import: %lld statements before %lld not run again (USE / SET applied)\n", p.resumed, from);
@@ -413,6 +422,11 @@ static int parse_args(MainOpts* o, int argc, char** argv) {
 // controlli e valori dedotti dalle opzioni (PHP, siti, backup, token); -1 = si prosegue
 static int check_args(MainOpts* o) {
     if (o->cfg.port < 0 || o->cfg.port > 65535) { fprintf(stderr, "invalid port\n"); return 2; }
+    if (o->cfg.default_db && strpbrk(o->cfg.default_db, "/\\")) {   // -d è il database, non la cartella dei dati
+        fprintf(stderr, "-d %s: -d is a database name; did you mean the data directory? pass it as the last argument\n",
+                o->cfg.default_db);
+        return 2;
+    }
     if (o->php_arg && o->cfg.php_fcgi) { fprintf(stderr, "use either --php or --php-fcgi\n"); return 2; }
     if ((o->php_arg || o->cfg.php_fcgi) && !o->cfg.static_dir && !o->cfg.n_sites) { fprintf(stderr, "PHP runs the files of the web folder: add --static DIR\n"); return 2; }
     if (o->php_arg) {

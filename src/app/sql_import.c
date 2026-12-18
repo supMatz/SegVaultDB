@@ -53,14 +53,15 @@ static bool run(Imp* m, const char* sql) {
     QueryResult* r = db_execute(sql);
     bool ok = r && r->success;
     if (r && ok) m->p->rows += r->rows_affected;
-    if (!ok && !m->p->error[0]) {
-        char head[160];
-        size_t l = strlen(sql);
-        snprintf(head, sizeof(head), "%.*s%s", (int)(l < 120 ? l : 120), sql, l > 120 ? "..." : "");
+    if (!ok && (!m->p->error[0] || m->opt->on_error)) {
+        size_t l = strlen(sql), w = m->opt->on_error ? 80 : 120;   // la CLI ne stampa fino a 100: righe più corte
+        char head[160], msg[sizeof(m->p->error)];
+        snprintf(head, sizeof(head), "%.*s%s", (int)(l < w ? l : w), sql, l > w ? "..." : "");
         for (char* c = head; *c; c++) if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
-        snprintf(m->p->error, sizeof(m->p->error), "statement %lld (near byte %lld): %.400s -- %s", m->index,
-                 m->pos, r ? r->error : "out of memory", head);
-        m->p->failed_at = m->index;
+        snprintf(msg, sizeof(msg), "statement %lld (near byte %lld): %.400s -- %s", m->index, m->pos,
+                 r ? r->error : "out of memory", head);
+        if (!m->p->error[0]) { memcpy(m->p->error, msg, sizeof(msg)); m->p->failed_at = m->index; }
+        if (m->opt->on_error) m->opt->on_error(m->opt->error_ud, msg);
     }
     db_result_free(r);
     return ok;

@@ -32,6 +32,9 @@ typedef struct {
 // chiamata dopo ogni blocco letto (circa ogni MB) e alla fine
 typedef void (*SqlImportProgressFn)(void* ud, const SqlImportProgress* p);
 
+// chiamata a ogni statement fallito: "statement N (near byte B): messaggio -- primi 80 caratteri"
+typedef void (*SqlImportErrorFn)(void* ud, const char* msg);
+
 typedef struct {
     const char* database;       // USE prima di cominciare (NULL / "" = il database corrente)
     bool        force;          // continua dopo un errore (come mysql --force); altrimenti si ferma al primo
@@ -41,6 +44,8 @@ typedef struct {
     SqlImportProgressFn progress;
     void*       ud;
     atomic_int* cancel;         // != 0: ci si ferma al prossimo statement
+    SqlImportErrorFn on_error;  // NULL = solo il primo errore, in p->error
+    void*       error_ud;
 } SqlImportOptions;
 
 // true se tutto è andato bene (con force: anche con errori, contati in p->errors). Esegue con db_execute

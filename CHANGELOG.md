@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- `segvault-server --import FILE --force` stampa ogni statement fallito (numero, posizione, errore, primi 80
+  caratteri), fino a 100 righe e poi "... N more errors"; prima si vedeva solo il primo con il conteggio (P4.6).
+- `-d` con una `/` o una `\` viene rifiutato: è il nome del database, non la cartella dei dati, che va come
+  ultimo argomento (prima `-d /cartella --import x.sql` importava in `./data`).
+
 ## 1.11.0 — 2026-12-18
 
 Release notes: [docs/release-notes-v1.11.0.md](docs/release-notes-v1.11.0.md). Account come in MySQL (ruoli, permessi

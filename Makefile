@@ -180,7 +180,7 @@ SQL_TEST_SRCS = tests/test_sql.c $(ENGINE_SRCS)
 
 EXAMPLES_TEST_SRCS = tests/test_examples.c src/app/sql_text.c $(ENGINE_SRCS)
 
-test: test_engine test_btree test_sites test_devtools test_migrate test_i18n test_sql test_mysql test_examples test_server test_web test_mail test_redis test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_schema_view test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_binlog_rows test_export test_durability test_h2 test_decimal test_platform test_strbuf
+test: test_engine test_btree test_sites test_devtools test_migrate test_i18n test_sql test_mysql test_examples test_server test_web test_mail test_redis test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_schema_view test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_binlog_rows test_export test_durability test_h2 test_decimal test_platform test_strbuf segvault-server
 	./test_btree
 	./test_engine
 	./test_sql
@@ -216,6 +216,7 @@ test: test_engine test_btree test_sites test_devtools test_migrate test_i18n tes
 	./test_decimal build-test-decimal.txt 10000 && python3 tests/check_decimal.py build-test-decimal.txt
 	./test_platform
 	./test_strbuf
+	out=$$(timeout 10 ./segvault-server -d /tmp/x 2>&1); test $$? = 2 && echo "$$out" | grep -q 'did you mean the data directory'
 
 # piattaforma X11 (metodo di input, scala): senza display si salta da solo
 # l'editor SQL senza finestra (piattaforma finta nel test): dump grandi, limite di 16 MB, annulla, tempo di disegno

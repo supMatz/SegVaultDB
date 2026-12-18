@@ -181,6 +181,13 @@ static bool same_as_whole(const char* text, size_t chunk) {
     free(got);
     return ok;
 }
+typedef struct { int n; char msg[3][700]; } ImpErrs;
+static void collect_err(void* ud, const char* msg) {
+    ImpErrs* e = ud;
+    if (e->n < 3) snprintf(e->msg[e->n], sizeof(e->msg[0]), "%s", msg);
+    e->n++;
+}
+
 static void write_file(const char* path, const char* text) {
     FILE* f = fopen(path, "wb");
     if (f) { fputs(text, f); fclose(f); }
@@ -222,6 +229,21 @@ static void streaming_tests(void) {
     ok = sql_import_file("imp1.sql", &o, &p);
     CHECK(ok && p.errors == 1 && p.statements == 8, "--force goes on (ok %d, errors %lld, statements %lld)", ok, p.errors, p.statements);
     CHECK(!strcmp(scalar("SELECT COUNT(*) FROM imp.t"), "5"), "row after the error imported: %s", scalar("SELECT COUNT(*) FROM imp.t"));
+    // --force: ogni errore arriva a on_error (la CLI li stampa tutti, fino a 100)
+    write_file("imp_bad.sql", "CREATE TABLE b (a INT);\nINSERT INTO nope VALUES (1);\nINSERT INTO b VALUES (1);\n"
+                              "SELEKT 1;\nINSERT INTO b VALUES (2);\nDROP TABLE missing_one;\n");
+    ImpErrs ie = {0};
+    o.database = "impbad";
+    o.on_error = collect_err;
+    o.error_ud = &ie;
+    ok = sql_import_file("imp_bad.sql", &o, &p);
+    CHECK(ok && p.errors == 3 && ie.n == 3, "three errors reported (ok %d, errors %lld, callbacks %d)", ok, p.errors, ie.n);
+    CHECK(strstr(ie.msg[0], "statement 2") && strstr(ie.msg[0], "nope") && strstr(ie.msg[1], "statement 4") &&
+          strstr(ie.msg[1], "SELEKT") && strstr(ie.msg[2], "statement 6") && strstr(ie.msg[2], "missing_one"),
+          "each error names its statement: %s | %s | %s", ie.msg[0], ie.msg[1], ie.msg[2]);
+    CHECK(strstr(p.error, "statement 2"), "p->error keeps the first: %s", p.error);
+    o.on_error = NULL;
+    o.error_ud = NULL;
     // script normale (non un dump): SET resta, BEGIN / COMMIT del file rispettati
     write_file("imp2.sql", "CREATE TABLE s (a INT);\nSET @x = 41;\nBEGIN;\nINSERT INTO s VALUES (@x + 1);\nROLLBACK;\nINSERT INTO s VALUES (@x)");
     o.force = false;
