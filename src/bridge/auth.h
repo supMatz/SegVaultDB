@@ -72,6 +72,7 @@ bool auth_check(const char* user, const struct ASTNode* stmt, const char* cur_db
 bool     auth_login(const char* user, const char* password);
 bool     auth_user_exists(const char* user);
 bool     auth_is_admin(const char* user);
+bool     auth_is_role(const char* user);      // CREATE ROLE: non entra mai, non conta come utente
 // login in due tempi: sale e hash copiati (sotto il lock del motore), poi l'hash lento calcolato fuori
 bool     auth_user_secret(const char* user, char salt[33], char hash[AUTH_HASH_MAX]);
 bool     auth_password_matches(const char* salt, const char* hash, const char* password);

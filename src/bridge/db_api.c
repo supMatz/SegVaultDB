@@ -2391,13 +2391,18 @@ bool db_user_can_see(const char* user, const char* db, const char* table) {
     return r;
 }
 
+static bool login_users(void) {   // i ruoli non entrano: solo ruoli = nessun utente (resta la modalità aperta)
+    for (int i = 0; i < auth_user_count(); i++) if (!auth_is_role(auth_user_name(i))) return true;
+    return false;
+}
+
 bool db_endpoint_runas(const char* db, const char* definer, char* user_out, size_t un, bool* may_public,
                        char* err, size_t errn) {
     user_out[0] = '\0';
     *may_public = true;
     db_lock();
     bool ok = true;
-    if (auth_user_count() == 0) {}                     // nessun utente: tutti hanno tutti i permessi
+    if (!login_users()) {}                             // nessun utente: tutti hanno tutti i permessi
     else if (definer && definer[0]) {                  // salvato da un utente: i suoi permessi
         if (!auth_user_exists(definer)) {
             snprintf(err, errn, "the user who saved this endpoint ('%.63s') no longer exists", definer);
@@ -2478,7 +2483,7 @@ void db_sync_tick(void) {
 
 bool db_has_users(void) {
     DB_LOCK_SAFE();
-    bool r = auth_user_count() > 0;
+    bool r = login_users();
     db_unlock();
     return r;
 }
@@ -2488,6 +2493,7 @@ int db_list_users(DbUserInfo* out, int max) {
     int n = 0;
     for (int i = 0; i < auth_user_count() && n < max; i++) {
         const char* u = auth_user_name(i);
+        if (auth_is_role(u)) continue;             // shortcut: la GUI non mostra i ruoli (si gestiscono in SQL)
         sv_strlcpy(out[n].name, sizeof(out[n].name), u);
         out[n].admin = auth_is_admin(u);
         n++;

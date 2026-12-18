@@ -613,6 +613,60 @@ int main(void) {
         CHECK(ok("USE shop") && ok("DROP TABLE ct") && ok("DROP USER cu"), "column cleanup: %s", g_err);
     }
 
+    // Ruoli (P4.29): CREATE ROLE, GRANT ruolo TO utente, sempre tutti attivi, annidati fino a 4
+    {
+        db_set_user(NULL);
+        CHECK(ok("USE shop") && ok("CREATE ROLE lettore, 'scrittore'") && ok("CREATE USER ru IDENTIFIED BY 'ru-pass1'"),
+              "create roles: %s", g_err);
+        CHECK(!ok("CREATE ROLE lettore") && strstr(g_err, "already exists") && ok("CREATE ROLE IF NOT EXISTS lettore") &&
+              !ok("CREATE ROLE ru") && strstr(g_err, "already a user") && !ok("CREATE ROLE IF lettore") &&
+              !ok("DROP ROLE ru") && strstr(g_err, "DROP USER") && !ok("DROP ROLE fantasma") && ok("DROP ROLE IF EXISTS fantasma"),
+              "role DDL errors: %s", g_err);
+        CHECK(!ok("CREATE ROLE a1, a1x x") && !auth_user_exists("a1"), "bad statement creates nothing");
+        CHECK(!db_login("lettore", "") && !db_login("lettore", "-") && auth_is_role("lettore") && !auth_is_role("ru"),
+              "a role cannot log in");
+        CHECK(!ok("ALTER USER lettore IDENTIFIED BY 'nuova-pw'") && strstr(g_err, "is a role") &&
+              !ok("CREATE USER lettore IDENTIFIED BY 'nuova-pw'"), "roles get no password: %s", g_err);
+        CHECK(ok("GRANT SELECT ON shop.prodotto TO lettore") && ok("GRANT INSERT ON shop.ordine TO scrittore") &&
+              !ok("GRANT ALL ON *.* TO lettore WITH GRANT OPTION") && strstr(g_err, "GRANT OPTION"),
+              "privileges on roles: %s", g_err);
+        CHECK(ok("GRANT lettore TO ru") && ok("GRANT lettore TO ru") && !ok("GRANT nessuno TO ru") && !ok("GRANT ru TO lettore") &&
+              !ok("GRANT lettore TO nessuno") && !ok("GRANT SELECT TO ru") && strstr(g_err, "Expected ON") &&
+              !ok("GRANT lettore TO ru WITH ADMIN OPTION"), "grant role: %s", g_err);
+        db_set_user("ru");
+        CHECK(ok("USE shop") && rows("SELECT * FROM prodotto") == 2 && denied("INSERT INTO ordine VALUES (9, 1, 1)") &&
+              denied("SELECT * FROM segreto"), "privileges come from the role: %s", g_err);
+        CHECK(ok("SET ROLE ALL") && ok("SET ROLE DEFAULT") && ok("SET DEFAULT ROLE ALL TO CURRENT_USER") &&
+              !ok("SET ROLE lettore") && denied("SET DEFAULT ROLE ALL TO anna") && denied("GRANT scrittore TO ru"),
+              "SET ROLE: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("GRANT scrittore TO lettore"), "nested role: %s", g_err);
+        CHECK(!ok("GRANT lettore TO scrittore") && strstr(g_err, "cycle") && !ok("GRANT lettore TO lettore"), "cycle refused: %s", g_err);
+        CHECK(ok("CREATE ROLE r3, r4, r5") && ok("GRANT r3 TO scrittore") && ok("GRANT r4 TO r3") &&
+              !ok("GRANT r5 TO r4") && strstr(g_err, "4 deep"), "chain too deep: %s", g_err);
+        CHECK(has_row("SHOW GRANTS FOR ru", "GRANT `lettore` TO ru") && has_row("SHOW GRANTS FOR lettore", "GRANT `scrittore` TO lettore") &&
+              has_row("SHOW USERS", "yes"), "SHOW GRANTS role rows: %s", g_err);
+        db_set_user("ru");
+        CHECK(ok("USE shop") && ok("INSERT INTO ordine VALUES (9, 1, 1)"), "privilege through two roles: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("RENAME USER lettore TO lettura") && has_row("SHOW GRANTS FOR ru", "GRANT `lettura` TO ru"), "rename a role: %s", g_err);
+        db_shutdown();
+        CHECK(db_init("sv_auth_test") && has_row("SHOW GRANTS FOR ru", "GRANT `lettura` TO ru") && auth_is_role("lettura") &&
+              !db_login("lettura", "-"), "roles survive a restart: %s", g_err);
+        CHECK(ok("REVOKE lettura FROM ru") && ok("REVOKE lettura FROM ru"), "revoke role: %s", g_err);
+        db_set_user("ru");
+        CHECK(denied("USE shop") && denied("SELECT * FROM shop.prodotto"), "revoked role: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("GRANT r4 TO ru") && ok("DROP ROLE r4, r5") && !has_row("SHOW GRANTS FOR ru", "r4") &&
+              !has_row("SHOW GRANTS FOR r3", "r4"), "DROP ROLE removes it from its holders: %s", g_err);
+        CHECK(ok("DROP ROLE lettura, scrittore, r3") && ok("DROP USER ru"), "roles cleanup: %s", g_err);
+    }
+
+    // Solo ruoli e nessun utente: resta la modalità aperta
+    db_shutdown();
+    if (system("rm -rf sv_auth_test && mkdir -p sv_auth_test") != 0) return 1;
+    CHECK(db_init("sv_auth_test") && ok("CREATE ROLE solo") && !db_has_users(), "roles alone keep open mode: %s", g_err);
+
     db_shutdown();
     if (system("rm -rf sv_auth_test")) {}
     if (g_fail) { printf("auth tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

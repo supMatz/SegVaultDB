@@ -266,9 +266,13 @@ typedef struct { char name[64], salt[33], hash[AUTH_HASH_MAX], native[41]; bool 
                  // P4.29: MAX_QUERIES_PER_HOUR, MAX_UPDATES_PER_HOUR, MAX_CONNECTIONS_PER_HOUR, MAX_USER_CONNECTIONS
                  // (0 = nessun limite). I contatori sono solo in memoria, come in MySQL, e atomici: le letture
                  // parallele contano senza il motore in esclusiva
-                 unsigned lim[4]; atomic_uint used[3]; atomic_llong win; atomic_int conns; } User;
-// P4.29: ACCOUNT LOCK, PASSWORD EXPIRE, REQUIRE SSL (sesto campo della riga "user"; le versioni vecchie lo ignorano)
-enum { UF_LOCKED = 1u, UF_EXPIRED = 2u, UF_SSL = 4u, UF_ALL = 7u };
+                 unsigned lim[4]; atomic_uint used[3]; atomic_llong win; atomic_int conns;
+                 char (*roles)[64]; int nroles; } User;   // P4.29: GRANT r TO u, i ruoli sono utenti con UF_ROLE
+// P4.29: ACCOUNT LOCK, PASSWORD EXPIRE, REQUIRE SSL (sesto campo della riga "user"; le versioni vecchie lo ignorano).
+// UF_ROLE: CREATE ROLE, sempre anche UF_LOCKED (un binario vecchio vede un utente bloccato, il lato sicuro)
+enum { UF_LOCKED = 1u, UF_EXPIRED = 2u, UF_SSL = 4u, UF_ROLE = 8u, UF_ALL = 15u };
+#define ROLE_DEPTH 4   // ruoli dentro ruoli: GRANT rifiuta catene più lunghe e i giri chiusi (a -> b -> a)
+#define NO_LOGIN (UF_LOCKED | UF_ROLE)   // un ruolo non entra mai, anche se un file a mano togliesse UF_LOCKED
 #define EXPIRED_MSG "You must reset your password using ALTER USER statement before executing this statement."
 
 
@@ -333,6 +337,7 @@ static bool save_users(void) {
             name_encode(u->cg[k].col, cl, sizeof(cl));
             fprintf(f, "colpriv %s %s %s %s %u\n", u->name, db, tb, cl, u->cg[k].privs);
         }
+        for (int k = 0; k < u->nroles; k++) fprintf(f, "role %s %s\n", u->name, u->roles[k]);   // i binari vecchi la saltano
     }
     // ultima riga: il numero di utenti. Un file troncato si riconosce (senza utenti tutti sarebbero root)
     fprintf(f, "end %d\n", g_nusers);
@@ -351,6 +356,33 @@ static User* add_user(const char* name) {
     memset(u, 0, sizeof(*u));
     snprintf(u->name, sizeof(u->name), "%.63s", name);
     return u;
+}
+
+static bool has_role(const User* u, const char* r) {
+    for (int k = 0; k < u->nroles; k++) if (!strcasecmp(u->roles[k], r)) return true;
+    return false;
+}
+static bool add_role(User* u, const char* r) {
+    if (has_role(u, r)) return true;
+    char (*n)[64] = sv_realloc(u->roles, sizeof(*n) * (size_t)(u->nroles + 1));
+    if (!n) return false;
+    u->roles = n;
+    snprintf(n[u->nroles++], 64, "%.63s", r);
+    return true;
+}
+static void drop_role(User* u, const char* r) {
+    for (int k = 0; k < u->nroles; k++)
+        if (!strcasecmp(u->roles[k], r)) { memcpy(u->roles[k], u->roles[--u->nroles], 64); return; }
+}
+// DROP USER / DROP ROLE: chi aveva quel ruolo lo perde
+static void remove_user(User* us) {
+    char gone[64];
+    memcpy(gone, us->name, sizeof(gone));
+    free(us->g);
+    free(us->cg);
+    free(us->roles);
+    *us = g_users[--g_nusers];
+    for (int i = 0; i < g_nusers; i++) drop_role(&g_users[i], gone);
 }
 
 static char g_auth_err[300];
@@ -427,6 +459,9 @@ bool auth_init(const char* data_dir) {
             if (!u || !pr || (pr & ~AUTH_COL_PRIVS) || !name_decode(gb, SV_MAX_NAME_LEN) || !name_decode(gc, SV_MAX_NAME_LEN)
                 || !name_decode(gd, SV_MAX_NAME_LEN) || !set_col_grant(u, gb, gc, gd, pr, 0))
                 fprintf(stderr, "[SegVault] users file: ignoring an unreadable column permission line for '%.63s'\n", a);
+        } else if (!strncmp(line, "role ", 5)) {
+            User* u = sscanf(line + 5, "%63s %63s", a, b) == 2 ? find_user(a) : NULL;
+            if (!u || !add_role(u, b)) fprintf(stderr, "[SegVault] users file: ignoring an unreadable role line for '%.63s'\n", a);
         }
         (void)d;
     }
@@ -442,7 +477,7 @@ bool auth_init(const char* data_dir) {
 }
 
 void auth_shutdown(void) {
-    for (int i = 0; i < g_nusers; i++) { free(g_users[i].g); free(g_users[i].cg); }
+    for (int i = 0; i < g_nusers; i++) { free(g_users[i].g); free(g_users[i].cg); free(g_users[i].roles); }
     free(g_users);
     g_users = NULL;
     g_nusers = 0;
@@ -450,12 +485,13 @@ void auth_shutdown(void) {
 
 bool auth_user_exists(const char* user) { return find_user(user) != NULL; }
 bool auth_is_admin(const char* user) { User* u = find_user(user); return u && u->admin; }
+bool auth_is_role(const char* user) { User* u = find_user(user); return u && (u->flags & UF_ROLE); }
 int  auth_user_count(void) { return g_nusers; }
 const char* auth_user_name(int i) { return i >= 0 && i < g_nusers ? g_users[i].name : NULL; }
 
 int auth_login_native(const char* user, const uint8_t scramble[20], const uint8_t* resp, size_t rlen) {
     User* u = find_user(user);
-    if (!u || (u->flags & UF_LOCKED)) return 0;   // bloccato: lo stesso "access denied" di una password sbagliata
+    if (!u || (u->flags & NO_LOGIN)) return 0;   // bloccato: lo stesso "access denied" di una password sbagliata
     if (!u->native[0]) return -1;
     uint8_t stored[20];
     for (int i = 0; i < 20; i++) {
@@ -473,7 +509,7 @@ bool auth_login(const char* user, const char* password) {
 
 bool auth_user_secret(const char* user, char salt[33], char hash[AUTH_HASH_MAX]) {
     User* u = find_user(user);
-    if (!u || (u->flags & UF_LOCKED)) return false;
+    if (!u || (u->flags & NO_LOGIN)) return false;
     memcpy(salt, u->salt, 33);
     memcpy(hash, u->hash, AUTH_HASH_MAX);
     return true;
@@ -524,7 +560,7 @@ bool auth_password_verified(const char* user, const char* salt, const char* hash
 int auth_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp, size_t rlen) {
     User* u = find_user(user);
     if (!u || !u->has_sha2) return -2;            // utente sconosciuto: stesso percorso (nessun indizio dai tempi)
-    if (u->flags & UF_LOCKED) return 0;
+    if (u->flags & NO_LOGIN) return 0;
     return auth_sha2_check(u->sha2, nonce, resp, rlen) ? 1 : 0;
 }
 
@@ -582,10 +618,12 @@ void auth_conn_close(const char* user) {
 
 unsigned long auth_users_version(void) { return g_users_version; }   // cambia a ogni modifica degli utenti
 
-unsigned auth_privs(const char* user, const char* db, const char* table) {
-    if (!user || !user[0]) return AUTH_ALL;
-    User* u = find_user(user);
-    if (!u) return 0;
+// i permessi effettivi sono quelli dell'utente più quelli dei suoi ruoli (tutti attivi: niente SET ROLE)
+#define EACH_ROLE(u, depth, r) \
+    for (int ri_ = 0; (depth) < ROLE_DEPTH && ri_ < (u)->nroles; ri_++) \
+        for (const User* r = find_user((u)->roles[ri_]); r && (r->flags & UF_ROLE); r = NULL)
+
+static unsigned privs_of(const User* u, const char* db, const char* table, int depth) {
     if (u->admin) return AUTH_ALL;
     unsigned p = 0;
     for (int k = 0; k < u->ng; k++) {
@@ -594,18 +632,28 @@ unsigned auth_privs(const char* user, const char* db, const char* table) {
         bool tok = !strcmp(g->table, "*") || (table && strcmp(table, "*") && !strcasecmp(g->table, table));
         if (dbok && tok) p |= g->privs;
     }
+    EACH_ROLE(u, depth, r) p |= privs_of(r, db, table, depth + 1);
     return p;
+}
+unsigned auth_privs(const char* user, const char* db, const char* table) {
+    if (!user || !user[0]) return AUTH_ALL;
+    User* u = find_user(user);
+    return u ? privs_of(u, db, table, 0) : 0;
 }
 
 // permessi sulle colonne (solo quelli dati per colonna: chi chiama guarda prima la tabella)
-unsigned auth_col_privs(const char* user, const char* db, const char* table, const char* col) {
-    User* u = user && user[0] ? find_user(user) : NULL;
+static unsigned col_privs_of(const User* u, const char* db, const char* table, const char* col, int depth) {
     unsigned p = 0;
-    for (int k = 0; u && k < u->ncg; k++) {
+    for (int k = 0; k < u->ncg; k++) {
         const ColGrant* g = &u->cg[k];
         if (!strcasecmp(g->db, db) && !strcasecmp(g->table, table) && (!col || !strcasecmp(g->col, col))) p |= g->privs;
     }
+    EACH_ROLE(u, depth, r) p |= col_privs_of(r, db, table, col, depth + 1);
     return p;
+}
+unsigned auth_col_privs(const char* user, const char* db, const char* table, const char* col) {
+    User* u = user && user[0] ? find_user(user) : NULL;
+    return u ? col_privs_of(u, db, table, col, 0) : 0;
 }
 unsigned auth_col_any(const char* user, const char* db, const char* table) { return auth_col_privs(user, db, table, NULL); }
 
@@ -630,28 +678,36 @@ bool auth_grant_at(const char* user, int i, char* db, char* table, unsigned* pri
 }
 
 // qualche permesso nel database (anche solo su una tabella)?
-static bool any_in_db(const char* user, const char* db) {
-    if (!user || !user[0]) return true;
-    User* u = find_user(user);
-    if (!u) return false;
+static bool any_of(const User* u, const char* db, int depth) {
     if (u->admin) return true;
     for (int k = 0; k < u->ng; k++)
         if (u->g[k].privs && (!strcmp(u->g[k].db, "*") || !strcasecmp(u->g[k].db, db))) return true;
     for (int k = 0; k < u->ncg; k++) if (!strcasecmp(u->cg[k].db, db)) return true;
+    EACH_ROLE(u, depth, r) if (any_of(r, db, depth + 1)) return true;
     return false;
+}
+static bool any_in_db(const char* user, const char* db) {
+    if (!user || !user[0]) return true;
+    User* u = find_user(user);
+    return u && any_of(u, db, 0);
 }
 
 bool auth_can_see_db(const char* user, const char* db) { return any_in_db(user, db); }
 
 // il permesso bit su qualcosa del database db, anche su una sola tabella (EXECUTE, LOCK TABLES: non riguardano una
 // tabella); le grant su una routine valgono solo per quella
-static bool bit_in_db(const char* user, const char* db, unsigned bit) {
-    User* u = user && user[0] ? find_user(user) : NULL;
-    if (!user || !user[0] || (u && u->admin)) return true;
-    for (int k = 0; u && k < u->ng; k++)
+static bool bit_of(const User* u, const char* db, unsigned bit, int depth) {
+    if (u->admin) return true;
+    for (int k = 0; k < u->ng; k++)
         if ((u->g[k].privs & bit) && !is_routine_grant(u->g[k].table) && (!strcmp(u->g[k].db, "*") || !strcasecmp(u->g[k].db, db)))
             return true;
+    EACH_ROLE(u, depth, r) if (bit_of(r, db, bit, depth + 1)) return true;
     return false;
+}
+static bool bit_in_db(const char* user, const char* db, unsigned bit) {
+    if (!user || !user[0]) return true;
+    User* u = find_user(user);
+    return u && bit_of(u, db, bit, 0);
 }
 
 bool auth_routine_ok(const char* user, const char* db, const char* name, bool is_function, unsigned priv) {
@@ -913,6 +969,11 @@ static void grant_rows(QueryResult* r, const User* u) {
         const char* v[1] = { line };
         res_row(r, v);
     }
+    for (int k = 0; k < u->nroles; k++) {          // una riga per ruolo (MySQL le unisce): rieseguibili così come sono
+        snprintf(line, sizeof(line), "GRANT `%s` TO %s", u->roles[k], u->name);
+        const char* v[1] = { line };
+        res_row(r, v);
+    }
 }
 
 // ── operazioni tipizzate (CR-M11): le istruzioni SQL qui sotto e le db_user_* / db_grant di db_api.h passano da
@@ -938,6 +999,7 @@ static bool user_apply(const char* session_user, const char* name, bool create, 
     if (o->pw && strlen(o->pw) >= 256) return deny(err, errn, "The password is too long (up to 255 bytes)");
     if (self && o->lock == 1) return deny(err, errn, "You cannot lock your own user");
     User* us = find_user(name);
+    if (us && (us->flags & UF_ROLE)) { snprintf(err, errn, "'%.63s' is a role: roles cannot log in", name); return false; }
     if (create && us) { if (if_not_exists) return true; snprintf(err, errn, "User '%.63s' already exists", name); return false; }
     if (!create && !us) { snprintf(err, errn, "User '%.63s' does not exist", name); return false; }
     char salt[33];
@@ -981,9 +1043,7 @@ bool auth_user_drop(const char* session_user, const char* name, bool if_exists, 
     User* us = find_user(name);
     if (!us) { if (if_exists) return true; snprintf(err, errn, "User '%.63s' does not exist", name); return false; }
     if (session_user && !strcasecmp(session_user, name)) return deny(err, errn, "You cannot drop your own user");
-    free(us->g);
-    free(us->cg);
-    *us = g_users[--g_nusers];
+    remove_user(us);   // anche un ruolo, come MySQL
     return save_users() || deny(err, errn, "Cannot write the users file");
 }
 
@@ -1013,6 +1073,7 @@ bool auth_grant(const char* session_user, bool grant, unsigned privs, const char
     if (!us) { snprintf(err, errn, "User '%.63s' does not exist: CREATE USER first", name); return false; }
     if (option) {
         if (strcmp(db, "*") || strcmp(table, "*")) return deny(err, errn, "GRANT OPTION applies to *.* only");
+        if (grant && (us->flags & UF_ROLE)) return deny(err, errn, "A role cannot hold GRANT OPTION: give it to the user");
         if (!grant && session_user && !strcasecmp(session_user, name)) return deny(err, errn, "You cannot remove your own administrator rights");
         us->admin = grant;
     }
@@ -1122,7 +1183,97 @@ static bool rename_users(Cur* c, const char* session_user, char* err, size_t err
         if (taken && strcasecmp(from[i], to[i])) { snprintf(err, errn, "User '%.63s' already exists", to[i]); return false; }
         if (session_user && !strcasecmp(session_user, from[i])) return deny(err, errn, "You cannot rename your own user");
     }
-    for (int i = 0; i < n; i++) sv_strlcpy(find_user(from[i])->name, sizeof(g_users[0].name), to[i]);
+    for (int i = 0; i < n; i++) {
+        sv_strlcpy(find_user(from[i])->name, sizeof(g_users[0].name), to[i]);
+        for (int k = 0; k < g_nusers; k++)            // GRANT r TO u segue il nuovo nome del ruolo
+            for (int j = 0; j < g_users[k].nroles; j++)
+                if (!strcasecmp(g_users[k].roles[j], from[i])) sv_strlcpy(g_users[k].roles[j], 64, to[i]);
+    }
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
+// CREATE ROLE [IF NOT EXISTS] r [, r2 ...] | DROP ROLE [IF EXISTS] r [, r2 ...]: tutto o niente
+static bool role_ddl(Cur* c, bool create, char* err, size_t errn) {
+    enum { MAXR = 32 };
+    char rn[MAXR][SV_MAX_NAME_LEN];
+    int n = 0;
+    bool if_ = false;
+    if (word(c, "IF")) {
+        if ((create && !word(c, "NOT")) || !word(c, "EXISTS")) return deny(err, errn, create ? "Expected IF NOT EXISTS" : "Expected IF EXISTS");
+        if_ = true;
+    }
+    do {
+        if (n == MAXR) return deny(err, errn, "Too many roles in one statement (up to 32)");
+        if (!name(c, rn[n], sizeof(rn[n])) || !valid_user_name(rn[n])) return deny(err, errn, "Expected a role name (letters, digits, _ . -)");
+        n++;
+    } while (tk(c) && tk(c)->type == TOK_COMMA && ++c->i);
+    if (!at_end(c)) return deny(err, errn, "Unexpected text after the role names");
+    for (int i = 0; i < n; i++) {
+        User* us = find_user(rn[i]);
+        if (create && us && !if_) { snprintf(err, errn, us->flags & UF_ROLE ? "Role '%.63s' already exists" : "'%.63s' is already a user", rn[i]); return false; }
+        if (!create && !us && !if_) { snprintf(err, errn, "Role '%.63s' does not exist", rn[i]); return false; }
+        if (!create && us && !(us->flags & UF_ROLE)) { snprintf(err, errn, "'%.63s' is a user, not a role: use DROP USER", rn[i]); return false; }
+    }
+    for (int i = 0; i < n; i++) {
+        User* us = find_user(rn[i]);
+        if (!create) { if (us) remove_user(us); continue; }
+        if (us) continue;                              // IF NOT EXISTS
+        if (!(us = add_user(rn[i]))) { save_users(); return deny(err, errn, "Out of memory"); }
+        snprintf(us->salt, sizeof(us->salt), "-");     // nessuna password combacia: "-" non è un hash
+        snprintf(us->hash, sizeof(us->hash), "-");
+        us->flags = UF_ROLE | UF_LOCKED;
+    }
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
+// a arriva a b seguendo i ruoli (anche a == b)? Il limite di profondità chiude i giri scritti a mano nel file
+static bool reaches(const User* a, const char* b, int depth) {
+    if (!strcasecmp(a->name, b)) return true;
+    EACH_ROLE(a, depth, r) if (reaches(r, b, depth + 1)) return true;
+    return false;
+}
+static int below(const User* u, int depth) {      // archi più lunghi sotto u (al più ROLE_DEPTH: basta per dire "troppo")
+    int best = 0;
+    EACH_ROLE(u, depth, r) { int b = 1 + below(r, depth + 1); if (b > best) best = b; }
+    return best;
+}
+static int above(const char* name, int depth) {   // archi più lunghi da un utente fino a name
+    int best = 0;
+    for (int i = 0; depth < ROLE_DEPTH && i < g_nusers; i++)
+        if (has_role(&g_users[i], name)) { int a = 1 + above(g_users[i].name, depth + 1); if (a > best) best = a; }
+    return best;
+}
+
+// GRANT r [, r2] TO u [, u2] | REVOKE r [, r2] FROM u [, u2]: tutto o niente (un errore toglie le coppie già date)
+enum { MAX_ROLE_LIST = 16 };
+static bool role_grant(bool grant, char (*rn)[SV_MAX_NAME_LEN], int nr, char (*un)[SV_MAX_NAME_LEN], int nu, char* err, size_t errn) {
+    for (int i = 0; i < nr; i++) {
+        bool priv = !strcasecmp(rn[i], "ALL");
+        for (int p = 0; p < AUTH_NPRIVS; p++) priv |= !strcasecmp(rn[i], PRIV_NAMES[p]);
+        if (priv) return deny(err, errn, "Expected ON *.*, ON db.*, ON db.table or ON table");
+        User* r = find_user(rn[i]);
+        if (!r || !(r->flags & UF_ROLE)) { snprintf(err, errn, "'%.63s' is not a role: CREATE ROLE first", rn[i]); return false; }
+    }
+    for (int j = 0; j < nu; j++)
+        if (!find_user(un[j])) { snprintf(err, errn, "User '%.63s' does not exist: CREATE USER first", un[j]); return false; }
+    int added[MAX_ROLE_LIST * MAX_ROLE_LIST][2], na = 0;
+    for (int i = 0; i < nr; i++)
+        for (int j = 0; j < nu; j++) {
+            User* us = find_user(un[j]);
+            const User* r = find_user(rn[i]);
+            if (!grant) { drop_role(us, r->name); continue; }   // un ruolo mai dato: niente errore
+            if (has_role(us, r->name)) continue;
+            const char* why = reaches(r, us->name, 0) ? "it would make a cycle"
+                            : above(us->name, 0) + 1 + below(r, 0) > ROLE_DEPTH ? "roles nest at most 4 deep"
+                            : !add_role(us, r->name) ? "out of memory" : NULL;
+            if (why) {
+                snprintf(err, errn, "Cannot grant role '%.63s' to '%.63s': %s", r->name, us->name, why);
+                while (na--) drop_role(find_user(un[added[na][1]]), find_user(rn[added[na][0]])->name);
+                return false;
+            }
+            added[na][0] = i;
+            added[na++][1] = j;
+        }
     return save_users() || deny(err, errn, "Cannot write the users file");
 }
 
@@ -1151,12 +1302,12 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         if (expired && (word(&c, "USERS") || word(&c, "GRANTS"))) { *out = res_err("%s", EXPIRED_MSG); return true; }
         if (word(&c, "USERS")) {
             if (!admin) { *out = res_err("Access denied: only administrators can list users%s", ""); return true; }
-            static const char* const N[3] = { "User", "Administrator", "Grants" };
-            QueryResult* r = res_new(3, N);
+            static const char* const N[4] = { "User", "Administrator", "Grants", "Role" };
+            QueryResult* r = res_new(4, N);
             for (int i = 0; r && i < g_nusers; i++) {
                 char n[16];
                 snprintf(n, sizeof(n), "%d", g_users[i].ng);
-                const char* v[3] = { g_users[i].name, g_users[i].admin ? "yes" : "no", n };
+                const char* v[4] = { g_users[i].name, g_users[i].admin ? "yes" : "no", n, g_users[i].flags & UF_ROLE ? "yes" : "no" };
                 res_row(r, v);
             }
             *out = r;
@@ -1164,7 +1315,12 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         }
         if (word(&c, "GRANTS")) {
             const char* who = session_user;
-            if (word(&c, "FOR")) { if (!name(&c, u, sizeof(u))) { *out = res_err("Expected a user name after FOR%s", ""); return true; } who = u; }
+            if (word(&c, "FOR")) {                       // CURRENT_USER() della sessione desktop: l'amministratore (phpMyAdmin)
+                if (root && word(&c, "CURRENT_USER")) { if (tk(&c) && tk(&c)->type == TOK_LPAREN && c.i + 1 < tl->count && tl->tokens[c.i + 1].type == TOK_RPAREN) c.i += 2; }
+                else if (!user_ref(&c, session_user, u, sizeof(u))) { *out = res_err("Expected a user name after FOR%s", ""); return true; }
+                else who = u;
+            }
+            if (!at_end(&c)) { *out = res_err("Only SHOW GRANTS [FOR user] is supported%s", ""); return true; }
             static const char* const N[1] = { "Grants" };
             // l'amministratore (sessione desktop o root senza utente con quel nome) ha tutti i privilegi:
             // Adminer e phpMyAdmin chiedono SHOW GRANTS [FOR root] per la pagina dei privilegi
@@ -1193,9 +1349,15 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     else if (word(&c, "ALTER")) is_alter = true;
     else if (word(&c, "DROP")) is_drop = true;
     if (is_create || is_alter || is_drop) {
-        if (!word(&c, "USER")) return false;
+        bool role = !is_alter && word(&c, "ROLE");
+        if (!role && !word(&c, "USER")) return false;
         if (!is_alter && !admin) { *out = res_err("Access denied: only administrators can manage users%s", ""); return true; }
         if (!is_alter && expired) { *out = res_err("%s", EXPIRED_MSG); return true; }
+        if (role) {
+            char err[300];
+            *out = role_ddl(&c, is_create, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
+            return true;
+        }
         bool if_exists = false, if_not_exists = false;
         if (word(&c, "IF")) {
             if (word(&c, "NOT")) if_not_exists = true;
@@ -1225,6 +1387,27 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
         else if (expired) *out = res_err("%s", EXPIRED_MSG);
         else *out = rename_users(&c, session_user, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
         return true;
+    }
+
+    // SET ROLE ALL | DEFAULT, SET DEFAULT ROLE ALL TO u [, u2]: i ruoli sono sempre tutti attivi, quindi si accettano
+    // solo le forme che non cambiano niente (i client che le mandano dopo il login funzionano)
+    c.i = 0;
+    if (word(&c, "SET")) {
+        bool dflt = word(&c, "DEFAULT");
+        if (word(&c, "ROLE")) {
+            char err[300] = "";
+            if (expired) snprintf(err, sizeof(err), "%s", EXPIRED_MSG);
+            else if (dflt ? !(word(&c, "ALL") && word(&c, "TO")) : !(word(&c, "ALL") || word(&c, "DEFAULT")))
+                snprintf(err, sizeof(err), "Roles are always all active: only SET ROLE ALL, SET ROLE DEFAULT and SET DEFAULT ROLE ALL TO user are accepted");
+            else if (dflt) do {
+                if (!user_ref(&c, session_user, u, sizeof(u))) { snprintf(err, sizeof(err), "Expected SET DEFAULT ROLE ALL TO user [, user2 ...]"); break; }
+                if (!find_user(u)) { snprintf(err, sizeof(err), "User '%.63s' does not exist", u); break; }
+                if (!admin && strcasecmp(u, session_user)) { snprintf(err, sizeof(err), "Access denied: only administrators can set the default roles of other users"); break; }
+            } while (tk(&c) && tk(&c)->type == TOK_COMMA && ++c.i);
+            if (!err[0] && !at_end(&c)) snprintf(err, sizeof(err), "Unexpected text at the end of the statement");
+            *out = err[0] ? res_err("%s", err) : res_new(0, NULL);
+            return true;
+        }
     }
 
     // SET PASSWORD [FOR utente] = 'password'
@@ -1259,6 +1442,23 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     bool option_only = false;
     ColSpec cols[MAX_COLSPEC];
     int ncols = 0;
+    {   // GRANT r [, r2] TO u [, u2] | REVOKE r [, r2] FROM u [, u2]: una lista di nomi seguita da TO / FROM, senza ON
+        int start = c.i, nr = 0, nu = 0;
+        char rn[MAX_ROLE_LIST][SV_MAX_NAME_LEN], un[MAX_ROLE_LIST][SV_MAX_NAME_LEN];
+        while (nr < MAX_ROLE_LIST && name(&c, rn[nr], sizeof(rn[nr])) && ++nr && tk(&c) && tk(&c)->type == TOK_COMMA) c.i++;
+        if (nr && word(&c, grant ? "TO" : "FROM")) {
+            char err[300] = "";
+            do {
+                if (nu == MAX_ROLE_LIST || !user_ref(&c, session_user, un[nu], sizeof(un[nu]))) { snprintf(err, sizeof(err), grant ? "Expected TO user [, user2 ...] (up to 16)" : "Expected FROM user [, user2 ...] (up to 16)"); break; }
+                nu++;
+            } while (tk(&c) && tk(&c)->type == TOK_COMMA && ++c.i);
+            if (!err[0] && grant && word(&c, "WITH")) snprintf(err, sizeof(err), "WITH ADMIN OPTION is not supported: only administrators grant roles");
+            else if (!err[0] && !at_end(&c)) snprintf(err, sizeof(err), "Unexpected text at the end of the statement");
+            *out = !err[0] && role_grant(grant, rn, nr, un, nu, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
+            return true;
+        }
+        c.i = start;
+    }
     if (revoke && word(&c, "GRANT")) { if (!word(&c, "OPTION")) { *out = res_err("Expected GRANT OPTION%s", ""); return true; } option_only = true; }
     else if (!priv_list(&c, &privs, &option_only, cols, &ncols)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION; columns as SELECT (a, b)%s", ""); return true; }
     if (!word(&c, "ON")) { *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", ""); return true; }

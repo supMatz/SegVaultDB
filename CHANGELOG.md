@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- **Ruoli** (P4.29, ultima parte): `CREATE ROLE [IF NOT EXISTS] r`, `DROP ROLE [IF EXISTS] r`,
+  `GRANT r TO u`, `REVOKE r FROM u`. Un ruolo riceve privilegi come un utente ma non entra mai; chi ha il ruolo
+  ne usa i privilegi, anche attraverso ruoli dentro ruoli (fino a 4 livelli; i cicli sono rifiutati). I ruoli sono
+  sempre tutti attivi: `SET ROLE ALL|DEFAULT` e `SET DEFAULT ROLE ALL TO u` sono accettati e non cambiano niente,
+  le altre forme danno errore. `SHOW GRANTS` mostra ``GRANT `r` TO u``, `SHOW USERS` ha la colonna "Role",
+  `RENAME USER` e `DROP ROLE` aggiornano chi aveva il ruolo. Con solo ruoli e nessun utente resta la modalità aperta.
+  Non c'è `WITH ADMIN OPTION`: i ruoli li dà solo l'amministratore.
 - **Login MySQL di nuovo immediato durante le letture lunghe**: il controllo dei limiti di connessione, di
   `REQUIRE SSL` e del plugin nativo prendeva il lock esclusivo del motore, e un login aspettava la fine delle
   SELECT in corso (CI rossa su ada9ef8). Ora usa il lock in lettura.
