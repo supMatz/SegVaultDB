@@ -770,9 +770,8 @@ void parse_event(ParserState* ps, ASTNode* n, int op) {
 ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_function) {
     n->type = NODE_CREATE_PROCEDURE;
     n->create_trigger.before = is_function;
-    Token nm = consume(ps);
+    Token nm = table_tok(ps);                             // db.nome: la routine nasce in db
     if (nm.type != TOK_IDENTIFIER) { parse_fail(ps, is_function ? "Expected the function name" : "Expected the procedure name", nm); return n; }
-    if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); nm = consume(ps); }   // db.nome
     copy_text(ps, n->create_trigger.name, sizeof(n->create_trigger.name), nm.text);
     int start = ps->pos;
     RoutineDef* d = sv_calloc(1, sizeof(RoutineDef));

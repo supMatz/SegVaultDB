@@ -1696,7 +1696,7 @@ static void parse_sequence(ParserState* ps, ASTNode* n, int op) {
 static void parse_call_stmt(ParserState* ps, ASTNode* n) {
     consume(ps);
     n->type = NODE_CALL;
-    Token nm = consume(ps);
+    Token nm = table_tok(ps);                             // CALL db.p: gira in db
     if (nm.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the procedure name after CALL", nm); return; }
     copy_text(ps, n->call.name, sizeof(n->call.name), nm.text);
     if (!match(ps, TOK_LPAREN)) return;                   // CALL p senza parentesi
@@ -1972,8 +1972,7 @@ static bool pst_drop(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         } else if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
             n->type = NODE_DROP_PROCEDURE;
             n->drop_trigger.is_function = !strcasecmp(sub.text, "FUNCTION");
-            Token pn = consume(ps);
-            if (pn.type == TOK_IDENTIFIER && peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); pn = consume(ps); }
+            Token pn = table_tok(ps);                           // db.nome: lo statement gira in db (prima db era ignorato)
             if (pn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the routine name", pn); break; }
             copy_text(ps, n->drop_trigger.name, sizeof(n->drop_trigger.name), pn.text);
         } else if (sub.type == TOK_TRIGGER) {

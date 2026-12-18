@@ -516,7 +516,12 @@ int main(void) {
               "old CREATE allows CREATE ROUTINE, not ALTER ROUTINE: %s", g_err);
         CHECK(ok("USE shop") && ok("LOCK TABLES pt READ") && ok("UNLOCK TABLES"), "LOCK TABLES after restart: %s", g_err);
         db_set_user(NULL);
-        CHECK(ok("USE hr") && ok("DROP PROCEDURE hp") && ok("USE shop") && ok("DROP VIEW pv") && ok("DROP TABLE pt") && ok("DROP USER pw"),
+        // db.nome: prima il parser scartava db. e DROP PROCEDURE hr.hp da shop cancellava shop.hp
+        CHECK(ok("USE shop") && ok("CREATE PROCEDURE hp() SELECT 2") && ok("DROP PROCEDURE hr.hp") && ok("CALL hp()"),
+              "DROP PROCEDURE hr.hp leaves shop.hp: %s", g_err);
+        CHECK(ok("CREATE PROCEDURE hr.hq() SELECT 3") && ok("CALL hr.hq()") && !ok("CALL hq()") && ok("USE hr") && ok("CALL hq()"),
+              "CREATE / CALL with a qualified name work in that database: %s", g_err);
+        CHECK(ok("USE shop") && ok("DROP PROCEDURE hp") && ok("DROP PROCEDURE hr.hq") && ok("DROP VIEW pv") && ok("DROP TABLE pt") && ok("DROP USER pw"),
               "cleanup: %s", g_err);
     }
 
