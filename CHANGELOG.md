@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Più scrittori sulla stessa tabella (UPDATE di una riga in autocommit) scalano: 4 connessioni fanno 300 k op/s,
+  2,2× una sola (prima 1,13×). Il ritardo del commit di gruppo contava anche le corsie in fila sulla tabella e così
+  ognuna aspettava sempre tutto il ritardo (P1.25).
 - `segvault-server --import FILE --force` stampa ogni statement fallito (numero, posizione, errore, primi 80
   caratteri), fino a 100 righe e poi "... N more errors"; prima si vedeva solo il primo con il conteggio (P4.6).
 - `-d` con una `/` o una `\` viene rifiutato: è il nome del database, non la cartella dei dati, che va come

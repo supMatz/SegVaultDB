@@ -272,7 +272,8 @@ QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, in
 // una corsia aspetta un attimo (al più LANE_DELAY_SPINS pause della CPU, come commit_delay di PostgreSQL) che le altre
 // finiscano, così una sola write() porta le voci di tutte: su btrfs le write() sullo stesso file vanno in fila e
 // sono il costo che limita le corsie. L'attesa finisce appena nessuna corsia è più in esecuzione; i risultati sono
-// piatti tra 500 e 20000 pause
+// piatti tra 500 e 20000 pause. Conta solo chi tiene la striscia: contando anche chi aspetta in fila (P1.25), sulla
+// stessa tabella c'era sempre qualcuno e ogni corsia aspettava tutte le pause (writers_4 da 1,2x a 2,1x writers_1)
 static _Atomic int g_lanes_busy;
 #ifndef LANE_DELAY_SPINS
 #define LANE_DELAY_SPINS 2000
@@ -371,11 +372,11 @@ QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, b
         g_lane = true;
         g_lane_bail = false;
         SvMutex* smx = lane_stripe(idx, req[0].table);
-        atomic_fetch_add_explicit(&g_lanes_busy, 1, memory_order_relaxed);
         sv_mx_lock(smx);
+        atomic_fetch_add_explicit(&g_lanes_busy, 1, memory_order_relaxed);   // (dopo la striscia: P1.25)
         r = executor_run(&ctx, st);
-        sv_mx_unlock(smx);
         atomic_fetch_sub_explicit(&g_lanes_busy, 1, memory_order_release);
+        sv_mx_unlock(smx);
         g_lane = false;
         catalog_set_thread_db(-2);
         if (g_lane_bail) {                                // niente scritto: la via normale

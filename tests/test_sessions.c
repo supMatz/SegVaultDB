@@ -838,14 +838,18 @@ static void long_write_test(void) {
 #define LN_T 8
 #define LN_ROWS 50
 #define LN_OPS 3000
-typedef struct { int k; long done, refused, failed; } LnArg;
+#define LN_SAME_T 4
+#define LN_SAME_OPS 100000
+typedef struct { int k, ops; bool same; long done, refused, failed; } LnArg;   // same: righe disgiunte di ln.same
 static void* lane_writer(void* p) {
     LnArg* a = p;
     DbSession* s = db_session_new();
     char err[200], sql[96];
     if (!s || !db_session_use(s, "ln", NULL, err, sizeof(err))) { a->failed = LN_OPS; if (s) db_session_end(s); return NULL; }
-    for (int i = 0; i < LN_OPS; i++) {
-        snprintf(sql, sizeof(sql), "UPDATE w%d SET v = v + 1 WHERE id = %d", a->k, 1 + i % LN_ROWS);
+    int ops = a->ops ? a->ops : LN_OPS;
+    for (int i = 0; i < ops; i++) {
+        if (a->same) snprintf(sql, sizeof(sql), "UPDATE same SET v = v + 1 WHERE id = %d", 1 + a->k + LN_SAME_T * (i % 10));
+        else snprintf(sql, sizeof(sql), "UPDATE w%d SET v = v + 1 WHERE id = %d", a->k, 1 + i % LN_ROWS);
         bool refused = false;
         QueryResult* r = db_session_write(s, sql, NULL, &refused);
         if (refused) {                              // via normale, come farebbe il server
@@ -943,6 +947,29 @@ static void lane_test(void) {
         if (num(sql) != LN_OPS) kept = false;
     }
     CHECK(kept, "lane writes kept after the restart");
+
+    // P1.25: 4 thread sulla stessa tabella, righe disgiunte (id % 4), 100 000 UPDATE ciascuno: nessuno perso
+    bool g = ok("CREATE TABLE ln.same (id INT PRIMARY KEY, v INT)");
+    for (int i = 1; i <= LN_SAME_T * 10 && g; i++) {
+        snprintf(sql, sizeof(sql), "INSERT INTO ln.same VALUES (%d, 0)", i);
+        g = ok(sql);
+    }
+    CHECK(g, "same-table lane rows");
+    LnArg sa[LN_SAME_T];
+    for (int k = 0; k < LN_SAME_T; k++) {
+        sa[k] = (LnArg){ .k = k, .ops = LN_SAME_OPS, .same = true };
+        pthread_create(&th[k], NULL, lane_writer, &sa[k]);
+    }
+    done = failed = 0;
+    for (int k = 0; k < LN_SAME_T; k++) { pthread_join(th[k], NULL); done += sa[k].done; failed += sa[k].failed; }
+    CHECK(failed == 0 && done == (long)LN_SAME_T * LN_SAME_OPS, "4 same-table writers: %ld done, %ld failed", done, failed);
+    bool sums = true;
+    for (int k = 0; k < LN_SAME_T; k++) {
+        snprintf(sql, sizeof(sql), "SELECT SUM(v) FROM ln.same WHERE (id - 1) %% %d = %d", LN_SAME_T, k);
+        long long v = num(sql);
+        if (v != LN_SAME_OPS) { sums = false; printf("  rows %d mod %d: SUM(v) = %lld\n", k, LN_SAME_T, v); }
+    }
+    CHECK(sums, "same table, disjoint rows: every writer's rows summed to %d", LN_SAME_OPS);
 }
 
 int main(void) {

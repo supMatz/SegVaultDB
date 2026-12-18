@@ -6,6 +6,7 @@
 P1.23 non ancora in commit). Voci nuove: **P0: 0 · P1: 1 · P2: 0 · P3: 4 · P4: 7** (P1.25; P3.17–P3.20;
 P4.25–P4.31). Punti "Review 2026-12-12" aggiunti a P1.23, P4.5, P4.6. Matrice e piano in tre release in testa a P4.
 2026-12-17: P3.17 chiusa (`db_session_rw.c`), `make check-sizes` di nuovo verde; P1.23 spuntata; stessa tabella: le corsie prendono IX + una striscia di mutex, `writers_4` 147 k op/s = 7,7× SQLite, 1,13× un writer.
+2026-12-18: P1.25 chiusa, `writers_4` 300 k op/s = 2,2× un writer, 15× SQLite.
 
 **1.11.0** (18 dicembre): note in `docs/release-notes-v1.11.0.md` (P4.26, P4.28, P4.29, P4.30, P4.31 chiuse; P3.19).
 **1.10.0** (17 dicembre): note in `docs/release-notes-v1.10.0.md` (P1.14, P1.15, P1.23, P4.4 chiuse; P3.17).
@@ -852,12 +853,13 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     di 64 mutex serializza solo `executor_run`: la fsync di una corsia si sovrappone allo statement della successiva.
     `writers_4` (stessa tabella) 147 k/s = 7,7× SQLite, 1,13× `writers_1`; il resto è P1.25 (lock di riga).
 
-- [ ] **P1.25 `[PERF]` Four writers on the same table barely beat one writer (1.13×)** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.23`
+- [x] **P1.25 `[PERF]` Four writers on the same table barely beat one writer (1.13×)** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.23`
   - **Where:** `src/bridge/db_api.c:2451-2459` (a write lane takes the table X lock with `lk_try`, without waiting: a second writer on the same table leaves the lane and falls back to the exclusive path), `src/bridge/db_api.c:2484-2603` (`db_session_write`), `bench/suite.c:396-416` (rows `writers_1`, `writers_4`, `writers_4_tables`; binary `bench_suite`).
   - **Update 2026-12-17 (1.10.0):** lanes now take the table in IX and serialize only `executor_run` on a striped mutex, so one lane's fsync overlaps the next statement: `writers_4` went from 0.45× to 1.13× `writers_1` (147 k op/s, 7.7× SQLite). Row locks below are still needed for the ≥ 2× target.
   - **Why:** measured on 2026-12-12 with the bench suite, two runs: `writers_1` 136 907 / 140 404 ops/s, `writers_4` (same table) 62 362 / 64 191 ops/s. Adding connections makes the same table slower, not faster. That is the normal shape of a web application (every request updates `sessions`, `orders`, a counter row), so the 3.2× of P1.23 on different tables does not reach it. MySQL / InnoDB in XAMPP and Laragon scales here with row locks `[not-verified: no MySQL run on this machine]`.
   - **Do:** let lanes share a table when their rows are different: take the table lock in IX and the row lock in X through the existing lock table (`src/bridge/locks.c`, row locks from P1.18), and protect the page with the buffer-pool page latch for the in-place update only; keep the fall-back to the exclusive path for anything that moves a row, touches an index tree on disk, or has triggers / foreign keys (the conditions `lane_table_ok` already checks). Then extend lanes from autocommit `UPDATE` to single-row `INSERT` and `DELETE`. Rejected: a per-table writer queue with batching (it raises throughput but keeps one writer at a time and adds latency to every statement); optimistic retry without row locks (wrong under `REPEATABLE READ`).
   - **Done when:** `bench_suite` reports `writers_4` (same table, different rows) ≥ 2× `writers_1` on two runs in a row; `make test-tsan` clean; a new case in `tests/test_sessions.c` has 4 threads updating disjoint rows of one table 100 000 times each and the final sums match.
+  - **Done (2026-12-18):** the row-lock plan was not needed. Profiling showed 24.5 µs per op, ~14 µs of it after the statement: `g_lanes_busy` (the group-commit delay waits while it is > 0) was raised **before** taking the table's mutex stripe, so lanes queued on the same table counted as busy and every lane spun all 2000 pauses before its WAL write. Now only the lane holding the stripe counts (`src/bridge/db_session_rw.c`). `bench_suite --only concurrent`, two runs: `writers_1` 134 927 / 137 404, `writers_4` 299 262 / 300 813 = **2,2×** (SQLite 20 k / 18 k), `writers_4_tables` 430 k. `executor_run` stays serialized per table, so correctness is unchanged; row locks would only help once the statement itself, not the fsync, is the bottleneck. Test: `lane_test` in `tests/test_sessions.c`, 4 threads × 100 000 UPDATE on disjoint rows of `ln.same`, sums match (402/402). `make test` green, `make test-tsan` clean.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
@@ -1457,7 +1459,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 |---|---|---|---|---|
 | **DB — engine** | ✓ own C engine, MySQL dialect + wire protocol + binlog | ✓ MariaDB 10.11.19 | ✓ MySQL 8.2.0 (other modules `[not-verified]`) | ✓ MySQL (Quick-add 8.4 / 9.x), PostgreSQL optional |
 | DB — concurrent reads | ✓ parallel, also inside transactions (P1.17) | ✓ thread per connection | ✓ | ✓ |
-| DB — concurrent writers | Partial: 4 writers on different tables reach 3,2× one writer (P1.23); on the same table 0,45× (P1.25) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
+| DB — concurrent writers | Partial: 4 writers on different tables reach 3,2× one writer (P1.23); on the same table 2,2× (P1.25) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | DB — row-level locking | ✓ row locks for writes (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | DB — isolation | ✓ REPEATABLE READ by snapshot, plus READ COMMITTED and SERIALIZABLE (P1.19) | ✓ | ✓ | ✓ |
 | DB — MySQL dialect coverage | Partial: a few functions (`COMPRESS`, `WEIGHT_STRING`, `JSON_SCHEMA_VALID`) are refused | ✓ | ✓ | ✓ |
@@ -1501,7 +1503,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P1.23** step 3 gets committed.~~ Done.
 - ~~**P3.18** makes CI run on feature branches, and makes the Windows and compat jobs able to fail the run.~~ Done 2026-12-17.
 - ~~**P3.20** runs TSan and static analysis on the write lanes.~~ Done 2026-12-18.
-- **P1.25** fixes writers on the same table.
+- ~~**P1.25** fixes writers on the same table.~~ Done 2026-12-18 (2,2×).
 - ~~**P3.19** adds fuzz targets for the six parsers.~~ Done 2026-12-18.
 - ~~**P4.6** gets its review fixes: every import error is printed, and the `-d` trap is closed.~~ Done 2026-12-18.
 
