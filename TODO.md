@@ -90,7 +90,7 @@ parallelo, C alla fine.
       `get-php.cmd` con hash
 - [x] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
 - [x] **P4.12** tunnel pubblico per webhook e telefono
-- [~] **P4.13** migrazione da XAMPP / Laragon / UniServerZ (siti e php.ini fatti; manca il database)
+- [x] **P4.13** migrazione da XAMPP / Laragon / UniServerZ (siti, php.ini e database)
 
 ### Fase C — distribuzione
 - [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
@@ -1490,7 +1490,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | Web — public sharing tunnel | ✓ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
 | **DX — footprint** | ✓ single executable with PHP separate; Linux dev build is 10.9 MB server / 15.5 MB GUI unstripped (release size `[not-verified]`) | ✗ about 193 MB (Windows) | ✓ 52.7 MB | ✗ 229 MB Full |
 | DX — one-click apps | ✓ WordPress, Laravel and others (P4.9) | ✗ | ✗ | ✓ |
-| DX — migration from another stack | Partial: sites and php.ini (P4.13) | — | — | — |
+| DX — migration from another stack | ✓ sites, php.ini and databases (P4.13) | — | — | — |
 | DX — updates | ✗ (P4.19) | ✗ n/d | ✗ n/d | Partial: paid tiers |
 | DX — GUI language | Partial: English and Italian; rest of P4.15 | ✗ n/d | ✗ n/d | ✗ n/d |
 | DX — accessibility / HiDPI | ✗ screen readers (P4.16); ✓ per-monitor DPI | ✗ n/d | ✗ n/d | Partial: "full High DPI" |
@@ -1526,7 +1526,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P4.30** missing functions.~~ Done 2026-12-18.
 - ~~**P4.31** remaining statements (needs P4.27 for `VALUES ROW`).~~ Done 2026-12-18.
 - **P4.29** accounts, roles and grants, then the **P4.5** `mysql` schema views on top of P4.29.
-- Remaining parts of P4.3 (FULLTEXT ranking), P4.2, P4.13, P4.14 and P4.15.
+- Remaining parts of P4.3 (FULLTEXT ranking), P4.2, P4.14 and P4.15.
 
 *Why this order:* importing a dump is the first thing a user moving off XAMPP does, so P4.25 comes first. Query builders and migrations come next. Accounts are last because the `mysql.user` views and phpMyAdmin's account pages both need the P4.29 model.
 
@@ -1785,7 +1785,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     un cloudflared finto; senza il riconoscimento API e cruscotto passavano. **Restano:** ngrok (authtoken), pulsante
     "Share site" e codice QR nel pannello, autenticazione base facoltativa sul sito condiviso.
 
-- [~] **P4.13 `[UX]` No migration from XAMPP / Laragon / UniServerZ (sites, virtual hosts, PHP settings, databases)** — `[code]` · **Size:** `L` · **Deps:** `P4.6`, `P3.13`
+- [x] **P4.13 `[UX]` No migration from XAMPP / Laragon / UniServerZ (sites, virtual hosts, PHP settings, databases)** — `[code]` · **Size:** `L` · **Deps:** `P4.6`, `P3.13`
   - **Where:** missing; only PHP auto-detection looks at `C:\xampp\php` and `C:\UniServerZ\core\php83` (`src/server/fastcgi.c:714`).
   - **Why:** the target users already have projects in `htdocs` / `www`, virtual hosts in `httpd-vhosts.conf`, tuned `php.ini`, and data in InnoDB files that SegVault cannot read.
   - **Do:** detect installations; import site folders (reference, not copy), virtual hosts → `site.NAME` entries, key `php.ini` settings, and databases by starting their `mysqld` / `mariadbd` if needed and pulling a logical dump over the MySQL protocol with a built-in client (reuse the `tests/test_server.c` client code) streamed into the importer of P4.6; a report of unsupported objects (events, spatial columns, full-text indexes, `VIRTUAL` columns). Rejected: reading InnoDB files directly.
@@ -1798,8 +1798,14 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     the key settings (limits, errors, time zone...) and the `extension=` lines whose DLL / `.so` exists into SegVault's
     php.ini. The Sites tab shows *Import from XAMPP* when one is found and writes the full report next to `server.ini`
     (`server.ini.import.txt`); the same click writes the php.ini settings into the php.ini of the php-cgi in use (created
-    from `php.ini-development` if missing) and restarts. Test: `tests/test_migrate.c`. **Still open:** pulling the
-    databases over the MySQL protocol (now the report says mysqldump + Import SQL), the MariaDB acceptance test.
+    from `php.ini-development` if missing) and restarts. Test: `tests/test_migrate.c`. **Fixed (2026-12-18):**
+    `src/app/migrate_db.c` pulls the databases over the MySQL protocol (built-in client, `mysql_native_password`),
+    starting the installation's `mysqld` / `mariadbd` on a free port if nothing answers on 3306 and stopping it after:
+    tables without generated columns in the INSERTs, views, routines, triggers (after the rows) and events, into
+    `server.ini.databases.sql`, then imported with `--force`; system databases and those already in SegVault are skipped
+    and listed in the report, users and grants are not copied. `tests/test_migrate.c` pulls from a `segvault-server`;
+    the CI job `migrate` pulls `tests/fixtures/migrate_mariadb.sql` (WordPress-like and sakila-like) from a real
+    MariaDB 10.11 and checks equal row counts with no import errors.
 
 - [~] **P4.14 `[UX]` Mail catcher below Mailpit: no live updates, no release to a real SMTP server, no checks** — `[code]` · **Size:** `S` · **Deps:** `none`
   - **Where:** `src/server/mail.c` (SMTP capture, web page with search at `:701`, JSON API); no SSE / WebSocket, relay or retention code in the file (grep).

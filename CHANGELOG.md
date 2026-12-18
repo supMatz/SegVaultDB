@@ -16,6 +16,10 @@
   `performance_schema` (`global_status`, `session_status`, `global_variables`, `session_variables`) e `sys`
   (`schema_unused_indexes`), anche con `USE`; `@@gtid_executed` e `@@gtid_purged` vuoti (P4.5). Gli strumenti
   come phpMyAdmin e Workbench non trovano più "Unknown database".
+- *Importa da XAMPP* copia anche i database: il client MySQL integrato legge quelli del vecchio MySQL / MariaDB
+  (avviato da solo su una porta libera se non risponde sulla 3306) con tabelle, viste, routine, trigger ed eventi,
+  li scrive in `server.ini.databases.sql` e li importa. Salta i database di sistema e quelli già presenti; utenti e
+  permessi non vengono copiati (P4.13). Un job di CI li copia da un MariaDB 10.11 vero.
 
 ## 1.11.0 — 2026-12-18
 

@@ -7,6 +7,8 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include "line_edit.h"
 #include "../app/sites.h"
 #include "../app/migrate.h"
+#include "../app/sql_import.h"
+#include "../bridge/db_api.h"
 #include "../app/devtools.h"
 #include "../server/server.h"
 #include "../server/fastcgi.h"
@@ -85,6 +87,8 @@ struct SitesView {
     MigKind    mig_kind;
     Rect       import_btn;
     int        mig_added, mig_skipped, mig_php;   // mig_php: righe di php.ini cambiate (-1 = php-cgi non trovato)
+    MigDbStats mig_db;                         // database copiati dal vecchio MySQL (P4.13)
+    char       mig_dberr[256];                  // vuoto = copia riuscita
     // strumenti di sviluppo (P4.24): cosa c'è, dove prenderlo
     bool       have_php, have_editor;
     bool       tools, probed;
@@ -1029,6 +1033,29 @@ SitesAction sites_view_event(SitesView* v, sEvent* evt) {
 
 // ── esecuzione (thread della finestra con ui_call: niente widget) ──
 
+// P4.13: i database del vecchio MySQL (acceso, o avviato a parte) in un dump accanto a server.ini, poi importati qui.
+// Si saltano i nomi già presenti in SegVault: mai sovrascrivere un database dell'utente.
+static void mig_databases(SitesView* v, const MigPlan* p, FILE* report) {
+    memset(&v->mig_db, 0, sizeof(v->mig_db));
+    v->mig_dberr[0] = '\0';
+    char* names[256]; int n = 0;
+    QueryResult* r = db_execute("SHOW DATABASES");
+    for (int i = 0; r && r->success && i < r->num_rows && n < 256; i++)
+        if (!r->rows[i].cells[0].is_null) names[n++] = strdup(r->rows[i].cells[0].value);
+    db_result_free(r);
+    char dump[1120];
+    snprintf(dump, sizeof(dump), "%s.databases.sql", v->ini_path);
+    // shortcut: root senza password (come XAMPP e Laragon appena installati); con una password la copia fallisce con il motivo
+    if (migrate_pull_databases(p, 0, "root", "", (const char* const*)names, n, dump, report, &v->mig_db, v->mig_dberr, sizeof(v->mig_dberr))) {
+        SqlImportOptions o = { .force = true };
+        SqlImportProgress pr = { 0 };
+        if (!sql_import_file(dump, &o, &pr) && !pr.errors) snprintf(v->mig_dberr, sizeof(v->mig_dberr), "%.250s", pr.error);
+        else if (pr.errors) snprintf(v->mig_dberr, sizeof(v->mig_dberr), "%lld statements failed, first: %.180s", pr.errors, pr.error);
+        if (report && v->mig_dberr[0]) fprintf(report, "import of %s: %s\n", dump, v->mig_dberr);
+    } else if (report) fprintf(report, "databases not copied: %s\n", v->mig_dberr);
+    for (int i = 0; i < n; i++) free(names[i]);
+}
+
 bool sites_view_apply(SitesView* v, char* err, size_t en) {
     memset(&v->applied, 0, sizeof(v->applied));
     err[0] = '\0';
@@ -1079,7 +1106,9 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
         char log[1120];
         snprintf(log, sizeof(log), "%s.import.txt", v->ini_path);   // riepilogo completo accanto a server.ini
         FILE* f = fopen(log, "w");
-        if (f) { migrate_report(&p, f); fclose(f); }
+        if (f) migrate_report(&p, f);
+        if (added >= 0) mig_databases(v, &p, f);         // un errore qui non annulla i siti
+        if (f) fclose(f);
         migrate_free(&p);
         ok = added >= 0;
         v->mig_added = ok ? added : 0;
@@ -1124,8 +1153,12 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
             snprintf(v->done_msg, sizeof(v->done_msg), tr("Database %s created. The folder already had a .env: copy the password from the card into it."), v->res.db);
         else snprintf(v->done_msg, sizeof(v->done_msg), "%.399s", v->res.folder[0] ? v->res.folder : v->done_url);
     } else if (v->pend == PEND_IMPORT) {
-        if (ok) snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped), %d php.ini settings; details in %.200s.import.txt. Databases: mysqldump there, then Import SQL here."),
-                         v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->ini_path);
+        if (ok && !v->mig_dberr[0])
+            snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped), %d php.ini settings, %d databases (%lld rows); details in %.200s.import.txt"),
+                     v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->mig_db.databases, v->mig_db.rows, v->ini_path);
+        else if (ok)
+            snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped), %d php.ini settings; databases: %.150s (details in %.200s.import.txt)"),
+                     v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->mig_dberr, v->ini_path);
         else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : "The import failed");
         v->status_err = !ok;
     } else if (v->pend == PEND_PROBE || v->pend == PEND_GET_PHP) {

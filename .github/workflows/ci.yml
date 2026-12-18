@@ -193,6 +193,26 @@ jobs:
       - name: Web apps against segvault-server
         run: sh tests/compat/webapps.sh ./segvault-server /tmp/webapps/adminer.php /tmp/webapps/phpMyAdmin-5.2.3-english
 
+  migrate:
+    # P4.13: i database di un MariaDB 10.11 vero (come in XAMPP) copiati con il client di src/app/migrate_db.c e
+    # importati nel motore: nessun errore e stesso numero di righe (tests/test_migrate.c, SV_MIGRATE_MYSQL)
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: ci-root
+        ports: ["3306:3306"]
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Load the sample databases
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential mariadb-client
+          mariadb -h 127.0.0.1 -uroot -pci-root --default-character-set=utf8mb4 < tests/fixtures/migrate_mariadb.sql
+      - name: Copy them into SegVault
+        run: make -j"$(nproc)" test_migrate && SV_MIGRATE_MYSQL=3306:root:ci-root ./test_migrate
+
   bench:
     # P3.6: gli scenari di bench/suite.c su SegVault e SQLite. Sui runner condivisi solo gli scenari CPU-bound
     # stabili possono fallire (oltre il 25 % rispetto a bench/baseline-ci.json, registrato su questi runner);

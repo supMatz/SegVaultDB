@@ -3,7 +3,8 @@ SCOPO: P4.13, passaggio da XAMPP, Laragon e UniServerZ senza grafica (testabile 
        Trova l'installazione, legge i virtual host di Apache e le cartelle della sua cartella web, e le impostazioni
        di php.ini che contano (limiti, errori, fuso orario, estensioni). Applicare il piano aggiunge i siti a
        server.ini per riferimento (nessun file copiato o spostato) e porta le impostazioni nel php.ini di SegVault.
-       I database restano fuori: si esportano con mysqldump e si importano con l'importatore di dump (P4.6).
+       I database si copiano con il protocollo MySQL (migrate_db.c): dal server dell'installazione, avviato a parte se
+       è spento, a un file di dump che l'importatore (P4.6) carica e che resta come copia di sicurezza.
 */
 #ifndef SV_MIGRATE_H
 #define SV_MIGRATE_H
@@ -52,5 +53,13 @@ int  migrate_apply_php_ini(const MigPlan* p, const char* target_ini, char* err, 
 // riepilogo leggibile (per la riga di comando e il registro)
 void migrate_report(const MigPlan* p, FILE* f);
 void migrate_free(MigPlan* p);
+
+typedef struct { int databases, tables, views, routines, triggers, events, failed; long long rows; } MigDbStats;
+// tutti i database del server MySQL / MariaDB (tranne quelli di sistema e i nomi in skip) in dump_path, come dump SQL.
+// port > 0: un server già acceso su 127.0.0.1:port (p può essere NULL); 0: quello dell'installazione in p, avviato su
+// una porta libera se è spento o se la sua porta è di SegVault, e fermato alla fine. Utenti e permessi non si copiano.
+// false = errore in err (con st->databases > 0 il file ha comunque quello che si è letto); report (anche NULL): dettagli
+bool migrate_pull_databases(const MigPlan* p, int port, const char* user, const char* pw, const char* const* skip, int nskip,
+                            const char* dump_path, FILE* report, MigDbStats* st, char* err, size_t en);
 
 #endif

@@ -58,6 +58,7 @@ WIDGET_SRCS = \
 	src/app/sites.c \
 	src/app/devtools.c \
 	src/app/migrate.c \
+	src/app/migrate_db.c \
 	src/app/i18n.c \
 	src/widgets/users_view.c \
 	src/widgets/ui_script.c \
@@ -248,8 +249,8 @@ TEST_SVIEW_SRCS = tests/test_schema_view.c src/widgets/theme.c src/widgets/line_
 test_schema_view: $(TEST_SVIEW_SRCS) src/widgets/schema_view.c src/widgets/schema_view.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_schema_view $(TEST_SVIEW_SRCS) libsegvault.a -lm -pthread
 
-TEST_MIGRATE_SRCS = tests/test_migrate.c src/app/migrate.c src/app/sites.c
-test_migrate: $(TEST_MIGRATE_SRCS) src/app/migrate.h src/app/sites.h libsegvault.a
+TEST_MIGRATE_SRCS = tests/test_migrate.c src/app/migrate.c src/app/migrate_db.c src/app/sites.c src/app/sql_import.c src/app/mysql_import.c src/app/gunzip.c src/app/sql_text.c
+test_migrate: $(TEST_MIGRATE_SRCS) src/app/migrate.h src/app/sites.h libsegvault.a segvault-server
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_migrate $(TEST_MIGRATE_SRCS) libsegvault.a -lm -pthread
 
 TEST_SITES_SRCS = tests/test_sites.c src/app/sites.c $(ENGINE_SRCS)
