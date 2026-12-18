@@ -75,6 +75,7 @@ bool     auth_only_admins(const char* db, const char* table, unsigned privs);
 #define AUTH_ENDPOINTS_TABLE "api_endpoints"
 unsigned auth_privs(const char* user, const char* db, const char* table);   // permessi effettivi
 void auth_sha1(const void* data, size_t n, uint8_t out[20]);
+bool auth_random_bytes(uint8_t* out, size_t n);   // byte del sistema (urandom / rand_s); false se non disponibili
 // login col protocollo MySQL (mysql_native_password): 1 = giusto, 0 = sbagliato,
 // -1 = utente creato prima del supporto MySQL (va reimpostata la password con ALTER USER)
 int  auth_login_native(const char* user, const uint8_t scramble[20], const uint8_t* resp, size_t rlen);

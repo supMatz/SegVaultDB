@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **24 funzioni MySQL in più** (P4.30): `UUID_TO_BIN`/`BIN_TO_UUID`/`IS_UUID` (chiavi `BINARY(16)` di Laravel e
+  Symfony), `INET6_ATON`/`INET6_NTOA`/`IS_IPV4`/`IS_IPV6`, `AES_ENCRYPT`/`AES_DECRYPT` (AES-128-ECB, senza OpenSSL),
+  `JSON_VALUE`, `JSON_OVERLAPS`, `RANDOM_BYTES`, `BENCHMARK`, `PASSWORD`, `VALIDATE_PASSWORD_STRENGTH`, `BIT_COUNT`,
+  `PERIOD_ADD`/`PERIOD_DIFF`, `FORMAT_BYTES`, `FORMAT_PICO_TIME`, `GET_FORMAT`, `NAME_CONST`, `COERCIBILITY`,
+  `LOAD_FILE` (restituisce NULL: lettura di file dal server disabilitata).
+
 ## 1.10.0 — 2026-12-18
 
 Release notes: [docs/release-notes-v1.10.0.md](docs/release-notes-v1.10.0.md). Corsie di scrittura (4 scrittori su

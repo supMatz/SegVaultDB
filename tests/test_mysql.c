@@ -451,6 +451,19 @@ int main(void) {
     t("SELECT SUBSTRING_INDEX('www.mysql.com', '.', 2), SUBSTRING_INDEX('www.mysql.com', '.', -2), SUBSTRING('abcdef' FROM 2 FOR 3), MID('abcdef', 2, 2)", "www.mysql|mysql.com|bcd|bc");
     t("SELECT MD5('hello'), SHA1('abc'), CRC32('hello'), TO_BASE64('hi'), FROM_BASE64('aGk=')", "5d41402abc4b2a76b9719d911017c592|a9993e364706816aba3e25717850c26c9cd0d89d|907060870|aGk=|hi");
     t("SELECT SHA2('abc', 256)", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    // P4.30: funzioni mancanti (vettore FIPS-197 per AES-128, PASSWORD di MySQL 5.7)
+    t("SELECT LEFT(HEX(AES_ENCRYPT(UNHEX('00112233445566778899AABBCCDDEEFF'), UNHEX('000102030405060708090A0B0C0D0E0F'))), 32)", "69C4E0D86A7B0430D8CDB78070B4C55A");
+    t("SELECT AES_DECRYPT(AES_ENCRYPT('segreto', 'chiave'), 'chiave'), AES_DECRYPT(AES_ENCRYPT('segreto', 'chiave'), 'altra') IS NULL", "segreto|1");
+    t("SELECT PASSWORD('password')", "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19");
+    t("SELECT HEX(UUID_TO_BIN('6ccd780c-baba-1026-9564-5b8c656024db')), BIN_TO_UUID(UUID_TO_BIN('6ccd780c-baba-1026-9564-5b8c656024db')), IS_UUID('x'), IS_UUID('6ccd780c-baba-1026-9564-5b8c656024db')", "6CCD780CBABA102695645B8C656024DB|6ccd780c-baba-1026-9564-5b8c656024db|0|1");
+    t("SELECT BIN_TO_UUID(UUID_TO_BIN('6ccd780c-baba-1026-9564-5b8c656024db', 1), 1)", "6ccd780c-baba-1026-9564-5b8c656024db");
+    t("SELECT HEX(INET6_ATON('10.0.5.9')), INET6_NTOA(INET6_ATON('fdfe::5a55:caff:fefa:9089')), INET6_NTOA(INET6_ATON('10.0.5.9')), IS_IPV4('10.0.5.9'), IS_IPV6('::1'), IS_IPV4('300.1.1.1')", "0A000509|fdfe::5a55:caff:fefa:9089|10.0.5.9|1|1|0");
+    t("SELECT BIT_COUNT(29), PERIOD_ADD(202301, 2), PERIOD_DIFF(202303, 202212), FORMAT_BYTES(512), FORMAT_BYTES(1024)", "4|202303|3|512 bytes|1.00 KiB");
+    t("SELECT GET_FORMAT(DATE, 'USA'), GET_FORMAT(DATETIME, 'ISO'), NAME_CONST('n', 14), COERCIBILITY('a'), LOAD_FILE('/etc/passwd') IS NULL", "%m.%d.%Y|%Y-%m-%d %H:%i:%s|14|4|1");
+    t("SELECT JSON_VALUE('{\"a\": {\"b\": \"x\"}, \"n\": 3}', '$.a.b'), JSON_VALUE('{\"n\": 3}', '$.n'), JSON_VALUE('{\"a\": [1]}', '$.a') IS NULL", "x|3|1");
+    t("SELECT JSON_OVERLAPS('[1, 3, 5]', '[2, 5, 7]'), JSON_OVERLAPS('[1, 3]', '[2, 4]'), JSON_OVERLAPS('{\"a\": 1, \"b\": 2}', '{\"b\": 2}'), JSON_OVERLAPS('5', '[5]')", "1|0|1|1");
+    t("SELECT LENGTH(RANDOM_BYTES(16)), BENCHMARK(1000, MD5('x'))", "16|0");
+    t("SELECT RANDOM_BYTES(0)", "ERR:out of range");
     t("SELECT FORMAT(1234567.891, 2), HEX('AB'), UNHEX('4142'), ASCII('A'), CHAR(72, 105), REPEAT('ab', 3), REVERSE('abc')", "1,234,567.89|4142|AB|65|Hi|ababab|cba");
     t("SELECT GREATEST(3, 9, 1), LEAST('b', 'a'), 7 DIV 2, 7 MOD 4, TRUNCATE(1.239, 2), ROUND(2.5), POW(2, 10)", "9|a|3|3|1.23|3|1024");
     t("SELECT CAST('42abc' AS SIGNED), CAST(12.345 AS DECIMAL(10,2)), CAST('2026-11-13 10:00:00' AS DATE), CONVERT('x', CHAR), CONVERT('y' USING utf8mb4)", "42|12.35|2026-11-13|x|y");

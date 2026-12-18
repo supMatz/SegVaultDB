@@ -227,22 +227,26 @@ static unsigned hash_iter(const char* hash, const char** hexpart) {
 
 bool auth_hash_is_current(const char* hash) { return hash_iter(hash, NULL) >= AUTH_PBKDF2_ITER; }
 
-static bool random_salt(char out[33]) {
-    uint8_t r[16];
+bool auth_random_bytes(uint8_t* out, size_t n) {
     bool ok = false;
 #ifdef _WIN32
     ok = true;
-    for (int i = 0; i < 16 && ok; i += 4) {
+    for (size_t i = 0; i < n && ok; i += 4) {
         unsigned int v;
         ok = rand_s(&v) == 0;
-        memcpy(r + i, &v, 4);
+        memcpy(out + i, &v, n - i < 4 ? n - i : 4);
     }
 #else
     int fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) { ok = read(fd, r, sizeof(r)) == (ssize_t)sizeof(r); close(fd); }
+    if (fd >= 0) { ok = read(fd, out, n) == (ssize_t)n; close(fd); }
 #endif
+    return ok;
+}
+
+static bool random_salt(char out[33]) {
+    uint8_t r[16];
     // senza byte casuali veri niente sale (uno derivato dall'orologio sarebbe prevedibile): l'utente non si crea
-    if (!ok) return false;
+    if (!auth_random_bytes(r, sizeof(r))) return false;
     hex(r, 16, out);
     return true;
 }

@@ -315,6 +315,8 @@ bool del_target_push(ParserState* ps, ASTNode* n, Token t) {
     return true;
 }
 
+static ASTExpr* mkstr(const char* text);
+
 // nome '(' argomenti ')' -> EXPR_FUNC o EXPR_AGG
 static ASTExpr* parse_call(ParserState* ps) {
     Token fn = consume(ps);
@@ -343,6 +345,11 @@ static ASTExpr* parse_call(ParserState* ps) {
         } while (ps->result->success && match(ps, TOK_COMMA));
     }
     if (!match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' to close the function call", peek(ps));
+    // GET_FORMAT(DATE, 'USA'): il primo argomento è una parola, non una colonna
+    if (!strcmp(e->func, "GET_FORMAT") && e->nargs && e->args[0]->type == EXPR_COLUMN && !e->args[0]->table_name[0]) {
+        ASTExpr* w = mkstr(e->args[0]->col_name);
+        if (w) { ast_expr_free(e->args[0]); e->args[0] = w; }
+    }
     int want = !strcmp(e->func, "JSON_OBJECTAGG") ? 2 : 1;
     bool count_multi = agg && e->agg_distinct && !strcmp(e->func, "COUNT") && e->nargs > 1;   // COUNT(DISTINCT a, b)
     if (agg && !count_multi && e->nargs != (strcmp(e->col_name, "*") == 0 ? 0 : want))

@@ -854,6 +854,12 @@ static const FuncDef FUNCS[] = {
     { "SOUNDEX", 1, 1 }, { "OVERLAY", 3, 4 }, { "DATE_TRUNC", 2, 2 }, { "DATE_PART", 2, 2 }, { "STARTS_WITH", 2, 2 },
     { "REGEXP_COUNT", 2, 2 }, { "MAKE_SET", 2, 65 }, { "EXPORT_SET", 3, 5 },
     { "NEXTVAL", 1, 1 }, { "CURRVAL", 1, 1 }, { "SETVAL", 2, 3 }, { "LASTVAL", 0, 0 },
+    { "UUID_TO_BIN", 1, 2 }, { "BIN_TO_UUID", 1, 2 }, { "IS_UUID", 1, 1 }, { "INET6_ATON", 1, 1 }, { "INET6_NTOA", 1, 1 },
+    { "IS_IPV4", 1, 1 }, { "IS_IPV6", 1, 1 }, { "AES_ENCRYPT", 2, 3 }, { "AES_DECRYPT", 2, 3 }, { "BIT_COUNT", 1, 1 },
+    { "PERIOD_ADD", 2, 2 }, { "PERIOD_DIFF", 2, 2 }, { "FORMAT_BYTES", 1, 1 }, { "FORMAT_PICO_TIME", 1, 1 },
+    { "GET_FORMAT", 2, 2 }, { "NAME_CONST", 2, 2 }, { "COERCIBILITY", 1, 1 }, { "VALIDATE_PASSWORD_STRENGTH", 1, 1 },
+    { "PASSWORD", 1, 1 }, { "LOAD_FILE", 1, 1 }, { "JSON_VALUE", 2, 2 }, { "JSON_OVERLAPS", 2, 2 },
+    { "RANDOM_BYTES", 1, 1 }, { "BENCHMARK", 2, 2 },
 };
 
 static const FuncDef* find_func(const char* name) {
@@ -866,7 +872,7 @@ static const FuncDef* find_func(const char* name) {
 // (si può valutare più volte sulla stessa riga). Le funzioni dell'utente no: non si sa cosa fanno
 bool func_is_pure(const char* name) {
     static const char* const impure[] = { "RAND", "UUID", "UUID_SHORT", "SLEEP", "SYSDATE", "GET_LOCK", "RELEASE_LOCK",
-        "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "LAST_INSERT_ID", "NEXTVAL", "SETVAL", "__UVAR", "__UASSIGN" };
+        "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "LAST_INSERT_ID", "NEXTVAL", "SETVAL", "RANDOM_BYTES", "BENCHMARK", "LOAD_FILE", "__UVAR", "__UASSIGN" };
     if (!name || !find_func(name)) return false;
     for (size_t i = 0; i < sizeof(impure) / sizeof(impure[0]); i++) if (!strcmp(impure[i], name)) return false;
     return true;
