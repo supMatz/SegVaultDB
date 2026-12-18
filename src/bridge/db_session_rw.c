@@ -172,6 +172,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
             ctx.user = user && user[0] ? user : NULL;  // permessi di chi legge (non della sessione attiva)
             ctx.priv_off = 0;
             ctx.auth_hook = NULL;
+            ctx.tx_hook = NULL; ctx.dyn_hook = NULL;
             ExecRowSink es;                           // righe a blocchi verso chi le ha chieste (P1.14)
             if (sink) { es.ud = sink->ud; es.begin = sink->begin; es.rows = sink->rows; executor_set_stream_sink(&es); }
             r = executor_run(&ctx, parsed->statements[0]);
@@ -362,6 +363,7 @@ QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, b
         ctx.user = user && user[0] ? user : NULL;
         ctx.priv_off = 0;
         ctx.auth_hook = NULL;
+        ctx.tx_hook = NULL; ctx.dyn_hook = NULL;
         g_lane = true;
         g_lane_bail = false;
         SvMutex* smx = lane_stripe(idx, req[0].table);

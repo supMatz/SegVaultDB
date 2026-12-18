@@ -574,13 +574,13 @@ void        parse_result_free(ParseResult* r);
 //   CASE [x] WHEN v THEN ... [ELSE ...] END CASE    (diventa una catena di IF)
 typedef enum { TS_SQL, TS_SET, TS_SIGNAL, TS_IF,
                TS_DECLARE, TS_ASSIGN, TS_RETURN, TS_BLOCK, TS_WHILE, TS_REPEAT, TS_LOOP, TS_LEAVE, TS_ITERATE,
-               TS_HANDLER, TS_CURSOR, TS_OPEN, TS_FETCH, TS_CLOSE, TS_NOOP } TrigStmtKind;
+               TS_HANDLER, TS_CURSOR, TS_OPEN, TS_FETCH, TS_CLOSE, TS_NOOP, TS_DYN, TS_DIAG } TrigStmtKind;
 
 typedef struct TrigStmt {
     TrigStmtKind      kind;
     ASTNode*          sql;          // TS_SQL; TS_CURSOR: la SELECT
     char              col[SV_MAX_NAME_LEN];      // TS_SET: colonna di NEW
-    ASTExpr*          expr;         // TS_SET / TS_RETURN / DEFAULT di TS_DECLARE: valore; TS_SIGNAL: messaggio (NULL = RESIGNAL)
+    ASTExpr*          expr;         // TS_DYN: testo di PREPARE / EXECUTE / DEALLOCATE (stringa); TS_SET / TS_RETURN / DEFAULT di TS_DECLARE: valore; TS_SIGNAL: messaggio (NULL = RESIGNAL)
     ASTExpr*          cond;         // TS_IF / TS_WHILE / TS_REPEAT (UNTIL)
     struct TrigStmt** then_v;       // TS_IF: THEN; blocchi e cicli: corpo; TS_HANDLER: l'istruzione
     int               nthen;
@@ -592,7 +592,7 @@ typedef struct TrigStmt {
     struct ASTExpr**  exprs;        // TS_ASSIGN: un valore per destinazione
     ColumnDef*        vdef;         // TS_DECLARE: tipo
     bool              exit_handler; // TS_HANDLER: EXIT (altrimenti CONTINUE)
-    char            (*conds)[16];   // TS_HANDLER: "NOTFOUND", "SQLEXCEPTION", "SQLWARNING", SQLSTATE o numero
+    char            (*conds)[16];   // TS_HANDLER: "NOTFOUND", "SQLEXCEPTION", "SQLWARNING", SQLSTATE o numero; TS_DIAG: voce per destinazione (cond = numero della CONDITION, NULL = informazioni dell'istruzione)
     int               nconds;
 } TrigStmt;
 

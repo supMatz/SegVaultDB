@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **Transazioni, SQL dinamico e GET DIAGNOSTICS nelle procedure** (P4.28): `START TRANSACTION`, `COMMIT`,
+  `ROLLBACK`, `SAVEPOINT` e `RELEASE SAVEPOINT` dentro le procedure (rifiutati in funzioni e trigger con l'errore
+  1422), `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE`, e `GET DIAGNOSTICS` con `MESSAGE_TEXT`, `MYSQL_ERRNO` e
+  `RETURNED_SQLSTATE`. Il classico gestore che annulla un trasferimento a metà e rilancia l'errore ora funziona.
 - **Sei target di fuzz in più** (P3.19): `mycmd`, `resp`, `fcgi`, `wal`, `binlog` e `vhosts`. La matrice notturna
   ora ne ha 20, ognuno per 600 s sotto ASan + UBSan.
 

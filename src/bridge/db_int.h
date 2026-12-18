@@ -374,6 +374,10 @@ QueryResult* exec_table_maint(ASTNode* stmt);
 QueryResult* exec_one_in(ASTNode* stmt);
 QueryResult* exec_one(ASTNode* stmt);
 QueryResult* exec_atomic(ASTNode* stmt);
+bool         is_tx_control(const ASTNode* st);
+QueryResult* routine_tx(const ASTNode* stmt);                    // COMMIT / ROLLBACK / ... dentro una procedura
+QueryResult* routine_dyn(ExecCtx* ctx, const char* text);        // PREPARE / EXECUTE / DEALLOCATE dentro una procedura
+extern _Thread_local int g_call_wrap, g_call_sp_before;   // CALL atomica: 1 transazione sua, 2 savepoint (routine_tx)
 void ev_ensure_thread(void);
 void engine_step_out(void (*fn)(void*), void* arg);
 bool do_vacuum_full(int* freed);

@@ -661,7 +661,7 @@ static const char* next_placeholder(const char* p) {
 
 // PREPARE nome FROM 'sql' | @var; EXECUTE nome [USING @a, ...]; {DEALLOCATE | DROP} PREPARE nome.
 // NULL se lo statement non è uno di questi
-static QueryResult* prepared_statement(const TokenList* tk) {
+static QueryResult* prepared_statement(const TokenList* tk, QueryResult* (*run)(const char* sql)) {
     const Token* t = tk->tokens;
     int n = tk->count;
     #define TW(i, w) ((i) < n && t[i].text && t[i].type != TOK_STRING && !strcasecmp(t[i].text, w))
@@ -739,12 +739,47 @@ static QueryResult* prepared_statement(const TokenList* tk) {
         strcpy(full + o, from);
         EXEC_ARGS_FREE();
         #undef EXEC_ARGS_FREE
-        QueryResult* r = db_execute_impl(full);
+        QueryResult* r = run(full);
         free(full);
         return r;
     }
     #undef TW
     return NULL;
+}
+
+// EXECUTE dentro una procedura: lo statement gira nella transazione e coi permessi della procedura (non db_execute_impl,
+// che è il primo livello). shortcut: niente cambio di database per i nomi qualificati (rt_exec lo fa per TS_SQL)
+static _Thread_local ExecCtx* g_dyn_ctx;
+static bool dyn_allowed(int t) {
+    return t == NODE_SELECT || t == NODE_INSERT || t == NODE_UPDATE || t == NODE_DELETE || t == NODE_CALL;
+}
+static QueryResult* routine_sql(const char* sql) {
+    TokenList* tk = lexer_tokenize(sql);
+    ParseResult* pr = tk ? parser_parse(tk) : NULL;
+    QueryResult* r;
+    char err[300];
+    if (!pr) r = result_error("Out of memory");
+    else if (!pr->success) r = result_error(pr->error);
+    else if (pr->count != 1) r = result_error("A prepared statement holds exactly one statement");
+    else if (is_tx_control(pr->statements[0])) r = routine_tx(pr->statements[0]);
+    else if (!dyn_allowed(pr->statements[0]->type))   // il DDL vero passa dal primo livello (WAL, catalogo, generazione)
+        r = result_error("Only SELECT, INSERT, UPDATE, DELETE, CALL and transaction statements can be prepared inside a procedure");
+    else if (g_dyn_ctx->auth_hook && !g_dyn_ctx->auth_hook(pr->statements[0], err, sizeof(err))) r = result_error(err);
+    else r = executor_run(g_dyn_ctx, pr->statements[0]);
+    if (pr) parse_result_free(pr);
+    if (tk) lexer_free(tk);
+    return r;
+}
+
+QueryResult* routine_dyn(ExecCtx* ctx, const char* text) {
+    TokenList* tk = lexer_tokenize(text);
+    if (!tk) return result_error("Out of memory");
+    ExecCtx* prev = g_dyn_ctx;
+    g_dyn_ctx = ctx;
+    QueryResult* r = prepared_statement(tk, routine_sql);
+    g_dyn_ctx = prev;
+    lexer_free(tk);
+    return r ? r : result_error("Expected PREPARE, EXECUTE or DEALLOCATE PREPARE");
 }
 
 // ── generazione dello schema (P2.2) ─────────────────────────────
@@ -860,7 +895,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
         return result_error("DB non inizializzato");
     }
     // Pipeline: tokenize → parse → execute
-    QueryResult* prep = tokens ? prepared_statement(tokens) : NULL;
+    QueryResult* prep = tokens ? prepared_statement(tokens, db_execute_impl) : NULL;
     if (prep) { if (parsed) parse_result_free(parsed); lexer_free(tokens); prep->exec_time_ms = get_time_ms() - t_start; return prep; }
     void* admin = NULL;               // CREATE USER, GRANT, SHOW GRANTS, ...: gestiti da auth.c
     if (tokens && tokens->count && maybe_account_stmt(tokens)) stmt_gate();   // (prudente: prima di auth.c)
@@ -928,7 +963,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     double t_start = get_time_ms();
 
     TokenList*   tokens = lexer_tokenize(sql);
-    QueryResult* prep = tokens ? prepared_statement(tokens) : NULL;    // PREPARE / EXECUTE / DEALLOCATE (uno solo)
+    QueryResult* prep = tokens ? prepared_statement(tokens, db_execute_impl) : NULL;    // PREPARE / EXECUTE / DEALLOCATE (uno solo)
     if (prep) {
         lexer_free(tokens);
         QueryResult** one = SV_ALLOC_N(QueryResult*, 1);
@@ -2320,6 +2355,7 @@ int db_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp
     db_unlock();
     return r;
 }
+
 
 bool db_user_has_native(const char* user) {
     DB_LOCK_SAFE();
