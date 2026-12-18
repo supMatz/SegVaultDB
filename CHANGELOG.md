@@ -7,6 +7,8 @@
   `JSON_VALUE`, `JSON_OVERLAPS`, `RANDOM_BYTES`, `BENCHMARK`, `PASSWORD`, `VALIDATE_PASSWORD_STRENGTH`, `BIT_COUNT`,
   `PERIOD_ADD`/`PERIOD_DIFF`, `FORMAT_BYTES`, `FORMAT_PICO_TIME`, `GET_FORMAT`, `NAME_CONST`, `COERCIBILITY`,
   `LOAD_FILE` (restituisce NULL: lettura di file dal server disabilitata).
+- **Redis, `ZRANGEBYSCORE … LIMIT`**: un offset negativo o enorme restituisce una lista vuota come Redis, invece di
+  far traboccare il calcolo degli indici; `ZRANK`/`ZPOPMIN` con troppi pochi argomenti non perdono più memoria.
 
 ## 1.10.0 — 2026-12-18
 

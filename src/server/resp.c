@@ -1325,6 +1325,9 @@ static void rt_zset(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
     }
     if (NAME("ZRANGE") || NAME("ZREVRANGE") || NAME("ZRANGEBYSCORE") || NAME("ZREVRANGEBYSCORE") || NAME("ZCOUNT") ||
         NAME("ZREMRANGEBYSCORE") || NAME("ZREMRANGEBYRANK") || NAME("ZRANK") || NAME("ZREVRANK") || NAME("ZPOPMIN") || NAME("ZPOPMAX")) {
+        // il numero di argomenti prima della copia ordinata: ARGC esce con return
+        bool rank = NAME("ZRANK") || NAME("ZREVRANK"), pop = NAME("ZPOPMIN") || NAME("ZPOPMAX");
+        ARGC(rank ? 3 : pop ? 2 : 4);
         size_t n = 0;
         ZItem* v = ob ? z_sorted(ob, &n) : NULL;
         bool rev = NAME("ZREVRANGE") || NAME("ZREVRANGEBYSCORE") || NAME("ZREVRANK") || NAME("ZPOPMAX");
@@ -1337,15 +1340,14 @@ static void rt_zset(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
             else if (IS(i, "REV")) rev = !rev;
             else if (IS(i, "LIMIT") && i + 2 < argc) { if (!num_ll(A(i + 1), &off) || !num_ll(A(i + 2), &lim)) { free(v); o_err(o, E_INT); return; } i += 2; }
         }
-        if (NAME("ZRANK") || NAME("ZREVRANK")) {
-            ARGC(3);
+        if (rank) {
             long long rk = -1;
             for (size_t i = 0; i < n; i++) if (v[i].ml == cmd->l[2] && !memcmp(v[i].m, cmd->a[2], v[i].ml)) rk = (long long)i;
             if (rk < 0) o_nil(o); else o_int(o, rev ? (long long)n - 1 - rk : rk);
             free(v);
             return;
         }
-        if (NAME("ZPOPMIN") || NAME("ZPOPMAX")) {
+        if (pop) {
             long long cnt = 1;
             if (argc > 2 && (!num_ll(A(2), &cnt) || cnt < 0)) { free(v); o_err(o, E_INT); return; }
             if ((size_t)cnt > n) cnt = (long long)n;
@@ -1365,7 +1367,6 @@ static void rt_zset(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
             if (ob && cnt) { touched(r, ob); if (!ob->d.n) { DNode* kx = key_get(r, o->db, A(1)); if (kx) key_drop(r, o->db, kx); } }
             return;
         }
-        ARGC(4);
         // indici [from, to] nell'ordine scelto
         long long from = 0, to = -1;
         if (byscore) {
@@ -1389,8 +1390,11 @@ static void rt_zset(Conn* conn, const Cmd* cmd, DNode* x, Obj* ob) {
             if (from < 0) from = 0;
             if (to >= (long long)n) to = (long long)n - 1;
         }
-        if (byscore && lim >= 0 && !NAME("ZCOUNT")) { from += off; if (lim >= 0 && from + lim - 1 < to) to = from + lim - 1; }
-        else if (byscore && off) from += off;
+        if (byscore && !NAME("ZCOUNT") && (off || lim >= 0)) {
+            // LIMIT come Redis: offset negativo o oltre la fine = vuoto; niente somme che traboccano
+            if (off < 0 || off > to - from + 1) { from = 1; to = 0; }
+            else { from += off; if (lim >= 0 && lim < to - from + 1) to = from + lim - 1; }
+        }
         long long cnt = to >= from ? to - from + 1 : 0;
         if (NAME("ZCOUNT")) { o_int(o, cnt); free(v); return; }
         if (NAME("ZREMRANGEBYSCORE") || NAME("ZREMRANGEBYRANK")) {
