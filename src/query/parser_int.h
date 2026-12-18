@@ -75,6 +75,9 @@ bool parse_target(ParserState* ps, char* out, size_t n);
 ASTNode* parse_statement(ParserState* ps);
 ASTNode* ps_load_data(ParserState* ps, ASTNode* n);     // parse_load.c
 void parse_merge(ParserState* ps, ASTNode* n);          // parse_load.c
+bool tf_here(ParserState* ps);                          // parse_tablefunc.c
+TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap);
+void tf_free(TableFunc* t);
 void parse_table_alias(ParserState* ps, char* alias, size_t cap);
 char* expr_text(ParserState* ps);                       // testo di un'espressione
 ASTNode* parse_show_mysql(ParserState* ps);
