@@ -997,6 +997,12 @@ QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_dml_multi(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n);
+// funcindex.c (P4.26): le parti (espressione) di una chiave diventano colonne calcolate nascoste e cols[k] prende il
+// loro nome; NULL o il messaggio. func_index_drop_hidden toglie quelle di un indice eliminato
+const char* func_index_columns(ExecCtx* ctx, const char* db, const char* table, const char* index, int fulltext,
+                               char (*cols)[SV_MAX_NAME_LEN], int ncols, char* msg, size_t mn);
+void        func_index_drop_hidden(ExecCtx* ctx, const char* db, const char* table, const Index* ix);
+void        func_index_rewrite(ASTExpr** where, BindCtx* b);   // WHERE: espressioni degli indici funzionali → colonna
 const char* ev_store_text(const EvalVal* v);
 void dup_clear(void);
 const char* cs_validate(ChangeSet* cs, char* msg, size_t mn);

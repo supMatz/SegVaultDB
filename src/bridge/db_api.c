@@ -1477,7 +1477,9 @@ static ColumnInfo* db_list_columns_impl(const char* db_name, const char* table,
                 snprintf(cols[i].index_name, sizeof(cols[i].index_name), "%s", t->indexes[k].name);
             }
     }
-    *out_count = t->num_columns;
+    int n = 0;                                           // senza le colonne nascoste degli indici funzionali, come SELECT *
+    for (int i = 0; i < t->num_columns; i++) if (!(t->columns[i].flags & COLF_HIDDEN)) cols[n++] = cols[i];
+    *out_count = n;
     return cols;
 }
 

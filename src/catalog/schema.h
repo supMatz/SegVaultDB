@@ -52,6 +52,8 @@ typedef struct {
 #define COLF_GENERATED     0x04   // GENERATED ALWAYS AS (espressione): l'espressione sta in comment
 #define COLF_CI            0x08   // COLLATE ..._ci sulla colonna: confronti senza maiuscole (prevale sulla tabella)
 #define COLF_BIN           0x10   // COLLATE ..._bin / _cs sulla colonna: confronti byte per byte (prevale sulla tabella)
+#define COLF_HIDDEN        0x20   // colonna nascosta di un indice funzionale (P4.26): fuori da *, DESCRIBE, INSERT posizionale
+#define FUNC_KEY_MARK      '\x02' // parte di chiave = FUNC_KEY_MARK + testo dell'espressione (dal parser all'executor)
 
 // -- definizione indice --
 #define SV_MAX_KEY_COLS    16     // colonne di una chiave / di un indice, come MySQL (P3.12: erano 8)

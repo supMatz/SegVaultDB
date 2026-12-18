@@ -53,7 +53,12 @@ static void tb_indexes(TBuf* b, const TableSchema* t, const char* ind) {
         const Index* ix = &t->indexes[i];
         tb_add(b, ",\n%s%sKEY `%s` (", ind, ix->fulltext == 2 ? "SPATIAL " : ix->fulltext ? "FULLTEXT " : ix->unique ? "UNIQUE " : "", ix->name);
         int nc = ix->ncols > 0 ? ix->ncols : 1;
-        for (int k = 0; k < nc; k++) tb_add(b, "%s`%s`", k ? ", " : "", ix->ncols > 0 ? ix->cols[k] : ix->col_name);
+        for (int k = 0; k < nc; k++) {
+            const char* cn = ix->ncols > 0 ? ix->cols[k] : ix->col_name;
+            int ci = catalog_get_col_index((TableSchema*)t, cn);
+            if (ci >= 0 && (t->columns[ci].flags & COLF_HIDDEN)) tb_add(b, "%s(%s)", k ? ", " : "", t->columns[ci].comment);
+            else tb_add(b, "%s`%s`", k ? ", " : "", cn);   // parte funzionale (P4.26): l'espressione, non la colonna nascosta
+        }
         svsb_putc(b, ')');
         if (ix->invisible) tb_add(b, " /*!80000 INVISIBLE */");
     }
@@ -82,6 +87,7 @@ static char* create_statement(Catalog* cat, const char* db, const char* table, b
     const char* ind = my ? "  " : "    ";
     for (int i = 0; i < t->num_columns; i++) {
         const Column* c = &t->columns[i];
+        if (c->flags & COLF_HIDDEN) continue;           // colonna di un indice funzionale: torna nella riga KEY
         char type[48];
         if ((c->type == SV_TYPE_VARCHAR || c->type == SV_TYPE_CHAR) && c->size > 0)
             snprintf(type, sizeof(type), "%s(%d)", datatype_name(c->type), c->size);

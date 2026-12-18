@@ -212,6 +212,35 @@ QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n);
 
 // CREATE [TEMPORARY] TABLE: una tabella TEMPORARY creata in una routine sparisce alla fine della CALL
 // più esterna (fuori dalle routine è una tabella normale, da eliminare con DROP)
+static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n);
+
+// KEY con parti (espressione) in CREATE TABLE: passano da CREATE INDEX, che aggiunge le colonne nascoste.
+// NULL se tutto bene, altrimenti l'errore (la tabella va tolta da chi chiama)
+static QueryResult* create_func_keys(ExecCtx* ctx, ASTNode* n) {
+    int auto_n = 0;
+    for (int k = 0; k < n->create_table.num_keys; k++) {
+        TableKeyDef* kd = &n->create_table.keys[k];
+        bool func = false;
+        for (int c = 0; c < kd->ncols; c++) func |= kd->cols[c][0] == FUNC_KEY_MARK;
+        if (!func) continue;
+        ASTNode ci;
+        memset(&ci, 0, sizeof ci);
+        ci.type = NODE_CREATE_INDEX;
+        sv_strlcpy(ci.create_index.table_name, sizeof ci.create_index.table_name, n->create_table.table_name);
+        if (kd->name[0]) sv_strlcpy(ci.create_index.index_name, sizeof ci.create_index.index_name, kd->name);
+        else if (auto_n++) snprintf(ci.create_index.index_name, sizeof ci.create_index.index_name, "functional_index_%d", auto_n);
+        else sv_strlcpy(ci.create_index.index_name, sizeof ci.create_index.index_name, "functional_index");
+        ci.create_index.cols = kd->cols;
+        ci.create_index.ncols = kd->ncols;
+        ci.create_index.fulltext = kd->fulltext;
+        ci.create_index.invisible = kd->invisible;
+        QueryResult* r = exec_create_index(ctx, &ci);                 // shortcut: usa il db corrente, come tutto CREATE TABLE qui
+        if (!r || !r->success) return r ? r : result_error_msg("Out of memory");
+        db_result_free(r);
+    }
+    return NULL;
+}
+
 static QueryResult* exec_create_table(ExecCtx* ctx, ASTNode* n) {
     Database* db = catalog_current_db(ctx->catalog);
     if (!db) return result_error_msg("No database selected");
@@ -444,6 +473,9 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
         // KEY / INDEX / FULLTEXT di MySQL: indici (si cerca con la prima colonna)
         for (int k = 0; k < n->create_table.num_keys && saved->num_indexes < SV_MAX_INDEXES; k++) {
             const TableKeyDef* kd = &n->create_table.keys[k];
+            bool func = false;
+            for (int c = 0; c < kd->ncols; c++) func |= kd->cols[c][0] == FUNC_KEY_MARK;
+            if (func) continue;                                       // le chiavi funzionali vanno dopo, con CREATE INDEX
             bool ok = kd->ncols > 0;
             for (int c = 0; c < kd->ncols && ok; c++) ok = catalog_get_col_index(saved, kd->cols[c]) >= 0;
             if (!ok) {
@@ -463,6 +495,8 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             ix->fulltext = kd->fulltext; ix->invisible = kd->invisible;
             for (int c = 0; c < kd->ncols; c++) sv_strlcpy(ix->cols[c], sizeof(ix->cols[c]), kd->cols[c]);
         }
+        QueryResult* fr = create_func_keys(ctx, n);
+        if (fr) { catalog_drop_table(ctx->catalog, db->name, n->create_table.table_name); return fr; }
     }
     return result_ok_msg(0);
 }
@@ -2011,25 +2045,30 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
     TableSchema* ts = catalog_get_table(ctx->catalog, db->name, n->create_index.table_name);
     if (!ts) return result_error_msg("Table not found");
 
-    if (catalog_get_col_index(ts, n->create_index.col_name) < 0)
-        return unknown_column_error(n->create_index.col_name, "CREATE INDEX");
-    for (int k = 1; k < n->create_index.ncols; k++)
-        if (catalog_get_col_index(ts, n->create_index.cols[k]) < 0) return unknown_column_error(n->create_index.cols[k], "CREATE INDEX");
+    char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];                  // copia: le parti (espressione) prendono il nome della colonna nascosta
+    int nc = n->create_index.ncols > 0 ? n->create_index.ncols : 1;
+    for (int k = 0; k < nc; k++)
+        sv_strlcpy(cols[k], sizeof(cols[k]), n->create_index.ncols > 0 ? n->create_index.cols[k] : n->create_index.col_name);
+    for (int k = 0; k < nc; k++)
+        if (cols[k][0] != FUNC_KEY_MARK && catalog_get_col_index(ts, cols[k]) < 0) return unknown_column_error(cols[k], "CREATE INDEX");
     for (int i = 0; i < ts->num_indexes; i++)
         if (!strcasecmp(ts->indexes[i].name, n->create_index.index_name))
             return result_error_msg("An index with this name already exists on the table");
     if (ts->num_indexes >= SV_MAX_INDEXES) return result_error_msg("Too many indexes on this table (max 64)");
     if (!sv_name_ok_opt(n->create_index.index_name)) return bad_name_error("index");
+    char msg[300];
+    const char* fail = func_index_columns(ctx, db->name, ts->name, n->create_index.index_name, n->create_index.fulltext, cols, nc, msg, sizeof msg);
+    if (fail) return result_error_msg(fail);
 
     Index idx;
     memset(&idx, 0, sizeof(idx));
     sv_strlcpy(idx.name, sizeof(idx.name), n->create_index.index_name);
-    sv_strlcpy(idx.col_name, sizeof(idx.col_name), n->create_index.col_name);
+    sv_strlcpy(idx.col_name, sizeof(idx.col_name), cols[0]);
     snprintf(idx.type, sizeof(idx.type), "%s", n->create_index.fulltext == 2 ? "SPATIAL" : "BTREE");
     idx.fulltext = n->create_index.fulltext; idx.invisible = n->create_index.invisible;
-    if (n->create_index.ncols > 1) {                               // tutte le colonne, come KEY in CREATE TABLE
-        idx.ncols = (uint8_t)n->create_index.ncols;
-        for (int k = 0; k < n->create_index.ncols; k++) sv_strlcpy(idx.cols[k], sizeof(idx.cols[k]), n->create_index.cols[k]);
+    if (nc > 1) {                                                  // tutte le colonne, come KEY in CREATE TABLE
+        idx.ncols = (uint8_t)nc;
+        for (int k = 0; k < nc; k++) sv_strlcpy(idx.cols[k], sizeof(idx.cols[k]), cols[k]);
     }
 
     if (catalog_add_index(ctx->catalog, db->name, n->create_index.table_name, &idx) != SV_OK)
@@ -2048,9 +2087,11 @@ static QueryResult* exec_drop_index(ExecCtx* ctx, ASTNode* n) {
     if (!ts) return result_error_msg("Table not found");
     for (int i = 0; i < ts->num_indexes; i++) {
         if (strcasecmp(ts->indexes[i].name, n->drop_index.index_name) == 0) {
+            Index gone = ts->indexes[i];
             mi_invalidate_table(db->name, ts->name);
             memmove(&ts->indexes[i], &ts->indexes[i+1], (ts->num_indexes - i - 1) * sizeof(Index));
             ts->num_indexes--;
+            func_index_drop_hidden(ctx, db->name, ts->name, &gone);   // le colonne nascoste di un indice funzionale
             return result_ok_msg(0);
         }
     }
@@ -2483,6 +2524,7 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
             ASTExpr* e = stmt->returning[k];
             if (e->type == EXPR_STAR) {
                 for (int ci = 0; ci < ts->num_columns && nc < SV_MAX_COLUMNS; ci++) {
+                    if (ts->columns[ci].flags & COLF_HIDDEN) continue;
                     ASTExpr* c = sv_calloc(1, sizeof(ASTExpr));
                     if (!c) break;
                     c->type = EXPR_COLUMN;

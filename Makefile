@@ -99,6 +99,7 @@ ENGINE_SRCS = \
 	src/query/parse_ddl.c \
 	src/query/executor.c \
 	src/query/alter.c \
+	src/query/funcindex.c \
 	src/query/dml.c \
 	src/query/eval.c \
 	src/query/eval_date.c \

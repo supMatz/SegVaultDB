@@ -5,6 +5,11 @@
 - **Sei target di fuzz in più** (P3.19): `mycmd`, `resp`, `fcgi`, `wal`, `binlog` e `vhosts`. La matrice notturna
   ora ne ha 20, ognuno per 600 s sotto ASan + UBSan.
 
+- **Indici funzionali** (P4.26, seconda parte): `KEY k ((LOWER(s)))`, `CREATE INDEX k ON t ((a + 1))` e
+  `ALTER TABLE t ADD INDEX ((a * 3))`. Ogni parte è una colonna generata nascosta che non compare in `SELECT *`,
+  `DESCRIBE`, `INSERT` posizionale e `SHOW CREATE TABLE`; una WHERE con la stessa espressione usa l'indice. Gli indici
+  `ARRAY` e le parti funzionali negli indici UNIQUE sono rifiutati.
+
 - **DDL delle migrazioni** (P4.26, prima parte): `ALTER TABLE … RENAME INDEX|KEY a TO b`,
   `ALTER TABLE … ALTER INDEX x VISIBLE|INVISIBLE`, `INVISIBLE` dopo le colonne di `KEY`, `ADD INDEX` e `CREATE INDEX`, e
   più opzioni di tabella senza virgola (`ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4`). Il planner ignora
