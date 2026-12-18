@@ -1,12 +1,13 @@
 # SegVaultDB — Engineering Roadmap
 
-## Stato attuale — versione 1.10.0, aggiornato al 2026-12-17
+## Stato attuale — versione 1.11.0, aggiornato al 2026-12-18
 
 **Revisione 2026-12-12** (architettura + confronto con XAMPP / UniServerZ / Laragon, revisione `0ea8561` + passo 3 di
 P1.23 non ancora in commit). Voci nuove: **P0: 0 · P1: 1 · P2: 0 · P3: 4 · P4: 7** (P1.25; P3.17–P3.20;
 P4.25–P4.31). Punti "Review 2026-12-12" aggiunti a P1.23, P4.5, P4.6. Matrice e piano in tre release in testa a P4.
 2026-12-17: P3.17 chiusa (`db_session_rw.c`), `make check-sizes` di nuovo verde; P1.23 spuntata; stessa tabella: le corsie prendono IX + una striscia di mutex, `writers_4` 147 k op/s = 7,7× SQLite, 1,13× un writer.
 
+**1.11.0** (18 dicembre): note in `docs/release-notes-v1.11.0.md` (P4.26, P4.28, P4.29, P4.30, P4.31 chiuse; P3.19).
 **1.10.0** (17 dicembre): note in `docs/release-notes-v1.10.0.md` (P1.14, P1.15, P1.23, P4.4 chiuse; P3.17).
 **1.9.0** (11 dicembre): note in `docs/release-notes-v1.9.0.md`.
 

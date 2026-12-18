@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+## 1.11.0 — 2026-12-18
+
+Release notes: [docs/release-notes-v1.11.0.md](docs/release-notes-v1.11.0.md). Account come in MySQL (ruoli, permessi
+per colonna e per routine, limiti di risorse, blocco, password scaduta, `REQUIRE SSL`), transazioni e SQL dinamico
+nelle procedure, indici funzionali e invisibili, 24 funzioni e le istruzioni MySQL che mancavano. Catalogo v10: una
+cartella della 1.10.x si apre e viene aggiornata, ma la 1.10.0 non la riapre più.
+
 - **Ruoli** (P4.29, ultima parte): `CREATE ROLE [IF NOT EXISTS] r`, `DROP ROLE [IF EXISTS] r`,
   `GRANT r TO u`, `REVOKE r FROM u`. Un ruolo riceve privilegi come un utente ma non entra mai; chi ha il ruolo
   ne usa i privilegi, anche attraverso ruoli dentro ruoli (fino a 4 livelli; i cicli sono rifiutati). I ruoli sono
