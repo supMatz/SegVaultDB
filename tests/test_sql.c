@@ -1272,6 +1272,8 @@ int main(void) {
     t("SELECT COUNT(*) FROM ((SELECT matricola FROM esame LIMIT 2) UNION ALL (SELECT matricola FROM studente LIMIT 3)) AS u", "5");
     t("WITH w(n) AS ((SELECT 7) UNION (SELECT 8)) SELECT SUM(n) FROM w", "15");
     t("(SELECT 1", "ERR:Expected ')'");
+    t("(WITH w AS (SELECT 1) SELECT * FROM w", "ERR:Expected ')'");       // fuzz: i WITH interni non vanno persi
+    t("(WITH w AS (SELECT 1) SELECT * FROM w UNION SELECT 1 x", "ERR:");
     t("CREATE TABLE p427 AS (SELECT 1 AS x) UNION ALL (SELECT 2)", "OK:2");
     t("INSERT INTO p427 (SELECT 3) UNION (SELECT 4)", "OK:2");
     t("INSERT INTO p427 (x) (SELECT 5)", "OK:1");
