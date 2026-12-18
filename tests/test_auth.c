@@ -439,6 +439,20 @@ int main(void) {
         CHECK(db_init("sv_auth_test") && !db_login("lia", "lia-quarta") && db_user_requires_ssl("lia"), "flags survive a restart");
         CHECK(ok("ALTER USER lia ACCOUNT UNLOCK") && db_login("lia", "lia-quarta"), "unlock after restart: %s", g_err);
     }
+    // P4.29: RENAME USER, tutto o niente; le password e i grant seguono il nome
+    {
+        CHECK(ok("GRANT SELECT ON *.* TO lia") && ok("RENAME USER lia TO lia2") && !db_login("lia", "lia-quarta") &&
+              db_login("lia2", "lia-quarta"), "rename keeps the password: %s", g_err);
+        CHECK(ok("RENAME USER 'lia2'@'%' TO lea, anna TO anna2, lea TO lia") && db_login("lia", "lia-quarta"), "chain of renames: %s", g_err);
+        CHECK(!ok("RENAME USER lia TO lia3, nessuno TO x") && strstr(g_err, "does not exist") && db_login("lia", "lia-quarta"),
+              "all or nothing: %s", g_err);
+        CHECK(!ok("RENAME USER lia TO anna2") && strstr(g_err, "already exists"), "target exists: %s", g_err);
+        CHECK(!ok("RENAME USER lia") && strstr(g_err, "Expected"), "missing TO: %s", g_err);
+        db_set_user("lia");
+        CHECK(ok("SELECT 1") && denied("RENAME USER anna2 TO anna"), "rename: admin only, grants followed: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("RENAME USER anna2 TO anna"), "rename back: %s", g_err);
+    }
 
     db_shutdown();
     if (system("rm -rf sv_auth_test")) {}
