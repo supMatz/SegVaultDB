@@ -226,7 +226,13 @@ Database* catalog_current_db(Catalog* c);
 // USE information_schema (P4.5): current_db = CATALOG_DB_INFOSCHEMA. catalog_current_db dà NULL (nessun database di
 // tabelle: le scritture falliscono), le SELECT senza prefisso vanno sulle tabelle virtuali
 #define CATALOG_DB_INFOSCHEMA (-3)
-int  catalog_current_index(Catalog* c);         // indice del database corrente di questo thread (-1, o CATALOG_DB_INFOSCHEMA)
+// schemi di sistema virtuali (P4.5): 1 information_schema, 2 performance_schema, 3 sys, 4 mysql (0 = un database vero).
+// Da database corrente hanno l'indice CATALOG_DB_SYS(id): information_schema è CATALOG_DB_INFOSCHEMA
+#define CATALOG_DB_SYS(id) (-2 - (id))
+int catalog_sys_schema(const char* name);
+const char* catalog_sys_schema_name(int id);
+static inline int catalog_sys_of_index(int idx) { return idx <= -3 && idx >= -6 ? -2 - idx : 0; }
+int  catalog_current_index(Catalog* c);         // indice del database corrente di questo thread (-1, o CATALOG_DB_SYS(id))
 // database corrente solo per questo thread (letture in parallelo); -2 = torna a quello del catalogo
 void catalog_set_thread_db(int index);
 int  catalog_get_thread_db(void);

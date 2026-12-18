@@ -7,10 +7,10 @@
 //  information_schema: tabelle virtuali costruite dal catalogo (come in MySQL)
 // ═════════════════════════════════════════════════════════════════
 
-_Thread_local bool g_infoschema;            // lo statement nomina information_schema.x
+_Thread_local int g_infoschema;             // lo statement nomina uno schema di sistema (1 information_schema … 4 mysql)
 static _Thread_local bool (*g_see_db)(const char* db);   // permessi dell'utente (NULL = vede tutto)
 
-void executor_set_infoschema(bool on) { g_infoschema = on; }
+void executor_set_infoschema(int id) { g_infoschema = id; }
 _Thread_local bool g_mysql_mode;
 void executor_set_mysql_mode(bool on) { g_mysql_mode = on; }
 bool executor_mysql_mode(void) { return g_mysql_mode; }
@@ -304,8 +304,8 @@ static void view_compute(ExecCtx* x, Database* db, const ViewSchema* v, ViewCols
         int saved_db = x->catalog->current_db, saved_tdb = catalog_get_thread_db();
         for (int d = 0; d < x->catalog->num_databases; d++)
             if (&x->catalog->databases[d] == db) { x->catalog->current_db = d; catalog_set_thread_db(d); }
-        bool saved_is = g_infoschema;
-        g_infoschema = false;
+        int saved_is = g_infoschema;
+        g_infoschema = 0;
         g_vcols_depth++;
         x->priv_off++;                                    // il corpo: con i permessi controllati a CREATE VIEW
         r = run_select_ex(x, st, 0, false, false);
@@ -919,6 +919,105 @@ bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t
     is_fixed_rows(x, &b, ti);
     is_priv_rows(x, &b, ti);
     if (!b.ok) { snprintf(err, errn, "Out of memory while reading information_schema"); return false; }
+    ts->num_rows = (uint64_t)s->n;
+    s->loaded = true;
+    return true;
+}
+
+// ═════════════════════════════════════════════════════════════════
+//  performance_schema, sys, mysql (P4.5): le poche tabelle che client e strumenti leggono davvero
+// ═════════════════════════════════════════════════════════════════
+
+// colonne X_priv di mysql.user / mysql.db, nell'ordine dei bit di auth (PRIV_NAMES)
+static const char* const PRIV_COLS[] = { "Select_priv", "Insert_priv", "Update_priv", "Delete_priv", "Create_priv", "Drop_priv",
+                                         "Alter_priv", "Execute_priv", "Alter_routine_priv", "Create_routine_priv",
+                                         "Create_view_priv", "Show_view_priv", "Trigger_priv", "Index_priv", "References_priv",
+                                         "Event_priv", "Lock_tables_priv", "Create_tmp_table_priv" };
+_Static_assert(sizeof(PRIV_COLS) / sizeof(PRIV_COLS[0]) == AUTH_NPRIVS, "una colonna per permesso");
+
+static const char* const PS_TABLES[] = { "global_status", "session_status", "global_variables", "session_variables", NULL };
+static const char* const SYS_TABLES[] = { "schema_unused_indexes", NULL };
+static const char* const MYSQL_TABLES[] = { "user", "db", "tables_priv", NULL };
+
+const char* sysschema_table_name(int sch, int i) {
+    if (sch == 1) return infoschema_table_name(i);
+    const char* const* t = sch == 2 ? PS_TABLES : sch == 3 ? SYS_TABLES : sch == 4 ? MYSQL_TABLES : NULL;
+    for (int k = 0; t && t[k]; k++) if (k == i) return t[k];
+    return NULL;
+}
+
+// una riga di mysql.user (gdb NULL) o mysql.db: Host, [Db,] User, i permessi, Grant_priv, [account_locked]
+static void my_priv_row(ISB* b, const char* user, const char* gdb, unsigned pv, bool admin, bool user_tab, bool locked) {
+    isb_row(b); isb_s(b, "%");
+    if (!user_tab) isb_s(b, gdb);
+    isb_s(b, user);
+    for (int k = 0; k < AUTH_NPRIVS; k++) isb_s(b, admin || (pv & (1u << k)) ? "Y" : "N");
+    isb_s(b, admin ? "Y" : "N");
+    if (user_tab) isb_s(b, locked ? "Y" : "N");
+    isb_end(b);
+}
+
+static void my_rows(ISB* b, int ti) {
+    if (!auth_user_count() && ti == 0) my_priv_row(b, "root", NULL, 0, true, true, false);   // nessun utente: root ha tutto
+    for (int u = 0; u < auth_user_count() && b->ok; u++) {
+        const char* un = auth_user_name(u);
+        if (!un) continue;
+        bool admin = auth_is_admin(un);
+        unsigned global = 0;
+        int ng = auth_grant_count(un);
+        for (int g = 0; g < ng && b->ok; g++) {
+            char gdb[SV_MAX_NAME_LEN], gtb[SV_MAX_NAME_LEN];
+            unsigned pv = 0;
+            if (!auth_grant_at(un, g, gdb, gtb, &pv)) continue;
+            if (!strcmp(gdb, "*")) global |= pv;
+            else if (ti == 1 && !strcmp(gtb, "*")) my_priv_row(b, un, gdb, pv, false, false, false);
+            else if (ti == 2 && strcmp(gtb, "*")) {
+                char set[400] = "";
+                for (int k = 0; k < AUTH_NPRIVS; k++) {
+                    if (!(pv & (1u << k))) continue;
+                    const char* n = auth_priv_name(1u << k);         // "ALTER ROUTINE" -> "Alter routine", come il SET di MySQL
+                    size_t at = strlen(set);
+                    snprintf(set + at, sizeof(set) - at, "%s%s", at ? "," : "", n);
+                    for (char* q = set + at + (at ? 2 : 1); q < set + sizeof(set) && *q; q++) *q = (char)tolower((unsigned char)*q);
+                }
+                isb_row(b); isb_s(b, "%"); isb_s(b, gdb); isb_s(b, un); isb_s(b, gtb); isb_s(b, "root@localhost");
+                isb_null(b); isb_s(b, set); isb_s(b, ""); isb_end(b);
+            }
+        }
+        if (ti == 0) my_priv_row(b, un, NULL, global, admin, true, auth_is_role(un));
+    }
+}
+
+bool sysschema_open(ExecCtx* x, Source* s, int sch, const char* table, char* err, size_t errn) {
+    if (sch == 1) return infoschema_open(x, s, table, err, errn);
+    const char* const* names = sch == 2 ? PS_TABLES : sch == 3 ? SYS_TABLES : MYSQL_TABLES;
+    int ti = -1;
+    for (int i = 0; names[i]; i++) if (!strcasecmp(names[i], table)) ti = i;
+    const char* sn = catalog_sys_schema_name(sch);
+    if (ti < 0 || !sn) { snprintf(err, errn, "Table '%s.%.64s' doesn't exist", sn ? sn : "?", table); return false; }
+    if (sch == 2) {                                       // le stesse righe delle tabelle di information_schema
+        char up[32];
+        sv_strlcpy(up, sizeof(up), names[ti]);
+        for (char* q = up; *q; q++) *q = (char)toupper((unsigned char)*q);
+        return infoschema_open(x, s, up, err, errn);
+    }
+    // mysql.*: solo chi ha SELECT su mysql (in pratica gli amministratori), come MySQL; nessuna password, mai
+    if (sch == 4 && !executor_priv_ok(x, "mysql", names[ti], AUTH_SELECT, err, errn)) return false;
+    char spec[1200] = "object_schema:s,object_name:s,index_name:s";   // sys.schema_unused_indexes: sempre vuota
+    if (sch == 4 && ti == 2) sv_strlcpy(spec, sizeof(spec), "Host:s,Db:s,User:s,Table_name:s,Grantor:s,Timestamp:s,Table_priv:s,Column_priv:s");
+    else if (sch == 4) {
+        sv_strlcpy(spec, sizeof(spec), ti == 0 ? "Host:s,User:s" : "Host:s,Db:s,User:s");
+        for (int k = 0; k < AUTH_NPRIVS; k++) { size_t at = strlen(spec); snprintf(spec + at, sizeof(spec) - at, ",%s:s", PRIV_COLS[k]); }
+        size_t at = strlen(spec);
+        snprintf(spec + at, sizeof(spec) - at, "%s", ti == 0 ? ",Grant_priv:s,account_locked:s" : ",Grant_priv:s");
+    }
+    TableSchema* ts = is_schema(names[ti], spec);
+    if (!ts) { snprintf(err, errn, "Out of memory"); return false; }
+    s->is_view = true;
+    s->own_ts = s->ts = ts;
+    ISB b = { s, 0, NULL, 0, true };
+    if (sch == 4) my_rows(&b, ti);
+    if (!b.ok) { snprintf(err, errn, "Out of memory while reading %s", sn); return false; }
     ts->num_rows = (uint64_t)s->n;
     s->loaded = true;
     return true;

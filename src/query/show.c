@@ -489,12 +489,15 @@ QueryResult* exec_show(ExecCtx* ctx, ASTNode* n) {
     bool full = !strcmp(n->select_stmt.table_name, "FULL TABLES");
     if (full || !strcmp(n->select_stmt.table_name, "TABLES")) {     // come MySQL: anche le viste
         Database* db = catalog_current_db(ctx->catalog);
-        if (!db && catalog_current_index(ctx->catalog) == CATALOG_DB_INFOSCHEMA) {   // USE information_schema
-            const char* NAMES[] = { "Tables_in_information_schema", "Table_type" };
+        int sys = db ? 0 : catalog_sys_of_index(catalog_current_index(ctx->catalog));
+        if (sys) {                                         // USE information_schema / mysql / performance_schema / sys (P4.5)
+            char shead[40];
+            snprintf(shead, sizeof(shead), "Tables_in_%s", catalog_sys_schema_name(sys));
+            const char* NAMES[] = { shead, "Table_type" };
             QueryResult* r = text_result(full ? 2 : 1, NAMES);
             int cap = 0;
-            for (int i = 0; r && infoschema_table_name(i); i++) {
-                const char* v[2] = { infoschema_table_name(i), "SYSTEM VIEW" };
+            for (int i = 0; r && sysschema_table_name(sys, i); i++) {
+                const char* v[2] = { sysschema_table_name(sys, i), sys == 4 ? "BASE TABLE" : "SYSTEM VIEW" };
                 if (n->select_stmt.has_show_like && !like_match_esc(v[0], n->select_stmt.show_like, '\\')) continue;
                 if (!text_row(r, &cap, v)) { db_result_free(r); r = NULL; }
             }

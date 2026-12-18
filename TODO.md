@@ -1465,7 +1465,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — spatial | Partial: `ST_*` functions and an in-memory R-tree; `ST_Buffer` is missing (P4.2) | ✓ | ✓ | ✓ |
 | DB — events / binlog / point-in-time restore | ✓ EVENT (P4.1), ROW binlog + replica protocol, `RESTORE … UNTIL` (P4.4) | ✓ | ✓ | ✓ |
 | DB — accounts and privileges | Partial: users and table grants with all 18 MySQL privilege words; account lock, password expiry, `REQUIRE SSL`, `RENAME USER`, column and routine grants, resource limits, roles (P4.29) | ✓ | ✓ | ✓ |
-| DB — admin schemas (`mysql`, `performance_schema`, `sys`) | ✗ only `information_schema` (P4.5) | ✓ | ✓ | ✓ |
+| DB — admin schemas (`mysql`, `performance_schema`, `sys`) | ✓ read-only views (P4.5, 2026-12-18) | ✓ | ✓ | ✓ |
 | DB — connection budget | ✓ 151 MySQL connections, separate from HTTP and SMTP (P2.16) | ✓ 151 `[not-verified]` | ✓ 151 `[not-verified]` | ✓ 151 `[not-verified]` |
 | DB — admin UI | ✓ native editor, designer, ER, charts, users | ✓ phpMyAdmin 5.2.3 | ✓ phpMyAdmin / Adminer | ✗ n/d on pages read |
 | DB — backup and dump import | ✓ `BACKUP TO`, streaming `--import` / `--dump`; `--force` lists every failed statement (P4.6) | Partial: server tools only | ✓ MySQLAutoBackup | ✓ automatic MySQL backup |
@@ -1646,6 +1646,16 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     packet; codici 1264 / 1265 / 1292 / 1366), `SET sql_mode` applicato anche via protocollo MySQL. **Resta:** la CI
     con Adminer / phpMyAdmin (P3.13).
   - **Review 2026-12-12:** `[reproduced]` engine probe (`/tmp/sv_audit_probe/sql2/t.sql`, scratch data dir): `USE mysql`, `SELECT … FROM performance_schema.global_status`, `SELECT … FROM sys.schema_unused_indexes` → "Unknown database" (`src/query/select_plan.c:450`); `SELECT @@gtid_executed` → "Unknown system variable" (`src/query/eval.c:337`). phpMyAdmin reads `mysql.user` for "User accounts" and Workbench's dashboard reads `performance_schema` / `sys` `[not-verified: tools not run]`. **Do:** expose a read-only `mysql` schema with `user` / `db` / `tables_priv` views over the accounts store (P4.29), an empty-but-present `performance_schema` with `global_status` / `global_variables` / `session_variables` mapped onto `SHOW STATUS` / `SHOW VARIABLES`, and `@@gtid_executed` / `@@gtid_mode` = `''` / `OFF`. **Done when:** the three SELECTs above return rows (or an empty set), not errors, in `tests/test_infoschema.c`.
+    **Fatto (2026-12-18):** schemi virtuali di sola lettura `mysql` (`user`, `db`, `tables_priv` dai permessi di
+    `auth.c`: colonne `*_priv` Y/N, `account_locked` = Y per i ruoli, privilegi di tabella in `Table_priv`),
+    `performance_schema` (`global_status`, `session_status`, `global_variables`, `session_variables`, le stesse
+    righe di `information_schema`) e `sys` (`schema_unused_indexes`, vuota); qualificati (`mysql.user`) o dopo
+    `USE mysql`, con `DATABASE()` e `SHOW TABLES`; un database vero con lo stesso nome vince; scritture → "... is
+    read-only"; `mysql.*` chiede SELECT su mysql (USE di `sys` / `performance_schema` libero come
+    `information_schema`); `@@gtid_executed` / `@@gtid_purged` = ''. `src/query/infoschema.c` (`sysschema_open`),
+    `catalog_sys_schema` in `src/catalog/schema.c`. Test in `tests/test_mysql.c` e `tests/test_auth.c`.
+    shortcut: i tre schemi non compaiono in `SHOW DATABASES` / `SCHEMATA`. **Resta:** la CI con Adminer /
+    phpMyAdmin (P3.13).
 
 - [~] **P4.6 `[UX]` SQL dump import and export are whole-file in memory: import capped at 256 MB with ≥ 2× the file in RAM, export holds the entire dump; no CLI / `SOURCE` / `LOAD DATA`** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `src/widgets/window.c:4291-4303` (`read_whole_file`: grows a buffer to the whole file and gives up at 256 MB), `:4355-4379` (`run_file`: whole text → `mysql_translate` makes a second full copy → `run_text`); export: `dump_database` (`:4383`) appends every table's `CREATE` and every row as `INSERT` text to one in-memory `SBuf` (`:4391`, rows read with `SELECT * FROM t` materialised per table, `:4410`) and writes the file only at the end; `src/server/main.c` has no import option; the parser has no `LOAD DATA` (grep `LOAD DATA` in `src/query/parser.c`, `src/bridge/db_api.c`: none) and the wire does not advertise `CLIENT_LOCAL_FILES` (`src/server/mysql_wire.h:23-35`).

@@ -447,6 +447,12 @@ static bool source_open(ExecCtx* x, Database* db, Source* s, const char* table, 
     memset(s, 0, sizeof(*s));
     if (tdb && tdb[0] && !derived) {                       // db.tabella: quel database (anche diverso dal corrente)
         db = catalog_get_db(x->catalog, tdb);
+        int sys = db ? 0 : catalog_sys_schema(tdb);
+        if (sys) {                                           // mysql.user, performance_schema.x, sys.x (P4.5)
+            sv_strlcpy(s->table, sizeof(s->table), table);
+            sv_strlcpy(s->name, sizeof(s->name), alias && alias[0] ? alias : table);
+            return sysschema_open(x, s, sys, table, err, errn);
+        }
         if (!db) { snprintf(err, errn, "Unknown database '%s'", tdb); return false; }
         sv_strlcpy(s->db, sizeof(s->db), db->name);
     }
@@ -482,7 +488,7 @@ static bool source_open(ExecCtx* x, Database* db, Source* s, const char* table, 
                 }
                 return true;
             }
-    if (g_infoschema) return infoschema_open(x, s, table, err, errn);
+    if (g_infoschema && !s->db[0]) return sysschema_open(x, s, g_infoschema, table, err, errn);   // USE <schema di sistema>
     if (!db) { snprintf(err, errn, "No database selected"); return false; }
     s->ts = catalog_get_table(x->catalog, db->name, table);
     if (s->ts) {

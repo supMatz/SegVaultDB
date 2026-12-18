@@ -291,6 +291,29 @@ int main(void) {
     t("SELECT @@version_comment IS NOT NULL", "1");
     t("USE wp", "OK:0");
     t("SELECT DATABASE()", "wp");
+    // P4.5: gli schemi mysql, performance_schema e sys virtuali, sola lettura, per gli strumenti che li interrogano
+    t("SELECT User, Select_priv, Grant_priv FROM mysql.user", "root|Y|Y");
+    t("SELECT COUNT(*) FROM mysql.db", "0");
+    t("SELECT COUNT(*) FROM mysql.tables_priv", "0");
+    t("SELECT VARIABLE_VALUE > 0 FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Open_tables'", "1");
+    t("SELECT COUNT(*) FROM sys.schema_unused_indexes", "0");
+    t("SELECT * FROM mysql.nope", "ERR:doesn't exist");
+    t("INSERT INTO mysql.user (User) VALUES ('x')", "ERR:read-only");
+    t("SELECT @@gtid_executed", "");
+    t("USE mysql", "OK:0");
+    t("SELECT DATABASE()", "mysql");
+    t("SELECT User FROM user", "root");
+    t("SHOW TABLES LIKE 'tables_priv'", "tables_priv");
+    t("CREATE TABLE nope (a INT)", "ERR:");
+    t("USE sys", "OK:0");
+    t("SELECT COUNT(*) FROM schema_unused_indexes", "0");
+    t("CREATE DATABASE sys", "OK:0");                       // un database vero con quel nome vince
+    t("USE sys", "OK:0");
+    t("CREATE TABLE schema_unused_indexes (a INT)", "OK:0");
+    t("INSERT INTO schema_unused_indexes VALUES (7)", "OK:1");
+    t("SELECT a FROM sys.schema_unused_indexes", "7");
+    t("DROP DATABASE sys", "OK:0");
+    t("USE wp", "OK:0");
     // binlog mai acceso (P4.4): i SHOW degli strumenti danno insiemi vuoti con le colonne di MySQL
     names("SHOW BINLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
     t("SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 0, 25", "");

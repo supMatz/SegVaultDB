@@ -134,6 +134,10 @@ int main(void) {
     CHECK(rows("SELECT p.nome FROM shop.prodotto p JOIN ordine o ON o.prodotto = p.id") == 2, "qualified own database: %s", g_err);
     CHECK(rows("SHOW DATABASES") == 2 && has_row("SHOW DATABASES", "shop") && has_row("SHOW DATABASES", "information_schema"), "SHOW DATABASES lists only allowed databases (and information_schema)");
     CHECK(ok("USE shop") && ok("BEGIN") && ok("ROLLBACK"), "use, transactions");
+    // P4.5: mysql.* solo con i permessi su mysql; performance_schema e sys per tutti
+    CHECK(denied("SELECT User FROM mysql.user") && denied("USE mysql"), "mysql schema needs privileges: %s", g_err);
+    CHECK(ok("USE sys") && rows("SELECT * FROM performance_schema.global_variables WHERE VARIABLE_NAME = 'version'") == 1 && ok("USE shop"),
+          "sys and performance_schema open to everyone: %s", g_err);
 
     // ── P4.1: eventi. Servono CREATE / DROP; il corpo gira coi permessi di chi l'ha creato, non di root ──
     db_set_user("anna");

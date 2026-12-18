@@ -2247,7 +2247,7 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
     bool lk = db_rd_lock();
     int idx = session_db_index(s);
     if (idx >= 0) sv_strlcpy(out, n, engine_state_default()->catalog->databases[idx].name);
-    else if (idx == CATALOG_DB_INFOSCHEMA) sv_strlcpy(out, n, "information_schema");
+    else if (catalog_sys_of_index(idx)) sv_strlcpy(out, n, catalog_sys_schema_name(catalog_sys_of_index(idx)));
     db_rd_unlock(lk);
 }
 
@@ -2255,9 +2255,11 @@ void db_session_db(const DbSession* s, char* out, size_t n) {
 bool db_session_use(DbSession* s, const char* name, const char* user, char* err, size_t errn) {
     if (!s || !name || !g_db.initialized) { snprintf(err, errn, "Database not found"); return false; }
     bool lk = db_rd_lock();
-    int idx = !strcasecmp(name, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;   // (P4.5)
+    int idx = -1;
     for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, name)) idx = i;
-    bool ok = idx >= 0 || idx == CATALOG_DB_INFOSCHEMA;
+    int sys = catalog_sys_schema(name);                      // (P4.5) information_schema sempre, mysql/sys senza un database vero
+    if (sys && (sys == 1 || idx < 0)) idx = CATALOG_DB_SYS(sys);
+    bool ok = idx >= 0 || catalog_sys_of_index(idx);
     if (!ok) snprintf(err, errn, "Database not found");
     if (ok && user && user[0]) {
         ASTNode* u = sv_calloc(1, sizeof(ASTNode));          // lo stesso controllo dello statement USE

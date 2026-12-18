@@ -266,6 +266,10 @@ int qual_db_index(const ASTNode* stmt, int cur, char* err, size_t errn) {
     int q = -1;
     for (int i = 0; i < engine_state_default()->catalog->num_databases; i++)
         if (!strcasecmp(engine_state_default()->catalog->databases[i].name, stmt->qual_db)) q = i;
+    if (q < 0 && catalog_sys_schema(stmt->qual_db) && stmt->type != NODE_SELECT && stmt->type != NODE_EXPLAIN) {
+        snprintf(err, errn, "%s is read-only", catalog_sys_schema_name(catalog_sys_schema(stmt->qual_db)));   // mysql.user (P4.5)
+        return -1;
+    }
     if (q < 0) { snprintf(err, errn, "Unknown database '%s'", stmt->qual_db); return -1; }
     if (stmt->qual_mixed && cur != q) {
         snprintf(err, errn, "Tables of different databases in one statement are not supported yet: "
@@ -289,17 +293,18 @@ bool backup_target_ok(const char* dir, char* err, size_t errn);
 
 // statement con shop.prodotto: gira nel database shop (solo per questo statement e questo thread)
 static QueryResult* exec_one_db(ASTNode* stmt) {
-    // USE information_schema: le letture senza prefisso vanno sulle tabelle virtuali (le scritture trovano "nessun
-    // database" e falliscono)
-    bool in_is = !stmt->qual_db[0] && catalog_current_index(engine_state_default()->catalog) == CATALOG_DB_INFOSCHEMA &&
-                 (stmt->type == NODE_SELECT || stmt->type == NODE_EXPLAIN);
+    // USE information_schema (o mysql, sys, performance_schema): le letture senza prefisso vanno sulle tabelle virtuali
+    // (le scritture trovano "nessun database" e falliscono)
+    int sys = stmt->qual_db[0] || (stmt->type != NODE_SELECT && stmt->type != NODE_EXPLAIN) ? 0
+              : catalog_sys_of_index(catalog_current_index(engine_state_default()->catalog));
+    bool in_is = sys != 0;
     if (!stmt->qual_db[0] && !in_is) return exec_one_in(stmt);
     char err[300];
     Database* cur = catalog_current_db(engine_state_default()->catalog);
     int ci = cur ? (int)(cur - engine_state_default()->catalog->databases) : -1;
     int q = in_is ? QUAL_INFOSCHEMA : qual_db_index(stmt, ci, err, sizeof(err));
     if (q == QUAL_INFOSCHEMA) {                          // tutti la leggono; ognuno vede i suoi database
-        executor_set_infoschema(true);
+        executor_set_infoschema(sys ? sys : 1);
         executor_set_db_filter(g_session_user[0] ? see_db_of_session : NULL);
         char saved[64];
         sv_strlcpy(saved, sizeof(saved), g_session_user);
@@ -308,7 +313,7 @@ static QueryResult* exec_one_db(ASTNode* stmt) {
         QueryResult* r = exec_one_in(stmt);
         sv_strlcpy(g_session_user, sizeof(g_session_user), saved);
         g_see_user[0] = '\0';
-        executor_set_infoschema(false);
+        executor_set_infoschema(0);
         executor_set_db_filter(NULL);
         return r;
     }

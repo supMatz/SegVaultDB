@@ -6,6 +6,10 @@
   caratteri), fino a 100 righe e poi "... N more errors"; prima si vedeva solo il primo con il conteggio (P4.6).
 - `-d` con una `/` o una `\` viene rifiutato: è il nome del database, non la cartella dei dati, che va come
   ultimo argomento (prima `-d /cartella --import x.sql` importava in `./data`).
+- Schemi virtuali di sola lettura `mysql` (`user`, `db`, `tables_priv` dai permessi e dai ruoli),
+  `performance_schema` (`global_status`, `session_status`, `global_variables`, `session_variables`) e `sys`
+  (`schema_unused_indexes`), anche con `USE`; `@@gtid_executed` e `@@gtid_purged` vuoti (P4.5). Gli strumenti
+  come phpMyAdmin e Workbench non trovano più "Unknown database".
 
 ## 1.11.0 — 2026-12-18
 

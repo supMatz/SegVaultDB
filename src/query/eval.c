@@ -182,7 +182,7 @@ const char* const SYSVARS[][2] = {
         { "explicit_defaults_for_timestamp", "ON" }, { "default_week_format", "0" }, { "div_precision_increment", "4" },
         // letti dall'intestazione dei dump di mysqldump e dagli strumenti (P3.13): SET @OLD_SQL_NOTES=@@SQL_NOTES, ...
         { "sql_notes", "1" }, { "sql_log_bin", "1" }, { "sql_quote_show_create", "1" }, { "sql_warnings", "0" },
-        { "gtid_mode", "OFF" }, { "enforce_gtid_consistency", "OFF" }, { "log_bin", "0" }, { "net_read_timeout", "30" },
+        { "gtid_mode", "OFF" }, { "gtid_executed", "" }, { "gtid_purged", "" }, { "enforce_gtid_consistency", "OFF" }, { "log_bin", "0" }, { "net_read_timeout", "30" },
         // P4.4 fase 1: il binlog non c'è, ma gli strumenti leggono queste variabili prima di partire (mysqldump,
         // canali di replica, Debezium). Valori di un MySQL 8 con log_bin = OFF; server_id come MariaDB (1).
         { "server_id", "1" }, { "server_uuid", "" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" }, { "log_bin_index", "" },
@@ -1731,7 +1731,10 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     if (FIS("DATABASE") || FIS("SCHEMA")) {          // database corrente (NULL se nessuno)
         Database* db = c->x ? catalog_current_db(c->x->catalog) : NULL;
         if (db) ev_set_text(c, out, db->name, strlen(db->name));
-        else if (c->x && catalog_current_index(c->x->catalog) == CATALOG_DB_INFOSCHEMA) ev_set_text(c, out, "information_schema", 18);
+        else if (c->x && catalog_sys_of_index(catalog_current_index(c->x->catalog))) {
+            const char* sn = catalog_sys_schema_name(catalog_sys_of_index(catalog_current_index(c->x->catalog)));
+            ev_set_text(c, out, sn, strlen(sn));
+        }
         else ev_null(out);
         return;
     }

@@ -1282,14 +1282,25 @@ int catalog_drop_db(Catalog* c, const char* name) {
     return SV_NOT_FOUND;
 }
 
+static const char* const SYS_SCHEMAS[] = { "information_schema", "performance_schema", "sys", "mysql" };
+
+int catalog_sys_schema(const char* name) {
+    for (int i = 0; name && i < 4; i++) if (!strcasecmp(name, SYS_SCHEMAS[i])) return i + 1;
+    return 0;
+}
+
+const char* catalog_sys_schema_name(int id) { return id >= 1 && id <= 4 ? SYS_SCHEMAS[id - 1] : NULL; }
+
 int catalog_use_db(Catalog* c, const char* name) {
     if (!c || !name) return SV_ERR;
-    if (!strcasecmp(name, "information_schema")) { c->current_db = CATALOG_DB_INFOSCHEMA; return SV_OK; }
-    for (int i = 0; i < c->num_databases; i++)
+    int sys = catalog_sys_schema(name);
+    if (sys == 1) { c->current_db = CATALOG_DB_INFOSCHEMA; return SV_OK; }
+    for (int i = 0; i < c->num_databases; i++)       // un database vero chiamato mysql/sys vince su quello virtuale
         if (strcasecmp(c->databases[i].name, name) == 0) {
             c->current_db = i;
             return SV_OK;
         }
+    if (sys) { c->current_db = CATALOG_DB_SYS(sys); return SV_OK; }
     return SV_NOT_FOUND;
 }
 

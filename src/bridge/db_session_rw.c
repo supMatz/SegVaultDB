@@ -49,14 +49,16 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     // database della richiesta, altrimenti quello della sessione (predefinita: non di una sessione attiva)
     int idx = sess_db != READ_DB_DEFAULT ? (sess ? session_db_index(sess) : sess_db) : g_active ? session_db_index(&g_default_session) : engine_state_default()->catalog->current_db;
     if (dbname && dbname[0]) {
-        idx = !strcasecmp(dbname, "information_schema") ? CATALOG_DB_INFOSCHEMA : -1;
+        idx = -1;
         for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, dbname)) idx = i;
+        int sys = catalog_sys_schema(dbname);                // information_schema sempre, mysql/sys solo senza un database vero
+        if (sys && (sys == 1 || idx < 0)) idx = CATALOG_DB_SYS(sys);
     }
     // solo una SELECT, in un database esistente, con un utente che esiste; il resto va per la via normale
     bool ok = parsed && parsed->success && parsed->count == 1 && parsed->statements[0]->type == NODE_SELECT &&
               parsed->statements[0]->select_stmt.num_into == 0 && !parsed->statements[0]->discard &&
               parsed->statements[0]->nqual_dbs <= 1 &&
-              (!dbname || !dbname[0] || idx >= 0 || idx == CATALOG_DB_INFOSCHEMA) && (!user || !user[0] || auth_user_exists(user));
+              (!dbname || !dbname[0] || idx >= 0 || catalog_sys_of_index(idx)) && (!user || !user[0] || auth_user_exists(user));
     // @variabili (stato della sessione) e funzioni dell'utente (possono scrivere): via normale
     for (int i = 0; ok && tokens && i < tokens->count; i++) {
         const Token* t = &tokens->tokens[i];
@@ -71,12 +73,12 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         }
     }
     char err[300];
-    bool infos = false;
-    if (ok && !parsed->statements[0]->qual_db[0] && idx == CATALOG_DB_INFOSCHEMA &&
-        (parsed->statements[0]->type == NODE_SELECT || parsed->statements[0]->type == NODE_EXPLAIN)) infos = true;   // USE information_schema
+    int infos = 0;                                           // schema di sistema delle tabelle virtuali (1 information_schema)
+    if (ok && !parsed->statements[0]->qual_db[0] &&
+        (parsed->statements[0]->type == NODE_SELECT || parsed->statements[0]->type == NODE_EXPLAIN)) infos = catalog_sys_of_index(idx);   // USE information_schema
     if (ok && parsed->statements[0]->qual_db[0]) {           // shop.prodotto: il database dello statement
         int q = qual_db_index(parsed->statements[0], idx, err, sizeof(err));
-        if (q == QUAL_INFOSCHEMA) infos = true;
+        if (q == QUAL_INFOSCHEMA) infos = 1;
         else if (q < 0) ok = false;                          // l'errore lo dà la via normale
         else idx = q;
     }
@@ -159,7 +161,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     if (ok) {
         const char* dn = idx >= 0 ? engine_state_default()->catalog->databases[idx].name : "";
         if (infos) {
-            executor_set_infoschema(true);
+            executor_set_infoschema(infos);
             sv_strlcpy(g_see_user, sizeof(g_see_user), user ? user : "");
             executor_set_db_filter(user && user[0] ? see_db_of_session : NULL);
         }
@@ -181,7 +183,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
             bool late = timeout_ms > 0 && get_time_ms() > t0 + timeout_ms && (!r || !r->success);
             sv_scan_set_deadline(0);
             catalog_set_thread_db(-2);
-            executor_set_infoschema(false);
+            executor_set_infoschema(0);
             executor_set_db_filter(NULL);
             g_see_user[0] = '\0';
             if (late || !r) {

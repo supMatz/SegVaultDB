@@ -107,7 +107,7 @@ void executor_invalidate_table(BufferPool* bp, const char* db, const char* table
 
 // information_schema: lo statement (di questo thread) legge le tabelle virtuali del catalogo;
 // see (NULL = tutto) dice quali database mostrare all'utente
-void executor_set_infoschema(bool on);
+void executor_set_infoschema(int id);   // id da catalog_sys_schema (0 = nessuno)
 void executor_set_db_filter(bool (*see)(const char* db));
 
 // modalità MySQL (connessioni del protocollo MySQL): le regole permissive di MySQL al posto di quelle

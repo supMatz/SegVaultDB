@@ -780,11 +780,10 @@ bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, int ncols
 
 bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn);
 const char* infoschema_table_name(int i);           // tabelle di information_schema (NULL oltre l'ultima)
+bool sysschema_open(ExecCtx* x, Source* s, int sch, const char* table, char* err, size_t errn);   // sch da catalog_sys_schema
+const char* sysschema_table_name(int sch, int i);   // tabelle dello schema di sistema sch (NULL oltre l'ultima)
 bool source_push(Source* s, Tuple* t, RID rid, int* cap);
-extern _Thread_local bool g_infoschema;
-extern _Thread_local bool g_mysql_mode;
-
-extern _Thread_local bool g_infoschema;
+extern _Thread_local int g_infoschema;
 extern _Thread_local bool g_mysql_mode;
 
 
