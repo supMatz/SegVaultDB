@@ -331,6 +331,24 @@ TokenList* lexer_tokenize(const char* sql) {
             }
         }
 
+        // b'0101' / 0b0101 di MySQL (SHOW CREATE TABLE di MariaDB: BIT(4) DEFAULT b'101'): diventa l'intero
+        // shortcut: sempre un intero (MySQL lo tratta da stringa binaria fuori dal contesto numerico), oltre 64 bit si tronca
+        {
+            bool bq = (*lx.pos == 'b' || *lx.pos == 'B') && lx.pos[1] == '\'';
+            bool b0 = *lx.pos == '0' && lx.pos[1] == 'b' && (lx.pos[2] == '0' || lx.pos[2] == '1');
+            const char* e = lx.pos + 2;
+            unsigned long long v = 0;
+            while ((bq || b0) && (*e == '0' || *e == '1')) v = (v << 1) | (unsigned long long)(*e++ - '0');
+            if ((bq && *e == '\'') || (b0 && !isalnum((unsigned char)*e) && *e != '_')) {
+                tok.type = TOK_INTEGER; tok.line = lx.line; tok.col = lx.col; tok.ext = NULL;
+                snprintf(tok.text, sizeof(tok.text), "%llu", v);
+                lx.pos = e + (bq ? 1 : 0);
+                lx.start = lx.pos;
+                add_token(list, &tok, &lx);
+                continue;
+            }
+        }
+
         // Numbers: interi e decimali (un '-' iniziale fa parte del numero quando non può
         // essere una sottrazione, es. VALUES (1, -5) o WHERE x = -3)
         bool neg = false;

@@ -422,6 +422,11 @@ int main(void) {
     t("SELECT id FROM lk WHERE s LIKE 'A!_B' ESCAPE '!'", "3");
     t("SELECT id FROM lk WHERE s LIKE '1%' ESCAPE 'ab'", "ERR:single character");
     t("SELECT '50%' LIKE '50!%' ESCAPE '!', '50x' LIKE '50!%' ESCAPE '!' FROM lk WHERE id = 1", "1|0");
+    // letterali di bit di MySQL (MariaDB: BIT(4) DEFAULT b'101' in SHOW CREATE TABLE)
+    t("SELECT b'0101', B'11', 0b101, b'' + 0 FROM lk WHERE id = 1", "5|3|5|0");
+    t("CREATE TABLE bl (id INT, f BIT(4) DEFAULT b'101')", "OK:0");
+    t("INSERT INTO bl (id) VALUES (1)", "OK:1");
+    t("SELECT f + 0 FROM bl", "5");
     t("CREATE VIEW lkv AS SELECT id FROM lk WHERE s LIKE '%!_%' ESCAPE '!'", "OK:0");
     t("SELECT * FROM lkv", "3");
     t("DROP VIEW lkv", "OK:0");

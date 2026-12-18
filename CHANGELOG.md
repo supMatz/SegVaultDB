@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- I letterali di bit di MySQL (`b'0101'`, `0b101`) si leggono: l'importazione da MariaDB non si fermava più su
+  `BIT(4) DEFAULT b'101'` di SHOW CREATE TABLE.
 - La GUI è tutta in italiano: griglia, designer delle tabelle, utenti, schema ER, siti, pannello server, cronologia,
   ricerca, file ed esecuzione SQL (prima solo menu, impostazioni e pannello server). `make test` ora fallisce se un
   testo visibile non ha la traduzione (P4.15).
