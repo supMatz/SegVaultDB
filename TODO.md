@@ -40,7 +40,7 @@ correzioni della build (la 1.8.0 è uscita senza pacchetti: la build Windows del
    (download reale, SHA-1, pagina d'installazione 200 collegata al database); Laravel, Symfony e Drupal con composer create-project. **Resta:** condivisione (P4.12)
    e posta per sito (P4.14) dalla scheda, scelta della cartella con una finestra (oggi il percorso si scrive),
    `.test` (serve il file hosts).
-5. **Compatibilità MySQL**: P4.3 (FULLTEXT con indice e ranking), P4.5 (`information_schema`, `SHOW STATUS`), ~~P3.12
+5. **Compatibilità MySQL**: ~~P4.3 (FULLTEXT con indice e ranking)~~ fatto il 2026-12-18, P4.5 (`information_schema`, `SHOW STATUS`), ~~P3.12
    (limiti)~~ fatto il 2026-12-11, CR-B10 (differenze), P3.13 (client in CI), ~~P4.2 (spaziale)~~ funzioni e indice R-tree fatti il 2026-12-11.
 6. Poi: `REPEATABLE READ` predefinito, pipeline di firma (P4.18) e aggiornamenti (P4.19), resto del motore (P1.14,
    P1.15, CR-M5 → P1.23, P4.4), GUI in italiano e accessibilità, macOS.
@@ -1472,7 +1472,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DB — row-level locking | ✓ row locks for writes (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | DB — isolation | ✓ REPEATABLE READ by snapshot, plus READ COMMITTED and SERIALIZABLE (P1.19) | ✓ | ✓ | ✓ |
 | DB — MySQL dialect coverage | Partial: a few functions (`COMPRESS`, `WEIGHT_STRING`, `JSON_SCHEMA_VALID`) are refused | ✓ | ✓ | ✓ |
-| DB — FULLTEXT | Partial: scans every row; relevance is not ranked (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
+| DB — FULLTEXT | ✓ ranked like InnoDB, in-memory inverted index (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
 | DB — spatial | Partial: `ST_*` functions and an in-memory R-tree; `ST_Buffer` is missing (P4.2) | ✓ | ✓ | ✓ |
 | DB — events / binlog / point-in-time restore | ✓ EVENT (P4.1), ROW binlog + replica protocol, `RESTORE … UNTIL` (P4.4) | ✓ | ✓ | ✓ |
 | DB — accounts and privileges | Partial: users and table grants with all 18 MySQL privilege words; account lock, password expiry, `REQUIRE SSL`, `RENAME USER`, column and routine grants, resource limits, roles (P4.29) | ✓ | ✓ | ✓ |
@@ -1526,7 +1526,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P4.30** missing functions.~~ Done 2026-12-18.
 - ~~**P4.31** remaining statements (needs P4.27 for `VALUES ROW`).~~ Done 2026-12-18.
 - **P4.29** accounts, roles and grants, then the **P4.5** `mysql` schema views on top of P4.29.
-- Remaining parts of P4.3 (FULLTEXT ranking), P4.2 and P4.14.
+- ~~P4.3 (FULLTEXT index)~~ and ~~P4.2~~ done 2026-12-18; P4.14 remains.
 
 *Why this order:* importing a dump is the first thing a user moving off XAMPP does, so P4.25 comes first. Query builders and migrations come next. Accounts are last because the `mysql.user` views and phpMyAdmin's account pages both need the P4.29 model.
 
@@ -1570,7 +1570,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     trigger; destinazione qualificata con sorgenti non qualificate (`INSERT INTO altro.t SELECT … FROM qui`) dà lo stesso
     errore "different databases" delle istruzioni normali.
 
-- [~] **P4.2 `[COMPAT]` Spatial types are accepted but have no functions or indexes (`POINT` column OK, `ST_*` unknown, `SPATIAL KEY` dropped)** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
+- [x] **P4.2 `[COMPAT]` Spatial types are accepted but have no functions or indexes (`POINT` column OK, `ST_*` unknown, `SPATIAL KEY` dropped)** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
   - **Where:** `src/query/parser.c:4270` (`SPATIAL` keys discarded: "SPATIAL: ignorato"); no geometry type or `ST_*` function in `src/query/executor.c`.
   - **Why:** probe `eng.c`: `CREATE TABLE g (id INT PRIMARY KEY, p POINT NOT NULL, SPATIAL KEY (p))` → OK, then `SELECT ST_AsText(ST_GeomFromText('POINT(1 2)'))` → "Unknown function 'ST_ASTEXT'", `ST_Distance_Sphere(POINT(…), POINT(…))` → unknown function. MariaDB provides geometry types and constructors such as `POINT`, `ST_BUFFER`, `ST_AsGeoJSON` (mariadb.com/docs/server/reference/sql-statements/geometry-constructors/geometry-constructors.md); `ST_Distance_Sphere` and SPATIAL indexes on MariaDB [not-verified: page not fetched]. Store-locator / delivery-zone plugins and Laravel spatial packages need at least points, WKT / WKB I/O, distance and bounding-box search.
   - **Do:** a `GEOMETRY` family stored as MySQL internal WKB (4-byte SRID + WKB) so the wire protocol returns the same bytes as MySQL; functions in two steps: (a) `ST_GeomFromText` / `ST_AsText` / `ST_AsGeoJSON` / `ST_X` / `ST_Y` / `ST_SRID` / `ST_Distance` / `ST_Distance_Sphere` / `MBRContains` / `ST_Within` for points and polygons; (b) an R-tree (or quadtree over the existing B+tree code) for `SPATIAL` indexes. Rejected: linking GEOS (C++ runtime, breaks the zero-dependency single binary).
@@ -1585,9 +1585,10 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     function …", SRID diversi). Colonne `GEOMETRY ... SRID n` accettate. Test in `tests/test_sql.c` (Roma-Milano
     476884 m come MySQL). **Limiti:** `ST_Contains` & co. sono un'approssimazione (vertici e punti medi dei lati,
     esatta per punti in poligoni); i metadati della colonna dicono BLOB e non GEOMETRY; mancano `ST_Buffer`,
-    `ST_Union` e le altre operazioni insiemistiche. **Resta il passo (b):** l'R-tree per `SPATIAL KEY`.
+    `ST_Union` e le altre operazioni insiemistiche. **Passo (b) fatto (0e80676):** R-tree in memoria per `SPATIAL KEY`,
+    usato dal pianificatore per le relazioni con una geometria costante.
 
-- [~] **P4.3 `[COMPAT]` `FULLTEXT` is a per-row filter: full table scan and a relevance that is always 1** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.15` (index persistence)
+- [x] **P4.3 `[COMPAT]` `FULLTEXT` is a per-row filter: full table scan and a relevance that is always 1** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.15` (index persistence)
   - **Where:** `src/query/executor.c:4779-4800` (`MATCH_AGAINST` evaluated per row), `:3211` (`ft_score`: term matching without document frequencies); `FULLTEXT KEY` parsed but builds no inverted index.
   - **Why:** probe `eng.c` on 3 documents: `MATCH(body) AGAINST('database')` returned score `1` for both matching rows (no ranking), `EXPLAIN` shows "Table scan" + "Filter WHERE MATCH_AGAINST(…)"; boolean mode (`+database -embedded`) works. MariaDB "calculates a relevance for each result" in natural-language and boolean modes (mariadb.com/kb/en/full-text-index-overview/). WordPress search plugins and Laravel Scout's database engine sort by relevance; on a 100 000-post table every search is a full scan of the text.
   - **Do:** an inverted index per `FULLTEXT KEY` (token → posting list of RIDs with term frequency) maintained by `mi_on_insert` / `mi_on_delete` like the other in-memory indexes and written at checkpoint like the B+trees; BM25-style scoring with MySQL's stopword list and `ft_min_word_len` semantics; `IN BOOLEAN MODE` operators over postings; planner uses the index when `MATCH` is in `WHERE`. Rejected: n-gram trigram LIKE acceleration (does not give MySQL's relevance order).
@@ -1597,8 +1598,14 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     predefinite di InnoDB, parole di 3-84 caratteri; prefissi e frasi di BOOLEAN MODE con la stessa formula. N e le righe
     per parola vengono da una lettura della tabella, una volta per statement (`ft_stats` in `src/query/eval.c`).
     Confronto con MariaDB 10.11 InnoDB su 300 documenti e 15 ricerche (naturali e booleane): stesse righe e stessi
-    punteggi (a 2e-6) in 15 su 15; test in `tests/test_sql.c` con i valori di MariaDB. **Resta:** l'indice invertito
-    (ricerca che legge < 2 % delle pagine, oggi la tabella intera due volte).
+    punteggi (a 2e-6) in 15 su 15; test in `tests/test_sql.c` con i valori di MariaDB.
+  - **Fatto, seconda parte (2026-12-18): l'indice invertito.** `src/query/fulltext_index.c`: per ogni `FULLTEXT KEY`
+    parola → righe, in memoria come l'R-tree di P4.2 (costruito alla prima ricerca, seguito dalle scritture, buttato
+    su ROLLBACK/ALTER/TRUNCATE). Il pianificatore legge solo le righe candidate (unione delle parole cercate, o
+    intersezione delle parole `+`) e ricontrolla la condizione; N e righe per parola del punteggio vengono dall'indice
+    invece che da una lettura della tabella. EXPLAIN: "Full-text index scan". Test: 14 ricerche confrontate con una
+    tabella senza indice dopo scritture e ROLLBACK. Limiti: indice non scritto su disco (si ricostruisce dopo il
+    riavvio), `MATCH(...) > 0` non usa l'indice.
 
 - [x] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
   - **Fase 1 fatta (2026-12-07):** le variabili del binlog rispondono come un MySQL 8 con `log_bin = OFF`

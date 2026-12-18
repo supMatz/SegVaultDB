@@ -103,6 +103,7 @@ void executor_invalidate_indexes(void) {
     heap_cache_clear();
     mi_free_zombies();
     sp_invalidate_all();
+    fti_invalidate_all();
     while (g_mem_indexes) {
         MemIndex* nx = g_mem_indexes->next;
         mi_free(g_mem_indexes);
@@ -118,6 +119,7 @@ void executor_invalidate_table(BufferPool* bp, const char* db, const char* table
 void mi_invalidate_table(const char* db, const char* table) {
     if (g_lane) {                                      // altre corsie scorrono la lista: fuori ora, liberati in esclusiva
         sp_invalidate_table(db, table);
+        fti_invalidate_table(db, table);
         sv_rw_wr(&g_mi_lock);
         MemIndex** pp = &g_mem_indexes;
         while (*pp) {
@@ -130,6 +132,7 @@ void mi_invalidate_table(const char* db, const char* table) {
     }
     mi_free_zombies();                                 // (motore in esclusiva: nessuna lettura in corso)
     sp_invalidate_table(db, table);
+    fti_invalidate_table(db, table);
     MemIndex** pp = &g_mem_indexes;
     while (*pp) {
         MemIndex* ix = *pp;
@@ -710,6 +713,7 @@ void executor_index_journal_drop(uint64_t tx, uint64_t after) {
 // diario (o scartati se non si può), mappa dello spazio libero da rifare
 void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint32_t root_page_id, uint64_t tx, uint64_t after) {
     sp_invalidate_table(db, table);                    // R-tree: rifatto alla prossima ricerca
+    fti_invalidate_table(db, table);
     if (ij_lost(tx)) { executor_invalidate_table(bp, db, table, root_page_id); return; }
     mi_free_zombies();
     MemIndex** pp = &g_mem_indexes;
@@ -739,6 +743,7 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
 
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sp_on_write(db, ts, NULL, rid, t, rid);
+    fti_on_write(db, ts, NULL, rid, t, rid);
     bool lost = false;
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
@@ -754,6 +759,7 @@ void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
 // in fondo alla lista, per ogni indice a ogni UPDATE). Se cambia la chiave primaria la lista perde l'ordine
 void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid) {
     sp_on_write(db, ts, old, rid, nt, nrid);
+    fti_on_write(db, ts, old, rid, nt, nrid);
     bool same_rid = rid.page_id == nrid.page_id && rid.slot_id == nrid.slot_id;
     bool lost = false;
     sv_rw_rd(&g_mi_lock);
@@ -785,6 +791,7 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
 
 void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sp_on_write(db, ts, t, rid, NULL, rid);
+    fti_on_write(db, ts, t, rid, NULL, rid);
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;

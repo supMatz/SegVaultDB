@@ -2339,6 +2339,72 @@ int main(void) {
         t("DROP TABLE spx", "OK:0");
         t("DROP TABLE spy", "OK:0");
     }
+    {   // P4.3: indice FULLTEXT (indice invertito in memoria): stesse righe e stessa rilevanza della tabella senza indice
+        static char q[600];
+        static const char* const wd[] = { "alpha", "Beta", "gamma", "delta", "omega", "database", "the", "ab", "CITTÀ", "xyz_1", "alphabet", "datum" };
+        t("CREATE TABLE ftx (id INT PRIMARY KEY, a VARCHAR(80), b TEXT, FULLTEXT KEY fk (b, a))", "OK:0");
+        t("CREATE TABLE fty (id INT PRIMARY KEY, a VARCHAR(80), b TEXT)", "OK:0");
+        t("BEGIN", "OK:0");
+        for (int i = 0; i < 600; i++) {
+            if (i % 37 == 0) snprintf(q, sizeof(q), "INSERT INTO ftx VALUES (%d, '%s', NULL)", i, wd[i % 12]);
+            else snprintf(q, sizeof(q), "INSERT INTO ftx VALUES (%d, '%s-%s', '%s, %s %s.')", i, wd[i % 12], wd[i % 5], wd[i % 7], wd[(i / 7) % 12], wd[i % 11]);
+            t(q, "OK:1");
+        }
+        t("COMMIT", "OK:0");
+        t("INSERT INTO fty SELECT * FROM ftx", "OK:600");
+        static const char* const fm[] = {
+            "MATCH(b, a) AGAINST('omega')", "MATCH(a, b) AGAINST('gamma delta')", "MATCH(b, a) AGAINST('città')",
+            "MATCH(b, a) AGAINST('the ab')", "MATCH(b, a) AGAINST('nothing')", "MATCH(b, a) AGAINST(NULL)",
+            "MATCH(b, a) AGAINST('+alpha -beta' IN BOOLEAN MODE)", "MATCH(b, a) AGAINST('+database +omega' IN BOOLEAN MODE)",
+            "MATCH(b, a) AGAINST('alpha*' IN BOOLEAN MODE)", "MATCH(b, a) AGAINST('dat* -gamma' IN BOOLEAN MODE)",
+            "MATCH(b, a) AGAINST('\"beta delta\"' IN BOOLEAN MODE)", "MATCH(b, a) AGAINST('+\"gamma omega\" xyz_1' IN BOOLEAN MODE)",
+            "MATCH(b, a) AGAINST('-omega' IN BOOLEAN MODE)", "MATCH(b, a) AGAINST('database') AND id > 300",
+        };
+        int nfm = (int)(sizeof(fm) / sizeof(fm[0]));
+        for (int round = 0; round < 3; round++) {
+            for (int i = 0; i < nfm; i++) {
+                char a[4096] = "", b[4096] = "";
+                const char* tb[2] = { "ftx", "fty" };
+                char* out[2] = { a, b };
+                for (int k = 0; k < 2; k++) {
+                    char m[300];
+                    snprintf(m, sizeof(m), "%s", fm[i]);
+                    char* cut = strstr(m, " AND ");
+                    if (cut) *cut = '\0';
+                    snprintf(q, sizeof(q), "SELECT COUNT(*), SUM(id), ROUND(SUM(%s), 6) FROM %s WHERE %s", m, tb[k], fm[i]);
+                    QueryResult* r = db_execute(q);
+                    if (r && r->success) render(r, out[k], 4096); else snprintf(out[k], 4096, "ERR");
+                    db_result_free(r);
+                }
+                tests++;
+                if (strcmp(a, b) || !strcmp(a, "ERR")) { failed++; printf("FAIL %d: fulltext index round %d: %s\n   index: %s\n   scan:  %s\n", tests, round, fm[i], a, b); }
+            }
+            if (round == 0) {                     // scritture: l'indice segue inserimenti, modifiche e cancellazioni
+                const char* w[] = { "UPDATE %s SET b = 'omega omega database' WHERE id < 40", "DELETE FROM %s WHERE id BETWEEN 100 AND 160",
+                                    "INSERT INTO %s VALUES (2000, 'nuovo', 'gamma delta CITTÀ')", "UPDATE %s SET a = 'alphabetic' WHERE id % 9 = 0",
+                                    "UPDATE %s SET b = NULL WHERE id = 200" };
+                for (int k = 0; k < 5; k++) {
+                    snprintf(q, sizeof(q), w[k], "ftx"); db_result_free(db_execute(q));
+                    snprintf(q, sizeof(q), w[k], "fty"); db_result_free(db_execute(q));
+                }
+            } else if (round == 1) {              // annullate: l'indice torna come prima
+                t("BEGIN", "OK:0");
+                t("DELETE FROM ftx WHERE id < 300", "OK:239");
+                t("UPDATE ftx SET b = 'omega'", "OK:301");
+                t("ROLLBACK", "OK:0");
+            }
+        }
+        {
+            tests++;
+            QueryResult* r = db_execute("EXPLAIN SELECT id FROM ftx WHERE MATCH(b, a) AGAINST('nuovo')");
+            char got[8192] = "";
+            if (r && r->success) render(r, got, sizeof(got));
+            if (strncmp(got, "1|Full-text index scan|ftx using ftx.b (in-memory inverted index: ", 66)) { failed++; printf("FAIL %d: fulltext EXPLAIN\n   got: %.300s\n", tests, got); }
+            db_result_free(r);
+        }
+        t("DROP TABLE ftx", "OK:0");
+        t("DROP TABLE fty", "OK:0");
+    }
     {   // P3.12: più di 8 JOIN (WordPress meta_query, EAV di Magento); 61 tabelle come MySQL, la 62ª è un errore
         static char q[20000];
         t("CREATE TABLE jm (id INT PRIMARY KEY, k INT, v INT)", "OK:0");

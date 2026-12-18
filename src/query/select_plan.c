@@ -100,7 +100,7 @@ bool plan_add_window(SelectPlan* p, ASTExpr* w) {
 }
 
 
-#define PLAN_SRC_FIELDS(X) X(Source, src) X(ExprVec, pre_static) X(ExprVec, pre_dyn) X(ExprVec, jcond) X(int, probe_col) X(ASTExpr*, probe_key) X(bool, probe_dyn) X(bool, used_index) X(bool, used_tree) X(int, range_col) X(ASTExpr*, range_lo) X(ASTExpr*, range_hi) X(ASTExpr*, spat_key) X(long, range_rows) X(long, probe_rows) X(StrMap, pmap) X(int*, pnext) X(int*, using_left) X(int, using_n) X(long, st_scanned) X(long, st_loaded) X(long, st_dyn) X(long, st_join)
+#define PLAN_SRC_FIELDS(X) X(Source, src) X(ExprVec, pre_static) X(ExprVec, pre_dyn) X(ExprVec, jcond) X(int, probe_col) X(ASTExpr*, probe_key) X(bool, probe_dyn) X(bool, used_index) X(bool, used_tree) X(int, range_col) X(ASTExpr*, range_lo) X(ASTExpr*, range_hi) X(ASTExpr*, spat_key) X(ASTExpr*, ft_match) X(long, range_rows) X(long, probe_rows) X(StrMap, pmap) X(int*, pnext) X(int*, using_left) X(int, using_n) X(long, st_scanned) X(long, st_loaded) X(long, st_dyn) X(long, st_join)
 
 // gli array per sorgente del piano, per ns sorgenti, in un solo blocco azzerato
 static bool plan_alloc_src(SelectPlan* p, int ns) {
@@ -655,6 +655,31 @@ static void find_spatial(SelectPlan* p, int s, ExprVec* conds) {
     }
 }
 
+// P4.3: "MATCH(colonne di s) AGAINST(ricerca costante)" con un indice FULLTEXT proprio su quelle colonne: le righe
+// candidate vengono dall'indice invertito, la condizione si ricontrolla riga per riga
+// shortcut: solo MATCH come condizione intera (non MATCH(...) > 0); riconoscere i confronti se servono
+static void find_fulltext(SelectPlan* p, int s, ExprVec* conds) {
+    for (int i = 0; i < conds->n && p->range_col[s] < 0; i++) {
+        ASTExpr* w = conds->v[i];
+        int nc = w->nargs - 2, cols[SV_MAX_KEY_COLS];
+        if (w->type != EXPR_FUNC || strcasecmp(w->func, "MATCH_AGAINST") || nc < 1 || nc > SV_MAX_KEY_COLS) continue;
+        bool ok = true;
+        for (int k = 0; k < nc && ok; k++) {
+            ASTExpr* col = w->args[k];
+            ok = col->type == EXPR_COLUMN && col->bound > 0 && !col->outer && BOUND_SRC(col->bound) == s;
+            if (ok) cols[k] = BOUND_COL(col->bound);
+        }
+        for (int k = nc; k < w->nargs && ok; k++) {
+            uint64_t m = 0; bool o = false, op = false;
+            expr_refs(w->args[k], &m, &o, &op);
+            ok = !m && !o && !op;
+        }
+        if (!ok || !fti_covers(p->src[s].ts, cols, nc)) continue;
+        p->range_col[s] = cols[0];
+        p->ft_match[s] = w;
+    }
+}
+
 // valuta gli estremi dell'intervallo e prende i RID dall'indice; false = indice non utilizzabile
 // (tipo dell'estremo non confrontabile con quello della colonna, memoria, lettura annullata)
 // RID raccolti da bpt_range (in ordine di chiave)
@@ -679,6 +704,7 @@ bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
     Database* db = S->db[0] ? catalog_get_db(p->x->catalog, S->db) : catalog_current_db(p->x->catalog);
     int ci = p->range_col[s];
     if (!db || ci < 0) return false;
+    if (p->ft_match[s]) return ft_match_rids(p->x, S->db[0] ? S->db : db->name, S->ts, p->ft_match[s], ec, rids, n);
     if (p->spat_key[s]) {                                              // P4.2: candidati dall'R-tree
         EvalVal g;
         eval_expr(p->spat_key[s], ec, &g);
@@ -1475,6 +1501,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         find_probe(p, s, &p->pre_static[s], false);
         if (p->probe_col[s] < 0 || p->probe_dyn[s]) find_range(p, s, &p->pre_static[s]);
         if (p->range_col[s] < 0 && (p->probe_col[s] < 0 || p->probe_dyn[s])) find_spatial(p, s, &p->pre_static[s]);
+        if (p->range_col[s] < 0 && (p->probe_col[s] < 0 || p->probe_dyn[s])) find_fulltext(p, s, &p->pre_static[s]);
     }
 
     // 5. rami di UNION / INTERSECT / EXCEPT

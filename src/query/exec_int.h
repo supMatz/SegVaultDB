@@ -772,6 +772,15 @@ bool sp_query(ExecCtx* ctx, const char* db, TableSchema* ts, int ci, const doubl
 void sp_invalidate_all(void);
 void sp_invalidate_table(const char* db, const char* table);
 void sp_on_write(const char* db, TableSchema* ts, const Tuple* old, RID orid, const Tuple* nt, RID nrid);
+// P4.3: indice FULLTEXT in memoria (fulltext_index.c) e candidati di MATCH ... AGAINST (eval.c)
+bool fti_covers(TableSchema* ts, const int* cols, int nc);
+bool fti_lookup(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int nc, const char* w, size_t wl, bool prefix,
+                RID** out, int* nout, long long* ndocs);
+int fti_ridcmp(const void* a, const void* b);
+void fti_invalidate_all(void);
+void fti_invalidate_table(const char* db, const char* table);
+void fti_on_write(const char* db, TableSchema* ts, const Tuple* old, RID orid, const Tuple* nt, RID nrid);
+bool ft_match_rids(ExecCtx* x, const char* db, TableSchema* ts, ASTExpr* e, EvalCtx* c, RID** out, int* nout);
 int tree_for(const TableSchema* ts, int col);
 void tree_mark_bad(uint32_t root);
 int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, const char* key, RID** r, int* n);
@@ -841,6 +850,7 @@ struct SelectPlan {
     int* range_col;
     ASTExpr** range_lo;
     ASTExpr** range_hi;
+    ASTExpr** ft_match;      // P4.3: MATCH ... AGAINST su un indice FULLTEXT di s (range_col = sua prima colonna)
     ASTExpr** spat_key;      // P4.2: range_col è una colonna con indice SPATIAL e questa la geometria costante
     long* range_rows;   // righe trovate con l'indice (-1 = indice non usato)
     long* probe_rows;   // righe trovate dalla ricerca per chiave nell'indice (-1 = non fatta)

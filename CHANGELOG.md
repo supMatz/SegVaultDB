@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Le ricerche `MATCH ... AGAINST` su una colonna con `FULLTEXT KEY` usano un indice invertito in memoria: leggono solo
+  le righe che contengono le parole cercate invece dell'intera tabella, e il punteggio non rilegge più la tabella.
+  EXPLAIN mostra "Full-text index scan" (P4.3).
 - I letterali di bit di MySQL (`b'0101'`, `0b101`) si leggono: l'importazione da MariaDB non si fermava più su
   `BIT(4) DEFAULT b'101'` di SHOW CREATE TABLE.
 - La GUI è tutta in italiano: griglia, designer delle tabelle, utenti, schema ER, siti, pannello server, cronologia,

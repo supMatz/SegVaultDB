@@ -811,7 +811,22 @@ static void ft_stats(FtQuery* fq, ASTExpr* e, EvalCtx* c, int nc) {
     }
     if (s < 0 || s >= c->nsrc) return;
     Source* S = &c->src[s];
-    if (!S->ts || S->is_view || S->lateral) return;
+    if (!S->ts || S->is_view || S->lateral || !fq->nterms) return;
+    Database* cur = S->db[0] ? NULL : catalog_current_db(c->x->catalog);
+    const char* dbn = S->db[0] ? S->db : cur ? cur->name : NULL;
+    if (dbn && nc <= SV_MAX_KEY_COLS) {                // con un indice FULLTEXT sulle colonne: righe per parola dall'indice
+        bool ok = true;
+        long long nd = 0;
+        for (int k = 0; ok && k < fq->nterms; k++) {
+            RID* r = NULL;
+            int n = 0;
+            ok = fti_lookup(c->x, dbn, S->ts, cols, nc, fq->terms[k].w, fq->terms[k].wl, fq->terms[k].prefix, &r, &n, &nd);
+            fq->terms[k].df = n;
+            free(r);
+        }
+        if (ok) { fq->n = nd; return; }
+        for (int k = 0; k < fq->nterms; k++) fq->terms[k].df = 0;
+    }
     HeapFile* hf = heap_open(c->x->bp, S->ts->root_page_id, S->ts->num_pages);
     HeapScan* sc = hf ? heap_scan_open(hf, S->ts) : NULL;
     if (!sc) { free(hf); return; }
@@ -848,6 +863,64 @@ static void ft_stats(FtQuery* fq, ASTExpr* e, EvalCtx* c, int nc) {
     heap_scan_close(sc);
     free(hf);
     fq->n = n;
+}
+
+// P4.3: righe candidate di MATCH(colonne) AGAINST(...) dall'indice invertito, in ordine di pagina: le righe con
+// punteggio > 0 hanno almeno una parola di un elemento senza '-' (o, se ce ne sono, tutte le parole con '+').
+// false = indice non utilizzabile (si legge la tabella)
+bool ft_match_rids(ExecCtx* x, const char* db, TableSchema* ts, ASTExpr* e, EvalCtx* c, RID** out, int* nout) {
+    int nc = e->nargs - 2, cols[SV_MAX_KEY_COLS];
+    if (nc < 1 || nc > SV_MAX_KEY_COLS) return false;
+    for (int i = 0; i < nc; i++) cols[i] = BOUND_COL(e->args[i]->bound);
+    EvalVal q, m;
+    eval_expr(e->args[nc], c, &q);
+    eval_expr(e->args[nc + 1], c, &m);
+    if (q.null) { *out = NULL; *nout = 0; return true; }       // ricerca NULL: nessuna riga
+    FtQuery* fq = sv_try_malloc(sizeof(FtQuery));
+    if (!fq) return false;
+    memset(fq, 0, sizeof(*fq));
+    fq->boolean = m.is_int && m.inum == 1;
+    snprintf(fq->q, sizeof(fq->q), "%s", ev_s(&q));
+    ft_parse(fq);
+    bool req = false;
+    for (int i = 0; i < fq->nitems; i++) req |= fq->items[i].op == '+' && !fq->items[i].phrase;
+    RidAcc acc = { NULL, 0, 0, false };
+    RID* in = NULL;                                             // intersezione delle parole con '+'
+    int nin = -1;
+    bool ok = true;
+    for (int i = 0; ok && i < fq->nitems; i++) {
+        const FtItem* it = &fq->items[i];
+        if (it->op == '-' || (req && (it->op != '+' || it->phrase))) continue;
+        for (int k = 0; ok && k < it->nidx; k++) {
+            const FtTerm* t = &fq->terms[it->idx[k]];
+            RID* r = NULL;
+            int n = 0;
+            long long nd;
+            if (!(ok = fti_lookup(x, db, ts, cols, nc, t->w, t->wl, t->prefix, &r, &n, &nd))) break;
+            if (!req) { ok = !n || rid_acc_cb(&acc, NULL, r, n); free(r); continue; }
+            if (nin < 0) { in = r; nin = n; continue; }
+            int a = 0, b = 0, w = 0;
+            while (a < nin && b < n) {
+                int d = fti_ridcmp(&in[a], &r[b]);
+                if (!d) { in[w++] = in[a]; b++; }
+                if (d <= 0) a++; else b++;
+            }
+            nin = w;
+            free(r);
+        }
+    }
+    free(fq);
+    if (!ok) { free(acc.r); free(in); return false; }
+    if (req) { *out = in; *nout = nin < 0 ? 0 : nin; return true; }
+    if (acc.n > 1) {
+        qsort(acc.r, (size_t)acc.n, sizeof(RID), fti_ridcmp);
+        int w = 1;
+        for (int i = 1; i < acc.n; i++) if (fti_ridcmp(&acc.r[i], &acc.r[w - 1])) acc.r[w++] = acc.r[i];
+        acc.n = w;
+    }
+    *out = acc.r;
+    *nout = acc.n;
+    return true;
 }
 
 static double ft_idf2(const FtQuery* fq, int k) {
