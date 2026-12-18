@@ -760,6 +760,31 @@ int main(void) {
     t("CREATE TABLE vis2 (id INT, b INT, KEY kb (b) /*!80000 INVISIBLE */)", "OK:0");
     t("SELECT IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis2'", "NO");
 
+    // P4.26: indici funzionali (colonna generata nascosta, la WHERE con la stessa espressione usa l'indice)
+    t("CREATE TABLE fx (id INT PRIMARY KEY, a INT, s VARCHAR(20), KEY kl ((LOWER(s))))", "OK:0");
+    t("INSERT INTO fx VALUES (1,4,'Ab'),(2,6,'cD')", "OK:2");
+    t("CREATE INDEX ka ON fx ((a + 1))", "OK:0");
+    t("SELECT * FROM fx ORDER BY id", "1|4|Ab;2|6|cD");
+    t("INSERT INTO fx VALUES (3,9,'xY')", "OK:1");
+    t("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_NAME='fx'", "3");
+    t("EXPLAIN SELECT id FROM fx WHERE a + 1 = 7", "#3");
+    t("SELECT id FROM fx WHERE a + 1 = 7", "2");
+    t("SELECT id FROM fx WHERE LOWER(s) = 'xy'", "3");
+    t("ALTER TABLE fx ADD INDEX ((a * 3))", "OK:0");
+    t("SELECT id FROM fx WHERE a * 3 = 27", "3");
+    t("SHOW CREATE TABLE fx", "fx|CREATE TABLE `fx` (\n  `id` int NOT NULL,\n  `a` int,\n  `s` varchar(20),\n  PRIMARY KEY (`id`),\n"
+      "  KEY `kl` ((LOWER(s))),\n  KEY `ka` ((a + 1)),\n  KEY `functional_index` ((a * 3))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
+    t("CREATE UNIQUE INDEX u ON fx ((a * 2))", "ERR:Functional key parts are not supported in UNIQUE");
+    t("CREATE INDEX z ON fx ((CAST(s AS CHAR(10) ARRAY)))", "ERR:");
+    db_shutdown();
+    if (!db_init(dir)) { printf("re-init failed\n"); return 1; }
+    t("USE wp", "OK:0");
+    t("SELECT id FROM fx WHERE a + 1 = 5", "1");
+    t("DROP INDEX ka ON fx", "OK:0");
+    t("SELECT * FROM fx ORDER BY id", "1|4|Ab;2|6|cD;3|9|xY");
+    t("INSERT INTO fx VALUES (4,1,'q')", "OK:1");
+    t("SELECT id FROM fx WHERE a + 1 = 2", "4");
+
     db_shutdown();
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

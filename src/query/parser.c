@@ -1835,22 +1835,8 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             expect(ps, TOK_ON);
             Token tn = table_tok(ps);
             copy_text(ps, n->create_index.table_name, sizeof(n->create_index.table_name), tn.text);
-            expect(ps, TOK_LPAREN);
             char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
-            int ncols = 0;
-            while (ps->result->success) {
-                Token cn = consume(ps);
-                if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", cn); break; }
-                // oltre il limite un errore (AUD-5: prima le colonne dopo l'ottava sparivano in silenzio, e un
-                // UNIQUE su 10 colonne rifiutava righe valide che differivano nelle ultime)
-                if (ncols >= SV_MAX_KEY_COLS) { parse_fail(ps, "Too many columns in the index (max 16)", cn); break; }
-                copy_text(ps, cols[ncols++], sizeof(cols[0]), cn.text);
-                if (peek(ps).type == TOK_LPAREN) { consume(ps); consume(ps); expect(ps, TOK_RPAREN); }   // prefisso: col(10)
-                if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
-                if (match(ps, TOK_COMMA)) continue;
-                expect(ps, TOK_RPAREN);
-                break;
-            }
+            int ncols = parse_key_list(ps, cols, SV_MAX_KEY_COLS);   // colonne [(prefisso)] [ASC|DESC] o (espressioni)
             parse_index_opts(ps, &n->create_index.invisible);
             if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
             if (ncols > 0 && ps->result->success) {
@@ -1860,6 +1846,8 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             }
             n->create_index.ncols = n->create_index.cols ? ncols : 0;
             n->create_index.fulltext = index_kind;
+            for (int k = 0; k < ncols && unique_index; k++)
+                if (cols[k][0] == FUNC_KEY_MARK) { parse_fail(ps, "Functional key parts are not supported in UNIQUE indexes", peek(ps)); break; }
             if (unique_index && ps->result->success) {
                 // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
                 char table[SV_MAX_NAME_LEN], name[SV_MAX_NAME_LEN];

@@ -132,7 +132,9 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
     // colonne indicate
     // VALUES () / DEFAULT VALUES: nessun valore, ogni colonna prende il suo default
     bool all_default = n->insert_stmt.num_cols == 0 && n->insert_stmt.num_values == 0 && !n->insert_stmt.select;
-    int ncols = n->insert_stmt.num_cols > 0 ? n->insert_stmt.num_cols : all_default ? 0 : nc;
+    int nvis = 0;                                        // INSERT posizionale: le colonne nascoste (P4.26) non contano
+    for (int c = 0; c < nc; c++) nvis += !(ts->columns[c].flags & COLF_HIDDEN);
+    int ncols = n->insert_stmt.num_cols > 0 ? n->insert_stmt.num_cols : all_default ? 0 : nvis;
     size_t ncap = (size_t)(nc > 0 ? nc : 1);
     int* map = S->map = sv_malloc(sizeof(int) * (size_t)(ncols > 0 ? ncols : 1));   // colonne indicate
     char (*now_buf)[24] = S->now_buf = sv_malloc(24 * ncap);   // DEFAULT CURRENT_TIMESTAMP della riga in costruzione
@@ -142,8 +144,12 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
     bool* direct = S->direct = sv_malloc(ncap);           // numero già pronto (niente conversione in testo e ritorno)
     Value* dv = S->dv = sv_malloc(sizeof(Value) * ncap);
     char** coerced = S->coerced = sv_calloc(ncap, sizeof(char*));
-    for (int i = 0; i < ncols; i++) {
-        if (n->insert_stmt.num_cols == 0) { map[i] = i; continue; }
+    for (int i = 0, pos = 0; i < ncols; i++) {
+        if (n->insert_stmt.num_cols == 0) {
+            while (ts->columns[pos].flags & COLF_HIDDEN) pos++;
+            map[i] = pos++;
+            continue;
+        }
         int ci = catalog_get_col_index(ts, n->insert_stmt.columns[i]);
         if (ci < 0) return unknown_column_error(n->insert_stmt.columns[i], "INSERT");
         for (int k = 0; k < i; k++)
@@ -1223,7 +1229,10 @@ QueryResult* exec_load_data(ExecCtx* ctx, ASTNode* n) {
         return result_error_msg(msg);
     }
 
-    int nfile = n->load_stmt.num_cols ? n->load_stmt.num_cols : ts->num_columns;
+    int vis[SV_MAX_COLUMNS], nvis = 0;                   // senza elenco: le colonne visibili (non quelle degli indici funzionali)
+    for (int c = 0; c < ts->num_columns && nvis < SV_MAX_COLUMNS; c++)
+        if (!(ts->columns[c].flags & COLF_HIDDEN)) vis[nvis++] = c;
+    int nfile = n->load_stmt.num_cols ? n->load_stmt.num_cols : nvis;
     int nset = n->load_stmt.num_sets;
     int ncols = nfile + nset;
     if (nfile <= 0) return result_error_msg("The table has no columns");
@@ -1232,7 +1241,7 @@ QueryResult* exec_load_data(ExecCtx* ctx, ASTNode* n) {
     char** colown = sv_calloc((size_t)ncols, sizeof(char*));
     if (!names || !colown) { free(names); free(colown); return result_error_msg("Out of memory"); }
     for (int k = 0; k < ncols; k++)
-        names[k] = k < nfile ? (n->load_stmt.num_cols ? n->load_stmt.columns[k] : ts->columns[k].name)
+        names[k] = k < nfile ? (n->load_stmt.num_cols ? n->load_stmt.columns[k] : ts->columns[vis[k]].name)
                              : n->load_stmt.set_cols[k - nfile];
     for (int k = 0; k < ncols; k++) {
         int ci = catalog_get_col_index(ts, names[k]);

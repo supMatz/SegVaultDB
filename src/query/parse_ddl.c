@@ -54,14 +54,35 @@ bool tokens_text(ParserState* ps, int from, int to, char* out, size_t cap) {
     return true;
 }
 
-// '(' nome {, nome} ')'
-static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) {
+// '(' nome {, nome} ')'. Con expr_ok una parte può essere un'espressione tra parentesi (indice funzionale di MySQL 8,
+// P4.26): il nome diventa FUNC_KEY_MARK seguito dal testo dell'espressione, che l'executor trasforma in colonna nascosta
+static int name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max, bool expr_ok) {
     int n = 0;
     if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the column list", peek(ps)); return 0; }
     do {
+        if (n >= max) { char m[60]; snprintf(m, sizeof(m), "Too many columns in the key (max %d)", max); parse_fail(ps, m, peek(ps)); return n; }
+        if (peek(ps).type == TOK_LPAREN) {
+            if (!expr_ok) { parse_fail(ps, "Functional key parts are only supported in plain indexes (KEY / INDEX)", peek(ps)); return n; }
+            consume(ps);
+            int st = ps->pos;
+            ASTExpr* e = parse_expr(ps);
+            if (!e) return n;
+            ast_expr_free(e);
+            int en = ps->pos;
+            if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the expression of the key part", peek(ps)); return n; }
+            names[n][0] = FUNC_KEY_MARK;
+            // shortcut: espressione al più 191 caratteri (sta nel nome della parte), basta per gli indici funzionali reali
+            if (!tokens_text(ps, st, en, names[n] + 1, SV_MAX_NAME_LEN - 1)) { parse_fail(ps, "Functional key part is too long (max 191 characters)", peek(ps)); return n; }
+            n++;
+            for (int i = st; i < en; i++) {                       // CAST(... AS tipo ARRAY): il tipo lo prende sf_cast
+                Token x = ps->tokens->tokens[i];
+                if (x.type == TOK_IDENTIFIER && x.text && !strcasecmp(x.text, "ARRAY")) { parse_fail(ps, "Multi-valued indexes (CAST ... AS ... ARRAY) are not supported", x); return n; }
+            }
+            if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
+            continue;
+        }
         Token c = consume(ps);
         if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return n; }
-        if (n >= max) { char m[60]; snprintf(m, sizeof(m), "Too many columns in the key (max %d)", max); parse_fail(ps, m, c); return n; }
         copy_text(ps, names[n++], SV_MAX_NAME_LEN, c.text);
         // MySQL: prefisso dell'indice col(191) e direzione
         if (peek(ps).type == TOK_LPAREN && next_is(ps, 1, TOK_INTEGER) && next_is(ps, 2, TOK_RPAREN)) { consume(ps); consume(ps); consume(ps); }
@@ -70,6 +91,9 @@ static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int m
     if (!match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the column list", peek(ps));
     return n;
 }
+
+static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) { return name_list(ps, names, max, false); }
+int parse_key_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) { return name_list(ps, names, max, true); }
 
 static int parse_fk_action(ParserState* ps) {
     if (ident_is(ps, "CASCADE"))  { consume(ps); return FK_CASCADE; }
@@ -585,7 +609,7 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
             }
             if (peek(ps).type == TOK_IDENTIFIER && !ident_is(ps, "USING")) { Token nm = consume(ps); copy_text(ps, k->name, sizeof(k->name), nm.text); }
             parse_index_opts(ps, &k->invisible);
-            k->ncols = parse_name_list(ps, k->cols, SV_MAX_KEY_COLS);
+            k->ncols = parse_key_list(ps, k->cols, SV_MAX_KEY_COLS);
             parse_index_opts(ps, &k->invisible);
             k->fulltext = fulltext ? 1 : spatial ? 2 : 0;    // SPATIAL: R-tree in memoria (spatial_index.c)
             if (!ps->result->success) return;
@@ -1284,7 +1308,7 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     if (peek(ps).type == TOK_IDENTIFIER) copy_text(ps, iname, sizeof(iname), consume(ps).text);
                     parse_index_opts(ps, NULL);                                    // USING BTREE prima delle colonne
                     char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
-                    int ncols = parse_name_list(ps, cols, SV_MAX_KEY_COLS);       // tutte le colonne (prima solo la prima)
+                    int ncols = parse_key_list(ps, cols, SV_MAX_KEY_COLS);        // tutte le colonne (prima solo la prima)
                     if (!ps->result->success) return;
                     ASTNode* ix = sv_calloc(1, sizeof(ASTNode));
                     if (!ix) { parse_fail(ps, "Out of memory", peek(ps)); return; }
@@ -1292,7 +1316,9 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     n->chain = ix;                                                 // liberato con n anche se le opzioni falliscono
                     n->alter_table.noop = true;
                     parse_index_opts(ps, &ix->create_index.invisible);
-                    if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, cols[0]);
+                    if (!iname[0] && cols[0][0] == FUNC_KEY_MARK)          // shortcut: un secondo indice funzionale senza nome dà "already exists" (MySQL usa _2)
+                        sv_strlcpy(iname, sizeof(iname), "functional_index");
+                    else if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, cols[0]);
                     sv_strlcpy(ix->create_index.index_name, sizeof(ix->create_index.index_name), iname);
                     sv_strlcpy(ix->create_index.table_name, sizeof(ix->create_index.table_name), n->alter_table.table_name);
                     sv_strlcpy(ix->create_index.col_name, sizeof(ix->create_index.col_name), cols[0]);

@@ -628,7 +628,7 @@ int main(void) {
     t("CREATE INDEX ix2 ON wi (c3, c9)", "OK:0");
     t("SELECT index_name, COUNT(*) FROM information_schema.statistics WHERE table_name = 'wi' GROUP BY index_name ORDER BY index_name",
       "ix2|2;u10|10");
-    t("CREATE INDEX ix17 ON wi (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c1, c2, c3, c4, c5, c6, c7)", "ERR:Too many columns in the index");
+    t("CREATE INDEX ix17 ON wi (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c1, c2, c3, c4, c5, c6, c7)", "ERR:Too many columns in the key");
     t("CREATE INDEX ixbad ON wi (c1, nope)", "ERR:Unknown column 'nope'");
     t("DROP TABLE wi", "OK:0");
     // AUD-3: FLOOR / CEIL / DIV / MOD / ABS / CAST esatti per interi oltre 2^53 e decimali lunghi (prima un double)

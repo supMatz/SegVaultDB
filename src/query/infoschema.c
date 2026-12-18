@@ -374,7 +374,8 @@ static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* 
                 break;
             }
             case 2:                                              // COLUMNS
-                for (int c = 0; c < tb->num_columns; c++) is_column_row(b, sch, tb->name, tb, &tb->columns[c], c + 1, is_colkey(tb, c));
+                for (int c = 0; c < tb->num_columns; c++)
+                    if (!(tb->columns[c].flags & COLF_HIDDEN)) is_column_row(b, sch, tb->name, tb, &tb->columns[c], c + 1, is_colkey(tb, c));
                 break;
             case 3: {                                            // STATISTICS
                 // chiave primaria e UNIQUE (vincoli), poi gli indici

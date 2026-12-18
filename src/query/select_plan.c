@@ -1088,6 +1088,7 @@ static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj,
         for (int k = 0; k < ns; k++) {
             if (e->table_name[0] && strcasecmp(e->table_name, S[k].name) && strcasecmp(e->table_name, S[k].table)) continue;
             for (int c = 0; c < S[k].ts->num_columns; c++) {
+                if (S[k].ts->columns[c].flags & COLF_HIDDEN) continue;   // colonna di un indice funzionale
                 ASTExpr* col = sv_calloc(1, sizeof(ASTExpr));
                 col->type = EXPR_COLUMN;
                 col->depth = 1;
@@ -1202,7 +1203,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         int nn = 0;
         if (jn->natural) {
             for (int c = 0; c < R->ts->num_columns && nn < SV_MAX_COLUMNS; c++)
-                for (int q = 0; q < k; q++)
+                for (int q = 0; q < k && !(R->ts->columns[c].flags & COLF_HIDDEN); q++)
                     if (catalog_get_col_index(p->src[q].ts, R->ts->columns[c].name) >= 0) {
                         names[nn++] = R->ts->columns[c].name;
                         break;
@@ -1258,6 +1259,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
                 any = true;
                 for (int c = 0; c < sr->ts->num_columns; c++) {
                     if (!e->table_name[0] && plan_using_left(p, s, c)) continue;    // copia di destra di una colonna unita
+                    if (sr->ts->columns[c].flags & COLF_HIDDEN) continue;           // colonna di un indice funzionale
                     if (p->nout >= SV_MAX_COLUMNS) FAIL("Too many columns in the result (max %d)", SV_MAX_COLUMNS);
                     ASTExpr* col = sv_calloc(1, sizeof(ASTExpr));
                     if (!col) FAIL("Out of memory");
@@ -1335,6 +1337,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         has_agg = b.saw_agg;
         b.mode = BIND_ROW; b.clause = "WHERE";
         bind_expr(n->select_stmt.where, &b);
+        func_index_rewrite(&n->select_stmt.where, &b);              // WHERE a + 1 = 5 → colonna dell'indice ((a + 1))
         b.sel = p->sel; b.nsel = p->nout;
         b.clause = "GROUP BY";
         for (int i = 0; i < n->select_stmt.num_group; i++) {
