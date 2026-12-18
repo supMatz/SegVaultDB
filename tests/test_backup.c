@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "harness.h"
 
 
@@ -22,11 +23,19 @@ static long long num(const char* sql) {
     db_result_free(r);
     return v;
 }
+static bool str(const char* sql, const char* want) {
+    QueryResult* r = db_execute(sql);
+    bool g = r && r->success && r->num_rows && !r->rows[0].cells[0].is_null && !strcmp(r->rows[0].cells[0].value, want);
+    if (r && !r->success) snprintf(g_err, sizeof(g_err), "%.1000s", r->error);
+    db_result_free(r);
+    return g;
+}
 
 #define DIR  "sv_backup_test"
 #define DATA DIR "/data"
 #define BK1  DIR "/bk1"
 #define BK2  DIR "/bk2"
+#define BK3  DIR "/bk3"
 
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
@@ -95,6 +104,76 @@ int main(void) {
     CHECK(db_init(DATA "/before-restore") && ok("USE shop") && num("SELECT COUNT(*) FROM p") == 2, "previous data kept: %s", g_err);
     db_shutdown();
     CHECK(db_init(DATA) && ok("USE shop") && num("SELECT COUNT(*) FROM p") == 4, "restored data survives restart");
+
+    // P4.4: ripristino a un istante (backup + archivio del log)
+    CHECK(ok("SET GLOBAL wal_archive = ON"), "archive on: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive = FORSE") && strstr(g_err, "ON or OFF"), "bad wal_archive value");
+    CHECK(ok("BACKUP TO '" BK3 "'"), "pitr backup: %s", g_err);
+    CHECK(ok("CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(10))") && ok("INSERT INTO t VALUES (10, 'prima')"), "after backup");
+    CHECK(ok("INSERT INTO p VALUES (5, 'dopo', NULL)") && ok("CHECKPOINT"), "checkpoint between");
+    time_t s0 = time(NULL);
+    while (time(NULL) == s0) { }                          // il secondo dopo l'ultimo commit
+    time_t at = time(NULL);
+    char when[40];
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime(&at));
+    while (time(NULL) == at) { }
+    CHECK(ok("INSERT INTO t VALUES (11, 'tardi')") && ok("DELETE FROM p WHERE id = 1"), "after the point in time");
+    CHECK(ok("CREATE TABLE tardi (x INT)"), "late table");
+    CHECK(!db_restore_at(BK3, "ieri", err, sizeof(err)) && strstr(err, "Invalid point"), "bad time: %s", err);
+    CHECK(!db_restore_at(BK3, "2001-01-01 00:00:00", err, sizeof(err)) && strstr(err, "before the backup"), "time before backup: %s", err);
+    CHECK(!db_restore_at(BK1, when, err, sizeof(err)) && strstr(err, "does not start at this backup"), "archive not from this backup: %s", err);
+    CHECK(system("cp -r " BK3 " " DIR "/bk4 && rm " DIR "/bk4/wal-start.lsn") == 0, "copy without start");
+    CHECK(!db_restore_at(DIR "/bk4", when, err, sizeof(err)) && strstr(err, "wal-start"), "backup without start: %s", err);
+    CHECK(!db_restore_at(DIR "/nessuno", when, err, sizeof(err)), "not a backup");
+    CHECK(num("SELECT COUNT(*) FROM t") == 2, "nothing changed after failed pitr");
+    CHECK(db_restore_at(BK3, when, err, sizeof(err)), "pitr: %s", err);
+    CHECK(ok("USE shop") && num("SELECT COUNT(*) FROM t") == 1 && num("SELECT COUNT(*) FROM t WHERE id = 10") == 1, "rows up to the point: %s", g_err);
+    CHECK(num("SELECT COUNT(*) FROM p") == 5 && num("SELECT COUNT(*) FROM p WHERE id = 1") == 1, "later delete undone: %s", g_err);
+    CHECK(!ok("SELECT * FROM tardi"), "later table gone");
+    CHECK(num("SELECT COUNT(*) FROM p WHERE id = 5") == 1, "lookup by key after pitr");
+    CHECK(ok("INSERT INTO t VALUES (12, 'nuovo')") && num("SELECT COUNT(*) FROM t") == 2, "writable after pitr");
+    db_shutdown();
+    CHECK(db_init(DATA) && ok("USE shop") && num("SELECT COUNT(*) FROM t") == 2 && num("SELECT COUNT(*) FROM p") == 5, "pitr survives restart: %s", g_err);
+    db_shutdown();
+    CHECK(db_init(DATA "/before-restore") && ok("USE shop"), "open before pitr: %s", g_err);
+    CHECK(num("SELECT COUNT(*) FROM t") == 2 && num("SELECT COUNT(*) FROM t WHERE id = 12") == 0, "data before pitr kept: %s %lld", g_err, (long long)num("SELECT COUNT(*) FROM t"));
+    db_shutdown();
+
+    // P4.4: RESTORE da SQL, @@wal_archive, wal_archive_max_mb
+    CHECK(db_init(DATA) && ok("USE shop"), "reopen for sql restore: %s", g_err);
+    CHECK(ok("SET GLOBAL wal_archive = ON") && str("SELECT @@wal_archive", "ON"), "@@wal_archive: %s", g_err);
+    CHECK(num("SELECT @@wal_archive_max_mb") == 1024, "default archive limit");
+    CHECK(ok("SET GLOBAL wal_archive_max_mb = 64") && num("SELECT @@wal_archive_max_mb") == 64, "archive limit set: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive_max_mb = 0") && strstr(g_err, "megabytes"), "archive limit 0 refused: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive_max_mb = molto") && strstr(g_err, "megabytes"), "archive limit not a number: %s", g_err);
+    CHECK(num("SELECT @@wal_archive_max_mb") == 64, "bad value leaves the limit");
+    CHECK(ok("CREATE USER capo IDENTIFIED BY 'capo-pass'") && ok("GRANT ALL ON *.* TO capo WITH GRANT OPTION"), "admin user");
+    CHECK(ok("CREATE USER bob IDENTIFIED BY 'bob-pass'") && ok("GRANT ALL ON shop.* TO bob"), "plain user");
+    CHECK(ok("BACKUP TO '" DIR "/bk5'"), "backup for sql restore: %s", g_err);
+    CHECK(ok("INSERT INTO t VALUES (13, 'dopo5')"), "row after bk5");
+    s0 = time(NULL);
+    while (time(NULL) == s0) { }
+    at = time(NULL);
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", localtime(&at));
+    while (time(NULL) == at) { }
+    CHECK(ok("INSERT INTO t VALUES (14, 'tardi5')"), "row after the point");
+    db_set_user("bob");
+    CHECK(!ok("RESTORE FROM '" DIR "/bk5'") && strstr(g_err, "denied"), "restore is for administrators: %s", g_err);
+    CHECK(!ok("SET GLOBAL wal_archive_max_mb = 10") && strstr(g_err, "denied"), "archive limit is for administrators: %s", g_err);
+    db_set_user(NULL);
+    CHECK(ok("BEGIN") && !ok("RESTORE FROM '" DIR "/bk5'") && strstr(g_err, "transaction") && ok("ROLLBACK"), "no restore inside a transaction: %s", g_err);
+    CHECK(!ok("RESTORE FROM '" DIR "/nessuno'") && strstr(g_err, "not a SegVault backup"), "sql restore from a non-backup: %s", g_err);
+    CHECK(num("SELECT COUNT(*) FROM t WHERE id >= 13") == 2, "nothing changed after a failed sql restore");
+    char until[120];
+    snprintf(until, sizeof(until), "RESTORE DATABASE FROM '" DIR "/bk5' UNTIL '%s'", when);
+    db_set_user("capo");
+    CHECK(ok(until), "sql pitr: %s", g_err);
+    CHECK(db_session_user() && !strcmp(db_session_user(), "capo"), "same user after restore");
+    CHECK(num("SELECT COUNT(*) FROM t WHERE id = 13") == 1 && num("SELECT COUNT(*) FROM t WHERE id = 14") == 0, "same database, rows up to the point: %s", g_err);
+    CHECK(ok("RESTORE FROM '" DIR "/bk5'"), "sql restore: %s", g_err);
+    CHECK(num("SELECT COUNT(*) FROM t WHERE id >= 13") == 0, "restored to the backup: %s", g_err);
+    CHECK(ok("INSERT INTO t VALUES (15, 'ok')"), "writable after sql restore: %s", g_err);
+    db_set_user(NULL);
     db_shutdown();
 
     free(big);

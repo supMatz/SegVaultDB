@@ -284,13 +284,14 @@ void catalog_free(Catalog* c) {
 // salvataggio le riscrive nel formato v6.
 
 #define CAT_MAGIC   "SVCAT2\0\0"
-#define CAT_VERSION 9u   // v3: il flag "nullable" delle colonne è significativo (NOT NULL applicato)
+#define CAT_VERSION 10u  // v3: il flag "nullable" delle colonne è significativo (NOT NULL applicato)
                          // v4: vincoli (PRIMARY KEY composta, UNIQUE, FOREIGN KEY, CHECK) in coda a TableSchema
                          // v5: tipo SQL originale e flag delle colonne, colonne degli indici, collation
                          // v6: codifica esplicita, liste dinamiche (più di 64 colonne / 256 tabelle / 64 database)
                          // v7: indici su disco (B+tree scritti al checkpoint) in coda a ogni tabella
                          // v8: ultima pagina della catena (e sua radice) in coda a ogni tabella
                          // v9: eventi (CREATE EVENT) dopo i trigger di ogni database
+                         // v10: indici INVISIBLE (bit 0x80 del byte fulltext)
 
 // ── formati precedenti ──
 // Index e Constraint come erano su disco fino alla v7 (8 colonne di chiave): solo per leggere i formati fissi v4 / v5
@@ -643,7 +644,7 @@ static void w_table(WBuf* w, const TableSchema* t) {
     for (int i = 0; i < t->num_indexes; i++) {
         const Index* x = &t->indexes[i];
         wb_str(w, x->name); wb_str(w, x->col_name); wb_u8(w, x->unique ? 1 : 0); wb_str(w, x->type);
-        wb_u32(w, x->root_page_id); wb_u8(w, x->ncols); wb_u8(w, x->fulltext);
+        wb_u32(w, x->root_page_id); wb_u8(w, x->ncols); wb_u8(w, (uint8_t)(x->fulltext | (x->invisible ? 0x80 : 0)));
         for (int k = 0; k < x->ncols && k < SV_MAX_KEY_COLS; k++) wb_str(w, x->cols[k]);   // v8: solo ncols (erano 8 fisse)
     }
     wb_u32(w, t->root_page_id); wb_u32(w, t->num_pages); wb_u64(w, t->num_rows); wb_str(w, t->comment);
@@ -693,6 +694,8 @@ static bool r_table(RBuf* r, TableSchema* t) {
         Index* x = &t->indexes[i];
         rb_str(r, x->name, sizeof(x->name)); rb_str(r, x->col_name, sizeof(x->col_name)); x->unique = rb_u8(r) != 0;
         rb_str(r, x->type, sizeof(x->type)); x->root_page_id = rb_u32(r); x->ncols = rb_u8(r); x->fulltext = rb_u8(r);
+        x->invisible = g_rd_ver >= 10 && (x->fulltext & 0x80);
+        if (g_rd_ver >= 10) x->fulltext &= 0x7f;
         if (x->ncols > SV_MAX_KEY_COLS) return false;
         memset(x->cols, 0, sizeof(x->cols));
         int nslot = g_rd_ver >= 8 ? x->ncols : SV_V5_KEY_COLS;          // fino alla v7: 8 nomi sempre
@@ -1053,7 +1056,7 @@ int catalog_save(Catalog* c, const char* path) {
 // viste, routine e trigger, CD_TABLE riempie la tabella con quel nome. Ogni operazione porta lo stato intero
 // dell'oggetto, non un cambiamento: rifarle due volte (log non ancora accorciato dopo un checkpoint) dà lo stesso
 // catalogo.
-#define CD_VERSION 4      // 4: eventi (v9); 3: tabelle nel formato v8; 2 (v7) e 1 (SegVault 1.4.0-1.4.2, v6) si leggono ancora
+#define CD_VERSION 5      // 5: indici INVISIBLE (v10); 4: eventi (v9); 3: tabelle nel formato v8; 2 (v7) e 1 (SegVault 1.4.0-1.4.2, v6) si leggono ancora
 #define CD_HDR     1
 #define CD_DB      2
 #define CD_TABLE   3
@@ -1228,7 +1231,7 @@ bool catalog_apply_delta(Catalog* c, const uint8_t* b, size_t n) {
     RBuf r = { b, n, 0, false };
     uint8_t ver = rb_u8(&r);
     if (ver < 1 || ver > CD_VERSION) return false;
-    g_rd_ver = ver == 1 ? 6 : ver == 2 ? 7 : ver == 3 ? 8 : CAT_VERSION;
+    g_rd_ver = ver == 1 ? 6 : ver == 2 ? 7 : ver == 3 ? 8 : ver == 4 ? 9 : CAT_VERSION;
     while (!r.bad && r.at < n) {
         uint8_t kind = rb_u8(&r);
         uint32_t len = rb_u32(&r);

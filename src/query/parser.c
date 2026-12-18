@@ -373,7 +373,7 @@ static void fmt_rec(const ASTExpr* e, char* out, size_t n, size_t* len, bool top
                     }
                 if (done) break;
             }
-            fmt_put(out, n, len, e->func);
+            if (strcmp(e->func, "__ROW")) fmt_put(out, n, len, e->func);   // una riga si scrive (a, b)
             fmt_put(out, n, len, "(");
             if (e->agg_distinct) fmt_put(out, n, len, "DISTINCT ");
             if (e->type == EXPR_AGG && e->nargs == 0) fmt_put(out, n, len, "*");
@@ -485,9 +485,10 @@ static void skip_index_hints(ParserState* ps) {
 }
 
 // [AS] alias dopo un nome di tabella
-static void parse_table_alias(ParserState* ps, char* alias, size_t cap) {
+void parse_table_alias(ParserState* ps, char* alias, size_t cap) {
     bool as = match(ps, TOK_AS);
     Token t = peek(ps);
+    if (!as && word_is(ps, "TABLESAMPLE")) { ps_refused(ps); return; }
     if (t.type != TOK_IDENTIFIER || alias_forbidden(ps) || (!as && index_hint_here(ps))) {
         if (as) parse_fail(ps, "Expected an alias after AS", t);
         skip_index_hints(ps);
@@ -495,6 +496,7 @@ static void parse_table_alias(ParserState* ps, char* alias, size_t cap) {
     }
     consume(ps);
     copy_text(ps, alias, cap, t.text);
+    if (word_is(ps, "TABLESAMPLE")) { ps_refused(ps); return; }
     skip_index_hints(ps);
 }
 
@@ -558,131 +560,11 @@ static ASTNode* parse_derived(ParserState* ps, char* name, size_t cap) {
     return q;
 }
 
-static void tf_free(TableFunc* t);
 
 static bool strcasestr_ascii(const char* h, const char* nd) {
     size_t n = strlen(nd);
     for (; *h; h++) if (!strncasecmp(h, nd, n)) return true;
     return false;
-}
-
-static bool tf_here(ParserState* ps) {
-    return (ident_is(ps, "JSON_TABLE") || ident_is(ps, "GENERATE_SERIES")) && next_is(ps, 1, TOK_LPAREN);
-}
-
-// [NULL | ERROR | DEFAULT 'valore'] ON EMPTY, poi lo stesso ON ERROR (in qualunque ordine)
-static void parse_tf_on(ParserState* ps, TFCol* c) {
-    for (int k = 0; k < 2 && ps->result->success; k++) {
-        int mode; char v[256] = "";
-        if (match(ps, TOK_NULL)) mode = TFE_NULL;
-        else if (ident_is(ps, "ERROR") && next_is(ps, 1, TOK_ON)) { consume(ps); mode = TFE_ERROR; }
-        else if (ident_is(ps, "DEFAULT")) {
-            consume(ps);
-            Token d = consume(ps);
-            bool neg = false;
-            if (d.type == TOK_MINUS) { neg = true; d = consume(ps); }
-            if (d.type != TOK_STRING && d.type != TOK_INTEGER && d.type != TOK_FLOAT) { parse_fail(ps, "Expected a constant after DEFAULT", d); return; }
-            snprintf(v, sizeof(v), "%s%s", neg ? "-" : "", d.text);
-            mode = TFE_DEFAULT;
-        } else return;
-        if (!match(ps, TOK_ON)) { parse_fail(ps, "Expected ON EMPTY or ON ERROR", peek(ps)); return; }
-        if (ident_is(ps, "EMPTY")) { c->on_empty = mode; sv_strlcpy(c->def_empty, sizeof(c->def_empty), v); }
-        else if (ident_is(ps, "ERROR")) { c->on_error = mode; sv_strlcpy(c->def_error, sizeof(c->def_error), v); }
-        else { parse_fail(ps, "Expected ON EMPTY or ON ERROR", peek(ps)); return; }
-        consume(ps);
-    }
-}
-
-// COLUMNS ( ... ) dopo la '(': colonne e NESTED [PATH] 'p' COLUMNS (...), appiattite in t->cols
-static void parse_tf_columns(ParserState* ps, TableFunc* t, int depth) {
-    if (depth > 16) { parse_fail(ps, "NESTED PATH nested too deeply", peek(ps)); return; }
-    do {
-        TFCol* nc = sv_realloc(t->cols, sizeof(TFCol) * (size_t)(t->ncols + 1));
-        if (!nc) { parse_fail(ps, "Out of memory", peek(ps)); return; }
-        t->cols = nc;
-        int ci = t->ncols++;
-        TFCol* c = &t->cols[ci];
-        memset(c, 0, sizeof(*c));
-        if (ident_is(ps, "NESTED")) {
-            consume(ps);
-            if (ident_is(ps, "PATH")) consume(ps);
-            Token pt = consume(ps);
-            if (pt.type != TOK_STRING) { parse_fail(ps, "Expected a quoted path after NESTED PATH", pt); return; }
-            c->kind = TFC_NESTED;
-            copy_text(ps, c->path, sizeof(c->path), pt.text);
-            if (!ident_is(ps, "COLUMNS") || !next_is(ps, 1, TOK_LPAREN)) { parse_fail(ps, "Expected COLUMNS (...) after NESTED PATH", peek(ps)); return; }
-            consume(ps); consume(ps);
-            parse_tf_columns(ps, t, depth + 1);
-            t->cols[ci].nend = t->ncols;                  // t->cols può essere stato spostato
-            continue;
-        }
-        Token cn = consume(ps);
-        if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in COLUMNS", cn); return; }
-        copy_text(ps, c->name, sizeof(c->name), cn.text);
-        c->out = t->nout++;
-        if (match(ps, TOK_FOR)) {
-            if (!ident_is(ps, "ORDINALITY")) { parse_fail(ps, "Expected FOR ORDINALITY", peek(ps)); return; }
-            consume(ps);
-            c->kind = TFC_ORDINALITY;
-            snprintf(c->def.type, sizeof(c->def.type), "BIGINT");
-        } else {
-            c->def.nullable = true;
-            if (!parse_type_spec(ps, &c->def)) { if (ps->result->success) parse_fail(ps, "Expected the column type", peek(ps)); return; }
-            if (match(ps, TOK_EXISTS)) c->kind = TFC_EXISTS;
-            if (!ident_is(ps, "PATH")) { parse_fail(ps, "Expected PATH 'path' for the column", peek(ps)); return; }
-            consume(ps);
-            Token pt = consume(ps);
-            if (pt.type != TOK_STRING) { parse_fail(ps, "Expected a quoted path", pt); return; }
-            copy_text(ps, c->path, sizeof(c->path), pt.text);
-            if (c->kind == TFC_PATH) parse_tf_on(ps, c);
-        }
-    } while (ps->result->success && match(ps, TOK_COMMA));
-    if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after COLUMNS", peek(ps));
-}
-
-// JSON_TABLE(doc, 'percorso' COLUMNS (nome tipo PATH 'p' | nome FOR ORDINALITY | nome tipo EXISTS PATH 'p', ...))
-// GENERATE_SERIES(da, a [, passo]); poi [AS] alias [(colonne)]
-static TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap) {
-    TableFunc* t = sv_calloc(1, sizeof(TableFunc));
-    if (!t) { parse_fail(ps, "Out of memory", peek(ps)); return NULL; }
-    Token fn = consume(ps);
-    for (int i = 0; fn.text[i] && i < 31; i++) t->func[i] = (char)toupper((unsigned char)fn.text[i]);
-    consume(ps);                                          // '('
-    bool json = !strcmp(t->func, "JSON_TABLE");
-    do {
-        if (t->nargs >= 4) { parse_fail(ps, "Too many arguments", peek(ps)); break; }
-        ASTExpr* a = parse_expr(ps);
-        if (!a) break;
-        t->args[t->nargs++] = a;
-    } while (ps->result->success && !(json && ident_is(ps, "COLUMNS")) && match(ps, TOK_COMMA));
-    if (ps->result->success && json) {
-        if (t->nargs != 2 || !ident_is(ps, "COLUMNS") || !next_is(ps, 1, TOK_LPAREN)) { parse_fail(ps, "Expected JSON_TABLE(doc, 'path' COLUMNS (...))", peek(ps)); }
-        else {
-            consume(ps); consume(ps);                       // COLUMNS (
-            parse_tf_columns(ps, t, 0);
-        }
-    }
-    if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the table function", peek(ps));
-    if (ps->result->success && !json && (t->nargs < 2 || t->nargs > 3)) parse_fail(ps, "GENERATE_SERIES(start, stop [, step])", fn);
-    if (!ps->result->success) { tf_free(t); return NULL; }
-    char a[SV_MAX_NAME_LEN] = "";
-    parse_table_alias(ps, a, sizeof(a));
-    if (a[0] && match(ps, TOK_LPAREN)) {                  // alias(colonne)
-        do {
-            Token c = consume(ps);
-            if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); break; }
-            if (t->ncolnames >= SV_MAX_COLUMNS) {             // (P3.12: oltre 8 diceva "Expected a column name")
-                char m[60]; snprintf(m, sizeof(m), "Too many column names (max %d)", SV_MAX_COLUMNS);
-                parse_fail(ps, m, c); break;
-            }
-            if (!names_push(ps, &t->colnames, &t->ncolnames, &t->cap_colnames, c.text)) { parse_fail(ps, "Out of memory", c); break; }
-        } while (match(ps, TOK_COMMA));
-        if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')'", peek(ps));
-    }
-    if (!ps->result->success) { tf_free(t); return NULL; }
-    if (a[0]) copy_text(ps, alias, acap, a);
-    else { sv_strlcpy(alias, acap, json ? "json_table" : "generate_series"); for (char* q = alias; *q; q++) *q = (char)tolower((unsigned char)*q); }
-    return t;
 }
 
 // SELECT [DISTINCT] colonne [FROM ...] [WHERE] [GROUP BY] [HAVING]  (senza ORDER BY / LIMIT)
@@ -691,7 +573,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
     // FROM fonte [[AS] alias] { , fonte [[AS] alias]
     //   | [INNER | CROSS | LEFT [OUTER] | RIGHT [OUTER]] JOIN fonte [[AS] alias] [ON condizione] }
     // fonte := tabella | vista | '(' SELECT ... ')'
-    if (peek(ps).type == TOK_LPAREN && (query_starts(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
+    if (peek(ps).type == TOK_LPAREN && (query_starts_p(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
         n->select_stmt.from_sub = parse_derived(ps, n->select_stmt.table_name, sizeof(n->select_stmt.table_name));
         memcpy(n->select_stmt.table_alias, n->select_stmt.table_name, sizeof(n->select_stmt.table_alias));
     } else if (tf_here(ps)) {                              // FROM JSON_TABLE(...) / GENERATE_SERIES(...)
@@ -719,6 +601,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
             apply = true;
         }
         else if (match(ps, TOK_JOIN))   jt = JOIN_INNER;
+        else if (!natural && ident_is(ps, "STRAIGHT_JOIN")) { consume(ps); jt = JOIN_INNER; }   // MySQL: solo un suggerimento sull'ordine
         else if (ident_is(ps, "INNER")) { consume(ps); expect(ps, TOK_JOIN); jt = JOIN_INNER; }
         else if (!natural && ident_is(ps, "CROSS")) { consume(ps); expect(ps, TOK_JOIN); jt = JOIN_CROSS; on_allowed = false; }
         else if (match(ps, TOK_LEFT))   { if (ident_is(ps, "OUTER")) consume(ps); expect(ps, TOK_JOIN); jt = JOIN_LEFT; }
@@ -752,7 +635,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
             memcpy(j->alias, j->table_name, sizeof(j->alias));
             j->lateral = true;
             if (!ps->result->success) break;
-        } else if (peek(ps).type == TOK_LPAREN && (query_starts(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
+        } else if (peek(ps).type == TOK_LPAREN && (query_starts_p(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
             j->sub = parse_derived(ps, j->table_name, sizeof(j->table_name));
             memcpy(j->alias, j->table_name, sizeof(j->alias));
             if (!ps->result->success) break;
@@ -993,7 +876,7 @@ static bool parse_group_by(ParserState* ps, ASTNode* n, uint32_t* sets, int* nse
             plain |= G_BIT(ix);
             part[np++] = G_BIT(ix);
         }
-        uint32_t nx[64];
+        uint32_t nx[64] = {0};
         int nn = 0;
         for (int a = 0; a < nacc; a++)
             for (int b = 0; b < np; b++) {
@@ -1250,6 +1133,31 @@ static void parse_order_limit(ParserState* ps, ASTNode* n) {
     }
 }
 
+// primario := core | '(' query ')'   (P4.27). Le parentesi che racchiudono un solo SELECT senza ORDER BY / LIMIT / WITH
+// spariscono; altrimenti la query tra parentesi diventa SELECT * FROM (query) subquery, così il suo ORDER BY / LIMIT
+// resta suo e non si confonde con quello dell'intera UNION
+static ASTNode* parse_query_primary(ParserState* ps) {
+    if (peek(ps).type != TOK_LPAREN) return parse_select_core(ps);
+    if (++ps->depth > MAX_EXPR_DEPTH) { parse_fail(ps, "Query is too complex", peek(ps)); ps->depth--; return NULL; }
+    consume(ps);
+    ASTNode* q = parse_query(ps);
+    ps->depth--;
+    // su errore niente nodo: il chiamante ci appenderebbe i suoi WITH sopra quelli di q, perdendoli
+    if (q && ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the query", peek(ps));
+    if (!q || !ps->result->success) { free_node(q); return NULL; }
+    const struct ASTNode* s = q;
+    if (!s->select_stmt.set_next && !s->select_stmt.num_order && !s->select_stmt.has_limit && !s->select_stmt.num_ctes &&
+        !s->select_stmt.num_into && !s->select_stmt.calc_found) return q;
+    ASTNode* w = sv_calloc(1, sizeof(ASTNode));
+    ASTExpr* star = w ? new_expr(EXPR_STAR) : NULL;
+    if (!star || !ast_select_push(w, star)) { ast_expr_free(star); free(w); free_node(q); parse_fail(ps, "Out of memory", peek(ps)); return NULL; }
+    w->type = NODE_SELECT;
+    w->select_stmt.from_sub = q;
+    copy_text(ps, w->select_stmt.table_name, sizeof(w->select_stmt.table_name), "subquery");
+    memcpy(w->select_stmt.table_alias, w->select_stmt.table_name, sizeof(w->select_stmt.table_alias));
+    return w;
+}
+
 // query := [WITH nome AS (query) {, ...}] core { (UNION [ALL] | INTERSECT | EXCEPT) core }
 //          [ORDER BY ...] [LIMIT ...]
 ASTNode* parse_query(ParserState* ps) {
@@ -1295,7 +1203,7 @@ ASTNode* parse_query(ParserState* ps) {
         }
     }
 
-    ASTNode* head = parse_select_core(ps);
+    ASTNode* head = parse_query_primary(ps);
     if (!head) { for (int i = 0; i < nctes; i++) { free_node(ctes[i].node); free(ctes[i].cols); } free(ctes); return NULL; }
     head->select_stmt.ctes = ctes;
     head->select_stmt.num_ctes = nctes;
@@ -1314,8 +1222,7 @@ ASTNode* parse_query(ParserState* ps) {
         if (all && op != SETOP_UNION) { parse_fail(ps, "Only UNION supports ALL", peek(ps)); break; }
         tail->select_stmt.set_op = op;
         tail->select_stmt.set_all = all;
-        if (peek(ps).type == TOK_LPAREN) { parse_fail(ps, "Write the SELECT of a UNION / INTERSECT / EXCEPT without parentheses", peek(ps)); break; }
-        ASTNode* arm = parse_select_core(ps);
+        ASTNode* arm = parse_query_primary(ps);
         tail->select_stmt.set_next = arm;
         if (!arm) break;
         tail = arm;
@@ -1449,7 +1356,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
     Token tn = table_tok(ps);
     if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name after INSERT INTO", tn); return; }
     copy_text(ps, n->insert_stmt.table_name, sizeof(n->insert_stmt.table_name), tn.text);
-    if (match(ps, TOK_LPAREN) && !match(ps, TOK_RPAREN)) {      // MySQL: "()" = nessuna colonna (tutti i default)
+    if (!query_starts_p(ps, 0) && match(ps, TOK_LPAREN) && !match(ps, TOK_RPAREN)) {      // MySQL: "()" = nessuna colonna (tutti i default)
         do {
             Token c = consume(ps);
             if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return; }
@@ -1465,7 +1372,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
         n->insert_stmt.num_values = 0;
         return;
     }
-    if (query_starts(ps, 0)) {                                    // INSERT INTO t SELECT ...
+    if (query_starts_p(ps, 0)) {                                  // INSERT INTO t [(]SELECT ...
         n->insert_stmt.select = parse_query(ps);
         parse_on_duplicate(ps, n);
         return;
@@ -1499,6 +1406,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
     // i valori sono in un unico array, riga dopo riga; nell'AST restano solo righe complete
     int cap = 0, total = 0;
     do {
+        match(ps, TOK_ROW);                                   // VALUES ROW(1, 2) di MySQL 8
         if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the values", peek(ps)); return; }
         int count = 0;
         bool ok = true;
@@ -1721,7 +1629,7 @@ char* text_dup(ParserState* ps, int from, int to) {
 }
 
 // testo di un'espressione (analizzata per controllarla e trovarne la fine)
-static char* expr_text(ParserState* ps) {
+char* expr_text(ParserState* ps) {
     int st = ps->pos;
     ASTExpr* e = parse_expr(ps);
     if (!e) return NULL;
@@ -1729,132 +1637,6 @@ static char* expr_text(ParserState* ps) {
     return text_dup(ps, st, ps->pos);
 }
 
-
-// spazio per need colonne / valori in una clausola WHEN di MERGE
-static bool merge_room(ParserState* ps, MergeWhen* w, int need) {
-    if (need <= w->cap) return true;
-    if (need > SV_MAX_COLUMNS) {
-        char m[64];
-        snprintf(m, sizeof(m), "Too many columns in MERGE (max %d)", SV_MAX_COLUMNS);
-        parse_fail(ps, m, peek(ps));
-        return false;
-    }
-    int nc = w->cap ? w->cap * 2 : 8;
-    while (nc < need) nc *= 2;
-    char (*c)[SV_MAX_NAME_LEN] = sv_realloc(w->cols, sizeof(*c) * (size_t)nc);
-    if (c) w->cols = c;
-    char** v = c ? sv_realloc(w->vals, sizeof(char*) * (size_t)nc) : NULL;
-    if (!v) { parse_fail(ps, "Out of memory", peek(ps)); return false; }
-    w->vals = v;
-    w->cap = nc;
-    return true;
-}
-
-static void parse_merge(ParserState* ps, ASTNode* n) {
-    n->type = NODE_MERGE;
-    Token t = table_tok(ps);
-    if (t.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the target table after MERGE INTO", t); return; }
-    copy_text(ps, n->merge.target, sizeof(n->merge.target), t.text);
-    parse_table_alias(ps, n->merge.talias, sizeof(n->merge.talias));
-    if (!n->merge.talias[0]) sv_strlcpy(n->merge.talias, sizeof(n->merge.talias), n->merge.target);
-    if (!ident_is(ps, "USING")) { parse_fail(ps, "Expected USING after the MERGE target", peek(ps)); return; }
-    consume(ps);
-    int st = ps->pos;
-    if (peek(ps).type == TOK_LPAREN) {                    // (subquery) o (VALUES ...)
-        int d = 0;
-        do {
-            Token x = consume(ps);
-            if (x.type == TOK_EOF) { parse_fail(ps, "Expected ')' after the MERGE source", x); return; }
-            if (x.type == TOK_LPAREN) d++; else if (x.type == TOK_RPAREN) d--;
-        } while (d > 0);
-    } else {
-        Token src = table_tok(ps);
-        if (src.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the source table after USING", src); return; }
-    }
-    int src_end = ps->pos;
-    char sa[SV_MAX_NAME_LEN] = "";
-    parse_table_alias(ps, sa, sizeof(sa));
-    if (sa[0]) sv_strlcpy(n->merge.salias, sizeof(n->merge.salias), sa);
-    else if (ps->tokens->tokens[st].type == TOK_IDENTIFIER) sv_strlcpy(n->merge.salias, sizeof(n->merge.salias), ps->tokens->tokens[st].text);
-    else { parse_fail(ps, "The MERGE source needs an alias", peek(ps)); return; }
-    int cols_st = ps->pos;                               // alias(colonne)
-    if (sa[0] && peek(ps).type == TOK_LPAREN) { while (peek(ps).type != TOK_RPAREN && peek(ps).type != TOK_EOF) consume(ps); match(ps, TOK_RPAREN); }
-    char* src = text_dup(ps, st, src_end);
-    char* cols = ps->pos > cols_st ? text_dup(ps, cols_st, ps->pos) : NULL;
-    if (!src) { free(cols); return; }
-    size_t need = strlen(src) + strlen(sa[0] ? sa : n->merge.salias) + (cols ? strlen(cols) : 0) + 16;
-    n->merge.source = sv_malloc(need);
-    if (n->merge.source) snprintf(n->merge.source, need, "%s AS `%s`%s", src, n->merge.salias, cols ? cols : "");
-    free(src); free(cols);
-    if (!n->merge.source) { parse_fail(ps, "Out of memory", peek(ps)); return; }
-    if (!match(ps, TOK_ON)) { parse_fail(ps, "Expected ON after the MERGE source", peek(ps)); return; }
-    n->merge.on = expr_text(ps);
-    if (!n->merge.on) return;
-    while (ps->result->success && match(ps, TOK_WHEN)) {
-        if (n->merge.nwhen >= 256) { parse_fail(ps, "Too many WHEN clauses (max 256)", peek(ps)); return; }
-        if (n->merge.nwhen == n->merge.cap_when) {
-            int nc = n->merge.cap_when ? n->merge.cap_when * 2 : 4;
-            MergeWhen* g = sv_realloc(n->merge.when, sizeof(MergeWhen) * (size_t)nc);
-            if (!g) { parse_fail(ps, "Out of memory", peek(ps)); return; }
-            n->merge.when = g;
-            n->merge.cap_when = nc;
-        }
-        MergeWhen* w = &n->merge.when[n->merge.nwhen++];
-        memset(w, 0, sizeof(*w));
-        bool not = match(ps, TOK_NOT);
-        if (!ident_is(ps, "MATCHED")) { parse_fail(ps, "Expected MATCHED after WHEN", peek(ps)); return; }
-        consume(ps);
-        w->matched = !not;
-        if (match(ps, TOK_BY)) {
-            if (ident_is(ps, "TARGET") && not) consume(ps);
-            else { parse_fail(ps, "WHEN NOT MATCHED BY SOURCE is not supported", peek(ps)); return; }
-        }
-        if (match(ps, TOK_AND)) { w->cond = expr_text(ps); if (!w->cond) return; }
-        if (!match(ps, TOK_THEN)) { parse_fail(ps, "Expected THEN", peek(ps)); return; }
-        if (w->matched && match(ps, TOK_UPDATE)) {
-            w->kind = 0;
-            if (!match(ps, TOK_SET)) { parse_fail(ps, "Expected SET after UPDATE", peek(ps)); return; }
-            do {
-                if (!merge_room(ps, w, w->n + 1)) return;
-                Token c = consume(ps);
-                if (c.type == TOK_IDENTIFIER && match(ps, TOK_DOT)) c = consume(ps);      // t.col
-                if (c.type != TOK_IDENTIFIER || !match(ps, TOK_EQ)) { parse_fail(ps, "Expected column = value", c); return; }
-                copy_text(ps, w->cols[w->n], SV_MAX_NAME_LEN, c.text);
-                w->vals[w->n] = expr_text(ps);
-                if (!w->vals[w->n]) return;
-                w->n++;
-            } while (match(ps, TOK_COMMA));
-        } else if (w->matched && match(ps, TOK_DELETE)) {
-            w->kind = 1;
-        } else if (!w->matched && match(ps, TOK_INSERT)) {
-            w->kind = 2;
-            if (match(ps, TOK_LPAREN)) {
-                w->has_cols = true;
-                int k = 0;
-                do {
-                    Token c = consume(ps);
-                    if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return; }
-                    if (!merge_room(ps, w, k + 1)) return;
-                    copy_text(ps, w->cols[k++], SV_MAX_NAME_LEN, c.text);
-                    w->ncols = k;
-                } while (match(ps, TOK_COMMA));
-                if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')'", peek(ps)); return; }
-            }
-            if (!match(ps, TOK_VALUES) || !match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected VALUES (...) after INSERT", peek(ps)); return; }
-            do {
-                if (!merge_room(ps, w, w->n + 1)) return;
-                w->vals[w->n] = expr_text(ps);
-                if (!w->vals[w->n]) return;
-                w->n++;
-            } while (match(ps, TOK_COMMA));
-            if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the values", peek(ps)); return; }
-        } else {
-            parse_fail(ps, w->matched ? "Expected UPDATE or DELETE after WHEN MATCHED THEN" : "Expected INSERT after WHEN NOT MATCHED THEN", peek(ps));
-            return;
-        }
-    }
-    if (ps->result->success && n->merge.nwhen == 0) parse_fail(ps, "Expected WHEN in MERGE", peek(ps));
-}
 
 // opzioni di CREATE / ALTER SEQUENCE
 static void parse_seq_options(ParserState* ps, ASTNode* n) {
@@ -1914,7 +1696,7 @@ static void parse_sequence(ParserState* ps, ASTNode* n, int op) {
 static void parse_call_stmt(ParserState* ps, ASTNode* n) {
     consume(ps);
     n->type = NODE_CALL;
-    Token nm = consume(ps);
+    Token nm = table_tok(ps);                             // CALL db.p: gira in db
     if (nm.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the procedure name after CALL", nm); return; }
     copy_text(ps, n->call.name, sizeof(n->call.name), nm.text);
     if (!match(ps, TOK_LPAREN)) return;                   // CALL p senza parentesi
@@ -2053,23 +1835,9 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             expect(ps, TOK_ON);
             Token tn = table_tok(ps);
             copy_text(ps, n->create_index.table_name, sizeof(n->create_index.table_name), tn.text);
-            expect(ps, TOK_LPAREN);
             char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
-            int ncols = 0;
-            while (ps->result->success) {
-                Token cn = consume(ps);
-                if (cn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", cn); break; }
-                // oltre il limite un errore (AUD-5: prima le colonne dopo l'ottava sparivano in silenzio, e un
-                // UNIQUE su 10 colonne rifiutava righe valide che differivano nelle ultime)
-                if (ncols >= SV_MAX_KEY_COLS) { parse_fail(ps, "Too many columns in the index (max 16)", cn); break; }
-                copy_text(ps, cols[ncols++], sizeof(cols[0]), cn.text);
-                if (peek(ps).type == TOK_LPAREN) { consume(ps); consume(ps); expect(ps, TOK_RPAREN); }   // prefisso: col(10)
-                if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
-                if (match(ps, TOK_COMMA)) continue;
-                expect(ps, TOK_RPAREN);
-                break;
-            }
-            if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
+            int ncols = parse_key_list(ps, cols, SV_MAX_KEY_COLS);   // colonne [(prefisso)] [ASC|DESC] o (espressioni)
+            parse_index_opts(ps, &n->create_index.invisible);
             if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
             if (ncols > 0 && ps->result->success) {
                 n->create_index.cols = sv_calloc((size_t)ncols, sizeof(*n->create_index.cols));
@@ -2078,6 +1846,8 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             }
             n->create_index.ncols = n->create_index.cols ? ncols : 0;
             n->create_index.fulltext = index_kind;
+            for (int k = 0; k < ncols && unique_index; k++)
+                if (cols[k][0] == FUNC_KEY_MARK) { parse_fail(ps, "Functional key parts are not supported in UNIQUE indexes", peek(ps)); break; }
             if (unique_index && ps->result->success) {
                 // = ALTER TABLE t ADD CONSTRAINT nome UNIQUE (colonne): il vincolo fa da indice
                 char table[SV_MAX_NAME_LEN], name[SV_MAX_NAME_LEN];
@@ -2202,8 +1972,7 @@ static bool pst_drop(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         } else if (sub.type == TOK_IDENTIFIER && sub.text && (!strcasecmp(sub.text, "PROCEDURE") || !strcasecmp(sub.text, "FUNCTION"))) {
             n->type = NODE_DROP_PROCEDURE;
             n->drop_trigger.is_function = !strcasecmp(sub.text, "FUNCTION");
-            Token pn = consume(ps);
-            if (pn.type == TOK_IDENTIFIER && peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); pn = consume(ps); }
+            Token pn = table_tok(ps);                           // db.nome: lo statement gira in db (prima db era ignorato)
             if (pn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the routine name", pn); break; }
             copy_text(ps, n->drop_trigger.name, sizeof(n->drop_trigger.name), pn.text);
         } else if (sub.type == TOK_TRIGGER) {
@@ -2224,7 +1993,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         consume(ps);
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1; n->set_logbin = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         int scope = -1;                                // GLOBAL / SESSION / LOCAL davanti alla prossima variabile
@@ -2277,7 +2046,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                     const char* vt = v.text ? v.text : "";
                     char norm[64];
                     size_t k = 0;
-                    for (; vt[k] && k < sizeof(norm) - 1; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
+                    for (; k < sizeof(norm) - 1 && vt[k]; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
                     norm[k] = 0;
                     int lv = !strcasecmp(norm, "READ-UNCOMMITTED") ? 0 : !strcasecmp(norm, "READ-COMMITTED") ? 1 :
                              !strcasecmp(norm, "REPEATABLE-READ") ? 2 : !strcasecmp(norm, "SERIALIZABLE") ? 3 :
@@ -2352,6 +2121,26 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                                      !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") || !strcasecmp(vt, "DISABLED") ? 0 : -2;
                     continue;
                 }
+                if (!strcasecmp(nm, "wal_archive") && match(ps, TOK_EQ)) {       // P4.4: archivio del log
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    n->set_walarch = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
+                                     !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") ? 0 : -2;
+                    continue;
+                }
+                if (!strcasecmp(nm, "log_bin") && match(ps, TOK_EQ)) {           // P4.4 fase 3: log binario
+                    Token v = consume(ps);
+                    const char* vt = v.text ? v.text : "";
+                    n->set_logbin = !strcasecmp(vt, "ON") || !strcmp(vt, "1") || !strcasecmp(vt, "TRUE") ? 1 :
+                                    !strcasecmp(vt, "OFF") || !strcmp(vt, "0") || !strcasecmp(vt, "FALSE") ? 0 : -2;
+                    continue;
+                }
+                if (!strcasecmp(nm, "wal_archive_max_mb") && match(ps, TOK_EQ)) {   // P4.4: tetto dell'archivio
+                    Token v = consume(ps);
+                    long mb = v.type == TOK_INTEGER ? atol(v.text) : -2;
+                    n->set_walarch_mb = mb >= 1 ? mb : -2;
+                    continue;
+                }
                 if (!strcasecmp(nm, "synchronous") && match(ps, TOK_EQ)) {
                     Token v = consume(ps);
                     const char* vt = v.text ? v.text : "";
@@ -2411,6 +2200,52 @@ static bool pst_show(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             }
             while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
             break;
+        }
+        // P4.4 fase 3: SHOW BINARY | MASTER LOGS, SHOW MASTER STATUS / BINARY LOG STATUS (8.4),
+        // SHOW BINLOG EVENTS [IN 'file'] [FROM pos] [LIMIT [o,] n]: dai file del log binario (show.c).
+        // Il file va in table_alias, la posizione FROM in show_like (testo; has_show_like resta false)
+        {
+            const char* bk = NULL;
+            if ((ident_is(ps, "BINARY") || ident_is(ps, "MASTER")) && next_is(ps, 1, TOK_IDENTIFIER) &&
+                peek2_ident(ps, "LOGS")) { consume(ps); consume(ps); bk = "BINARY LOGS"; }
+            else if (ident_is(ps, "MASTER") && peek2_ident(ps, "STATUS")) { consume(ps); consume(ps); bk = "MASTER STATUS"; }
+            else if (ident_is(ps, "BINARY") && peek2_ident(ps, "LOG") && next_is(ps, 2, TOK_IDENTIFIER)) {
+                consume(ps); consume(ps);
+                if (!ident_is(ps, "STATUS")) { parse_fail(ps, "Expected STATUS after SHOW BINARY LOG", peek(ps)); break; }
+                consume(ps);
+                bk = "MASTER STATUS";
+            } else if (ident_is(ps, "BINLOG") && peek2_ident(ps, "EVENTS")) {
+                consume(ps); consume(ps);
+                bk = "BINLOG EVENTS";
+                if (match(ps, TOK_IN)) {
+                    Token f = consume(ps);
+                    if (f.type != TOK_STRING) { parse_fail(ps, "Expected a quoted file name after IN", f); break; }
+                    copy_text(ps, n->select_stmt.table_alias, sizeof(n->select_stmt.table_alias), f.text);
+                }
+                if (match(ps, TOK_FROM)) {
+                    Token p = consume(ps);
+                    if (p.type != TOK_INTEGER || p.text[0] == '-') { parse_fail(ps, "FROM expects a position >= 0", p); break; }
+                    sv_strlcpy(n->select_stmt.show_like, sizeof(n->select_stmt.show_like), p.text);
+                }
+                if (match(ps, TOK_LIMIT)) {
+                    Token a = consume(ps);
+                    if (a.type != TOK_INTEGER || a.text[0] == '-') { parse_fail(ps, "LIMIT expects a number >= 0", a); break; }
+                    n->select_stmt.limit = row_count(a.text);
+                    n->select_stmt.has_limit = true;
+                    if (match(ps, TOK_COMMA)) {
+                        Token b = consume(ps);
+                        if (b.type != TOK_INTEGER || b.text[0] == '-') { parse_fail(ps, "LIMIT expects a number >= 0", b); break; }
+                        n->select_stmt.offset = n->select_stmt.limit;
+                        n->select_stmt.limit = row_count(b.text);
+                    }
+                }
+            }
+            if (bk) {
+                n->type = NODE_SHOW;
+                sv_strlcpy(n->select_stmt.table_name, sizeof(n->select_stmt.table_name), bk);
+                if (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) { parse_fail(ps, "Unexpected text after SHOW", peek(ps)); break; }
+                break;
+            }
         }
         ASTNode* mysql_show = parse_show_mysql(ps);
         if (mysql_show || !ps->result->success) { free_node(n); { *ret = mysql_show; return true; } }
@@ -2474,7 +2309,7 @@ static ASTNode* ps_table(ParserState* ps, ASTNode* n, Token t) {
 static ASTNode* ps_flush(ParserState* ps, ASTNode* n, Token t) {
     n->type = NODE_SET;
     n->set_fk_checks = -1;
-    n->set_sync = -1; n->set_evsched = -1;
+    n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1; n->set_logbin = -1;
     n->set_cache_mb = -1;
     n->set_iso = -1;
     while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) {
@@ -2516,6 +2351,11 @@ static ASTNode* ps_maint(ParserState* ps, ASTNode* n) {
             return n;
         }
     } while (match(ps, TOK_COMMA));
+    if ((peek(ps).type == TOK_UPDATE || peek(ps).type == TOK_DROP) && peek2_ident(ps, "HISTOGRAM")) {
+        parse_fail(ps, "Histograms (ANALYZE TABLE ... UPDATE|DROP HISTOGRAM) are not supported: plain ANALYZE TABLE "
+                       "collects the column statistics", peek(ps));
+        return n;
+    }
     while (ident_is(ps, "QUICK") || ident_is(ps, "FAST") || ident_is(ps, "MEDIUM") || ident_is(ps, "EXTENDED") ||
            ident_is(ps, "CHANGED") || word_is(ps, "FOR") || ident_is(ps, "UPGRADE")) consume(ps);   // opzioni di MySQL
     return n;
@@ -2550,194 +2390,19 @@ static void parse_returning(ParserState* ps, ASTNode* n) {
     }
 }
 
-// P4.6: LOAD DATA [LOW_PRIORITY | CONCURRENT] [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t
-//         [CHARACTER SET x] [FIELDS TERMINATED BY 's' [[OPTIONALLY] ENCLOSED BY 'c'] [ESCAPED BY 'c']]
-//         [LINES [STARTING BY 's'] [TERMINATED BY 's']] [IGNORE n LINES] [(colonne)] [SET colonna = espressione, ...]
-static bool load_set_str(ParserState* ps, char** dst, Token t) {
-    char* s = sv_strdup(t.text ? t.text : "");
-    if (!s) { parse_fail(ps, "Out of memory", t); return false; }
-    free(*dst);
-    *dst = s;
-    return true;
-}
-
-static bool load_push_col(ParserState* ps, ASTNode* n, Token c) {
-    if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return false; }
-    int k = n->load_stmt.num_cols;
-    if (k >= SV_MAX_COLUMNS) {
-        char m[64]; snprintf(m, sizeof(m), "Too many columns in LOAD DATA (max %d)", SV_MAX_COLUMNS);
-        parse_fail(ps, m, c);
-        return false;
-    }
-    if (k >= n->load_stmt.cap_cols) {
-        int nc = n->load_stmt.cap_cols ? n->load_stmt.cap_cols * 2 : 16;
-        char (*v)[SV_MAX_NAME_LEN] = sv_realloc(n->load_stmt.columns, sizeof(*v) * (size_t)nc);
-        if (!v) { parse_fail(ps, "Out of memory", c); return false; }
-        n->load_stmt.columns = v;
-        n->load_stmt.cap_cols = nc;
-    }
-    copy_text(ps, n->load_stmt.columns[k], sizeof(n->load_stmt.columns[k]), c.text);
-    n->load_stmt.num_cols++;
-    return true;
-}
-
-static bool load_push_set(ParserState* ps, ASTNode* n, Token c, ASTExpr* v) {
-    int k = n->load_stmt.num_sets;
-    if (k >= SV_MAX_SETS) {
-        char m[64]; snprintf(m, sizeof(m), "Too many columns in LOAD DATA SET (max %d)", SV_MAX_SETS);
-        parse_fail(ps, m, c);
-        ast_expr_free(v);
-        return false;
-    }
-    if (k >= n->load_stmt.cap_sets) {
-        int nc = n->load_stmt.cap_sets ? n->load_stmt.cap_sets * 2 : 16;
-        ASTExpr** ne = sv_realloc(n->load_stmt.set_exprs, sizeof(*ne) * (size_t)nc);
-        if (!ne) { parse_fail(ps, "Out of memory", c); ast_expr_free(v); return false; }
-        n->load_stmt.set_exprs = ne;
-        char (*nc2)[SV_MAX_NAME_LEN] = sv_realloc(n->load_stmt.set_cols, sizeof(*nc2) * (size_t)nc);
-        if (!nc2) { parse_fail(ps, "Out of memory", c); ast_expr_free(v); return false; }
-        n->load_stmt.set_cols = nc2;
-        n->load_stmt.cap_sets = nc;
-    }
-    copy_text(ps, n->load_stmt.set_cols[k], sizeof(n->load_stmt.set_cols[k]), c.text);
-    n->load_stmt.set_exprs[k] = v;
-    n->load_stmt.num_sets++;
-    return true;
-}
-
-// una stringa di terminatore / enclosure (le sequenze \\t, \\n, \\\\ sono già sciolte dal lexer)
-static bool load_term(ParserState* ps, char** dst, const char* what) {
-    Token s = consume(ps);
-    if (s.type != TOK_STRING) {
-        char m[120]; snprintf(m, sizeof(m), "Expected a string after %s", what);
-        parse_fail(ps, m, s);
-        return false;
-    }
-    return load_set_str(ps, dst, s);
-}
-
-static ASTNode* ps_load_data(ParserState* ps, ASTNode* n) {
-    consume(ps);                                             // LOAD
-    consume(ps);                                             // DATA
-    n->type = NODE_LOAD_DATA;
-    n->load_stmt.mode = INS_NORMAL;
-    Token none = { .text = "" };
-    if (!load_set_str(ps, &n->load_stmt.fields_term, (Token){ .text = "\t" }) ||
-        !load_set_str(ps, &n->load_stmt.fields_esc, (Token){ .text = "\\" }) ||
-        !load_set_str(ps, &n->load_stmt.lines_term, (Token){ .text = "\n" }) ||
-        !load_set_str(ps, &n->load_stmt.lines_start, none)) return n;
-    while (ident_is(ps, "LOW_PRIORITY") || ident_is(ps, "CONCURRENT") || ident_is(ps, "HIGH_PRIORITY")) consume(ps);
-    if (ident_is(ps, "LOCAL")) { consume(ps); n->load_stmt.local = true; }
-    if (!ident_is(ps, "INFILE")) { parse_fail(ps, "Expected INFILE after LOAD DATA", peek(ps)); return n; }
-    consume(ps);
-    Token f = consume(ps);
-    if (f.type != TOK_STRING || !f.text[0]) { parse_fail(ps, "Expected the input file name as a string", f); return n; }
-    if (!load_set_str(ps, &n->load_stmt.path, f)) return n;
-    if (ident_is(ps, "REPLACE")) { consume(ps); n->load_stmt.mode = INS_REPLACE; }
-    else if (ident_is(ps, "IGNORE")) { consume(ps); n->load_stmt.mode = INS_IGNORE; }
-    if (peek(ps).type == TOK_INTO) consume(ps);
-    if (peek(ps).type != TOK_TABLE) { parse_fail(ps, "Expected TABLE after LOAD DATA ... INFILE", peek(ps)); return n; }
-    consume(ps);
-    Token tn = table_tok(ps);
-    if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name after INTO TABLE", tn); return n; }
-    copy_text(ps, n->load_stmt.table_name, sizeof(n->load_stmt.table_name), tn.text);
-
-    // clausole, in qualunque ordine (MySQL: FIELDS / LINES / IGNORE n LINES / colonne / SET)
-    while (ps->result->success) {
-        if (ident_is(ps, "CHARACTER")) {
-            consume(ps);
-            if (!word_is(ps, "SET")) { parse_fail(ps, "Expected SET after CHARACTER", peek(ps)); break; }
-            consume(ps);
-            Token cs = consume(ps);
-            if (cs.type != TOK_IDENTIFIER && cs.type != TOK_STRING) { parse_fail(ps, "Expected a character set name", cs); break; }
-            if (!load_set_str(ps, &n->load_stmt.charset, cs)) break;
-            if (ident_is(ps, "COLLATE")) { consume(ps); consume(ps); }   // la collation non cambia i byte letti
-        } else if (ident_is(ps, "FIELDS") || ident_is(ps, "COLUMNS")) {
-            consume(ps);
-            bool any = false;
-            while (ps->result->success && (ident_is(ps, "TERMINATED") || ident_is(ps, "OPTIONALLY") ||
-                                           ident_is(ps, "ENCLOSED") || ident_is(ps, "ESCAPED"))) {
-                bool opt = false;
-                if (ident_is(ps, "OPTIONALLY")) {
-                    consume(ps);
-                    opt = true;
-                    if (!ident_is(ps, "ENCLOSED")) { parse_fail(ps, "OPTIONALLY must be followed by ENCLOSED BY", peek(ps)); break; }
-                }
-                if (ident_is(ps, "TERMINATED")) {
-                    consume(ps);
-                    if (!word_is(ps, "BY")) { parse_fail(ps, "Expected BY after FIELDS TERMINATED", peek(ps)); break; }
-                    consume(ps);
-                    if (!load_term(ps, &n->load_stmt.fields_term, "FIELDS TERMINATED BY")) break;
-                    if (!n->load_stmt.fields_term[0]) { parse_fail(ps, "FIELDS TERMINATED BY '' is not supported", peek(ps)); break; }
-                } else if (ident_is(ps, "ENCLOSED")) {
-                    consume(ps);
-                    if (!word_is(ps, "BY")) { parse_fail(ps, "Expected BY after ENCLOSED", peek(ps)); break; }
-                    consume(ps);
-                    if (!load_term(ps, &n->load_stmt.fields_encl, "ENCLOSED BY")) break;
-                    if (strlen(n->load_stmt.fields_encl) > 1) { parse_fail(ps, "The enclosing character must be one character", peek(ps)); break; }
-                } else if (ident_is(ps, "ESCAPED")) {
-                    if (opt) { parse_fail(ps, "OPTIONALLY goes with ENCLOSED BY, not ESCAPED BY", peek(ps)); break; }
-                    consume(ps);
-                    if (!word_is(ps, "BY")) { parse_fail(ps, "Expected BY after ESCAPED", peek(ps)); break; }
-                    consume(ps);
-                    if (!load_term(ps, &n->load_stmt.fields_esc, "ESCAPED BY")) break;
-                    if (strlen(n->load_stmt.fields_esc) > 1) { parse_fail(ps, "The escape character must be one character", peek(ps)); break; }
-                }
-                any = true;
-            }
-            if (ps->result->success && !any) parse_fail(ps, "Expected TERMINATED BY, ENCLOSED BY or ESCAPED BY after FIELDS", peek(ps));
-        } else if (ident_is(ps, "LINES")) {
-            consume(ps);
-            bool any = false;
-            while (ps->result->success && (ident_is(ps, "STARTING") || ident_is(ps, "TERMINATED"))) {
-                bool starting = ident_is(ps, "STARTING");
-                consume(ps);
-                if (!word_is(ps, "BY")) { parse_fail(ps, "Expected BY after LINES STARTING / TERMINATED", peek(ps)); break; }
-                consume(ps);
-                if (!load_term(ps, starting ? &n->load_stmt.lines_start : &n->load_stmt.lines_term, starting ? "LINES STARTING BY" : "LINES TERMINATED BY")) break;
-                any = true;
-            }
-            if (ps->result->success && !any) parse_fail(ps, "Expected STARTING BY or TERMINATED BY after LINES", peek(ps));
-        } else if (ident_is(ps, "IGNORE") && next_is(ps, 1, TOK_INTEGER)) {
-            consume(ps);
-            Token num = consume(ps);
-            n->load_stmt.ignore_lines = strtoll(num.text ? num.text : "0", NULL, 10);
-            if (n->load_stmt.ignore_lines < 0) n->load_stmt.ignore_lines = 0;
-            if (!ident_is(ps, "LINES")) { parse_fail(ps, "Expected LINES after IGNORE n", peek(ps)); break; }
-            consume(ps);
-        } else if (peek(ps).type == TOK_LPAREN) {
-            consume(ps);
-            do {
-                Token c = consume(ps);
-                if (c.type == TOK_RPAREN && n->load_stmt.num_cols == 0) break;   // "()" = tutte le colonne
-                if (!load_push_col(ps, n, c)) break;
-            } while (ps->result->success && match(ps, TOK_COMMA));
-            if (ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the column list", peek(ps));
-        } else if (peek(ps).type == TOK_SET) {
-            consume(ps);
-            do {
-                Token c = consume(ps);
-                if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in SET", c); break; }
-                if (!match(ps, TOK_EQ)) { parse_fail(ps, "Expected '=' in SET", peek(ps)); break; }
-                ASTExpr* v = parse_expr(ps);
-                if (!v) break;
-                if (!load_push_set(ps, n, c, v)) break;
-            } while (ps->result->success && match(ps, TOK_COMMA));
-        } else {
-            break;
-        }
-    }
-    if (ps->result->success && ident_is(ps, "PARTITION")) {
-        parse_fail(ps, "PARTITION is not supported in LOAD DATA", peek(ps));
-    }
-    return n;
-}
-
 // default di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
 static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
     do {
-        if (query_starts(ps, 0)) { free(n); { *ret = parse_query(ps); return true; } }   // WITH ...
+        if (query_starts_p(ps, 0)) { free(n); { *ret = parse_query(ps); return true; } }   // WITH ...
+        if (ident_is(ps, "DO")) {   // MySQL: DO expr[, ...] = SELECT senza risultato
+            ps->tokens->tokens[ps->pos].type = TOK_SELECT;
+            free(n);
+            *ret = parse_query(ps);
+            if (*ret) (*ret)->discard = true;
+            return true;
+        }
         if (ident_is(ps, "CHECKPOINT")) { consume(ps); n->type = NODE_CHECKPOINT; break; }
+        if (ident_is(ps, "PURGE") || (ident_is(ps, "RESET") && peek2_ident(ps, "MASTER"))) { ps_purge(ps, n); break; }
         if (ident_is(ps, "VACUUM")) {
             consume(ps);
             n->type = NODE_VACUUM;
@@ -2750,6 +2415,7 @@ static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             n->insert_stmt.mode = INS_REPLACE;
             break;
         }
+        if (ps_refused(ps)) { free(n); *ret = NULL; return true; }
         snprintf(ps->result->error, sizeof(ps->result->error),
                  "Unexpected token: %.200s at line %d", t.text, t.line);
         ps->result->success = false;
@@ -2780,6 +2446,24 @@ static ASTNode* ps_backup(ParserState* ps, ASTNode* n) {
     return n;
 }
 
+// RESTORE [DATABASE] FROM 'cartella' [TO | UNTIL 'YYYY-MM-DD HH:MM:SS']: il ripristino (con l'istante, fino a quel momento
+// dall'archivio del log)
+static ASTNode* ps_restore(ParserState* ps, ASTNode* n) {
+    consume(ps);
+    n->type = NODE_RESTORE;
+    if (peek(ps).type == TOK_DATABASE) consume(ps);
+    if (!expect(ps, TOK_FROM)) return n;
+    Token p = consume(ps);
+    if (p.type != TOK_STRING || !p.text[0]) { parse_fail(ps, "Expected the backup folder as a string: RESTORE FROM 'folder'", p); return n; }
+    copy_text(ps, n->backup.path, sizeof(n->backup.path), p.text);
+    if (match(ps, TOK_TO) || (ident_is(ps, "UNTIL") && (consume(ps), true))) {
+        Token w = consume(ps);
+        if (w.type != TOK_STRING || !w.text[0]) { parse_fail(ps, "Expected the time as a string: RESTORE FROM 'folder' TO 'YYYY-MM-DD HH:MM:SS'", w); return n; }
+        copy_text(ps, n->backup.until, sizeof(n->backup.until), w.text);
+    }
+    return n;
+}
+
 // ── statement ──
 ASTNode* parse_statement(ParserState* ps) {
     ASTNode* n = sv_calloc(1, sizeof(ASTNode));
@@ -2791,13 +2475,13 @@ ASTNode* parse_statement(ParserState* ps) {
     // TABLE t (standard) = SELECT * FROM t
     if (t.type == TOK_TABLE && next_is(ps, 1, TOK_IDENTIFIER)) return ps_table(ps, n, t);
     // VALUES (1, 2), (3, 4) come istruzione (standard): righe di costanti
-    if (t.type == TOK_VALUES && next_is(ps, 1, TOK_LPAREN)) { free(n); ASTNode* q = parse_values_rows(ps); if (q) parse_order_limit(ps, q); return q; }
+    if (t.type == TOK_VALUES && (next_is(ps, 1, TOK_LPAREN) || next_is(ps, 1, TOK_ROW))) { free(n); ASTNode* q = parse_values_rows(ps); if (q) parse_order_limit(ps, q); return q; }
     // RELEASE SAVEPOINT x, LOCK TABLES ..., UNLOCK TABLES: accettati (i lock li prendono già le transazioni)
     if ((ident_is(ps, "RELEASE") && next_is(ps, 1, TOK_SAVEPOINT)) ||
         ((ident_is(ps, "LOCK") || ident_is(ps, "UNLOCK")) && (peek2_ident(ps, "TABLES") || peek2_ident(ps, "TABLE")))) {
         n->type = NODE_SET;
         n->set_fk_checks = -1;
-        n->set_sync = -1; n->set_evsched = -1;
+        n->set_sync = -1; n->set_evsched = -1; n->set_walarch = -1; n->set_walarch_mb = -1; n->set_logbin = -1;
         n->set_cache_mb = -1;
         n->set_iso = -1;
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
@@ -2812,9 +2496,11 @@ ASTNode* parse_statement(ParserState* ps) {
     // START TRANSACTION [READ WRITE | READ ONLY | WITH CONSISTENT SNAPSHOT] = BEGIN (MySQL)
     if (ident_is(ps, "START") && next_is(ps, 1, TOK_TRANSACTION)) return ps_start(ps, n, t);
     // CHECK | ANALYZE | OPTIMIZE | REPAIR  TABLE t [, t2 ...]   (manutenzione, come MySQL)
-    if ((ident_is(ps, "ANALYZE") || ident_is(ps, "OPTIMIZE") || ident_is(ps, "REPAIR") || ident_is(ps, "CHECK")) &&
+    if ((ident_is(ps, "ANALYZE") || ident_is(ps, "OPTIMIZE") || ident_is(ps, "REPAIR") || ident_is(ps, "CHECK") ||
+         ident_is(ps, "CHECKSUM")) &&
         next_is(ps, 1, TOK_TABLE)) return ps_maint(ps, n);
     if (ident_is(ps, "BACKUP")) return ps_backup(ps, n);   // BACKUP [DATABASE] TO 'cartella'
+    if (ident_is(ps, "RESTORE") && (next_is(ps, 1, TOK_FROM) || next_is(ps, 1, TOK_DATABASE))) return ps_restore(ps, n);
     if (ident_is(ps, "LOAD") && peek2_ident(ps, "DATA")) return ps_load_data(ps, n);   // P4.6
 
     switch (t.type) {
@@ -2834,10 +2520,10 @@ ASTNode* parse_statement(ParserState* ps) {
             parse_delete(ps, n);
             break;
         }
-        case TOK_CREATE: { ASTNode* r_; if (pst_create(ps, n, t, &r_)) return r_; break; }
-        case TOK_ALTER: { ASTNode* r_; if (pst_alter(ps, n, t, &r_)) return r_; break; }
-        case TOK_DROP: { ASTNode* r_; if (pst_drop(ps, n, t, &r_)) return r_; break; }
-        case TOK_SET: { ASTNode* r_; if (pst_set(ps, n, t, &r_)) return r_; break; }
+        case TOK_CREATE: { ASTNode* r_ = NULL; if (pst_create(ps, n, t, &r_)) return r_; break; }
+        case TOK_ALTER: { ASTNode* r_ = NULL; if (pst_alter(ps, n, t, &r_)) return r_; break; }
+        case TOK_DROP: { ASTNode* r_ = NULL; if (pst_drop(ps, n, t, &r_)) return r_; break; }
+        case TOK_SET: { ASTNode* r_ = NULL; if (pst_set(ps, n, t, &r_)) return r_; break; }
         case TOK_USE: {
             consume(ps);
             n->type = NODE_USE;
@@ -2845,7 +2531,7 @@ ASTNode* parse_statement(ParserState* ps) {
             copy_text(ps, n->use_stmt.db_name, sizeof(n->use_stmt.db_name), dn.text);
             break;
         }
-        case TOK_SHOW: { ASTNode* r_; if (pst_show(ps, n, t, &r_)) return r_; break; }
+        case TOK_SHOW: { ASTNode* r_ = NULL; if (pst_show(ps, n, t, &r_)) return r_; break; }
         case TOK_DESCRIBE: {
             consume(ps);
             n->type = NODE_DESCRIBE;
@@ -2877,7 +2563,7 @@ ASTNode* parse_statement(ParserState* ps) {
                 }
             }
             if (!ps->result->success) break;
-            if (!query_starts(ps, 0)) { parse_fail(ps, "EXPLAIN works with SELECT statements", peek(ps)); break; }
+            if (!query_starts_p(ps, 0)) { parse_fail(ps, "EXPLAIN works with SELECT statements", peek(ps)); break; }
             n->explain.stmt = parse_query(ps);
             break;
         }
@@ -2890,12 +2576,13 @@ ASTNode* parse_statement(ParserState* ps) {
         case TOK_COMMIT: {
             consume(ps);
             n->type = NODE_COMMIT;
-            if (ident_is(ps, "WORK")) consume(ps);
+            ps_txend(ps, n);
             break;
         }
         case TOK_ROLLBACK: {
             consume(ps);
             if (ident_is(ps, "WORK")) consume(ps);
+            if (!next_is(ps, 0, TOK_TO)) { n->type = NODE_ROLLBACK; ps_txend(ps, n); break; }
             if (match(ps, TOK_TO)) {
                 match(ps, TOK_SAVEPOINT);
                 n->type = NODE_ROLLBACK_TO;
@@ -2921,7 +2608,7 @@ ASTNode* parse_statement(ParserState* ps) {
             copy_text(ps, n->delete_stmt.table_name, sizeof(n->delete_stmt.table_name), tn.text);
             break;
         }
-        default: { ASTNode* r_; if (pst_default(ps, n, t, &r_)) return r_; break; }
+        default: { ASTNode* r_ = NULL; if (pst_default(ps, n, t, &r_)) return r_; break; }
     }
     parse_returning(ps, n);
     return n;
@@ -2989,7 +2676,16 @@ ParseResult* parser_parse(TokenList* tokens) {
         ps.ndbs = 0;
         ps.ntables = 0;
         ps.first_qualified = false;
+        int st0 = ps.pos;
         ASTNode* stmt = parse_statement(&ps);
+        if (stmt && tokens->src && stmt->type != NODE_SELECT && stmt->type != NODE_INSERT && stmt->type != NODE_UPDATE
+            && stmt->type != NODE_DELETE && ps.pos > st0 && ps.pos <= tokens->count) {
+            int a = tokens->tokens[st0].off, b = tokens->tokens[ps.pos - 1].end;
+            if (a >= 0 && b > a) {
+                stmt->src_text = sv_malloc((size_t)(b - a) + 1);
+                if (stmt->src_text) { memcpy(stmt->src_text, tokens->src + a, (size_t)(b - a)); stmt->src_text[b - a] = 0; }
+            }
+        }
         if (stmt) {
             if (!stmt_take_quals(&ps, stmt)) {              // senza l'elenco i permessi non si verificano: errore
                 free_node(stmt);
@@ -3015,14 +2711,6 @@ ASTExpr* parser_parse_expr(TokenList* tokens, char* err, size_t errn) {
     if (r.success && peek(&ps).type != TOK_EOF) parse_fail(&ps, "Unexpected text after the condition", peek(&ps));
     if (!r.success) { ast_expr_free(e); sv_strlcpy(err, errn, r.error); return NULL; }
     return e;
-}
-
-static void tf_free(TableFunc* t) {
-    if (!t) return;
-    for (int i = 0; i < t->nargs; i++) ast_expr_free(t->args[i]);
-    free(t->cols);
-    free(t->colnames);
-    free(t);
 }
 
 bool ast_select_push(ASTNode* n, ASTExpr* e) {
@@ -3069,6 +2757,7 @@ void free_node(ASTNode* n) {
     if (!n) return;
     free_node(n->chain);
     free(n->qual_dbs);
+    free(n->src_text);
     for (int j = 0; j < n->nret; j++) ast_expr_free(n->returning[j]);
     free(n->returning);
     switch (n->type) {
@@ -3178,6 +2867,9 @@ void free_node(ASTNode* n) {
             break;
         case NODE_TABLE_MAINT:
             free(n->maint.tables);
+            break;
+        case NODE_PURGE_LOGS:
+            free_node(n->purge.before);
             break;
         case NODE_EVENT:
             ast_expr_free(n->event.at); ast_expr_free(n->event.every);

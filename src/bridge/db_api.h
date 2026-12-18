@@ -242,6 +242,8 @@ bool db_cancel_requested(void);
 // liberazione mem
 void db_result_free(QueryResult* r); // statement singolo / query singola
 void db_result_free_multi(QueryResult** results, int count); // statement multiplo / query multipla
+// codice d'errore MySQL e SQLSTATE dal messaggio di un QueryResult (protocollo MySQL e GET DIAGNOSTICS)
+unsigned sv_errcode(const char* m, const char** state);
 
 // ── EXPLAIN ──
 ExplainResult* db_explain(const char* sql);
@@ -284,6 +286,9 @@ bool db_backup(const char* dir, char* err, size_t errn);
 void db_backup_protect(const char* dir, bool on);
 // sostituisce i dati con quelli di un backup; i dati di prima restano in <dati>/before-restore
 bool db_restore(const char* dir, char* err, size_t errn);
+// P4.4: i dati com'erano all'istante when ('YYYY-MM-DD HH:MM:SS[.ffffff]', ora locale): backup in dir fatto con
+// SET GLOBAL wal_archive = ON, più l'archivio del log. Utenti e sequenze restano gli attuali; i dati di prima in <dati>/before-restore
+bool db_restore_at(const char* dir, const char* when, char* err, size_t errn);
 
 void db_free_string(char* s); // libera una stringa allocata dal DB engine 
 
@@ -351,6 +356,8 @@ QueryResult* db_execute_readonly(const char* sql, const char* dbname, const char
 // P1.17: SELECT di una sessione fuori dal motore esclusivo (in parallelo con le altre letture); solo fuori da una
 // transazione e con la sessione non attiva. *refused = rifarla con db_session_enter + db_execute(_stream)
 QueryResult* db_session_read(DbSession* s, const char* sql, const char* user, int timeout_ms, DbRowSink* sink, bool* refused);
+// P1.23: corsia di scrittura (UPDATE di una riga in autocommit, accanto agli altri su altre tabelle); refused = via normale
+QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, bool* refused);
 // USE per una sessione non attiva (login, COM_INIT_DB) senza il lock esclusivo; false = errore in err
 bool db_session_use(DbSession* s, const char* name, const char* user, char* err, size_t errn);
 // P1.18: lock per riga per le scritture semplici (default sì; false = solo lock delle tabelle, come prima)
@@ -379,7 +386,8 @@ bool db_engine_stats(DbEngineStats* out);
 
 // ── utenti e permessi (auth.c) ──
 // SQL: CREATE USER u IDENTIFIED BY 'pw' | ALTER USER ... | DROP USER u |
-//      GRANT ALL | SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER ON *.* | db.* | db.t | t TO u [WITH GRANT OPTION] |
+//      GRANT ALL | SELECT, INSERT, ..., CREATE VIEW, EXECUTE, TRIGGER, ... (le 18 parole di MySQL) ON *.* | db.* | db.t | t
+//      TO u [WITH GRANT OPTION] |
 //      REVOKE ... FROM u | SHOW USERS | SHOW GRANTS [FOR u]
 #define DB_PRIV_SELECT 0x01u
 #define DB_PRIV_INSERT 0x02u
@@ -404,17 +412,23 @@ int         db_login_native(const char* user, const uint8_t scramble[20], const 
 // testo con i valori). exec: lits[i] = valore del '?' numero i+1 come letterale SQL ("12", "'x'", "NULL");
 // NULL = usare il testo (schema cambiato in modo che lo statement non si analizza più, valore non letterale)
 typedef struct DbPrepared DbPrepared;
-// db_session_read per un prepared statement già analizzato (riusa l'albero coi valori dei '?')
+// db_session_read per un prepared statement già analizzato (riusa l'albero coi valori dei '?'); sink come db_session_read
 QueryResult* db_session_read_prepared(DbSession* s, DbPrepared* p, const char* const* lits, int n, const char* user,
-                                      int timeout_ms, bool* refused);
+                                      int timeout_ms, DbRowSink* sink, bool* refused);
 DbPrepared*  db_prepared_new(const char* sql);
 QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n);
+// lo stesso con le righe di una SELECT a blocchi (come db_execute_stream, P1.14)
+QueryResult* db_prepared_exec_stream(DbPrepared* p, const char* const* lits, int n, DbRowSink* sink);
 int          db_prepared_params(const DbPrepared* p);
 void         db_prepared_free(DbPrepared* p);
 void         db_prepared_counts(unsigned long long* runs, unsigned long long* parses);   // per i test
 
 // caching_sha2_password, accesso veloce: 1 = giusto, 0 = sbagliato, -2 = serve la password in chiaro (db_login)
 int         db_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp, size_t rlen);
+bool        db_user_requires_ssl(const char* user);   // REQUIRE SSL: accesso solo su una connessione cifrata (P4.29)
+// MAX_CONNECTIONS_PER_HOUR / MAX_USER_CONNECTIONS (P4.29): una connessione aperta (false e il messaggio se oltre), chiusa
+bool        db_user_conn_open(const char* user, char* err, size_t errn);
+void        db_user_conn_close(const char* user);
 bool        db_user_has_native(const char* user);   // l'utente ha il verificatore mysql_native_password?
 bool        db_user_can_see(const char* user, const char* db, const char* table);
 bool        db_has_users(void);
@@ -426,6 +440,11 @@ bool        db_set_synchronous(const char* mode);
 // a motore avviato SET GLOBAL cache_size = MB. db_cache_size: quella in uso
 void        db_set_cache_size(long mb);
 long        db_cache_size(void);
+// @@wal_archive (archivio del log acceso) e @@wal_archive_max_mb (il suo limite), P4.4
+bool        db_wal_archive_on(void);
+long long   db_wal_archive_mb(void);
+bool        db_log_bin_on(void);      // @@log_bin: log binario MySQL acceso (P4.4 fase 3)
+const char* db_server_uuid(void);     // @@server_uuid (in <data>/auto.cnf)
 const char* db_synchronous(void);
 // livello di isolamento della sessione attiva (global: delle sessioni nuove), come @@transaction_isolation
 const char* db_isolation(bool global);
@@ -461,7 +480,8 @@ bool        db_user_drop(const char* user, char* err, size_t n);
 bool        db_grant(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
 bool        db_revoke(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
 int         db_list_users(DbUserInfo* out, int max);
-unsigned    db_user_grant(const char* user, const char* db, const char* table);   // permessi dati proprio lì
+unsigned    db_user_grant(const char* user, const char* db, const char* table);   // DB_PRIV_* dati proprio lì (gruppi interi)
+const char* db_priv_name(int i);   // i-esimo permesso di db_user_table_grants (bit 1u << i), NULL oltre l'ultimo
 int         db_user_table_grants(const char* user, char (*db)[SV_MAX_NAME_LEN], char (*table)[SV_MAX_NAME_LEN], unsigned* privs, int max);
 
 // tutte le chiavi esterne delle tabelle di un database (NULL se il database non esiste o è vuoto)

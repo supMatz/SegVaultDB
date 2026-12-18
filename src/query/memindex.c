@@ -73,8 +73,11 @@ bool key_text(char* buf, size_t cap, const char* s) {
 
 // Protezione: la lista si legge / allunga con g_mi_lock; gli indici cambiano (insert / delete / free)
 // solo con il motore in esclusiva (db_lock), quando nessuna lettura parallela è in corso.
+// P1.23: con le corsie di scrittura (più UPDATE su tabelle diverse insieme, g_lane) gli indici di una tabella cambiano
+// solo nella corsia che ha la tabella; la lista si scorre col lock in lettura e si accorcia con quello in scrittura.
 MemIndex* g_mem_indexes;
 static MemIndex* g_mi_zombies;          // tolti dalla lista con letture in parallelo possibili: liberati in esclusiva
+static SvRwLock g_mi_lock;
 
 static void ij_forget_index(const MemIndex* ix);
 static uint64_t (*g_ij_seq)(void);       // (diario degli indici, più sotto)
@@ -112,6 +115,18 @@ void executor_invalidate_table(BufferPool* bp, const char* db, const char* table
 }
 
 void mi_invalidate_table(const char* db, const char* table) {
+    if (g_lane) {                                      // altre corsie scorrono la lista: fuori ora, liberati in esclusiva
+        sp_invalidate_table(db, table);
+        sv_rw_wr(&g_mi_lock);
+        MemIndex** pp = &g_mem_indexes;
+        while (*pp) {
+            MemIndex* ix = *pp;
+            if (!strcasecmp(ix->db, db) && !strcasecmp(ix->table, table)) { *pp = ix->next; ix->next = g_mi_zombies; g_mi_zombies = ix; }
+            else pp = &ix->next;
+        }
+        sv_rw_wrunlock(&g_mi_lock);
+        return;
+    }
     mi_free_zombies();                                 // (motore in esclusiva: nessuna lettura in corso)
     sp_invalidate_table(db, table);
     MemIndex** pp = &g_mem_indexes;
@@ -510,7 +525,7 @@ static bool mi_range_locked(MemIndex* ix, bool numeric, const EvalVal* lo, const
 bool col_is_indexed(const TableSchema* ts, int ci) {
     if (ts->columns[ci].primary_key || ts->columns[ci].auto_increment || ts->columns[ci].unique) return true;
     for (int i = 0; i < ts->num_indexes; i++)          // (SPATIAL: R-tree a parte, spatial_index.c)
-        if (ts->indexes[i].fulltext != 2 && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return true;
+        if (ts->indexes[i].fulltext != 2 && !ts->indexes[i].invisible && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return true;
     for (int i = 0; i < ts->num_constraints; i++) {
         const Constraint* c = &ts->constraints[i];
         // (le chiavi esterne hanno un indice solo per i controlli di integrità, come in PostgreSQL:
@@ -592,7 +607,7 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     int ti = ncols == 1 ? tree_for(ts, cols[0]) : -1;
     if (ti >= 0) {                                              // P1.15: l'albero su disco fa da base, niente lettura
         ix->base_root = ts->tree_root[ti];
-        ix->base_fl = ts->tree_ci[ti] & (TREE_ORD | TREE_DUPS);
+        ix->base_fl = ts->tree_ci[ti];                      // (con il segno della piegatura, come mi_to_lazy)
         ix->has_max = ts->tree_hasmax[ti] != 0;
         ix->max_int = ts->tree_max[ti];
         ix->next = g_mem_indexes;
@@ -723,14 +738,15 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
 
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sp_on_write(db, ts, NULL, rid, t, rid);
-    for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
+    bool lost = false;
+    sv_rw_rd(&g_mi_lock);
+    for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
-        if (!mi_add_tuple(ix, ts, t, rid)) {
-            mi_invalidate_table(db, ts->name);   // memoria esaurita: meglio ricostruire che usarlo incompleto
-            return;
-        }
-        ij_note(ix, ts, t, rid, true);
+        if (!mi_add_tuple(ix, ts, t, rid)) lost = true;   // memoria esaurita: meglio ricostruire che usarlo incompleto
+        else ij_note(ix, ts, t, rid, true);
     }
+    sv_rw_rdunlock(&g_mi_lock);
+    if (lost) mi_invalidate_table(db, ts->name);
 }
 
 // UPDATE: negli indici la cui chiave non cambia, con la riga allo stesso posto, niente (prima via e di nuovo dentro,
@@ -738,7 +754,9 @@ void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
 void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid) {
     sp_on_write(db, ts, old, rid, nt, nrid);
     bool same_rid = rid.page_id == nrid.page_id && rid.slot_id == nrid.slot_id;
-    for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
+    bool lost = false;
+    sv_rw_rd(&g_mi_lock);
+    for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
         if (same_rid) {
             char ko[KEY_BUF], kn[KEY_BUF];
@@ -748,7 +766,7 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
                 int64_t po = 0, pn = 0;
                 bool hpo = row_pk(ix, ts, old, &po), hpn = row_pk(ix, ts, nt, &pn);
                 if (ho && (hpo != hpn || po != pn)) {          // chiave primaria cambiata: l'ordine non vale più
-                    if (ix->base_root && !mi_fault_in(ix, kn)) { mi_invalidate_table(db, ts->name); return; }
+                    if (ix->base_root && !mi_fault_in(ix, kn)) { lost = true; continue; }
                     SMSlot* sl = sm_slot(&ix->map, kn, false);
                     if (sl && sl->val >= 0) ix->lists[sl->val].pk_sorted = false;
                 }
@@ -757,18 +775,22 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
         }
         mi_remove_tuple(ix, ts, old, rid);
         ij_note(ix, ts, old, rid, false);
-        if (!mi_add_tuple(ix, ts, nt, nrid)) { mi_invalidate_table(db, ts->name); return; }
+        if (!mi_add_tuple(ix, ts, nt, nrid)) { lost = true; continue; }
         ij_note(ix, ts, nt, nrid, true);
     }
+    sv_rw_rdunlock(&g_mi_lock);
+    if (lost) mi_invalidate_table(db, ts->name);
 }
 
 void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sp_on_write(db, ts, t, rid, NULL, rid);
+    sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
         mi_remove_tuple(ix, ts, t, rid);
         ij_note(ix, ts, t, rid, false);
     }
+    sv_rw_rdunlock(&g_mi_lock);
 }
 
 // ── alberi su disco (P1.6, passo 1) ─────────────────────────────
@@ -801,6 +823,49 @@ static void tree_garbage_add(uint32_t root) {
         g_captree_garbage = nc;
     }
     g_tree_garbage[g_ntree_garbage++] = root;
+}
+
+// P1.15: pagine sciolte del vecchio albero dopo un aggiornamento copy-on-write (tree_apply_lazy): le altre passano
+// all'albero nuovo, queste nessuno le usa più. Si liberano come le radici qui sopra, dopo il salvataggio del catalogo
+static uint32_t* g_page_garbage;
+static int g_npage_garbage, g_cappage_garbage;
+
+static void page_garbage_add(const uint32_t* pages, int n) {
+    if (n <= 0) return;
+    if (g_npage_garbage > INT_MAX - n) return;
+    if (g_npage_garbage + n > g_cappage_garbage) {
+        int nc = g_cappage_garbage ? g_cappage_garbage : 64;
+        while (nc < g_npage_garbage + n) nc = nc > INT_MAX / 2 ? g_npage_garbage + n : nc * 2;
+        uint32_t* nv = sv_try_realloc(g_page_garbage, sizeof(uint32_t) * (size_t)nc);
+        if (!nv) return;                                    // pagine perse fino a un VACUUM
+        g_page_garbage = nv;
+        g_cappage_garbage = nc;
+    }
+    memcpy(g_page_garbage + g_npage_garbage, pages, sizeof(uint32_t) * (size_t)n);
+    g_npage_garbage += n;
+}
+
+// la lista passa a chi chiama (malloc'd, può essere NULL con 0): da liberare dopo un salvataggio del catalogo
+int executor_trees_garbage_pages(uint32_t** pages) {
+    int n = g_npage_garbage;
+    *pages = g_page_garbage;
+    g_page_garbage = NULL;
+    g_npage_garbage = g_cappage_garbage = 0;
+    return n;
+}
+
+// la radice è un albero abbandonato che solo l'indice ix usa come base: le sue pagine si possono dividere fra
+// l'albero nuovo e la lista qui sopra (tree_garbage_remove: le radici abbandonate lo libererebbero tutto)
+static bool tree_garbage_holds(uint32_t root, const MemIndex* ix) {
+    bool found = false;
+    for (int i = 0; i < g_ntree_garbage && !found; i++) found = g_tree_garbage[i] == root;
+    for (MemIndex* o = g_mem_indexes; o && found; o = o->next) if (o != ix && o->base_root == root) found = false;
+    return found;
+}
+static void tree_garbage_remove(uint32_t root) {
+    int k = 0;
+    for (int i = 0; i < g_ntree_garbage; i++) if (g_tree_garbage[i] != root) g_tree_garbage[k++] = g_tree_garbage[i];
+    g_ntree_garbage = k;
 }
 
 static void trees_drop(TableSchema* ts) {
@@ -895,7 +960,8 @@ static void trees_adopt(ExecCtx* ctx, TableSchema* ts) {
 void trees_on_write(ExecCtx* ctx, TableSchema* ts) {
     bool any = false;
     if (ts->ntrees) { trees_adopt(ctx, ts); trees_drop(ts); any = true; }
-    if (g_trees_live > 0 && (g_tw_ts != ts || g_tw_gen != g_stmt_gen)) {      // ts copia di lavoro: quella del catalogo
+    // (corsia: la tabella del catalogo non ha alberi, verificato sotto il lock; nessuno li crea mentre scorre)
+    if (!g_lane && g_trees_live > 0 && (g_tw_ts != ts || g_tw_gen != g_stmt_gen)) {      // ts copia di lavoro: quella del catalogo
         g_tw_ts = ts;
         g_tw_gen = g_stmt_gen;
         Database* db = catalog_current_db(ctx->catalog);
@@ -913,7 +979,7 @@ static uint8_t tree_ci_mark(const TableSchema* ts, int col) { return col_is_ci(t
 int tree_for(const TableSchema* ts, int col) {
     for (int i = 0; i < ts->ntrees; i++)
         if (ts->tree_col[i] == col && ts->tree_root[i] && ts->tree_tabroot[i] == ts->root_page_id && !tree_is_bad(ts->tree_root[i]) &&
-            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~(TREE_ORD | TREE_DUPS)) == tree_ci_mark(ts, col)) return i;
+            ts->tree_type[i] == (uint8_t)ts->columns[col].type && (ts->tree_ci[i] & ~(TREE_ORD | TREE_DUPS | TREE_TXT)) == tree_ci_mark(ts, col)) return i;
     return -1;
 }
 
@@ -1177,12 +1243,30 @@ static int ts_merge(BufferPool* bp, uint64_t lsn, TsBlock* mem, TsRun* runs, int
     return bpt_builder_finish(bb, root, NULL);
 }
 
+// P1.15: una chiave di testo nell'ordine dei byte è nell'ordine di ORDER BY? Senza piegatura sempre (strcmp, come key_cmp);
+// piegata (_ci) solo se è UTF-8 ben formato: allora strcmp sulle chiavi piegate = u8_ci_cmp sui valori (u8case.h:
+// un byte fuori posto conta come "grezzo", dopo ogni carattere, mentre nei byte può venire prima)
+bool tkey_txt_ok(const char* k, bool ci) {
+    if (!ci) return true;
+    const unsigned char* p = (const unsigned char*)k;
+    while (*p) {
+        int n = *p < 0x80 ? 0 : *p >= 0xC2 && *p <= 0xDF ? 1 : *p >= 0xE0 && *p <= 0xEF ? 2 : *p >= 0xF0 && *p <= 0xF4 ? 3 : -1;
+        if (n < 0) return false;
+        p++;
+        for (int j = 0; j < n; j++, p++) if ((*p & 0xC0) != 0x80) return false;
+    }
+    return true;
+}
+// colonne con chiavi di testo nell'ordine dei byte (DATE e DATETIME compresi: testo anche per key_cmp)
+static bool tkey_txt_col(const TableSchema* ts, int col) { return is_text_type(ts->columns[col].type); }
+
 // albero della colonna col di ts letto dalla tabella. SV_OK: *root, *fl (TREE_ORD / TREE_DUPS), massimo intero;
 // SV_FULL: niente albero (chiave lunga, NULL soltanto...); SV_ERR: lettura o memoria
 static int tree_from_table(ExecCtx* ctx, TableSchema* ts, int col, uint64_t lsn, uint32_t* root, uint8_t* fl, bool* hasmax, int64_t* maxv) {
     *root = 0; *fl = 0; *hasmax = false; *maxv = 0;
     DataType ty = ts->columns[col].type;
     bool ordk = (ty == SV_TYPE_INT || ty == SV_TYPE_BIGINT) && !col_is_ci(ts, col);
+    bool txtk = tkey_txt_col(ts, col), ci = col_is_ci(ts, col);
     HeapFile* hf = heap_open(ctx->bp, ts->root_page_id, ts->num_pages);
     HeapScan* scan = hf ? heap_scan_open(hf, ts) : NULL;
     if (!scan) { free(hf); return SV_ERR; }
@@ -1208,6 +1292,7 @@ static int tree_from_table(ExecCtx* ctx, TableSchema* ts, int col, uint64_t lsn,
         size_t kl = strlen(kt);
         if (kl > BPT_MAX_KEY) { rc = SV_FULL; break; }
         for (size_t j = 0; j < kl && !nodups; j++) if ((unsigned char)kt[j] < 0x02) nodups = true;
+        if (txtk && !tkey_txt_ok(kt, ci)) txtk = false;
         if (k.n + kl + 8 > g_ts_block && k.noff && !ts_spill(&k, &runs, &nruns)) rc = SV_ERR;
         if (rc == SV_OK && !ts_add(&k, kt, kl, rid)) rc = SV_ERR;
     }
@@ -1223,6 +1308,7 @@ static int tree_from_table(ExecCtx* ctx, TableSchema* ts, int col, uint64_t lsn,
         }
     }
     if (rc == SV_OK && ordk) *fl |= TREE_ORD;
+    if (rc == SV_OK && txtk) *fl |= TREE_TXT;
     for (int i = 0; i < nruns; i++) fclose(runs[i].f);
     free(runs);
     free(k.b);
@@ -1314,6 +1400,228 @@ static int tree_from_lazy(BufferPool* bp, MemIndex* ix, bool ordk, uint64_t lsn,
     return rc;
 }
 
+// ── aggiornamento copy-on-write dell'albero di un indice pigro (P1.15) ──
+// Con poche modifiche rispetto alla tabella, invece di riscrivere tutto l'albero (tree_from_lazy: O(righe) pagine a
+// ogni checkpoint) si riscrivono solo i cammini delle chiavi cambiate (bpt_apply). Albero DUPS: per ogni chiave
+// cambiata le voci "chiave\x01pppppppps ssss" della base si confrontano con le righe in memoria, e si mettono o
+// tolgono solo le differenze. SV_OK: *root, *freed / *nfreed (pagine della base non più usate); altrimenti nulla
+// allocato e chi chiama ripiega su tree_from_lazy
+typedef struct { size_t koff; RID r; int n; } DupOp;
+typedef struct {
+    DupOp*  op;
+    int     nop, capop;
+    char*   kb;
+    size_t  nkb, capkb;
+    char    (*sfx)[13];             // suffissi della base per la chiave corrente, in ordine
+    int     nsfx, capsfx;
+    size_t  kl;
+    bool    bad;
+} DupDiff;
+static bool dd_put(DupDiff* d, const char* tk, size_t kl, const char* sfx, const RID* r) {
+    if (d->nop == d->capop) {
+        int nc = d->capop ? (d->capop > INT_MAX / 2 ? -1 : d->capop * 2) : 64;
+        DupOp* nv = nc > 0 ? sv_try_realloc(d->op, sizeof(DupOp) * (size_t)nc) : NULL;
+        if (!nv) return false;
+        d->op = nv;
+        d->capop = nc;
+    }
+    size_t need = kl + 14;
+    if (d->nkb + need > d->capkb) {
+        size_t nc = d->capkb ? d->capkb : 4096;
+        while (nc < d->nkb + need) nc *= 2;
+        char* nv = sv_try_realloc(d->kb, nc);
+        if (!nv) return false;
+        d->kb = nv;
+        d->capkb = nc;
+    }
+    memcpy(d->kb + d->nkb, tk, kl);
+    d->kb[d->nkb + kl] = '\x01';
+    memcpy(d->kb + d->nkb + kl + 1, sfx, 12);
+    d->kb[d->nkb + kl + 13] = '\0';
+    d->op[d->nop++] = (DupOp){ d->nkb, r ? *r : (RID){ 0 }, r ? 1 : 0 };
+    d->nkb += need;
+    return true;
+}
+static bool dd_cb(void* ctx, const char* key, const RID* rids, int n) {
+    DupDiff* d = ctx;
+    (void)rids; (void)n;
+    if (strlen(key) != d->kl + 13) { d->bad = true; return false; }   // non nella forma di tree_build_dups
+    if (d->nsfx == d->capsfx) {
+        int nc = d->capsfx ? (d->capsfx > INT_MAX / 2 ? -1 : d->capsfx * 2) : 64;
+        char (*nv)[13] = nc > 0 ? sv_try_realloc(d->sfx, sizeof(*nv) * (size_t)nc) : NULL;
+        if (!nv) { d->bad = true; return false; }
+        d->sfx = nv;
+        d->capsfx = nc;
+    }
+    memcpy(d->sfx[d->nsfx], key + d->kl + 1, 13);
+    d->nsfx++;
+    return true;
+}
+// voci da mettere / togliere per la chiave tk (righe in memoria l) rispetto alla base. false: tk o base non adatte
+static bool dd_key(DupDiff* d, BufferPool* bp, uint32_t base, const char* tk, const RidList* l, RID** tmp, int* captmp) {
+    size_t kl = strlen(tk);
+    if (kl + 13 > BPT_MAX_KEY) return false;
+    for (size_t j = 0; j < kl; j++) if ((unsigned char)tk[j] < 0x02) return false;
+    char lo[BPT_MAX_KEY + 1], hi[BPT_MAX_KEY + 1];
+    memcpy(lo, tk, kl); memcpy(lo + kl, "\x01", 2);
+    memcpy(hi, tk, kl); memcpy(hi + kl, "\x01g", 3);
+    d->kl = kl;
+    d->nsfx = 0;
+    if (!bpt_range(bp, base, lo, hi, false, dd_cb, d) || d->bad) return false;
+    int n = l->n > 0 ? l->n : 0;
+    if (n > *captmp) {
+        RID* nv = sv_try_realloc(*tmp, sizeof(RID) * (size_t)n);
+        if (!nv) return false;
+        *tmp = nv;
+        *captmp = n;
+    }
+    if (n) memcpy(*tmp, l->r, sizeof(RID) * (size_t)n);
+    qsort(*tmp, (size_t)n, sizeof(RID), rid_order);
+    int i = 0, j = 0;
+    while (i < d->nsfx || j < n) {
+        char ns[13];
+        if (j < n) snprintf(ns, sizeof(ns), "%08x%04x", (*tmp)[j].page_id, (unsigned)(*tmp)[j].slot_id);
+        int c = i >= d->nsfx ? 1 : j >= n ? -1 : memcmp(d->sfx[i], ns, 12);
+        if (c < 0) { if (!dd_put(d, tk, kl, d->sfx[i], NULL)) return false; i++; }          // riga tolta
+        else if (c > 0) { if (!dd_put(d, tk, kl, ns, &(*tmp)[j])) return false; j++; }    // riga nuova
+        else {
+            i++;
+            j++;
+            while (j < n && !rid_order(&(*tmp)[j], &(*tmp)[j - 1])) j++;                // (RID doppi in memoria)
+        }
+    }
+    return true;
+}
+static int tree_apply_lazy(BufferPool* bp, MemIndex* ix, bool ordk, uint64_t lsn, uint32_t* root, uint32_t** freed, int* nfreed) {
+    *root = 0;
+    *freed = NULL;
+    *nfreed = 0;
+    if (!ix->base_root || !ix->nlists || ordk != ((ix->base_fl & TREE_ORD) != 0) || tree_is_bad(ix->base_root)) return SV_FULL;
+    bool dups = (ix->base_fl & TREE_DUPS) != 0;
+    OvKey* ov = sv_try_malloc(sizeof(OvKey) * (size_t)ix->nlists);
+    char (*enc)[17] = ordk ? sv_try_malloc(sizeof(*enc) * (size_t)ix->nlists) : NULL;
+    if (!ov || (ordk && !enc)) { free(ov); free(enc); return SV_ERR; }
+    int nov = 0;
+    for (int i = 0; i < ix->nlists; i++) {                   // anche le liste vuote: tolgono la chiave dalla base
+        const char* k = ix->lkeys[i];
+        if (ordk && !(k = tkey_enc(k, enc[nov]))) continue;
+        ov[nov++] = (OvKey){ k, i };
+    }
+    qsort(ov, (size_t)nov, sizeof(OvKey), ovkey_cmp);
+    int rc = SV_OK, ne = 0;
+    BptEntry* e = NULL;
+    DupDiff d;
+    memset(&d, 0, sizeof(d));
+    if (!dups) {
+        e = sv_try_malloc(sizeof(BptEntry) * (size_t)(nov ? nov : 1));
+        if (!e) rc = SV_ERR;
+        for (int i = 0; rc == SV_OK && i < nov; i++) {
+            const RidList* l = &ix->lists[ov[i].list];
+            if (i && !strcmp(ov[i].tk, ov[i - 1].tk)) { rc = SV_FULL; break; }   // (due liste per una chiave)
+            e[ne++] = (BptEntry){ ov[i].tk, l->r, l->n > 0 ? l->n : 0 };
+        }
+    } else {
+        RID* tmp = NULL;
+        int captmp = 0;
+        for (int i = 0; rc == SV_OK && i < nov; i++) {
+            if (i && !strcmp(ov[i].tk, ov[i - 1].tk)) rc = SV_FULL;
+            else if (!dd_key(&d, bp, ix->base_root, ov[i].tk, &ix->lists[ov[i].list], &tmp, &captmp)) rc = SV_FULL;
+        }
+        free(tmp);
+        if (rc == SV_OK) {
+            e = sv_try_malloc(sizeof(BptEntry) * (size_t)(d.nop ? d.nop : 1));
+            if (!e) rc = SV_ERR;
+            for (int i = 0; rc == SV_OK && i < d.nop; i++) e[ne++] = (BptEntry){ d.kb + d.op[i].koff, &d.op[i].r, d.op[i].n };
+        }
+    }
+    if (rc == SV_OK) rc = bpt_apply(bp, ix->base_root, e, ne, lsn, root, freed, nfreed, NULL);
+    free(e);
+    free(d.op);
+    free(d.kb);
+    free(d.sfx);
+    free(ov);
+    free(enc);
+    if (rc != SV_OK) { *root = 0; *freed = NULL; *nfreed = 0; }
+    return rc;
+}
+
+// ── visita in ordine di chiave di un indice pigro: albero base + modifiche in memoria (P1.15) ──
+// Dopo la prima scrittura gli alberi della tabella diventano indici pigri e intervalli, ORDER BY ... LIMIT e MIN/MAX
+// leggevano tutta la tabella (300 000 righe: 14 ms invece di 0,1). Qui le chiavi della base fra lo e hi, saltando
+// quelle cambiate in memoria, fuse con le liste in memoria nello stesso intervallo. Chiavi nella forma dell'albero
+typedef struct {
+    MemIndex*   ix;
+    OvKey*      ov;
+    int         nov, oi;
+    bool        dups, desc, stop;
+    char        skip[BPT_MAX_KEY + 1];
+    bool        (*fn)(void* ctx, const char* key, const RID* rids, int n);
+    void*       ctx;
+} LazyWalk;
+static int ov_before(const LazyWalk* w, const char* a, const char* b) {     // a viene prima di b nella visita?
+    int c = strcmp(a, b);
+    return w->desc ? -c : c;
+}
+static bool lw_emit(LazyWalk* w, int i) {
+    const RidList* l = &w->ix->lists[w->ov[i].list];
+    if (l->n > 0 && !w->fn(w->ctx, w->ov[i].tk, l->r, l->n)) w->stop = true;
+    return !w->stop;
+}
+static bool lw_cb(void* ctx, const char* key, const RID* rids, int n) {
+    LazyWalk* w = ctx;
+    char lk[BPT_MAX_KEY + 1];
+    size_t l = strlen(key);
+    if (w->dups) { const char* cut = strchr(key, '\x01'); if (cut) l = (size_t)(cut - key); }
+    if (l > BPT_MAX_KEY) l = BPT_MAX_KEY;
+    memcpy(lk, key, l);
+    lk[l] = '\0';
+    while (w->oi < w->nov && ov_before(w, w->ov[w->oi].tk, lk) < 0) if (!lw_emit(w, w->oi++)) return false;
+    if (w->oi < w->nov && !strcmp(w->ov[w->oi].tk, lk)) {           // chiave cambiata: vale la memoria
+        memcpy(w->skip, lk, l + 1);
+        return lw_emit(w, w->oi++);
+    }
+    if (w->skip[0] && !strcmp(w->skip, lk)) return true;              // (altre voci della stessa chiave)
+    if (!w->fn(w->ctx, key, rids, n)) { w->stop = true; return false; }
+    return true;
+}
+static int ovkey_cmp_desc(const void* a, const void* b) { return -ovkey_cmp(a, b); }
+// false: memoria esaurita o albero illeggibile (segnato: il prossimo statement ricostruisce l'indice)
+bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
+                  bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx) {
+    bool txt = (ix->base_fl & TREE_TXT) != 0;
+    if (!ix->base_root || !(ix->base_fl & (TREE_ORD | TREE_TXT)) || tree_is_bad(ix->base_root) || ix->has_long) return false;
+    bool ci = txt && (ix->base_fl & ~(TREE_ORD | TREE_DUPS | TREE_TXT));   // (segno della piegatura, tree_ci_mark)
+    for (int i = 0; ci && i < ix->nlists; i++) if (ix->lists[i].n > 0 && !tkey_txt_ok(ix->lkeys[i], true)) return false;
+    LazyWalk w;
+    memset(&w, 0, sizeof(w));
+    w.ix = ix;
+    w.dups = (ix->base_fl & TREE_DUPS) != 0;
+    w.desc = desc;
+    w.fn = fn;
+    w.ctx = ctx;
+    char (*enc)[17] = NULL;
+    if (ix->nlists) {
+        w.ov = sv_try_malloc(sizeof(OvKey) * (size_t)ix->nlists);
+        enc = txt ? NULL : sv_try_malloc(sizeof(*enc) * (size_t)ix->nlists);
+        if (!w.ov || (!txt && !enc)) { free(w.ov); free(enc); return false; }
+    }
+    for (int i = 0; i < ix->nlists; i++) {                   // anche le liste vuote: nascondono la chiave della base
+        const char* k = txt ? ix->lkeys[i] : tkey_enc(ix->lkeys[i], enc[w.nov]);
+        if (!k || (lo && strcmp(k, lo) < 0) || (hi && strcmp(k, hi) > 0)) continue;
+        w.ov[w.nov++] = (OvKey){ k, i };
+    }
+    if (w.nov > 1) qsort(w.ov, (size_t)w.nov, sizeof(OvKey), desc ? ovkey_cmp_desc : ovkey_cmp);
+    bool ok = bpt_range(ix->bp, ix->base_root, lo, hi, desc, lw_cb, &w);
+    if (!ok && !w.stop) {
+        tree_mark_bad(ix->base_root);
+        heap_damage_note(ix->base_root, "an unreadable on-disk index (rebuilt from the table by the next statement)");
+    }
+    while (ok && !w.stop && w.oi < w.nov) lw_emit(&w, w.oi++);
+    free(w.ov);
+    free(enc);
+    return ok;
+}
+
 static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size_t shrink_over);
 int executor_trees_shrink(ExecCtx* ctx, uint64_t lsn, size_t over) {
     if (!over || executor_index_bytes() <= over) return 0;
@@ -1381,13 +1689,30 @@ static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size
         bool ordk = (ts->columns[col].type == SV_TYPE_INT || ts->columns[col].type == SV_TYPE_BIGINT) && !col_is_ci(ts, col);
         bool was_lazy = ix->base_root != 0;
         uint32_t root = 0;
-        bool dups = false;
+        bool dups = false, txt = tkey_txt_col(ts, col), ci = col_is_ci(ts, col);   // (txt: anche le chiavi in memoria)
+        for (int i = 0; txt && i < ix->nlists; i++) if (ix->lists[i].n > 0 && !tkey_txt_ok(ix->lkeys[i], ci)) txt = false;
         int rc = SV_FULL;
+        uint32_t shared = 0;                                 // base le cui pagine il nuovo albero condivide
         if (was_lazy) {                                      // pigro con modifiche: albero base + modifiche in streaming
             uint8_t bfl = ix->base_fl;
-            rc = tree_from_lazy(ctx->bp, ix, ordk, lsn, &root);
-            if (rc == SV_OK) dups = (bfl & TREE_DUPS) != 0;
+            uint32_t old = ix->base_root;
+            // poche chiavi cambiate rispetto alle righe: si riscrivono solo i loro cammini (le pagine lasciate dalla
+            // base si liberano dopo il salvataggio del catalogo, come gli alberi abbandonati)
+            if ((size_t)ix->nlists * 16 <= (size_t)ts->num_rows && tree_garbage_holds(old, ix)) {
+                uint32_t* fr = NULL;
+                int nfr = 0;
+                rc = tree_apply_lazy(ctx->bp, ix, ordk, lsn, &root, &fr, &nfr);
+                if (rc == SV_OK) {
+                    tree_garbage_remove(old);
+                    page_garbage_add(fr, nfr);
+                    shared = old;
+                }
+                free(fr);
+            }
+            if (rc != SV_OK) rc = tree_from_lazy(ctx->bp, ix, ordk, lsn, &root);
+            if (rc == SV_OK) { dups = (bfl & TREE_DUPS) != 0; txt = txt && (bfl & TREE_TXT); }
             else if (!mi_materialize(ix)) continue;         // (non riuscito: come prima, base + modifiche in memoria)
+            else txt = tkey_txt_col(ts, col);               // materializzato: si controllano tutte le chiavi qui sotto
         }
         if (rc == SV_OK) goto install;
         TreeKey* tk = sv_try_malloc(sizeof(TreeKey) * (size_t)(ix->nlists ? ix->nlists : 1));
@@ -1401,6 +1726,7 @@ static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size
             if (ix->lists[i].n <= 0) continue;
             const char* k = ix->lkeys[i];
             if (ordk && !(k = tkey_enc(k, enc[n]))) bad = true;
+            if (txt && !tkey_txt_ok(k, ci)) txt = false;
             tk[n++] = (TreeKey){ k, i };
         }
         if (bad) { free(enc); free(tk); free(e); continue; }
@@ -1415,12 +1741,12 @@ static int trees_write_impl(ExecCtx* ctx, uint64_t lsn, bool build_missing, size
         install:;
         int slot = -1;
         for (int i = 0; i < ts->ntrees; i++) if (ts->tree_col[i] == col) slot = i;
-        if (slot >= 0) tree_garbage_add(ts->tree_root[slot]);   // albero vecchio (tabella riscritta)
+        if (slot >= 0) { if (ts->tree_root[slot] != shared) tree_garbage_add(ts->tree_root[slot]); }   // albero vecchio
         else if (ts->ntrees < SV_MAX_TREES) { slot = ts->ntrees++; if (slot == 0) g_trees_live++; }
         else { tree_garbage_add(root); continue; }
         ts->tree_col[slot] = (uint16_t)col;
         ts->tree_type[slot] = (uint8_t)ts->columns[col].type;
-        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0) | (dups ? TREE_DUPS : 0));
+        ts->tree_ci[slot] = (uint8_t)(tree_ci_mark(ts, col) | (ordk ? TREE_ORD : 0) | (dups ? TREE_DUPS : 0) | (txt ? TREE_TXT : 0));
         ts->tree_root[slot] = root;
         ts->tree_tabroot[slot] = ts->root_page_id;
         ts->tree_hasmax[slot] = ix->has_max;

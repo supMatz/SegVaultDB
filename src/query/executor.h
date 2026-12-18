@@ -14,7 +14,7 @@
 struct BindCtx;
 struct EvalCtx;
 
-typedef struct {
+typedef struct ExecCtx {
     Catalog*    catalog;
     BufferPool* bp;
     WAL*        wal;
@@ -27,6 +27,9 @@ typedef struct {
     int         trig_depth;       // trigger annidati (un trigger che ne attiva altri)
     // permessi delle istruzioni di una procedura (utente che la chiama); NULL = tutto permesso
     bool      (*auth_hook)(const ASTNode* stmt, char* err, size_t errn);
+    // START TRANSACTION / COMMIT / ROLLBACK / SAVEPOINT in una procedura: le transazioni della sessione (P4.28)
+    QueryResult* (*tx_hook)(const ASTNode* stmt);
+    QueryResult* (*dyn_hook)(struct ExecCtx* ctx, const char* text);   // PREPARE / EXECUTE / DEALLOCATE in una procedura
     // routine in esecuzione (variabili locali, cursori, handler): NULL fuori dalle routine
     void*       routine;
     bool        rt_notfound;      // l'ultima SELECT ... INTO non ha trovato righe (condizione NOT FOUND)
@@ -128,6 +131,10 @@ typedef bool (*ExecChangeHook)(uint64_t tx_id, const char* db, const char* table
                                uint8_t* old, size_t old_len);
 void executor_set_change_hook(ExecChangeHook hook);
 
+// ogni riga scritta (anche fuori transazione, dopo il WAL): per il log binario (P4.4). db: il database corrente
+typedef void (*ExecRowHook)(const char* db, const TableSchema* ts, uint8_t type, const Tuple* newt, const Tuple* oldt);
+void executor_set_row_hook(ExecRowHook hook);
+
 // SET FOREIGN_KEY_CHECKS = 0 / 1 (dei dump di MySQL): con i controlli spenti una riga può riferire una
 // riga che non c'è ancora (i dati arrivano in qualunque ordine), come in MySQL
 // P4.1: eventi. Prossima esecuzione di un evento (secondi Unix): 0 = nessuna (disattivato), -1 = finito (va tolto o
@@ -172,6 +179,7 @@ int  executor_trees_write(ExecCtx* ctx, uint64_t lsn, bool build_missing);
 int  executor_trees_shrink(ExecCtx* ctx, uint64_t lsn, size_t over);
 size_t executor_index_bytes(void);
 int  executor_trees_garbage(uint32_t** roots);
+int  executor_trees_garbage_pages(uint32_t** pages);   // pagine lasciate dagli aggiornamenti copy-on-write (P1.15)
 void executor_trees_drop_all(Catalog* c);
 void executor_trees_count(Catalog* c);
 int  executor_lazy_roots(uint32_t** roots);     // basi su disco degli indici pigri in memoria (P1.15)

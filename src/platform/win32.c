@@ -641,6 +641,12 @@ void platform_fill_rect(PlatformWindow* win, Rect r, Color c) {
     phys_fill_rect(win, SCR(win, r), c);
 }
 
+// GDI non ha poligoni con antialiasing: li rasterizza ui_fill_polygon
+bool platform_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c) {
+    (void)win; (void)xy; (void)n; (void)c;
+    return false;
+}
+
 void platform_draw_rect(PlatformWindow* win, Rect r, Color c, int thickness) {
     if (thickness < 1) thickness = 1;
     r = SCR(win, r);

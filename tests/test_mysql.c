@@ -80,6 +80,17 @@ int main(void) {
       ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci AUTO_INCREMENT=100", "OK:0");
     t("CREATE TABLE IF NOT EXISTS `t2` (`id` INT NOT NULL, `v` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`)) ENGINE=MyISAM DEFAULT CHARSET=latin1", "OK:0");
     t("CREATE TABLE bad (id INT, PARTITION BY HASH(id))", "ERR:");
+    // P4.25: i dump con tabelle partizionate si importano; le righe stanno in un solo heap, con un avviso
+    t("CREATE TABLE pp (id INT PRIMARY KEY) /*!50100 PARTITION BY HASH (id) PARTITIONS 4 */", "OK:0");
+    t("SHOW WARNINGS", "Warning|1478|Partitioning is ignored: table 'pp' is stored unpartitioned");
+    t("CREATE TABLE pr (y INT) PARTITION BY RANGE (y) (PARTITION p0 VALUES LESS THAN (2025), PARTITION p1 VALUES LESS THAN MAXVALUE);", "OK:0");
+    t("CREATE TABLE pl (c CHAR(2)) PARTITION BY LIST COLUMNS (c) SUBPARTITION BY KEY (c) (PARTITION a VALUES IN ('it', 'fr'))", "OK:0");
+    t("INSERT INTO pr VALUES (2024), (2030)", "OK:2");
+    t("SELECT COUNT(*) FROM pr", "2");
+    t("CREATE TABLE pe (id INT) PARTITION HASH (id)", "ERR:Expected BY");
+    t("CREATE TABLE pe (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (1)", "ERR:Expected ')'");
+    t("ALTER TABLE pr DROP PARTITION p0", "ERR:");
+    t("DROP TABLE pp, pr, pl", "OK:0");
     t("INSERT INTO wp_posts (post_content, post_title, post_name) VALUES ('c', 't', 'n1')", "OK:1");
     t("SELECT ID, post_password, post_date, post_status, kind, menu_order FROM wp_posts", "100||0000-00-00 00:00:00|publish|a|0");
     t("SELECT created IS NOT NULL FROM wp_posts", "1");
@@ -280,10 +291,26 @@ int main(void) {
     t("SELECT @@version_comment IS NOT NULL", "1");
     t("USE wp", "OK:0");
     t("SELECT DATABASE()", "wp");
-    // binlog e replica non ci sono (P4.4): i SHOW degli strumenti danno insiemi vuoti con le colonne di MySQL
+    // binlog mai acceso (P4.4): i SHOW degli strumenti danno insiemi vuoti con le colonne di MySQL
     names("SHOW BINLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
     t("SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4 LIMIT 0, 25", "");
     names("SHOW RELAYLOG EVENTS", "Log_name|Pos|Event_type|Server_id|End_log_pos|Info");
+    // P4.31: SHOW OPEN TABLES, ENGINE INNODB STATUS, PROFILES
+    names("SHOW OPEN TABLES", "Database|Table|In_use|Name_locked");
+    t("SHOW OPEN TABLES FROM wp LIKE 'wp_posts'", "wp|wp_posts|0|0");
+    t("SHOW OPEN TABLES IN wp WHERE `Table` = 'wp_posts'", "wp|wp_posts|0|0");
+    t("SHOW OPEN TABLES FROM nessuno", "");
+    names("SHOW ENGINE INNODB STATUS", "Type|Name|Status");
+    t("SHOW ENGINE INNODB STATUS", "#1");
+    t("SHOW ENGINE INNODB MUTEX", "");
+    t("SHOW ENGINE INNODB FOO", "ERR:STATUS or MUTEX");
+    names("SHOW PROFILES", "Query_ID|Duration|Query");
+    t("SHOW PROFILES", "");
+    // P4.31 gruppo 3: rifiutati con un messaggio che nomina la funzione
+    t("HANDLER wp_posts OPEN", "ERR:HANDLER is not supported");
+    t("XA START 'x'", "ERR:XA transactions are not supported");
+    t("SELECT * FROM wp_posts TABLESAMPLE SYSTEM (10)", "ERR:TABLESAMPLE is not supported");
+    t("SELECT * FROM wp_posts AS p TABLESAMPLE BERNOULLI (5)", "ERR:TABLESAMPLE is not supported");
     names("SHOW BINARY LOGS", "Log_name|File_size|Encrypted");
     names("SHOW MASTER LOGS", "Log_name|File_size|Encrypted");
     // P4.4 fase 1: le variabili del binlog rispondono come un MySQL con log_bin = OFF (anche sul protocollo)
@@ -374,6 +401,7 @@ int main(void) {
     t("SHOW CREATE DATABASE wp", "#1");
     t("SHOW DATABASES LIKE 'w%'", "wp");
     t("SHOW ENGINES", "#1");
+    t("SHOW PRIVILEGES", "#29");  // P3.13: la pagina utente di Adminer elenca i privilegi da qui
     t("SHOW COLLATION LIKE 'utf8mb4_general%'", "#1");
     t("SHOW WARNINGS", "#0");
 
@@ -439,6 +467,19 @@ int main(void) {
     t("SELECT SUBSTRING_INDEX('www.mysql.com', '.', 2), SUBSTRING_INDEX('www.mysql.com', '.', -2), SUBSTRING('abcdef' FROM 2 FOR 3), MID('abcdef', 2, 2)", "www.mysql|mysql.com|bcd|bc");
     t("SELECT MD5('hello'), SHA1('abc'), CRC32('hello'), TO_BASE64('hi'), FROM_BASE64('aGk=')", "5d41402abc4b2a76b9719d911017c592|a9993e364706816aba3e25717850c26c9cd0d89d|907060870|aGk=|hi");
     t("SELECT SHA2('abc', 256)", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    // P4.30: funzioni mancanti (vettore FIPS-197 per AES-128, PASSWORD di MySQL 5.7)
+    t("SELECT LEFT(HEX(AES_ENCRYPT(UNHEX('00112233445566778899AABBCCDDEEFF'), UNHEX('000102030405060708090A0B0C0D0E0F'))), 32)", "69C4E0D86A7B0430D8CDB78070B4C55A");
+    t("SELECT AES_DECRYPT(AES_ENCRYPT('segreto', 'chiave'), 'chiave'), AES_DECRYPT(AES_ENCRYPT('segreto', 'chiave'), 'altra') IS NULL", "segreto|1");
+    t("SELECT PASSWORD('password')", "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19");
+    t("SELECT HEX(UUID_TO_BIN('6ccd780c-baba-1026-9564-5b8c656024db')), BIN_TO_UUID(UUID_TO_BIN('6ccd780c-baba-1026-9564-5b8c656024db')), IS_UUID('x'), IS_UUID('6ccd780c-baba-1026-9564-5b8c656024db')", "6CCD780CBABA102695645B8C656024DB|6ccd780c-baba-1026-9564-5b8c656024db|0|1");
+    t("SELECT BIN_TO_UUID(UUID_TO_BIN('6ccd780c-baba-1026-9564-5b8c656024db', 1), 1)", "6ccd780c-baba-1026-9564-5b8c656024db");
+    t("SELECT HEX(INET6_ATON('10.0.5.9')), INET6_NTOA(INET6_ATON('fdfe::5a55:caff:fefa:9089')), INET6_NTOA(INET6_ATON('10.0.5.9')), IS_IPV4('10.0.5.9'), IS_IPV6('::1'), IS_IPV4('300.1.1.1')", "0A000509|fdfe::5a55:caff:fefa:9089|10.0.5.9|1|1|0");
+    t("SELECT BIT_COUNT(29), PERIOD_ADD(202301, 2), PERIOD_DIFF(202303, 202212), FORMAT_BYTES(512), FORMAT_BYTES(1024)", "4|202303|3|512 bytes|1.00 KiB");
+    t("SELECT GET_FORMAT(DATE, 'USA'), GET_FORMAT(DATETIME, 'ISO'), NAME_CONST('n', 14), COERCIBILITY('a'), LOAD_FILE('/etc/passwd') IS NULL", "%m.%d.%Y|%Y-%m-%d %H:%i:%s|14|4|1");
+    t("SELECT JSON_VALUE('{\"a\": {\"b\": \"x\"}, \"n\": 3}', '$.a.b'), JSON_VALUE('{\"n\": 3}', '$.n'), JSON_VALUE('{\"a\": [1]}', '$.a') IS NULL", "x|3|1");
+    t("SELECT JSON_OVERLAPS('[1, 3, 5]', '[2, 5, 7]'), JSON_OVERLAPS('[1, 3]', '[2, 4]'), JSON_OVERLAPS('{\"a\": 1, \"b\": 2}', '{\"b\": 2}'), JSON_OVERLAPS('5', '[5]')", "1|0|1|1");
+    t("SELECT LENGTH(RANDOM_BYTES(16)), BENCHMARK(1000, MD5('x'))", "16|0");
+    t("SELECT RANDOM_BYTES(0)", "ERR:out of range");
     t("SELECT FORMAT(1234567.891, 2), HEX('AB'), UNHEX('4142'), ASCII('A'), CHAR(72, 105), REPEAT('ab', 3), REVERSE('abc')", "1,234,567.89|4142|AB|65|Hi|ababab|cba");
     t("SELECT GREATEST(3, 9, 1), LEAST('b', 'a'), 7 DIV 2, 7 MOD 4, TRUNCATE(1.239, 2), ROUND(2.5), POW(2, 10)", "9|a|3|3|1.23|3|1024");
     t("SELECT CAST('42abc' AS SIGNED), CAST(12.345 AS DECIMAL(10,2)), CAST('2026-11-13 10:00:00' AS DATE), CONVERT('x', CHAR), CONVERT('y' USING utf8mb4)", "42|12.35|2026-11-13|x|y");
@@ -472,7 +513,40 @@ int main(void) {
     t("SELECT k, GROUP_CONCAT(v) FROM g GROUP BY k ORDER BY k", "1|b,a,a;2|c");
     t("SELECT k, GROUP_CONCAT(DISTINCT v ORDER BY v DESC SEPARATOR '|') FROM g GROUP BY k ORDER BY k", "1|b|a;2|c");
     t("SELECT GROUP_CONCAT(v, n ORDER BY n DESC SEPARATOR ';') FROM g WHERE k = 1", "a3;b2;a1");
+    t("SELECT GROUP_CONCAT(n ORDER BY v) FROM g", "1,1,3,2,5");                 // NULL per primi, poi a (a parità le righe), b, c
+    t("SELECT GROUP_CONCAT(n ORDER BY v DESC, n) FROM g", "5,2,1,3,1");
     t("SELECT GROUP_CONCAT(v) FROM g WHERE k = 99", "NULL");
+
+    // P4.31: sintassi MySQL minore
+    t("SELECT 'Robert' SOUNDS LIKE 'Rupert', 'Robert' SOUNDS LIKE 'Alice', 2 MEMBER OF ('[1, 2, 3]'), 7 MEMBER OF ('[1, 2, 3]'), 'a' MEMBER OF ('[\"a\"]')", "1|0|1|0|1");
+    t("SELECT COUNT(*) FROM g a STRAIGHT_JOIN g b ON a.n = b.n", "7");
+    t("BEGIN", "OK:0");
+    t("INSERT INTO g VALUES (9, 'z', 9)", "OK:1");
+    t("COMMIT AND CHAIN", "OK:0");                                          // la transazione successiva è già aperta
+    t("INSERT INTO g VALUES (9, 'y', 9)", "OK:1");
+    t("ROLLBACK WORK AND NO CHAIN", "OK:0");
+    t("SELECT v FROM g WHERE k = 9", "z");
+    t("DELETE FROM g WHERE k = 9", "OK:1");
+    t("COMMIT RELEASE", "ERR:not supported");
+    t("COMMIT AND NO CHAIN NO RELEASE", "OK:0");
+    t("DO 1 + 1, SLEEP(0)", "OK:0");                                       // DO: si valuta, il risultato si butta
+    t("DO @do_v := 5", "OK:0");
+    t("SELECT @do_v", "5");
+    t("DO nope_fn(1)", "ERR:Unknown function");
+    t("CREATE TABLE ck1 (a INT, b VARCHAR(10))", "OK:0");
+    t("CREATE TABLE ck2 (a INT, b VARCHAR(10))", "OK:0");
+    t("CREATE TABLE ck3 (a INT)", "OK:0");
+    t("INSERT INTO ck1 VALUES (1, 'x'), (2, NULL)", "OK:2");
+    t("INSERT INTO ck2 VALUES (2, NULL), (1, 'x')", "OK:2");
+    t("CHECKSUM TABLE ck3, nope", "wp.ck3|0;wp.nope|NULL");                 // vuota: 0, che non c'è: NULL
+    t("CHECKSUM TABLE ck1, ck2 EXTENDED", "#2");
+    t("ANALYZE TABLE ck1 UPDATE HISTOGRAM ON a", "ERR:Histograms");
+    t("DROP TABLE ck1, ck2, ck3", "OK:0");
+    t("PURGE BINARY LOGS TO 'binlog.000001'", "ERR:not using binary logging");
+    t("PURGE MASTER LOGS BEFORE NOW()", "ERR:not using binary logging");
+    t("RESET MASTER", "ERR:not using binary logging");
+    t("PURGE BINARY LOGS", "ERR:");
+    t("PURGE LOGS TO 'x'", "ERR:");
 
     // ── collation _ci: confronti senza maiuscole (solo per le tabelle create con una collation _ci) ──
     t("CREATE TABLE u (login VARCHAR(60) NOT NULL, nome VARCHAR(30), PRIMARY KEY (login), UNIQUE KEY em (nome)) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_520_ci", "OK:0");
@@ -518,6 +592,9 @@ int main(void) {
     {
         char p[400];
         t("SELECT @@local_infile", "ON");
+        // query d'avvio di Connector/J: passa dal motore perché chiede @@transaction_isolation
+        t("SELECT @@init_connect, @@transaction_isolation, @@net_buffer_length, @@query_cache_type, @@tx_read_only",
+          "|REPEATABLE-READ|16384|OFF|0");
         t("CREATE TABLE lt (id INT PRIMARY KEY, nome VARCHAR(20), n INT)", "OK:0");
         snprintf(p, sizeof(p), "%s/load1.tsv", dir);
         write_file(p, "1\tAda\t\\N\n2\tBob\t42\n");
@@ -651,6 +728,97 @@ int main(void) {
         snprintf(q, sizeof(q), "SELECT `%s` FROM %s", acc, n64);
         t(q, "2");
     }
+
+    // P4.26: più opzioni di tabella, indici INVISIBLE, RENAME INDEX, ALTER INDEX, ADD INDEX su più colonne
+    t("CREATE TABLE vis (id INT PRIMARY KEY, a INT, b INT, KEY kb (b) INVISIBLE)", "OK:0");
+    t("ALTER TABLE vis ENGINE=InnoDB ROW_FORMAT=DYNAMIC", "OK:0");
+    t("ALTER TABLE vis ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", "OK:0");
+    t("INSERT INTO vis VALUES (1,1,1),(2,2,2),(3,3,3)", "OK:3");
+    t("ALTER TABLE vis ADD INDEX ab (a, b) INVISIBLE", "OK:0");
+    t("SELECT INDEX_NAME, SEQ_IN_INDEX, IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis' ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+      "PRIMARY|1|YES;ab|1|NO;ab|2|NO;kb|1|NO");
+    t("EXPLAIN SELECT * FROM vis WHERE a = 2", "1|Table scan|vis (about 3 rows)|3;2|Filter|WHERE a = 2 (on vis, before the joins)|1;3|Projection|id, a, b|1");
+    t("ALTER TABLE vis ALTER INDEX ab VISIBLE", "OK:0");
+    t("EXPLAIN SELECT * FROM vis WHERE a = 2", "1|Index lookup|vis using vis.a (in-memory index)|1;2|Filter|WHERE a = 2 (on vis, before the joins)|1;3|Projection|id, a, b|1");
+    t("ALTER TABLE vis ALTER INDEX ab INVISIBLE", "OK:0");
+    t("EXPLAIN SELECT * FROM vis WHERE a = 2", "1|Table scan|vis (about 3 rows)|3;2|Filter|WHERE a = 2 (on vis, before the joins)|1;3|Projection|id, a, b|1");
+    t("SELECT id FROM vis WHERE a = 2", "2");
+    t("ALTER TABLE vis ALTER INDEX ab VISIBLE", "OK:0");
+    t("ALTER TABLE vis RENAME INDEX ab TO ab2", "OK:0");
+    t("ALTER TABLE vis RENAME KEY ab2 TO kb", "ERR:already exists");
+    t("ALTER TABLE vis RENAME INDEX nope TO x", "ERR:Index not found");
+    t("ALTER TABLE vis ALTER INDEX PRIMARY INVISIBLE", "ERR:cannot be invisible");
+    t("ALTER TABLE vis ALTER INDEX kb HIDDEN", "ERR:Expected VISIBLE or INVISIBLE");
+    t("SHOW CREATE TABLE vis", "vis|CREATE TABLE `vis` (\n  `id` int NOT NULL,\n  `a` int,\n  `b` int,\n  PRIMARY KEY (`id`),\n"
+      "  KEY `kb` (`b`) /*!80000 INVISIBLE */,\n  KEY `ab2` (`a`, `b`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    // la visibilità resta dopo il riavvio (catalogo v10) e SHOW CREATE TABLE si rilegge uguale
+    db_shutdown();
+    if (!db_init(dir)) { printf("re-init failed\n"); return 1; }
+    t("USE wp", "OK:0");
+    t("SELECT INDEX_NAME, IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis' AND SEQ_IN_INDEX=1 ORDER BY INDEX_NAME",
+      "PRIMARY|YES;ab2|YES;kb|NO");
+    t("CREATE TABLE vis2 (id INT, b INT, KEY kb (b) /*!80000 INVISIBLE */)", "OK:0");
+    t("SELECT IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis2'", "NO");
+
+    // P4.26: indici funzionali (colonna generata nascosta, la WHERE con la stessa espressione usa l'indice)
+    t("CREATE TABLE fx (id INT PRIMARY KEY, a INT, s VARCHAR(20), KEY kl ((LOWER(s))))", "OK:0");
+    t("INSERT INTO fx VALUES (1,4,'Ab'),(2,6,'cD')", "OK:2");
+    t("CREATE INDEX ka ON fx ((a + 1))", "OK:0");
+    t("SELECT * FROM fx ORDER BY id", "1|4|Ab;2|6|cD");
+    t("INSERT INTO fx VALUES (3,9,'xY')", "OK:1");
+    t("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_NAME='fx'", "3");
+    t("EXPLAIN SELECT id FROM fx WHERE a + 1 = 7", "#3");
+    t("SELECT id FROM fx WHERE a + 1 = 7", "2");
+    t("SELECT id FROM fx WHERE LOWER(s) = 'xy'", "3");
+    t("ALTER TABLE fx ADD INDEX ((a * 3))", "OK:0");
+    t("SELECT id FROM fx WHERE a * 3 = 27", "3");
+    t("SHOW CREATE TABLE fx", "fx|CREATE TABLE `fx` (\n  `id` int NOT NULL,\n  `a` int,\n  `s` varchar(20),\n  PRIMARY KEY (`id`),\n"
+      "  KEY `kl` ((LOWER(s))),\n  KEY `ka` ((a + 1)),\n  KEY `functional_index` ((a * 3))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
+    t("CREATE UNIQUE INDEX u ON fx ((a * 2))", "ERR:Functional key parts are not supported in UNIQUE");
+    t("CREATE INDEX z ON fx ((CAST(s AS CHAR(10) ARRAY)))", "ERR:");
+    db_shutdown();
+    if (!db_init(dir)) { printf("re-init failed\n"); return 1; }
+    t("USE wp", "OK:0");
+    t("SELECT id FROM fx WHERE a + 1 = 5", "1");
+    t("DROP INDEX ka ON fx", "OK:0");
+    t("SELECT * FROM fx ORDER BY id", "1|4|Ab;2|6|cD;3|9|xY");
+    t("INSERT INTO fx VALUES (4,1,'q')", "OK:1");
+    t("SELECT id FROM fx WHERE a + 1 = 2", "4");
+
+    // P4.28: transazioni, SQL dinamico e GET DIAGNOSTICS nelle procedure
+    t("CREATE TABLE acc (id INT PRIMARY KEY, bal INT)", "OK:0");
+    t("INSERT INTO acc VALUES (1,100),(2,100)", "OK:2");
+    t("CREATE PROCEDURE tr(IN amt INT) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; "
+      "START TRANSACTION; UPDATE acc SET bal = bal - amt WHERE id = 1; UPDATE acc SET bal = bal + amt WHERE id = 2; "
+      "IF amt > 100 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'too much'; END IF; COMMIT; END", "OK:0");
+    t("CALL tr(10)", "OK:2");
+    t("CALL tr(500)", "ERR:too much");
+    t("SELECT bal FROM acc ORDER BY id", "90;110");
+    t("CREATE PROCEDURE half() BEGIN INSERT INTO acc VALUES (3,0); COMMIT; INSERT INTO acc VALUES (1,0); END", "OK:0");
+    t("CALL half()", "ERR:Duplicate");
+    t("SELECT COUNT(*) FROM acc", "3");                       // il COMMIT a metà resta
+    t("CREATE PROCEDURE rb() BEGIN DELETE FROM acc WHERE id = 3; ROLLBACK; END", "OK:0");
+    t("CALL rb()", "OK:1");
+    t("SELECT COUNT(*) FROM acc", "2");                       // in autocommit la ROLLBACK non annulla il DELETE
+    t("CREATE FUNCTION fc() RETURNS INT BEGIN COMMIT; RETURN 1; END", "OK:0");
+    t("SELECT fc()", "ERR:Explicit or implicit commit is not allowed");
+    t("CREATE PROCEDURE bw() BEGIN BEGIN WORK; END", "ERR:Use START TRANSACTION inside a routine");
+    t("CREATE PROCEDURE dy(IN v INT) BEGIN SET @q = 'INSERT INTO acc VALUES (?, ?)'; SET @a = v; PREPARE s FROM @q; "
+      "EXECUTE s USING @a, @a; DEALLOCATE PREPARE s; END", "OK:0");
+    t("CALL dy(7)", "OK:1");
+    t("SELECT bal FROM acc WHERE id = 7", "7");
+    t("CREATE PROCEDURE dd() BEGIN PREPARE s FROM 'DROP TABLE acc'; EXECUTE s; END", "OK:0");
+    t("CALL dd()", "ERR:Only SELECT, INSERT, UPDATE, DELETE, CALL and transaction statements can be prepared");
+    t("CREATE FUNCTION fd() RETURNS INT BEGIN PREPARE s FROM 'SELECT 1'; RETURN 1; END", "OK:0");
+    t("SELECT fd()", "ERR:Dynamic SQL is not allowed in stored function");
+    t("CREATE PROCEDURE gd() BEGIN DECLARE m TEXT; DECLARE e INT; DECLARE s CHAR(5); DECLARE n INT DEFAULT 0; "
+      "DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN GET DIAGNOSTICS n = NUMBER; "
+      "GET STACKED DIAGNOSTICS CONDITION 1 m = MESSAGE_TEXT, e = MYSQL_ERRNO, s = RETURNED_SQLSTATE; END; "
+      "INSERT INTO acc VALUES (1,1); SELECT n, e, s, m; END", "OK:0");
+    t("CALL gd()", "1|1062|23000|Duplicate entry '1' for primary key 'id'");
+    t("CREATE PROCEDURE gn() BEGIN GET DIAGNOSTICS CONDITION 1 @m = MESSAGE_TEXT; END", "OK:0");
+    t("CALL gn()", "ERR:Invalid condition number");
+    t("CREATE PROCEDURE gb() BEGIN GET DIAGNOSTICS @a = MESSAGE_TEXT; END", "ERR:Expected NUMBER or ROW_COUNT");
 
     db_shutdown();
     char cmd[64];

@@ -2,8 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']   # anche i rami di lavoro (P3.18)
   pull_request:
+
+# un ramo con una pull request aperta non paga due volte: l'ultima esecuzione annulla le precedenti
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -86,7 +91,6 @@ jobs:
 
   windows-native:
     runs-on: windows-latest
-    continue-on-error: true          # nuovo: informativo finché non è stabile sui runner
     defaults:
       run:
         shell: msys2 {0}
@@ -103,7 +107,6 @@ jobs:
 
   macos:
     runs-on: macos-latest
-    continue-on-error: true          # nuovo: informativo finché non è stabile sui runner
     timeout-minutes: 45              # test_durability restava bloccato fino al limite di 6 ore (1.5.1, 1.5.2)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,13 +130,12 @@ jobs:
 
   analyze:
     runs-on: ubuntu-latest
-    continue-on-error: true          # informativo: non blocca le pull request
-    steps:
+    steps:                           # P3.20: bloccante; i falsi positivi verificati stanno in .cppcheck-suppressions
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install cppcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
       - name: cppcheck (engine and server)
-        run: cppcheck --enable=warning,portability --inline-suppr --quiet -Iinclude -Isrc src/storage src/table src/tx src/bridge src/catalog src/server
+        run: cppcheck --enable=warning,portability --inline-suppr --suppressions-list=.cppcheck-suppressions --error-exitcode=1 --quiet -Iinclude -Isrc src/storage src/table src/tx src/bridge src/catalog src/server src/query src/index
 
   dist:
     # P3.16: gli stessi pacchetti della release (release.yml), sullo stesso sistema: ubuntu-24.04 ha una MinGW e un GCC
@@ -157,10 +159,8 @@ jobs:
   compat:
     # P3.13: client MySQL veri contro segvault-server (tests/compat/run.sh): Node mysql2 (prepared, pool), PyMySQL,
     # mysql-connector-python, SQLAlchemy (riflessione da SHOW CREATE TABLE), PHP PDO (prepare emulati e nativi) e
-    # mysqli, il client mysql e mysqldump -> import. Non bloccante finché i client non ancora provati sono verdi:
-    # poi va tolto continue-on-error
+    # mysqli, il client mysql e mysqldump -> import. Bloccante dal 2026-12-17 (P3.18)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install clients
@@ -182,6 +182,16 @@ jobs:
         run: make -j"$(nproc)" server
       - name: Clients against segvault-server
         run: PATH=/tmp/compat-venv/bin:$PATH COMPAT_JARS=/tmp/jars COMPAT_REQUIRE=1 sh tests/compat/run.sh ./segvault-server
+      - name: Adminer and phpMyAdmin (pinned versions and SHA-256)
+        run: |
+          sudo apt-get install -y --no-install-recommends php-xml php-mbstring unzip
+          mkdir -p /tmp/webapps && cd /tmp/webapps
+          curl -fsSLo adminer.php https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2-mysql-en.php
+          curl -fsSLo pma.zip https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-english.zip
+          printf '%s  %s\n' 38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9 adminer.php a59e54436489a9676edc0a8b2294ade4092bdad1c25919f857b20ec96b944920 pma.zip | sha256sum -c -
+          unzip -q pma.zip
+      - name: Web apps against segvault-server
+        run: sh tests/compat/webapps.sh ./segvault-server /tmp/webapps/adminer.php /tmp/webapps/phpMyAdmin-5.2.3-english
 
   bench:
     # P3.6: gli scenari di bench/suite.c su SegVault e SQLite. Sui runner condivisi solo gli scenari CPU-bound

@@ -11,7 +11,8 @@ I client pronti sono in [`clients/`](../clients/).
 
 **Dall'app desktop.** All'avvio `segvault` chiede se aprire l'editor SQL o il server API
 (Settings › Server › *At startup open* per non chiederlo più; `segvault --server` / `--editor` da
-riga di comando). Il pannello del server mostra gli indirizzi da copiare, le statistiche, le
+riga di comando). Aprire la pagina del server non lo avvia: si accende con *Start server* (pulsante o
+menu *Server*), con `segvault --server` o `--tray`, o dall'icona nell'area di notifica. Il pannello del server mostra gli indirizzi da copiare, le statistiche, le
 opzioni (porta, rete locale, token, CORS, limite di tempo: una modifica riavvia il server) e il
 registro delle richieste in tempo reale. *Open SQL editor* ferma il server e torna all'editor;
 *File › Start API server…* fa il contrario (non con una query in corso o una transazione aperta,
@@ -70,7 +71,7 @@ Tutti sotto `/api/v1`. Le risposte sono JSON con `"ok": true|false`.
 
 | Metodo | Percorso | Risposta |
 |---|---|---|
-| `GET` | `/health` | `{"ok":true,"server":"SegVault","version":"1.8.0"}` (senza token) |
+| `GET` | `/health` | `{"ok":true,"server":"SegVault","version":"1.10.0"}` (senza token) |
 | `GET` | `/status` | uptime, richieste, errori, righe inviate, connessioni aperte, `busy`, `timeout_ms` |
 | `GET` | `/metrics` | contatori in formato di testo di Prometheus (sotto) |
 | `POST` | `/query` | esegue SQL (sotto) |
@@ -349,10 +350,18 @@ e `COMMIT`, errore di chiave duplicata (1062 / `23000`), `insertId` e righe tocc
 | SQLAlchemy (con PyMySQL) | 2.1.9 | `create_all`, insert / select, riflessione (`inspect`) da `SHOW CREATE TABLE` | ✅ |
 | PHP PDO_MYSQL, mysqli | quelli di Ubuntu | prepare emulati e nativi, `get_result` | nella CI |
 | client `mysql`, `mysqldump` | quelli di Ubuntu | query, dump e import dello stesso database | nella CI |
+| Adminer | 6.3.2 | login, database, tabelle, viste, routine, trigger, utenti, SQL, esportazione | nella CI |
+| phpMyAdmin | 5.2.3 | login, pagine principali, esportazione SQL e reimportazione | nella CI |
 
 `SHOW CREATE TABLE` restituisce il testo come lo scrive MySQL (`) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=...`),
 e le colonne `TINYINT` / `SMALLINT` / `MEDIUMINT` arrivano ai driver col loro tipo (`TINYINT(1)` come booleano per
-Connector/J). Mancano ancora Java (Connector/J, MariaDB Connector/J), Adminer e phpMyAdmin (P3.13).
+Connector/J). Adminer 6.3.2 e phpMyAdmin 5.2.3 sono nella CI (`tests/compat/webapps.sh`): pagine principali,
+esportazione SQL e reimportazione.
+
+Java: MySQL Connector/J e MariaDB Connector/J sono nella CI (`tests/compat/Jdbc.java`). Quando OpenSSL c'è, il
+protocollo MySQL offre TLS con la CA locale di SegVault: MariaDB Connector/J 4 rifiuta quel certificato e si collega
+solo con `sslMode=trust` (connessione cifrata) o `sslMode=disable` nell'URL, per esempio
+`jdbc:mariadb://127.0.0.1:3306/shop?user=root&password=&sslMode=trust`.
 
 ## Utenti e permessi
 

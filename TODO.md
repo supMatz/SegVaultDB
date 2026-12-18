@@ -1,6 +1,14 @@
 # SegVaultDB — Engineering Roadmap
 
-## Stato attuale — versione 1.8.1, aggiornato al 2026-12-06
+## Stato attuale — versione 1.10.0, aggiornato al 2026-12-17
+
+**Revisione 2026-12-12** (architettura + confronto con XAMPP / UniServerZ / Laragon, revisione `0ea8561` + passo 3 di
+P1.23 non ancora in commit). Voci nuove: **P0: 0 · P1: 1 · P2: 0 · P3: 4 · P4: 7** (P1.25; P3.17–P3.20;
+P4.25–P4.31). Punti "Review 2026-12-12" aggiunti a P1.23, P4.5, P4.6. Matrice e piano in tre release in testa a P4.
+2026-12-17: P3.17 chiusa (`db_session_rw.c`), `make check-sizes` di nuovo verde; P1.23 spuntata; stessa tabella: le corsie prendono IX + una striscia di mutex, `writers_4` 147 k op/s = 7,7× SQLite, 1,13× un writer.
+
+**1.10.0** (17 dicembre): note in `docs/release-notes-v1.10.0.md` (P1.14, P1.15, P1.23, P4.4 chiuse; P3.17).
+**1.9.0** (11 dicembre): note in `docs/release-notes-v1.9.0.md`.
 
 **1.8.1** (3 dicembre): letture su più tabelle e dentro le transazioni che non fermano né aspettano gli scrittori,
 `REPEATABLE READ` con fotografia come InnoDB, una versione di PHP per sito (P4.7, prima parte), cruscotto rifatto,
@@ -47,7 +55,8 @@ parallelo, C alla fine.
 - [~] **P4.14** posta: pannello nella GUI, una casella per sito (fatti: inoltro a un SMTP vero, conservazione per dimensione, controlli HTML e link)
 - [x] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello, .env e wp-config.php seguono la porta MySQL, chiudere il vecchio SegVault che la tiene
 - [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
-- [~] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer
+- [x] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer, phpMyAdmin
+      (resta togliere `continue-on-error` dal job `compat` quando è verde su main)
 - [x] **P3.16** manutenzione della CI e dei benchmark: baseline di `make bench` (è della 1.3.0), PR di Dependabot che
       fallisce, release 1.8.0 senza pacchetti (nuova)
 
@@ -56,21 +65,26 @@ parallelo, C alla fine.
       con UNIQUE oltre la chiave
 - [x] **CR-M5** stato del motore in una struttura invece di ~100 globali (prerequisito di P1.23; Task 1, 2, 3 completati;
       2026-12-11 tolto il mutex da `engine_state_default()`, che dimezzava le letture concorrenti)
-- [ ] **P1.23** più scrittori insieme nel motore: oggi una transazione scrive alla volta, `writers_4` < `writers_1` (nuova)
-- [ ] **P1.15** alberi degli indici aggiornati dalle scritture (oggi ricostruiti o pigri dopo un riavvio)
-- [~] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
-      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05)
+- [x] **P1.23** più scrittori insieme nel motore: corsie di scrittura per gli UPDATE in autocommit, 4 scrittori su tabelle diverse 3,2× uno (2026-12-12; casella spuntata il 2026-12-17 con P3.17 chiusa)
+- [x] **P1.15** alberi degli indici aggiornati dalle scritture (2026-12-12: il checkpoint fonde l'overlay nell'albero
+      copy-on-write, 17 pagine scritte invece di ricostruire; intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano
+      l'albero anche dopo le scritture, anche su testi e date)
+- [ ] **P1.24** dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono: la prima
+      query le legge per intero (nuova, resto di P1.15)
+- [x] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
+      LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11,
+      finestre e lettura condivisa del buffer pool il 2026-12-12; resta aperto solo il join su disco a partizioni)
 - [x] **P2.16** connessioni: budget per servizio, una connessione inattiva costa ~64 KB invece di ~250 (il ciclo di
       eventi non serve: misurato il 2026-12-05), limite MySQL nelle Impostazioni della GUI
 - [~] **P3.15** prove di scala: 100 milioni di righe, ore di carico misto, centinaia di connessioni, crash a caso (nuova;
       `bench/soak.c` fatto il 2026-12-05, ha trovato due blocchi scritture/letture, corretti)
-- [ ] **P4.4** binlog, replica, ripristino a un istante
+- [x] **P4.4** binlog, replica, ripristino a un istante (chiusa il 2026-12-12)
 
 ### Fase B — prodotto
 - [x] **P4.11** Redis compatibile nel processo (cache, sessioni e code di Laravel; object cache di WordPress)
 - [x] **P4.10** processi del progetto avviati col sito (`npm run dev`, `queue:work`, `schedule:work`)
 - [x] **P4.24** pool di PHP per configurazione (versione + estensioni + ini) e manifest `segvault.json` (nuova)
-- [ ] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
+- [x] **P4.7** seconda metà: installazione verificata delle versioni di PHP, menu della versione per sito nella GUI,
       `get-php.cmd` con hash
 - [x] **P4.9** Quick App: WordPress, Laravel, Symfony, Drupal con database e `.env` pronti
 - [x] **P4.12** tunnel pubblico per webhook e telefono
@@ -177,8 +191,8 @@ processo caricamento ×0,61, ROLLBACK ×0,57, intervalli ×0,90, prima ricerca d
 ×0,98; contro MariaDB solo pari entro il rumore sui commit limitati dall'fsync. Funzioni che MySQL / MariaDB hanno e noi
 no: una DDL (anche `CREATE TABLE` di una tabella nuova) aspetta ogni transazione aperta di ogni sessione (lock globale
 S tenuto fino al COMMIT; MySQL usa metadata lock per tabella); lock di riga solo con chiave primaria di una colonna (niente chiavi composte, niente `FOR UPDATE`
-per righe: la coda dei job di Laravel resta in fila); niente binlog / replica (P4.4); alberi degli indici non
-mantenuti su disco (P1.15).
+per righe: la coda dei job di Laravel resta in fila); alberi degli indici non
+mantenuti su disco (P1.15, chiusa il 2026-12-12; dopo un crash vedi P1.24).
 
 (Al 2026-12-02. L'elenco aggiornato di ciò che resta è il **Piano per finire** qui sopra.)
 
@@ -275,7 +289,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
 
 ## P1 — Core Engine Performance & ACID Architecture
 
-- [~] **P1.15 `[ENGINE]` On-disk B+tree maintained by writes (P1.6 step 2)** — [code] · **Size:** XL · **Deps:** P1.6
+- [x] **P1.15 `[ENGINE]` On-disk B+tree maintained by writes (P1.6 step 2)** — [code] · **Size:** XL · **Deps:** P1.6
   - **2026-12-01:** un DDL butta gli indici in memoria, quindi dopo un import seguito da `CREATE INDEX` la chiusura
     non scriveva nessun albero e ogni riavvio ricostruiva ogni indice con una scansione: su 5 milioni di righe la
     prima ricerca per chiave costava 1,6 s e +900 MB. Ora la chiusura costruisce gli alberi mancanti (indice, albero,
@@ -332,9 +346,56 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     Catalog v8 is not readable by builds with catalog v7 (unreleased 1.5 development builds and 1.4.x).
     Still open in P1.15: the tree itself maintained by writes (overlay is in memory), composite / range scans
     from the disk tree.
+  - **2026-12-11, ordered reads after writes:** after the first write to a table its trees become lazy indexes
+    (tree + in-memory overlay) and `mi_range` refused them, so ranges, `ORDER BY … LIMIT` and `MIN` / `MAX` fell
+    back to a full scan until the next checkpoint (300 000 rows: range of 1 000 ids 0.11 → 13.85 ms, `ORDER BY id
+    DESC LIMIT` 0.01 → 17.98 ms). `mi_tree_walk` (`memindex.c`) walks the on-disk tree with `bpt_range` and merges
+    the overlay keys in order (asc or desc, one entry per row for duplicate-key trees, empty lists hide base keys);
+    `range_rids` and the ORDER BY / MIN-MAX path in `select.c` use it. Now 0.08 / 0.01 ms after writes. Tests in
+    `tests/test_durability.c` ("dopo le scritture intervalli"): new, deleted and moved keys, DESC, negative keys,
+    duplicate-key tree, 8 pages for all the reads. Still open: the tree itself rewritten inside the transaction
+    (overlay RSS), composite and text keys in order.
+  - **2026-12-11, text keys in order:** a tree whose text keys all sort like `ORDER BY` gets the new flag
+    `TREE_TXT` (0x20; builds before it ignore the tree because `tree_for` masks only ORD / DUPS). Text, `DATE` and
+    `DATETIME` columns qualify when no key takes the long hashed form; on a case-insensitive column every folded
+    key must be valid UTF-8 (`tkey_txt_ok`), so byte order equals `ci_cmp`. `ORDER BY … LIMIT`, `MIN` / `MAX` and
+    ranges (`range_rids`: raw bounds, `TREE_DUPS_HI` after the upper one) read these trees, on disk or lazy with
+    the overlay; text ranges are still re-filtered row by row. `BIGINT UNSIGNED` is excluded from integer order
+    (`int_signed_order`): values from 2^63 are stored negative, so DESC / MAX / ranges were wrong. Tests:
+    `tests/test_durability.c` `txk_checks` (DATE, DATETIME with NULL, binary and ci text with accents and `''`,
+    unsigned above 2^63) compare every result with the plain sort / scan, after restart (~16 pages instead of
+    ~130) and after writes. Still open: composite keys, the tree rewritten inside the transaction.
   - **Review 2026 Update (v1.5.0):** first write after a restart no longer scans (FSM tail, catalog v8). Still open: the in-memory overlay of a table written since the last checkpoint grows with the changed keys (RSS), and after an unclean shutdown the trees are not trusted, so the first query on a multi-GB table rebuilds its indexes by a full scan — the "first page is slow after a crash" effect on big imported databases.
+  - **2026-12-12, chiusa: l'albero su disco segue le scritture.** Scelta diversa dal "Do" qui sopra, più semplice e
+    con le stesse garanzie: invece di scrivere nell'albero dentro ogni transazione (immagini di pagina, undo, split
+    atomici), le scritture restano nell'overlay in memoria e il checkpoint le fonde nell'albero **copy-on-write**
+    (`bpt_apply` in `src/index/bptree.c`: operazioni ordinate, solo i cammini toccati vengono copiati, n == 0 toglie
+    la chiave; `tree_apply_lazy` in `src/query/memindex.c`, anche per gli alberi con una voce per riga). Le pagine
+    vecchie non cambiano mai: tornano libere solo dopo che il catalogo con le radici nuove è sul disco
+    (`trees_free_garbage`, anche le pagine interne con `executor_trees_garbage_pages`; VACUUM le svuota), quindi una
+    caduta in qualsiasi punto lascia l'albero vecchio o quello nuovo, mai uno a metà. Si ricostruisce per intero solo
+    se le chiavi cambiate superano 1/16 delle righe. Il checkpoint automatico ogni 16 MB di log limita l'overlay
+    (quindi la RSS cresce con le modifiche dall'ultimo checkpoint, non con la dimensione dell'indice). Misure e test
+    (`tests/test_durability.c`, `tests/test_btree.c` `apply_check` contro la forza bruta): checkpoint dopo 4
+    scritture su 60 000 righe = 17 pagine scritte; alberi giusti dopo il riavvio; **caduta di corrente a ogni
+    scrittura di due checkpoint copy-on-write** (236 punti): dopo il recupero gli alberi danno le stesse righe della
+    lettura completa, anche dopo un altro giro di scritture, checkpoint (che riusa le pagine liberate) e riapertura.
+    **Resta fuori, in P1.24:** dopo un arresto non pulito le tabelle scritte dall'ultimo checkpoint ripartono senza
+    alberi (risultati giusti, prima query con una lettura completa).
 
-- [~] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
+- [ ] **P1.24 `[ENGINE]` Dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono** — `[code]` · **Size:** `L` · **Deps:** `P1.15`
+  - **Dove:** `src/bridge/db_api.c` (`on_trees_dropped`: il delta del catalogo scritto alla prima scrittura toglie gli
+    alberi della tabella), `src/tx/wal.c` (recupero), `src/query/memindex.c` (overlay).
+  - **Perché:** al recupero si riapplica quel delta, quindi la tabella torna senza alberi e la prima query la legge per
+    intero (su una tabella di qualche GB: secondi e memoria). I risultati sono giusti.
+  - **Fare:** tenere gli alberi del checkpoint nel delta e rifare l'overlay dal log al recupero. I record del log sono a
+    livello di pagina / slot e non dicono la tabella, e l'intestazione della pagina non ha un proprietario: serve la
+    mappa pagina → tabella (catene delle tabelle al recupero, oppure l'id della tabella nei record LOG_INSERT /
+    DELETE / UPDATE). Le immagini "prima" ci sono già per togliere le chiavi vecchie.
+  - **Fatto quando:** dopo `kill -9` a metà di un carico misto, la prima ricerca per chiave su una tabella scritta legge
+    ≤ 4 pagine; caduta di corrente a ogni scrittura del recupero.
+
+- [x] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
   - **2026-12-05, join in pipeline:** ogni combinazione passa subito al passo dopo e alla fine a un "pozzo" (`JoinSink`
     in `select.c`) quando il resto non ha bisogno di tutte: con `GROUP BY` / soli aggregati semplici (COUNT / SUM / AVG /
     MIN / MAX senza DISTINCT, gli accumulatori di `gagg_scan`) una combinazione e gli accumulatori per gruppo; con
@@ -343,6 +404,21 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     million", ora 10,6 s a memoria costante; `LIMIT 3` sullo stesso join 49 ms. Fuzzer differenziale con SQLite esteso ai
     join (INNER / LEFT / RIGHT / FULL, hash e cicli annidati, tre tabelle, LIMIT in una derivata): 237 000 query, 0
     diverse; due mutazioni dei pozzi trovate (3 908 e 1 272 differenze).
+  - **2026-12-11, risposte binarie a blocchi:** anche le query preparate (COM_STMT_EXECUTE senza cursore: mysqli,
+    PDO con emulazione spenta, Connector/J con `useServerPrepStmts`) passano per il pozzo delle righe: intestazione
+    binaria, poi blocchi di 2 048 righe in formato binario, spediti o versati su file oltre 4 MB, come il protocollo
+    testo. Vale anche per le letture parallele (`db_session_read_prepared`). Se il motore rifiuta la preparata e si
+    ripiega sul testo, l'uscita già scritta si annulla (`mw_mark` / `mw_rewind`). Test: 131 071 righe da 1 KB lette
+    in binario, conteggio e somma degli id controllati.
+  - **2026-12-11, `ORDER BY` senza LIMIT in streaming (ordinamento esterno):** le SELECT su una tabella che prima
+    erano escluse dallo streaming solo per l'ordinamento ora passano a blocchi da 2 048 righe con le chiavi di ORDER BY
+    in coda come colonne nascoste (`sort_keys_out`, calcolate una volta come prima: alias di `RAND()` compresi). Nuovo
+    `select_sort.c`: run in memoria fino a 32 MB, ordinato e versato su un file temporaneo già cancellato; alla fine
+    fusione a heap (64 run per passata, più passate se servono), stabile come l'ordinamento in memoria. Con un run solo
+    non si scrive nulla. 1 M righe: `SELECT * … ORDER BY v` 471 ms / +371 MB → 688 ms / +35 MB (in memoria 506 ms:
+    il resto è il disco), `SELECT id … ORDER BY v` +202 → +36 MB. Test in `test_durability` (12): dieci query (DESC,
+    NULLS FIRST/LAST, più chiavi, testo, espressioni, risultato vuoto) uguali al risultato normale con budget
+    predefinito, 4 KB e 64 byte (8 192 run da una riga, tre passate).
   - **2026-12-05, `ORDER BY … LIMIT` senza indice su una tabella:** la lettura tiene un max-heap delle OFFSET + LIMIT
     righe migliori (`TopGate` in `select.c`): la chiave si calcola sulla vista della pagina e una riga che non batte la
     peggiore non viene copiata; le righe uscite dall'heap si tolgono ogni need + 32 768. Stesso spareggio di prima
@@ -364,9 +440,17 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     vanno con la lettura che aggrega e con il pozzo dei join: 1 M righe, `COUNT(DISTINCT g)` 206 → 54 MB e 166 → 104 ms,
     `GROUP_CONCAT` per gruppo 206 → 63 MB (136 → 165 ms); `COUNT(DISTINCT)` per gruppo più lento (139 → 225 ms: mille
     insiemi vivi insieme) per un quarto della memoria. Fuzzer: SQLite più un confronto con la strada vecchia
-    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. **Resta:** `ORDER BY` senza LIMIT su
-    tabelle grandi (ordinamento esterno), `GROUP_CONCAT … ORDER BY` /
-    finestre su join grandi, le sorgenti stesse caricate intere prima del join.
+    (`HAVING (SELECT 1) = 1` la impone), ordine dentro GROUP_CONCAT compreso. I join senza GROUP BY / DISTINCT / LIMIT
+    vanno al client a blocchi di 2 048 righe della prima tabella (2026-12-11, `select_stream.c`; le altre tabelle
+    caricate una volta, hash tenuti fra i blocchi, code di RIGHT / FULL alla fine), con `ORDER BY` nell'ordinamento su
+    disco. `GROUP_CONCAT … ORDER BY` (2026-12-12) ha un mucchio limitato per gruppo (si scartano i pezzi che
+    finirebbero oltre 1 MB) e va anche lui nel pozzo dei join: 20 M combinazioni, prima errore, ora 11,5 s / +583 MB;
+    NULL per primi in ASC, pareggi nell'ordine di lettura; fuzzer con SQLite (ordine totale) e contro la strada
+    vecchia. Le funzioni finestra (2026-12-12, `select_window.c`) passano per l'ordinamento su disco e scorrono le
+    righe ordinate: ROW_NUMBER / RANK / DENSE_RANK non tengono nulla, gli aggregati senza cornice il gruppo di pari, le
+    altre la partizione; 20 M combinazioni 2 418 → 1 197 MB (8,1 → 9,6 s). Tabelle derivate, viste e WITH a blocchi
+    (`query_exec_all`); limite dei join in puntatori (2 GiB) e non più 10 M combinazioni. **Resta:** le tabelle dopo
+    la prima caricate intere (niente hash join a partizioni su disco).
   - **Corretto (vecchio, non P1.14):** `SELECT id, RAND() AS r FROM t ORDER BY r LIMIT 2` mostrava r = 0,36 e 0,79 su
     un milione di righe: `RAND()` si valutava una volta per ordinare e un'altra per l'output. Ora con `ORDER BY` alias o
     posizione di una colonna non pura (`RAND()`, `UUID()`, funzioni dell'utente, subquery, aggregati) la chiave è il valore
@@ -384,7 +468,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     usato da tutti e due i modi (stessi risultati: somme DECIMAL esatte, overflow, collation di MIN / MAX). 5 M righe:
     824 ms / +858 MB → 563 ms / +113 MB (solo la cache delle pagine); fuzzer differenziale 1 050 000 query, 0 diverse.
     `ORDER BY … LIMIT` e `MIN` / `MAX` su colonne intere indicizzate dall'albero su disco (P1.15). **Resta:** join e
-    `ORDER BY` senza indice materializzano ancora; GROUP_CONCAT / DISTINCT negli aggregati.
+    `ORDER BY` senza indice materializzano ancora (GROUP_CONCAT / DISTINCT negli aggregati: fatti, vedi sopra).
   - **Intervalli interi esatti:** colonna intera, estremi interi e condizioni inclusive (`>=`, `<=`, `BETWEEN`): le due
     condizioni non si ricontrollano riga per riga (gli altri filtri sì; estremi decimali o di testo e condizioni
     esclusive sì): intervalli di 1 000 righe 4,0 → 5,1 milioni di righe/s. Gli interi del risultato senza `snprintf`;
@@ -436,6 +520,16 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     **Still open:** queries with `ORDER BY` / `GROUP BY` / joins / other aggregates still materialise
     (pull-based operators and an external sort are needed); the prepared-statement (binary) protocol, cursors
     and the HTTP API do not stream yet.
+  - **Chiuso il 2026-12-12 (criteri "Done when" verificati):** `COUNT(*)` conta sulla vista della pagina in memoria
+    costante; `LIMIT 10` legge solo l'inizio di una catena di pagine; `SELECT *` di 2 GB passa a blocchi con RSS
+    piatta; 8 lettori sulla tabella di P1.10 (130 000 righe da 400 byte, cache calda) **7,6×** con `pad <> 'x'` e
+    **6,6×** con `SUM(v) … WHERE v > 3`. Ultimo ostacolo trovato col campionamento gdb: `bp_fetch` e `bp_unpin`
+    prendevano il latch della partizione in scrittura anche per una pagina già in cache, e 8 `COUNT(*)` si
+    mettevano in fila (1,07×). Ora il colpo in cache prende il latch in lettura, con pin e bit di riferimento
+    atomici; sfratto, caricamento e cambi della tabella hash restano in scrittura. Il `COUNT(*)` puro resta poco
+    scalabile (1,3×, 0,7 ms per esecuzione: i thread si contendono la parola del rwlock), irrilevante in assoluto.
+    **Seguito, fuori dai criteri:** nei join le tabelle dopo la prima si caricano intere (hash join a partizioni su
+    disco non fatto).
   - **Review 2026 Update (v1.5.0):** `make bench` 2026-11-24: `range_scan` 0.29–0.33× SQLite. A trial that skipped the per-row re-check of exact integer range bounds gained nothing; the cost is the RID-by-RID heap fetch and turning every cell into a string in `QueryResult`. The binary protocol (`COM_STMT_EXECUTE`, cursors) and the HTTP API still materialise. Schedule after P1.17: streaming per connection pays off once connections run concurrently.
 
 - [~] **P1.17 `[ENGINE]` One statement at a time server-wide: every MySQL-protocol command, and even the login, waits for any other running statement** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.18` (only for concurrent writers on one table)
@@ -714,7 +808,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     sapere:** una DDL di un'altra sessione rinnova la fotografia di una transazione REPEATABLE READ aperta
     (`g_unsafe_epoch`, come gli statement non sicuri): prima la DDL aspettava. `CREATE DATABASE` aspetta ancora tutti.
 
-- [ ] **P1.23 `[ENGINE]` Nel motore scrive una transazione alla volta: più scrittori non vanno più veloci di uno** — `[measured]` · **Size:** `XL` · **Deps:** `CR-M5`, `P1.18`
+- [x] **P1.23 `[ENGINE]` Nel motore scrive una transazione alla volta: più scrittori non vanno più veloci di uno** — `[measured]` · **Size:** `XL` · **Deps:** `CR-M5`, `P1.18`
   - **Dove:** `src/bridge/db_api.c` (`db_lock`: `g_writer_mx` + `g_db_rw` in esclusiva per ogni scrittura; sessioni
     scambiate in globali con `session_save` / `session_load`, `g_active`; `g_db.exec_ctx` unico).
   - **Perché:** `make bench` del 3 dicembre: `writers_4` 99 k scritture/s contro `writers_1` 113 k (4 connessioni vanno
@@ -732,6 +826,37 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     73 k contro 79 k di `writers_1`: con `g_db_rw` in esclusiva per ogni scrittura non c'è nessun parallelismo da
     guadagnare. Serve prima il punto (1) vero (ExecCtx / sessione per thread) e latch più fini; il commento in
     `db_api.c` ("le sessioni sono scambiate in globali") descrive ancora il limite.
+  - **2026-12-11 — passo 1:** `db_execute` fa lexer e parser di INSERT / UPDATE / DELETE / SELECT / REPLACE fuori dal
+    lock esclusivo (il parser non ha stato globale mutabile), poi esegue sotto lock come prima. `writers_1` 145 k →
+    163 k, `writers_4` 123 k → 134 k: guadagno modesto, perché il parser è ~0,8 µs su ~5,4 µs di un UPDATE puntuale.
+    Il resto (esecuzione, heap, indici, WAL) resta serializzato: per il 3× serve lo stato di sessione per thread
+    (oggi una sola sessione attiva, `g_active`) e i latch per tabella e per l'append del log.
+  - **2026-12-12 — passo 2, corsie di scrittura:** `db_session_write` esegue un UPDATE in autocommit con
+    `g_writer_mx` in lettura, la fase D e il lock X della tabella (`lk_try`, rilascio mirato con `lk_release`); il log
+    ha un doppio buffer con la write() fuori dal mutex e un'attesa breve delle altre corsie (`LANE_DELAY_SPINS`).
+    Misure (UPDATE puntuali, tabelle diverse, btrfs): 1 thread ~145 k/s, 4 thread ~390 k/s = ~2,7× (su tmpfs 2,8×).
+    Resta: la write() di btrfs è serializzata dall'inode (~69% del tempo con 4 corsie). Scartata la coda del log
+    mappata in memoria: chi legge il file vivo usa la sua dimensione fisica e vedrebbe zeri, più SIGBUS su ENOSPC.
+  - **2026-12-12 — passo 3, il 3× c'è (modifica nell'albero di lavoro, non ancora in una commit):** la diagnosi del
+    passo 2 era sbagliata. Un campionatore SIGPROF dentro il processo mostra che con 4 corsie il 10–18% della CPU era
+    nel sonno e nel risveglio via futex di due mutex tenuti per pochi nanosecondi (`wal->mx` e il mutex della tabella
+    dei lock), non nella write() di btrfs: su tmpfs il rapporto era lo stesso. `sv_mx_lock` (`src/platform_lock.h`) e
+    `mx_lock` (`src/bridge/locks.c`) ora provano `pthread_mutex_trylock` per 200 giri con `sv_cpu_relax()` prima di
+    dormire, come fa già SRWLOCK su Windows. `make bench`, due giri: `writers_1` 136 907 / 140 404,
+    `writers_4_tables` 439 794 / 451 252 = **3,2×**. Verifiche del «Fatto quando»: `test_sessions` 399/399,
+    `test_durability` 1173/1173, `make test` 131 suite su 131, `make test-tsan` 6 suite su 6 con zero avvisi.
+    Restano fuori: 4 scrittori sulla **stessa** tabella fanno 62–64 k/s contro 137–140 k di uno (0,45×, vedi P1.25);
+    le corsie valgono solo per gli UPDATE in autocommit. 2026-12-17: P3.17 chiusa, `make check-sizes` di nuovo verde.
+  - **2026-12-17 — chiusa in 1.10.0:** sulla stessa tabella la corsia prende IX (non X fino alla fsync) e una striscia
+    di 64 mutex serializza solo `executor_run`: la fsync di una corsia si sovrappone allo statement della successiva.
+    `writers_4` (stessa tabella) 147 k/s = 7,7× SQLite, 1,13× `writers_1`; il resto è P1.25 (lock di riga).
+
+- [ ] **P1.25 `[PERF]` Four writers on the same table barely beat one writer (1.13×)** — `[reproduced]` · **Size:** `L` · **Deps:** `P1.23`
+  - **Where:** `src/bridge/db_api.c:2451-2459` (a write lane takes the table X lock with `lk_try`, without waiting: a second writer on the same table leaves the lane and falls back to the exclusive path), `src/bridge/db_api.c:2484-2603` (`db_session_write`), `bench/suite.c:396-416` (rows `writers_1`, `writers_4`, `writers_4_tables`; binary `bench_suite`).
+  - **Update 2026-12-17 (1.10.0):** lanes now take the table in IX and serialize only `executor_run` on a striped mutex, so one lane's fsync overlaps the next statement: `writers_4` went from 0.45× to 1.13× `writers_1` (147 k op/s, 7.7× SQLite). Row locks below are still needed for the ≥ 2× target.
+  - **Why:** measured on 2026-12-12 with the bench suite, two runs: `writers_1` 136 907 / 140 404 ops/s, `writers_4` (same table) 62 362 / 64 191 ops/s. Adding connections makes the same table slower, not faster. That is the normal shape of a web application (every request updates `sessions`, `orders`, a counter row), so the 3.2× of P1.23 on different tables does not reach it. MySQL / InnoDB in XAMPP and Laragon scales here with row locks `[not-verified: no MySQL run on this machine]`.
+  - **Do:** let lanes share a table when their rows are different: take the table lock in IX and the row lock in X through the existing lock table (`src/bridge/locks.c`, row locks from P1.18), and protect the page with the buffer-pool page latch for the in-place update only; keep the fall-back to the exclusive path for anything that moves a row, touches an index tree on disk, or has triggers / foreign keys (the conditions `lane_table_ok` already checks). Then extend lanes from autocommit `UPDATE` to single-row `INSERT` and `DELETE`. Rejected: a per-table writer queue with batching (it raises throughput but keeps one writer at a time and adds latency to every statement); optimistic retry without row locks (wrong under `REPEATABLE READ`).
+  - **Done when:** `bench_suite` reports `writers_4` (same table, different rows) ≥ 2× `writers_1` on two runs in a row; `make test-tsan` clean; a new case in `tests/test_sessions.c` has 4 threads updating disjoint rows of one table 100 000 times each and the final sums match.
 
 ## P2 — Web Server, Protocol & Custom GUI Excellence
 
@@ -1139,7 +1264,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Review 2026 Update (v1.5.0) — function calls take at most 32 arguments, which breaks WordPress `post__in` ordering** — **Fixed 2026-11-28:** call arguments and row values are growable lists (`args_room` in `parser.c`, up to 65 535, named in the message), the variadic functions accept 65 535, and `eval_mysql` keeps the argument values on the heap beyond 32 (`eval_mysql_vals`): before, even the 32-argument cap of the evaluator silently ignored later arguments (`FIELD(35, 1…40)` = 0). Tests in `tests/test_mysql.c`. Original finding — `[reproduced]`: `MAX_FUNC_ARGS 32` (`src/query/parser.c:705`, checked at `:725`; argument arrays allocated at that size at `:722,753,1065,1114,1210,1288,1379`). Probe `/tmp/sv_audit_probe/fargs.c`: `SELECT ID FROM wp_posts WHERE ID IN (…40 ids…) ORDER BY FIELD(wp_posts.ID, …40 ids…)` → "Too many function arguments"; also `JSON_OBJECT` with 20 key / value pairs, `COALESCE` with 41 arguments, `GREATEST` with 40. WordPress core builds that exact clause with one argument per requested post and no batching (`WP_Query::parse_orderby`: `"FIELD({$wpdb->posts}.ID," . implode( ',', array_map( 'absint', $this->query_vars['post__in'] ) ) . ')'`, same for `post_parent__in` / `post_name__in`; github.com/WordPress/wordpress-develop, `src/wp-includes/class-wp-query.php`), so any hand-picked list of more than 31 posts or products fails. **Do:** grow the argument array by doubling (as the other lists in 1.5.0) with a limit far above MySQL practice (e.g. 65 535, the prepared-statement placeholder limit), keep `FIELD` / `ELT` / `JSON_OBJECT` / `COALESCE` / `CONCAT` / `GREATEST` / `LEAST` working at that size; **Done when:** `tests/test_mysql.c` runs the WordPress clause with 500 ids and `JSON_OBJECT` with 100 pairs. Long `IN (…)` lists (10 000 values) and `OR` chains (1 000 terms) already work (probe `inlist.c`).
   - **Review 2026 Update (v1.5.0) — identifiers stop at 63 bytes (MySQL: 64 characters; aliases 256)** — **Fixed 2026-12-11** (64 characters, aliases 256; tests in `tests/test_mysql.c`). Original finding — `[reproduced]`: names live in `char[SV_MAX_NAME_LEN]` with `SV_MAX_NAME_LEN 64` counting the NUL (`include/common.h:61`), checked by `copy_text` (`src/query/parser.c:128`). Probe `/tmp/sv_audit_probe/ident64.c`: a 64-character table name and a 64-character column name → "Name or value too long (max 63 characters)"; a 100-character column alias (quoted or not) → same error. MySQL counts identifier length in characters (64) and allows 256-character column aliases, so dumps with maximal names (generated index / constraint names cut to exactly 64) and ORMs emitting long aliases fail here, and non-ASCII names (`città_…`) hit the byte limit even sooner. Long names are rejected, never truncated (no aliasing — checked). **Do:** decouple the on-disk legacy layouts (`SV_V5_*` style constant for v4 / v5 structs) and raise the in-memory name buffers to 64 characters × 4 bytes + NUL (catalog v8 already length-prefixes strings); column aliases in result metadata as heap strings up to 256 characters. **Done when:** `tests/test_mysql.c` creates 64-character ASCII and 64-character accented table / column / index names and selects a 256-character alias.
 
-- [~] **P3.13 `[COMPAT]` Client compatibility is only tested with PHP: no `mysql` CLI / `mysqldump`, JDBC, Node `mysql2`, Python drivers, phpMyAdmin or Adminer in CI** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [x] **P3.13 `[COMPAT]` Client compatibility is only tested with PHP: no `mysql` CLI / `mysqldump`, JDBC, Node `mysql2`, Python drivers, phpMyAdmin or Adminer in CI** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `tests/test_server.c:1384-1400` (PHP `mysqli`, the only third-party client in the suites) and the in-repo C client of `tests/test_server.c`; `.github/workflows/ci.yml` installs only `build-essential php-cgi`.
   - **Why:** `README.md:130` advertises the MySQL protocol for "PHP, Node, Python, Java, client mysql", but none of those is exercised; this review could not run them either (no `mysql`, `mysqldump`, `mariadb`, Java, Node `mysql2`, `pymysql` or `mysql.connector` on the review machine) [not-verified]. Each driver has its own handshake and protocol paths (RSA for `caching_sha2_password`, `CLIENT_DEPRECATE_EOF`, binary protocol, `COM_STMT_FETCH` cursors, `CLIENT_LOCAL_FILES`, which the server does not advertise: `src/server/mysql_wire.h:23-35`).
   - **Do:** a `compat` CI job: `mysql-client` (CLI + `mysqldump` → import round trip of the test database), Node 22 + `mysql2` (prepared + pooled), Python `PyMySQL`, `mysql-connector-python` and an SQLAlchemy ORM smoke test, Java single-file programs with MariaDB Connector/J and MySQL Connector/J, PHP `PDO_MYSQL` with emulated and native prepares, and a crawl of Adminer 4.8 and phpMyAdmin 5.2 pages that fails on any SQL error text. Rejected: one Docker image per tool (slow; no Windows story).
@@ -1156,7 +1281,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     e `SHOW CREATE TRIGGER` riscritti su `information_schema.TRIGGERS` (colonne di MySQL; `ACTION_STATEMENT` senza
     "FOR EACH ROW"), `information_schema.COLUMN_STATISTICS` (vuota: niente istogrammi), `SHOW CREATE TABLE` di una
     vista come MySQL, colonne di `information_schema.FILES`, `FLUSH ...` accettato (non `WITH READ LOCK`), `SHOW MASTER /
-    BINARY LOG STATUS` vuoti (niente binlog, P4.4). Provato con la sequenza di query di mysqldump contro il server.
+    BINARY LOG STATUS` vuoti con il binlog spento (dal 2026-12-12 c'è, P4.4). Provato con la sequenza di query di mysqldump contro il server.
   - **2026-12-06, Adminer 6.3.2** (a mano, con `--users`: con `--open` o con lo stesso utente del sistema Adminer vede
     che "il server accetta qualsiasi password" e rifiuta il login, giustamente): login, elenco, struttura, dati,
     inserimento / modifica / cancellazione di righe, comando SQL, creazione e modifica di tabelle, procedure e funzioni
@@ -1191,6 +1316,14 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     l'ALTER. Set di caratteri coerente con la collation in SHOW CREATE TABLE e information_schema (una tabella latin1
     risultava utf8mb4); `SHOW DATABASES` elenca information_schema (per tutti gli utenti).
     **Resta:** test di phpMyAdmin e Adminer nella CI, Java.
+  - **Fatto (2026-12-11):** Adminer 6.3.2 e phpMyAdmin 5.2.3 nella CI (`tests/compat/webapps.sh`, versioni e SHA-256
+    fissati): il server parte con `--token` come password di root (con l'utente del sistema Adminer rifiuta il login),
+    `webapps_seed.php` crea un database con tabella, vista, procedura, funzione e trigger, lo script visita le pagine
+    principali dei due programmi (fallisce su errori SQL, avvisi PHP, 404 / 500 o una pagina di login), esporta con
+    entrambi e reimporta il dump di phpMyAdmin controllando gli oggetti (`webapps_form.php` compila il modulo di
+    esportazione come un browser). Trovato e corretto: `SHOW PRIVILEGES` mancante (avviso PHP nella pagina utente di
+    Adminer) e `SHOW GRANTS [FOR root]` dell'amministratore ("User 'root' does not exist": pagina utente 404). Java era
+    già nella CI. **Resta:** togliere `continue-on-error` dal job quando è verde su main.
 
 - [~] **P3.14 `[PERF]` No benchmark against MariaDB over the wire: in-process numbers hide the protocol path (P1.17 is invisible to `make bench`)** — `[code]` · **Size:** `M` · **Deps:** `P3.13`
   - **Fatto (2026-12-01):** `bench/wire.c` + `bench/wire.sh` (`make bench-wire`, `MARIADB_DIR=` archivio binario
@@ -1268,6 +1401,34 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     (php-cgi 8.5 sul runner, blocco su macOS); (3) testo della release 1.8.0 con il rimando alla 1.8.1; (4) checkout v7
     gira su Node 24; (5) job `dist` in `ci.yml`: `make dist` su ubuntu-24.04 come la release, senza avvisi.
 
+- [x] **P3.17 `[OPS]` `make check-sizes` fails at `0ea8561`: `src/bridge/db_api.c` is 3 203 lines, the blocking CI step would stop the build** — `[reproduced]` · **Size:** `S` · **Deps:** `none`
+  - **Where:** `src/bridge/db_api.c` (3 203 lines; 2 998 at `8a9b9a7`, +205 with the write lanes of P1.23 step 2: lane helpers at `:2451-2482`, `db_session_write` at `:2484-2603`), `tools/check_sizes.sh:10` (`MAX=3000`), `.github/workflows/ci.yml:32-33` (step "No source file over 3 000 lines (CR-M6)" in the blocking `build` job), `.github/workflows/ci.yml:4-6` (CI runs only on pushes to `main` and on pull requests, so the push to `php-fastcgi` did not show it).
+  - **Why:** reproduced on 2026-12-12: `make check-sizes` prints `src/bridge/db_api.c: 3203 lines (limit 3000): split it by responsibility (CR-M6)` and exits 2. The pull request of `php-fastcgi` into `main` goes red on its first run and no release can be cut from it (the project rule is "release only with every check green"). Next candidates: `src/query/parser.c` 2 984, `src/widgets/window.c` 2 934, `src/query/select.c` 2 872, `src/server/server.c` 2 842.
+  - **Do:** move the session read / write paths (`db_statement_is_read` at `:2206` through `db_session_write` ending at `:2603`: `readonly_run`, `db_execute_readonly`, `db_session_read`, the lane helpers, ~400 lines) from `db_api.c` to a new `src/bridge/db_session_rw.c`, sharing state through `db_int.h` exactly like `db_mvcc.c`, `db_locks.c`, `db_maint.c` and `db_backup.c` already do; add the file to the source lists in the `Makefile`. Rejected: raising `MAX` (the limit is the point of CR-M6); an exception in `check_sizes.sh` (its header says "do not add more").
+  - **Done when:** `make check-sizes` exits 0; `make test` and `make test-tsan` stay green; `wc -l src/bridge/db_api.c` < 2 800 so the next change does not hit the limit again.
+  - **Done 2026-12-17:** `src/bridge/db_session_rw.c` (443 lines) holds the read paths, the write lanes and `db_session_read_prepared`; `db_api.c` is 2 767 lines; `make check-sizes` exits 0, `make test` and `make test-tsan` green.
+
+- [x] **P3.18 `[OPS]` CI does not run on feature branches and four jobs cannot fail the run** — `[code]` · **Size:** `S` · **Deps:** `P3.17`
+  - **Where:** `.github/workflows/ci.yml:4-6` (`push: branches: [main]` + `pull_request`), `:89` (`windows-native`), `:106` (`macos`), `:130` (`analyze`), `:163` (`compat`): all `continue-on-error: true`.
+  - **Why:** `0ea8561` was pushed to `origin/php-fastcgi` with a check that fails (P3.17) and nothing reported it. The native Windows job, the macOS job, cppcheck and the real-client compatibility job (`tests/compat/run.sh`: Node `mysql2`, PyMySQL, SQLAlchemy, PDO, `mysqli`, JDBC, `mysqldump`, plus Adminer and phpMyAdmin in `tests/compat/webapps.sh`) are green in the pull-request summary even when they fail, so a regression in exactly the areas sold as parity (Windows, macOS, framework compatibility) reaches `main` unnoticed.
+  - **Do:** widen the trigger to `push: branches: ['**']` and add a `concurrency` group per ref with `cancel-in-progress: true` (the workflow has none today), so a branch that also has a pull request does not pay twice; remove `continue-on-error` from `compat` first (its comment at `:160-161` already says "then remove it"), then from `windows-native` and `macos` once each has been green for 10 runs in a row; keep `analyze` informational until P3.20 trims its noise. Rejected: a required-status list in branch protection only (it does not help a solo maintainer pushing to a branch).
+  - **Done when:** a push to a non-`main` branch starts the workflow; a deliberately failing `tests/compat/run.sh` turns the run red; `rg -c "continue-on-error" .github/workflows/ci.yml` prints at most 1.
+  - **Done 2026-12-17:** `push: branches: ['**']` plus a `concurrency` group per branch (`github.head_ref || github.ref_name`, so the push and the pull request of one branch share it); `continue-on-error` removed from `compat`, `windows-native` and `macos` (the last 12 runs had no failure on either, only two cancellations); only `analyze` stays informational until P3.20.
+
+- [x] **P3.19 `[SECURITY]` Six network- or file-facing parsers have no fuzz target** — `[code]` · **Size:** `M` · **Deps:** `none`
+  - **Where:** `tests/fuzz/fuzz.c:692-705` (14 targets: `sql json login page catalog exec http h2 smtp htaccess regex sqljson csv diff`), `.github/workflows/fuzz.yml:24` (same list, 600 s each, nightly). Not reached by any target: the MySQL command phase after login (`src/server/mysql_server.c`: `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` binary parameters, `COM_BINLOG_DUMP`), the Redis protocol reader (`src/server/resp.c`), FastCGI records coming back from `php-cgi` (`src/server/fastcgi.c`), WAL recovery of a damaged log (`src/tx/wal.c:1329` `wal_recovery`, `:962-1042` `replay_*`), binary-log event reading for `mysqlbinlog` / point-in-time recovery (`src/tx/binlog.c`), and the Apache vhost reader of the migration wizard (`src/app/migrate.c:190` `parse_vhosts`).
+  - **Why:** these are the paths added since 1.5.0 (P4.4, P4.9, P4.10, P4.13) and each reads bytes written by another program. The MySQL port and the Redis port accept connections from any local process; a damaged `segvault.wal` is read at every start, before anything else. The existing targets found real defects (CR-B and P3.9 items), so the absence of a target is a real gap, not a formality.
+  - **Do:** six `run_*` functions in `tests/fuzz/fuzz.c` on the existing table: `mycmd` (a logged-in session fed one command packet), `resp`, `fcgi` (the record reader with a memory transport, like `h2_send` at `:263`), `wal` (mutate a valid 3-transaction log, run `wal_recovery` on a copy), `binlog` (mutate a valid event file, run the reader), `vhosts`. Add the names to the matrix in `fuzz.yml`. Rejected: libFuzzer / AFL++ harnesses (the house fuzzer is deterministic by seed, needs no clang and already uploads `fuzz-crash.bin`).
+  - **Done when:** `make fuzz FUZZ_TARGET=<each new name> FUZZ_SECS=600` ends clean under ASan + UBSan; the nightly matrix lists 20 targets; every crash found on the way has a regression case in the matching `tests/test_*.c`.
+  - **Done 2026-12-18:** six new targets in `tests/fuzz/fuzz.c` — `mycmd`, `resp`, `fcgi`, `wal`, `binlog`, `vhosts` — and the nightly matrix in `fuzz.yml` lists all 20. Each new target ran 600 s under ASan + UBSan with no sanitizer error.
+
+- [x] **P3.20 `[OPS]` ThreadSanitizer and static analysis skip the code where the threads are** — `[code]` · **Size:** `M` · **Deps:** `none`
+  - **Where:** `Makefile:290-302` (`test-tsan` builds six suites: parallel, php, sessions, server, web, redis), `.github/workflows/ci.yml:136` (cppcheck `--enable=warning,portability` on `src/storage src/table src/tx src/bridge src/catalog` only), `.github/workflows/release.yml:37` (`make -j all && make test` is the only gate before the release assets are built).
+  - **Why:** the suites that are not run under ThreadSanitizer are the ones with the newest shared state: `test_durability` (group commit, checkpoint, WAL archive), `test_binlog_rows` (binary log of P4.4, read by `COM_BINLOG_DUMP` in `src/server/mysql_server.c:1188` while writers append), `test_mysql` (per-connection threads on the wire), `test_mail`, `test_tls`, `test_h2`. P1.23 put several writers inside the engine at once, and the only race check on that path is `test_sessions`. cppcheck never reads `src/query` (parser and executor, the largest directory), `src/server` (every network parser) or `src/index`. A release tag builds and publishes after `make test` alone: a run that is red under ASan or TSan on `main` does not stop the tag workflow.
+  - **Do:** add `test_durability`, `test_mysql`, `test_h2` and the binlog suite to `test-tsan` (same compile line, one binary each; split into `test-tsan` and `test-tsan-server` if the job passes 15 minutes); extend the cppcheck path list to `src/query src/server src/index` with a checked-in suppression file for the existing findings, so only new ones show; in `release.yml` run `make check-sizes test-asan test-tsan` before the build step. Rejected: `-fsanitize=thread` on the whole `make test` (37 suites, most of them single-threaded widget and parser tests: slow for no new coverage).
+  - **Done when:** `make test-tsan` runs 10 suites with zero reports; the `analyze` job lists eight directories and is blocking; a tag pushed on a commit where `make test-asan` fails produces no release assets.
+  - **Done 2026-12-18:** `test-tsan` now also builds and runs `test_mysql`, `test_h2`, `test_durability` (with fault injection) and `test_binlog_rows`: 10 suites, zero ThreadSanitizer reports. The only failure was the RSS limit of the 2 001-table restart, which is now skipped under any sanitizer as it already was under ASan. cppcheck reads `src/query src/server src/index` too, and `analyze` is blocking; the existing findings, each checked by hand as a false positive, are listed with their reason in `.cppcheck-suppressions`. `release.yml` runs `make check-sizes test-asan test-tsan` before it builds the assets.
+
 ## P4 — Product parity and beyond (XAMPP / UniServerZ / Laragon)
 
 Review 2026-11-24 of **v1.5.0** (tree at the 1.5.0 version bump, `make clean all test dist`, `make test-asan` and the
@@ -1278,62 +1439,92 @@ ZeroXV Modules listing — uniformserver.com answered HTTP 403); Laragon 8.x (gi
 laragon.org/, laragon.org/docs/quick-app, /multi-version, /mailpit, /auto-ssl, /quick-share, laragon.org/pricing).
 Probes live in `/tmp/sv_audit_probe/` (outside the repository).
 
-### Competitive matrix — SegVaultDB 1.8.0 (aggiornata 2026-12-03) vs. XAMPP (8.x) vs. UniServerZ (v15) vs. Laragon (v8)
+### Competitive matrix — SegVaultDB v1.9.0 vs. XAMPP vs. UniServerZ vs. Laragon (2026-12-12)
+
+Competitor re-check 2026-12-12 (web search, pages cited):
+- **XAMPP** 8.3.37 / 8.4.28 / 8.5.13, Apache 2.4.71, MariaDB 10.11.19, about 193 MB on Windows, 175 MB on Linux and 167 MB on macOS (apachefriends.org/blog/new_xampp_20261120.html).
+- **Laragon** 8.9.0, released 19 Nov 2026, with an 8.10.0 tag also published; the "Full" download is 229 MB (github.com/leokhoa/laragon/releases, laragon.org/download).
+  - Licensing: v6 is free, v7 and later are paid (laragon.org/docs/faq, github.com/leokhoa/laragon/discussions/960).
+  - Prices: commercial $49 or $69 a year, or $149 or $199 lifetime; team $149 a year for 5 seats or $399 for 15 seats (laragon.org/pricing).
+- **UniServerZ** 15.0.2 ZeroXV (25 Nov 2023), 52.7 MB, ships Apache 2.4.58, MySQL 8.2.0 and PHP 8.3.0 (sourceforge.net/projects/miniserver/files/Uniform Server ZeroXV/15_0_2_ZeroXV/). No 2024–2026 release was found, and uniformserver.com was not read `[not-verified]`.
 
 FlyEnv, EnvKit e Laravel Herd: confronto in `docs/rfc-servizi-e-php.md` (sezione 1).
 
 Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor pages read (treat as `✗` / unknown, `[not-verified]`).
 
-| Capability | **SegVaultDB 1.8.1** | XAMPP 8.3.37 / 8.4.28 / 8.5.13 | UniServerZ 15.0.2 | Laragon 8.x |
+| Capability | **SegVaultDB v1.9.0 (+ unreleased)** | XAMPP 8.3.37 / 8.4.28 / 8.5.13 | UniServerZ 15.0.2 | Laragon 8.9 |
 |---|---|---|---|---|
-| **DB — engine** | own C engine, MySQL dialect + wire protocol | MariaDB 10.11.19 | MySQL 8.4.1 or MariaDB 10.11.8 module | MySQL (Quick-add lists 8.4 / 9.1), PostgreSQL optional |
-| DB — concurrent queries over the MySQL protocol | ✓ parallel reads (also inside transactions), long reads and writes yield to each other (P1.17) | ✓ thread per connection | ✓ | ✓ |
-| DB — row-level locking | Partial: single-column primary key (UPDATE / DELETE / INSERT / FOR UPDATE by key); table locks otherwise (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
-| DB — isolation | ✓ REPEATABLE READ default (snapshot, InnoDB-like), READ COMMITTED on request, SERIALIZABLE with locks (P1.19) | ✓ REPEATABLE READ default | ✓ | ✓ |
-| DB — FK cascades / triggers / routines / CTE / window / JSON | ✓ (probed: cascades, trigger recursion guard, CTE guard) | ✓ | ✓ | ✓ |
-| DB — FULLTEXT | Partial: per-row scan, relevance always 1 (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
-| DB — spatial | ✓ `ST_*` functions (WKT / WKB / GeoJSON, distances, MBR), in-memory R-tree SPATIAL index (P4.2) | ✓ geometry types / constructors | ✓ | ✓ |
-| DB — EVENT scheduler | ✓ `CREATE` / `ALTER` / `DROP EVENT`, `event_scheduler`, `SHOW EVENTS`, dump / import (P4.1) | ✓ | ✓ | ✓ |
-| DB — binlog / point-in-time recovery | ✗ (P4.4) | ✓ | ✓ | ✓ |
-| DB — MySQL-size limits | Partial: 61 joins / 64 indexes / 16 key parts ✓; 32 function args ✓, 64-character names ✓ (P3.12) | ✓ | ✓ | ✓ |
-| DB — default connection budget | 64 shared with HTTP + SMTP (P2.16) | 151 [not-verified] | 151 [not-verified] | 151 [not-verified] |
-| DB — admin UI | ✓ native editor, designer, ER, charts, users | phpMyAdmin 5.2.3 | phpMyAdmin / Adminer | n/d on pages read |
-| DB — backup / restore | ✓ `BACKUP TO`, scheduled, GUI buttons | n/d | ✓ MySQLAutoBackup | ✓ MySQL auto backup |
-| DB — large dump import / export | ✓ streaming, any size, `--import` / `--dump` (P4.6; `LOAD DATA [LOCAL] INFILE`, `.sql.gz`, `--from-statement`) | ✓ server-side tools | ✓ | ✓ |
-| **Web — PHP versions** | ✓ side by side (found in `php/` and on the PATH), no installer yet (P4.7) | 1 per installer | 7.0–8.3, global switch | global switch, newest auto-added |
-| Web — per-site PHP version | ✓ `.php-version` / `--site-php`, lazy pools (P4.7, 2026-12-03) | ✗ | ✗ | n/d |
-| Web — Xdebug toggle | ✗ (P4.8) | n/d | n/d | n/d |
-| Web — automatic virtual hosts | ✓ `NAME.localhost` / `NAME.test`, no hosts file | ✗ manual `httpd-vhosts` | n/d | ✓ `*.test` |
-| Web — trusted HTTPS per site | ✓ local CA with name constraints, one-click trust | n/d (port 443 only) | n/d | Partial: self-signed, manual "Add to Trust Store" |
-| Web — HTTP/2, reverse proxy for Vite / Next (WebSocket) | ✓ / ✓ | n/d / ✗ manual | n/d / ✗ | n/d / n/d |
-| Web — Node / Python / Go runtimes and workers | ✗ proxy only, no process manager (P4.10) | ✗ | ✗ | ✓ multi-version |
-| Web — Redis-compatible cache | ✗ (P4.11) | ✗ | ✗ | n/d |
-| Web — mail catcher | ✓ SMTP + live web UI (SSE) + JSON API, release to a real SMTP, size retention, local HTML / link checks; no GUI pane, no per-site mailbox (P4.14) | Partial: Mercury MTA (Windows) | n/d | ✓ Mailpit |
-| Web — public sharing tunnel | ✗ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
-| **DX — footprint / install** | ✓ single exe (server 1.4 MB, GUI 3.4 MB on Windows), PHP separate | installer / zip, full Apache + MariaDB + Perl + Tomcat bundle | 52.7 MB self-extractor, portable | installer, portable folder |
-| DX — one-click apps | ✗ (P4.9) | ✗ | ✗ | ✓ WordPress / Laravel / Symfony / Drupal |
-| DX — migration from another stack | ~ (P4.13: sites, php.ini) | — | — | — |
-| DX — updates | ✗ (P4.19) | n/d | n/d | Partial: paid tiers only |
-| DX — GUI language | ✓ English / Italian, follows the OS (P4.15) | n/d | n/d | n/d |
-| DX — accessibility / HiDPI | ✗ screen readers (P4.16) / ✓ per-monitor DPI v2 + UI scale | n/d / n/d | n/d / n/d | n/d / ✓ "full High DPI" |
-| **Security — network exposure** | ✓ 127.0.0.1; LAN refused without token; DNS-rebinding and Origin checks | n/d | n/d | n/d |
-| Security — DB login by default | ✓ root password for new data dirs, same-OS-user peer login (P4.21) | ✗ security console to set passwords | n/d (users report no root password) | ✗ empty root password |
-| Security — signed binaries / SBOM | ✗ (P4.18) | n/d (FAQ on antivirus false positives) | ✗ SHA1 sums only | ✓ code-signed since 8.0 |
-| Security — telemetry | ✓ none, checked in CI: server suites and GUI under a network guard (P4.23) | n/d | n/d | n/d |
-| **Ops — crash / power-loss safety** | ✓ WAL v2, page CRC, double write, fault-injection suite | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
-| Ops — platforms | Windows, Linux | Windows, Linux x64, macOS arm64 | Windows 64-bit | Windows |
-| Ops — licence / price | ✓ licence file (P4.20) | free | free | free non-commercial; commercial $49 / year or $149 lifetime |
+| **DB — engine** | ✓ own C engine, MySQL dialect + wire protocol + binlog | ✓ MariaDB 10.11.19 | ✓ MySQL 8.2.0 (other modules `[not-verified]`) | ✓ MySQL (Quick-add 8.4 / 9.x), PostgreSQL optional |
+| DB — concurrent reads | ✓ parallel, also inside transactions (P1.17) | ✓ thread per connection | ✓ | ✓ |
+| DB — concurrent writers | Partial: 4 writers on different tables reach 3,2× one writer (P1.23); on the same table 0,45× (P1.25) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
+| DB — row-level locking | ✓ row locks for writes (P1.18) | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
+| DB — isolation | ✓ REPEATABLE READ by snapshot, plus READ COMMITTED and SERIALIZABLE (P1.19) | ✓ | ✓ | ✓ |
+| DB — MySQL dialect coverage | Partial: a few functions (`COMPRESS`, `WEIGHT_STRING`, `JSON_SCHEMA_VALID`) are refused | ✓ | ✓ | ✓ |
+| DB — FULLTEXT | Partial: scans every row; relevance is not ranked (P4.3) | ✓ ranked, boolean mode | ✓ | ✓ |
+| DB — spatial | Partial: `ST_*` functions and an in-memory R-tree; `ST_Buffer` is missing (P4.2) | ✓ | ✓ | ✓ |
+| DB — events / binlog / point-in-time restore | ✓ EVENT (P4.1), ROW binlog + replica protocol, `RESTORE … UNTIL` (P4.4) | ✓ | ✓ | ✓ |
+| DB — accounts and privileges | Partial: users and table grants with all 18 MySQL privilege words; account lock, password expiry, `REQUIRE SSL`, `RENAME USER`; no roles, column or per-routine grants (P4.29) | ✓ | ✓ | ✓ |
+| DB — admin schemas (`mysql`, `performance_schema`, `sys`) | ✗ only `information_schema` (P4.5) | ✓ | ✓ | ✓ |
+| DB — connection budget | ✓ 151 MySQL connections, separate from HTTP and SMTP (P2.16) | ✓ 151 `[not-verified]` | ✓ 151 `[not-verified]` | ✓ 151 `[not-verified]` |
+| DB — admin UI | ✓ native editor, designer, ER, charts, users | ✓ phpMyAdmin 5.2.3 | ✓ phpMyAdmin / Adminer | ✗ n/d on pages read |
+| DB — backup and dump import | ✓ `BACKUP TO`, streaming `--import` / `--dump`; `--force` shows only the last error (P4.6) | Partial: server tools only | ✓ MySQLAutoBackup | ✓ automatic MySQL backup |
+| **Web — PHP versions** | ✓ side by side, one version per site (P4.7) | Partial: one per installer | Partial: global switch | Partial: global switch |
+| Web — Xdebug toggle | ✓ (P4.8) | ✗ n/d | ✗ n/d | ✗ n/d |
+| Web — automatic virtual hosts / trusted HTTPS | ✓ `*.localhost`, `*.test`, local CA with one-click trust | ✗ manual vhosts | ✗ n/d | Partial: `*.test`, self-signed, trusted by hand |
+| Web — HTTP/2, reverse proxy for Vite and WebSocket | ✓ | ✗ manual | ✗ | ✗ n/d |
+| Web — Node, Python and Go workers | ✓ process manager (P4.10) | ✗ | ✗ | ✓ multi-version |
+| Web — Redis-compatible cache | ✓ RESP server (P4.11) | ✗ | ✗ | ✗ n/d |
+| Web — mail catcher | Partial: SMTP plus web UI, no GUI pane and no mailbox per site (P4.14) | Partial: Mercury (Windows) | ✗ n/d | ✓ Mailpit |
+| Web — public sharing tunnel | ✓ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
+| **DX — footprint** | ✓ single executable with PHP separate; Linux dev build is 10.9 MB server / 15.5 MB GUI unstripped (release size `[not-verified]`) | ✗ about 193 MB (Windows) | ✓ 52.7 MB | ✗ 229 MB Full |
+| DX — one-click apps | ✓ WordPress, Laravel and others (P4.9) | ✗ | ✗ | ✓ |
+| DX — migration from another stack | Partial: sites and php.ini (P4.13) | — | — | — |
+| DX — updates | ✗ (P4.19) | ✗ n/d | ✗ n/d | Partial: paid tiers |
+| DX — GUI language | Partial: English and Italian; rest of P4.15 | ✗ n/d | ✗ n/d | ✗ n/d |
+| DX — accessibility / HiDPI | ✗ screen readers (P4.16); ✓ per-monitor DPI | ✗ n/d | ✗ n/d | Partial: "full High DPI" |
+| **Security — network exposure** | ✓ 127.0.0.1 only; LAN needs a token; DNS rebinding and Origin checks | ✗ n/d | ✗ n/d | ✗ n/d |
+| Security — DB login by default | ✓ root password on new data dirs (P4.21) | ✗ empty root, security console | ✗ n/d | ✗ empty root password |
+| Security — signed binaries / SBOM | ✗ (P4.18) | ✗ n/d | ✗ SHA1 sums | ✓ code-signed since 8.0 |
+| Security — fuzzing and sanitizers in CI | Partial: 20 fuzz targets; TSan skips the threaded code (P3.20) | n/a | n/a | n/a |
+| **Ops — crash / power-loss safety** | ✓ WAL, page CRC, double write, fault injection | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
+| Ops — CI gate | Yes: every branch is built and every job but `analyze` can fail the run (P3.17, P3.18 closed 2026-12-17) | n/a | n/a | n/a |
+| Ops — platforms | Partial: Windows and Linux; macOS only in a CI job that cannot fail (P4.17) | ✓ Windows, Linux, macOS | Partial: Windows | Partial: Windows |
+| Ops — licence / price | ✓ licence file (P4.20) | ✓ free | ✓ free | Partial: v7+ paid, $49 or $69 a year commercial |
 
-### Execution roadmap — v1.6 → v1.7 → v2.0
+### Execution roadmap — v1.9.1 → v1.10.0 → v2.0.0 (2026-12-12)
 
-**v1.6 — Stability & core engine.** P1.19 (report the real isolation level first: a one-day fix that stops tools being misled), P3.12 rest (32 function arguments — WordPress `post__in`; 64-character names), P2.16, **P1.17**, **P1.18**, P1.20, P1.15, P1.14, P3.9, P3.13, P3.14, P4.5, plus two non-engine prerequisites: P4.20 (licence) and P4.18 (signing).
-*Why this order:* every ecosystem feature of v1.7 multiplies concurrent database clients (per-site PHP pools, workers, queue runners, a Redis-backed app still hitting MySQL), so the server-wide serialization (P1.17) is the root bottleneck; row locks (P1.18) only pay once statements run concurrently, and group commit (P1.20) only once commits can overlap. P2.16 is cheap and removes the "64 idle connections take every site down" failure before connection counts grow. P3.13 / P3.14 come with the engine work because they are how the engine change is proven (driver matrix, MariaDB wire benchmark). The licence and signing are prerequisites with no code dependency: distribution channels and SmartScreen reputation take time to build, and the v2.0 updater and macOS notarization reuse the signing pipeline.
+**2026-12-17 decision (owner):** 1.10.0 shipped as soon as P3.17 closed, with P1.14, P1.15, P1.23 and P4.4. Every remaining item below (the rest of "v1.9.1" and all of "v1.10.0") now goes into **2.0.0**, released when they are all done.
 
-**v1.7 — Ecosystem & framework parity.** P4.21 (secure default credentials) → P4.7 (side-by-side and per-site PHP) → P4.8 (Xdebug) → P4.9 (Quick App), P4.10 (process manager) → P4.12 (sharing), P4.11 (Redis), P4.14 (mail), P4.6 (streaming import / export) → P4.13 (migration wizard), P4.22 (ports), and the SQL parity items P4.1 (events, needs P1.17's multi-session engine for its scheduler thread), P4.3 (full-text index, persisted like the P1.15 trees), P4.2 (spatial).
-*Why this order:* Quick App must write real credentials into `wp-config.php` / `.env`, so the default-auth change comes first; Xdebug and Quick App build on the per-version PHP pools; sharing reuses the process manager; the migration wizard needs both the streaming importer and the wire client of P3.13.
+**v1.9.1 — Stability & core engine fixes.**
+- ~~**P3.17** splits `db_api.c` so CI turns green again.~~ Done 2026-12-17.
+- ~~**P1.23** step 3 gets committed.~~ Done.
+- ~~**P3.18** makes CI run on feature branches, and makes the Windows and compat jobs able to fail the run.~~ Done 2026-12-17.
+- ~~**P3.20** runs TSan and static analysis on the write lanes.~~ Done 2026-12-18.
+- **P1.25** fixes writers on the same table.
+- ~~**P3.19** adds fuzz targets for the six parsers.~~ Done 2026-12-18.
+- **P4.6** gets its review fixes: every import error is printed, and the `-d` trap is closed.
 
-**v2.0 — Commercial polish & scale.** P4.19 (auto-update, on the v1.6 signing pipeline), P4.17 (macOS: server first, then the Cocoa GUI), P4.15 (Italian / English) → P4.16 (accessibility, labels from the string table), P4.4 phases 2–3 (archived WAL for point-in-time restore, then a row-event stream), P4.23 (verifiable zero telemetry, together with the update check it must cover).
-*Why this order:* these widen the market (Mac users, public-sector buyers, teams) but depend on a stable engine and the v1.7 feature set; localisation must precede accessibility because screen-reader labels come from the same string table.
+*Why this order:* no release can go out while CI is red (rule: release only on green checks), and P3.17 is red at HEAD. The write lanes are new concurrent code, so TSan must cover them (P3.20) before P1.25 adds more locking. Fuzzing runs on parsers the v1.10 items will change.
+
+**v1.10.0 — Ecosystem & framework parity.**
+- ~~**P4.25** partitioned dumps.~~ Done.
+- ~~**P4.27** parenthesised query expressions.~~ Done.
+- ~~**P4.26** migration DDL.~~ Done 2026-12-18.
+- ~~**P4.28** transactions and dynamic SQL in procedures.~~ Done 2026-12-18.
+- ~~**P4.30** missing functions.~~ Done 2026-12-18.
+- ~~**P4.31** remaining statements (needs P4.27 for `VALUES ROW`).~~ Done 2026-12-18.
+- **P4.29** accounts, roles and grants, then the **P4.5** `mysql` schema views on top of P4.29.
+- Remaining parts of P4.3 (FULLTEXT ranking), P4.2, P4.13, P4.14 and P4.15.
+
+*Why this order:* importing a dump is the first thing a user moving off XAMPP does, so P4.25 comes first. Query builders and migrations come next. Accounts are last because the `mysql.user` views and phpMyAdmin's account pages both need the P4.29 model.
+
+**v2.0.0 — Commercial polish & scale.**
+- **P4.18** signed binaries and SBOM, then **P4.19** auto-update.
+- **P4.17** macOS: server first, then the GUI.
+- **P4.16** accessibility, after the P4.15 string table is complete.
+- Remaining parts of P3.14 and P3.15: the over-the-wire MariaDB benchmark, and the 8-hour soak test on a dedicated machine.
+
+*Why this order:* auto-update must only install signed builds. Screen-reader labels come from the same string table as the translations. The scale proofs are what a commercial 2.0 claim rests on.
 
 ### Items
 
@@ -1397,7 +1588,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     punteggi (a 2e-6) in 15 su 15; test in `tests/test_sql.c` con i valori di MariaDB. **Resta:** l'indice invertito
     (ricerca che legge < 2 % delle pagine, oggi la tabella intera due volte).
 
-- [~] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
+- [x] **P4.4 `[COMPAT]` No binary log: no replication source, no point-in-time recovery, `@@log_bin` / `SHOW MASTER STATUS` fail** — `[reproduced]` · **Size:** `XL` · **Deps:** `P1.17`
   - **Fase 1 fatta (2026-12-07):** le variabili del binlog rispondono come un MySQL 8 con `log_bin = OFF`
     (`log_bin` 0, `server_id` 1, `binlog_format` ROW, `log_bin_basename` / `log_bin_index` vuote,
     `log_bin_trust_function_creators` 0, `binlog_expire_logs_seconds`, `max_binlog_size`, `sync_binlog`,
@@ -1405,6 +1596,34 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     aggiornate insieme); `SHOW MASTER STATUS` / `SHOW BINARY LOG STATUS` e `SHOW BINARY LOGS` restano insiemi
     vuoti con le colonne di MySQL, come con il binlog spento. Test in `tests/test_sql.c`, `tests/test_mysql.c` e
     `tests/test_server.c`. **Restano le fasi 2 e 3** (WAL archiviato + ripristino a un istante, flusso di righe).
+  - **Fase 2 fatta (2026-12-11), lato motore:** `SET GLOBAL wal_archive = ON | OFF` (persistente: la cartella
+    `<dati>/wal-archive` con il file `max_mb`, 1 GB predefinito, i segmenti più vecchi si scartano oltre il limite).
+    Con l'archivio acceso il log non si butta a checkpoint, troncamento, ripristino dopo un crash e chiusura pulita:
+    si copia in `wal-archive/<lsn>.wal`. I `COMMIT` portano l'istante (µs), e un record `LOG_TIME` chiude ogni
+    statement in autocommit e ogni DDL (i loro record non hanno un COMMIT). `BACKUP TO` scrive `wal-start.lsn`;
+    `db_restore_at(cartella, 'AAAA-MM-GG HH:MM:SS')` ripristina il backup, ricostruisce un log dai segmenti fino
+    all'ultimo istante ≤ quello chiesto e lo fa rigiocare al ripristino dopo un crash (le transazioni non chiuse si
+    annullano); gli alberi degli indici su disco si ricostruiscono (non sono nel log). I dati di prima vanno in
+    `before-restore`. Test in `tests/test_backup.c` (istante tra due gruppi di scritture, errori: istante non
+    valido, prima del backup, archivio di un altro backup, backup senza `wal-start.lsn`).
+  - **Fase 2 completata (2026-12-11):** `RESTORE [DATABASE] FROM '…' [UNTIL | TO '…']` da SQL (solo amministratori,
+    lock globale, rifiutato dentro una transazione; dopo il ripristino la sessione ritrova utente e database per
+    nome), `SET GLOBAL wal_archive_max_mb = N` (1..16777216) e `@@wal_archive` / `@@wal_archive_max_mb` anche sul
+    protocollo MySQL, GUI *Ripristina backup* con `cartella @ istante`. Test in `tests/test_backup.c` e
+    `tests/test_sessions.c`. **Resta la fase 3** (`COM_BINLOG_DUMP`, flusso di righe).
+  - **Fase 3 fatta (2026-12-12), P4.4 chiusa:** `src/tx/binlog.c`, log binario nel formato di MySQL 8 (v4, ROW, CRC32)
+    in `<dati>/binlog/` (`binlog.000001` …, `binlog.index`), acceso con `SET GLOBAL log_bin = ON` (marcatore `ON`,
+    persistente). Le righe di una transazione si accumulano per sessione e si scrivono al COMMIT (BEGIN, TABLE_MAP,
+    WRITE/UPDATE/DELETE_ROWS v2, XID); ROLLBACK le scarta, ROLLBACK TO SAVEPOINT le tronca; DDL come QUERY;
+    rotazione a 1 GB. `SHOW BINARY LOGS`, `SHOW MASTER STATUS` / `BINARY LOG STATUS`, `SHOW BINLOG EVENTS` dai file;
+    `@@server_uuid` in `<dati>/auto.cnf`, `@@log_bin` vero anche in `information_schema`. Sul protocollo MySQL
+    `COM_REGISTER_SLAVE` e `COM_BINLOG_DUMP` (ROTATE artificiale, Format_desc con log_pos 0 oltre la posizione 4,
+    eventi dal file:pos, attesa dei nuovi con heartbeat ogni 15 s, EOF con `NON_BLOCK`; `Binlog Dump` nei processi,
+    `KILL` lo chiude; solo amministratori, 1227; file sconosciuto 1236). Test in `tests/test_binlog_rows.c` e
+    `tests/test_server.c`. **Fuori:** commit a due fasi col WAL (una caduta fra i due perde la transazione dal
+    binlog), `PURGE` / `FLUSH BINARY LOGS`, `sql_log_bin = 0`, GTID, righe delle tabelle temporanee filtrate,
+    `CREATE TABLE … SELECT` solo come QUERY, UPDATE senza immagine precedente completa, TIME2 con fsp 1–4,
+    heartbeat non configurabile (`@master_heartbeat_period`).
   - **Where:** missing — `src/query/parser.c:5100` rejects `SHOW BINARY LOGS` / `SHOW MASTER STATUS`; `@@log_bin`, `@@server_id`, `@@binlog_format` unknown (`executor.c:2772-2790`); the WAL (`src/tx/wal.c`) is physical (page / row images by RID), not a logical change stream.
   - **Why:** probe `eng.c`: all three statements error. MariaDB's binary log "contains a record of all changes to the databases" and is used "for replication and point-in-time recovery" (mariadb.com/kb/en/binary-log/). For a local stack the realistic needs are (a) point-in-time restore after a bad migration ("undo the last 10 minutes"), (b) CDC feeds for local dev of Debezium-style consumers, (c) tools that probe `@@log_bin` before dumping [not-verified which ones abort].
   - **Do:** phase 1 — answer the variables (`log_bin = OFF`, `server_id = 1`) and `SHOW MASTER STATUS` empty, so tools proceed; phase 2 — keep archived WAL segments after checkpoints (opt-in, size-capped) + `RESTORE … TO '2026-11-24 10:00'` replaying from the last `BACKUP TO`; phase 3 — a logical row-event stream (ROW format) over the MySQL replication protocol (`COM_BINLOG_DUMP`). Rejected: statement-based binlog (non-deterministic functions, diverges).
@@ -1425,6 +1644,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `SHOW COUNT(*) WARNINGS`, `@@warning_count`, `information_schema.SESSION_VARIABLES` e il campo *warnings* dell'OK
     packet; codici 1264 / 1265 / 1292 / 1366), `SET sql_mode` applicato anche via protocollo MySQL. **Resta:** la CI
     con Adminer / phpMyAdmin (P3.13).
+  - **Review 2026-12-12:** `[reproduced]` engine probe (`/tmp/sv_audit_probe/sql2/t.sql`, scratch data dir): `USE mysql`, `SELECT … FROM performance_schema.global_status`, `SELECT … FROM sys.schema_unused_indexes` → "Unknown database" (`src/query/select_plan.c:450`); `SELECT @@gtid_executed` → "Unknown system variable" (`src/query/eval.c:337`). phpMyAdmin reads `mysql.user` for "User accounts" and Workbench's dashboard reads `performance_schema` / `sys` `[not-verified: tools not run]`. **Do:** expose a read-only `mysql` schema with `user` / `db` / `tables_priv` views over the accounts store (P4.29), an empty-but-present `performance_schema` with `global_status` / `global_variables` / `session_variables` mapped onto `SHOW STATUS` / `SHOW VARIABLES`, and `@@gtid_executed` / `@@gtid_mode` = `''` / `OFF`. **Done when:** the three SELECTs above return rows (or an empty set), not errors, in `tests/test_infoschema.c`.
 
 - [~] **P4.6 `[UX]` SQL dump import and export are whole-file in memory: import capped at 256 MB with ≥ 2× the file in RAM, export holds the entire dump; no CLI / `SOURCE` / `LOAD DATA`** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `src/widgets/window.c:4291-4303` (`read_whole_file`: grows a buffer to the whole file and gives up at 256 MB), `:4355-4379` (`run_file`: whole text → `mysql_translate` makes a second full copy → `run_text`); export: `dump_database` (`:4383`) appends every table's `CREATE` and every row as `INSERT` text to one in-memory `SBuf` (`:4391`, rows read with `SELECT * FROM t` materialised per table, `:4410`) and writes the file only at the end; `src/server/main.c` has no import option; the parser has no `LOAD DATA` (grep `LOAD DATA` in `src/query/parser.c`, `src/bridge/db_api.c`: none) and the wire does not advertise `CLIENT_LOCAL_FILES` (`src/server/mysql_wire.h:23-35`).
@@ -1452,7 +1672,8 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `.gz` vanno sempre a flusso, filtro `*.gz`. Test in `tests/test_mysql_import.c` (76), ASan/UBSan, fuzz di 6000
     file corrotti. **Resta:** la GUI non vista a schermo (solo compilata), e il picco di memoria alla chiusura dopo
     un import grande (alberi degli indici costruiti in memoria, P1.21).
-- [~] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
+  - **Review 2026-12-12:** `[code]` `segvault-server --import FILE --force` prints only the **last** error (`src/server/main.c:149`, `if (p.error[0]) fprintf(stderr, "import: %s\n", p.error);`) plus a count (`:150-151`); a dump with 40 refused statements (e.g. partitioned tables, P4.25) tells the user "40 errors" and shows one. Also a CLI trap seen during this audit: `-d` is the default **database name**, not the data directory (usage at `main.c:160-200`), so `segvault-server -d /some/dir --import x.sql` imports into the default `./data`. **Do:** print every error with its statement number and the first 80 characters of the statement (cap at 100 lines, then "… N more"), and refuse a `-d` value containing `/` or `\` with "did you mean the data directory? pass it as the last argument". **Done when:** a test imports a file with three bad statements under `--force` and stderr lists all three; `-d /tmp/x` exits non-zero with the hint.
+- [x] **P4.7 `[PHP]` One PHP for every site: no side-by-side versions, no per-site version, and `get-php.cmd` installs an unverified "latest"** — `[code]` · **Size:** `L` · **Deps:** `P2.16`
   - **Where:** `src/server/server.h:48-49` (one `php_cgi` or one `php_fcgi` per server), `:17-23` (`SvSite` = name + target only), `src/server/fastcgi.c:452` (silent cap of 36 `-d` overrides per pool), `:714-716` (auto-detection knows `C:\xampp\php` and `C:\UniServerZ\core\php83`, not Laragon), `packaging/windows/get-php.cmd:10-13` (first of 8.5 / 8.4 / 8.3 that downloads, `…-latest.zip`, no SHA-256 check); documented limit `README.md:229-230`.
   - **Why:** XAMPP ships one PHP per installer (8.3.37, 8.4.28, 8.5.13 are separate downloads, apachefriends.org/download.html); UniServerZ switches 7.0–8.3 globally (SourceForge feature list); Laragon switches globally from "Menu > PHP > Version" and auto-adds the newest PHP (laragon.org/docs/multi-version; release 8.0.0). None documents a per-project version — real projects need it (a legacy WordPress on 8.2/8.3 next to a Laravel 12 app on 8.5; PHP 8.2 security support ends 31 Dec 2026 [not-verified: third-party guide forgekit.tools]).
   - **Do:** `php/<version>/` directories; one FastCGI pool per installed version, started lazily by the first request that needs it; per-site choice (`site.NAME.php = 8.3` in `server.ini`, a `.php-version` file in the site folder, a dropdown in the GUI); a runtime manager that downloads official builds (windows.php.net zips verified against the SHA-256 in `releases.json`; on Linux, distro `php-cgi` binaries found on `PATH` per version) and refuses unverified files; per-version `php.ini` generated with the usual extensions. Rejected: a single global switch (restart, breaks parallel projects).
@@ -1468,6 +1689,14 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     riacceso, versione che non parte. **Resta:** download verificato delle versioni (Windows `releases.json`),
     `php.ini` per versione in `DATA/`, menu della versione per sito nella GUI, `get-php.cmd` con hash. Piano in
     `docs/rfc-servizi-e-php.md`.
+  - **Fatto, seconda metà (2026-12-11):** menu della versione per sito nella GUI (1.9.0); download verificato
+    (`devtools_get_php`): legge `releases.json` di windows.php.net, sceglie lo zip `nts-*-x64` (nome controllato:
+    `php-*.zip`, niente `..`), lo scarica, ne calcola lo SHA-256 (`devtools_file_sha256`) e lo confronta con quello
+    pubblicato; se non coincide lo cancella e si ferma ("tampered"). Pannello Strumenti: pulsanti "+ PHP 8.5/8.4/8.3"
+    per le versioni mancanti, estratte in `php\<versione>` e subito nel menu dei siti. `get-php.cmd [versione]` fa lo
+    stesso controllo con `Get-FileHash`. Ogni versione usa le impostazioni della predefinita (`php_ini_build`), quindi
+    un `php.ini` per versione non serve. Test (`tests/test_devtools.c`): scelta per versione e compilatore, nomi e
+    hash non validi rifiutati, SHA-256 noto, file manomesso rifiutato e cancellato.
 
 - [x] **P4.8 `[PHP]` No Xdebug integration: no toggle, no IDE configuration** — `[code]` · **Size:** `S` · **Deps:** `P4.7`
   - **Where:** missing (no `xdebug` anywhere in `src/`); pools already pass `-d` options (`src/server/fastcgi.c:452-463`).
@@ -1486,7 +1715,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     Xdebug (la richiesta risponde, una riga nel log). Restano: la copia del `launch.json` di VS Code / del path
     mapping di PhpStorm e il download della DLL giusta (con P4.7 seconda metà), il campo in un POST.
 
-- [ ] **P4.9 `[UX]` No "Quick App": WordPress / Laravel / Symfony / Drupal must be installed by hand** — `[competitor: laragon.org/docs/quick-app]` · **Size:** `M` · **Deps:** `P4.7`, `P4.21`
+- [x] **P4.9 `[UX]` No "Quick App": WordPress / Laravel / Symfony / Drupal must be installed by hand** — `[competitor: laragon.org/docs/quick-app]` · **Size:** `M` · **Deps:** `P4.7`, `P4.21`
   - **Where:** missing (no scaffolding code in `src/widgets/` or `src/server/`).
   - **Why:** Laragon's Quick app creates WordPress, Laravel (composer and zip), Symfony, Drupal or a blank project, the database and a pretty URL in one click, with user-defined recipes in `usr/sites.conf` (laragon.org/docs/quick-app); XAMPP and UniServerZ document nothing comparable. SegVault already has the pieces (folder sites on `NAME.localhost`, HTTPS, PHP pools, SQL engine) but not the workflow.
   - **Do:** recipes in a JSON file (download URL + checksum source, post-steps): WordPress (`latest.tar.gz` + checksum from the official API, `wp-config.php` with a dedicated DB user and random salts), Laravel / Symfony (`composer create-project` when Composer is present, else a verified `composer.phar`), Drupal, blank; create database + user (strong random password), write `.env`, open `https://NAME.localhost`; progress and log in the GUI. Rejected: bundling the applications (package size, stale versions).
@@ -1678,6 +1907,56 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     (fermo dopo `php_idle_ms`, 10 minuti). Versione: `--site-php` > `segvault.json` > `.php-version`. Test in
     `tests/test_php.c` (167). **Restano:** `extra.segvault` di `composer.json`, `procs` (con P4.10), `php.ini` per
     versione in `DATA/php/<versione>/`, Xdebug sui pool dei progetti (oggi solo sui pool di versione).
+
+- [x] **P4.25 `[COMPAT]` A mysqldump of any partitioned table does not import: `PARTITION BY` is refused even inside `/*!50100 … */`** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+  - **Where:** `src/query/parse_ddl.c:602` (`if (!strcasecmp(opt, "PARTITION")) { parse_fail(ps, "PARTITION BY is not supported", o); return; }`), table-option loop around it (`:610` already accepts and ignores `ENGINE`, `ROW_FORMAT`, `STATS_*`, `KEY_BLOCK_SIZE`).
+  - **Why:** engine probe 2026-12-12 (`/tmp/sv_audit_probe/sql2/t3.sql`, scratch data dir): `CREATE TABLE pp (id INT PRIMARY KEY) /*!50100 PARTITION BY HASH (id) PARTITIONS 4 */` → `PARTITION BY is not supported near 'PARTITION'`; same for a plain `PARTITION BY RANGE (YEAR(d)) (PARTITION p0 VALUES LESS THAN (2025), PARTITION p1 VALUES LESS THAN MAXVALUE)`. mysqldump writes exactly that version comment for every partitioned table, so one partitioned log/audit table aborts the whole import (or is silently skipped with `--force`), while XAMPP's MariaDB and UniServerZ's MySQL load it unchanged. The import is the first thing a user moving off XAMPP does (P4.6).
+  - **Do:** parse the full partition clause (`BY HASH|KEY|RANGE|LIST [COLUMNS] (…) [PARTITIONS n] [SUBPARTITION …] [(PARTITION name VALUES … [ENGINE=x] [COMMENT 'x'], …)]`) with balanced-parenthesis skipping, keep its text in the table's catalog entry so `SHOW CREATE TABLE` returns it inside `/*!50100 … */`, store rows in one heap, and raise warning 1287-style "partitioning ignored: table stored unpartitioned" (visible in `SHOW WARNINGS`). `ALTER TABLE … ADD|DROP|TRUNCATE|EXCHANGE PARTITION` keeps failing with a clear message. Rejected: real partition pruning (XL, no demand from the target users, and RANGE pruning gains little over an index on the partition key); rejecting only the plain form while accepting the comment (two code paths, dumps from Workbench write the plain form).
+  - **Done when:** `tests/test_import.c` (or `test_mysql.c`) imports a mysqldump 8.x fixture with HASH, RANGE and LIST partitioned tables without error; `SHOW CREATE TABLE` round-trips the clause; `SHOW WARNINGS` shows the warning; `ALTER TABLE … DROP PARTITION p0` fails with a message naming the limit.
+  - **Done 2026-12-18:** the table-option loop skips the whole clause with balanced parentheses (`/*!50100 … */` or plain, HASH/KEY/RANGE/LIST [COLUMNS], SUBPARTITION, partition list) and `CREATE TABLE` raises warning 1478 "Partitioning is ignored: table 'x' is stored unpartitioned"; `ALTER TABLE … DROP PARTITION` stays an error. Not done, on purpose: the `SHOW CREATE TABLE` round-trip — it would need a catalog format change and would show a partitioning the engine does not apply; `SHOW CREATE TABLE` stays truthful. Tests in `tests/test_mysql.c`.
+
+- [x] **P4.26 `[COMPAT]` Index and table DDL used by migrations is refused: functional / multi-valued indexes, `RENAME INDEX`, `ALTER INDEX … [IN]VISIBLE`, several `ALTER TABLE` options without commas** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
+  - **Where:** key parts are bare identifiers only in `src/query/parse_ddl.c:56-63` (`parse_name_list`, inline `KEY`) and `src/query/parser.c:1928-1935` (`CREATE INDEX`); `ALTER TABLE … RENAME` handles only `COLUMN` at `parse_ddl.c:1195-1199` (`RENAME INDEX` falls through to "Expected TO"); `ALTER … ALTER INDEX` reaches the column branch (`parse_ddl.c:1316`); table options `parse_alter_table_option` `parse_ddl.c:1094-1112` consume one option per action, so a second option without a comma is "Unexpected token".
+  - **Why:** engine probe 2026-12-12 (`t.sql`, `t2.sql`, `t3.sql`): `KEY k ((CAST(j->>'$.a' AS UNSIGNED)))`, `KEY k ((a + 1))`, `KEY k ((CAST(j->'$.tags' AS CHAR(10) ARRAY)))`, `CREATE INDEX fx ON t2 ((aa + 1))` → "Expected a column name"; `ALTER TABLE t2 RENAME INDEX ix TO iy` → "Expected TO near 'INDEX'"; `ALTER TABLE t2 ALTER INDEX iy INVISIBLE` → "Expected the column name"; `ALTER TABLE t2 ADD INDEX ix_inv (a) INVISIBLE` → "Unexpected token: INVISIBLE"; `ALTER TABLE t2 ENGINE=InnoDB ROW_FORMAT=DYNAMIC` → "Unexpected token: ROW_FORMAT" and `ALTER TABLE t2 ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci` → "Unexpected token: DEFAULT" (each single option passes, so does `CREATE TABLE … ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4`). Laravel's `renameIndex()` emits `ALTER TABLE … RENAME INDEX` on MySQL ≥ 5.7 and JSON-column apps index generated expressions `[not-verified: framework sources not read in this audit]`; XAMPP's MariaDB 10.11 supports `RENAME INDEX` and `IGNORED` indexes but not functional key parts, MySQL 8 (UniServerZ) supports all of them.
+  - **Do:** (1) `ALTER TABLE` table options: loop `parse_alter_table_option` while the next token is another option name, before requiring `,`; (2) `RENAME INDEX|KEY a TO b` as a catalog rename (no rebuild); (3) `ALTER INDEX x VISIBLE|INVISIBLE` and the `INVISIBLE` attribute stored in the index definition and honoured by the planner (skip invisible indexes unless `use_invisible_indexes=on`); (4) functional key parts as hidden virtual generated columns (`!hidden!k!0`) indexed like any column — the generated-column machinery already exists (`ALTER TABLE … ADD COLUMN g INT GENERATED ALWAYS AS (a * 2) STORED` passes). Multi-valued (`ARRAY`) indexes: refuse with a precise message in this item, separate item if asked. Rejected: indexing the expression text directly in the B-tree layer (duplicates generated-column evaluation and breaks `SHOW CREATE TABLE`).
+  - **Done when:** new cases in `tests/test_alter.c` (or the existing DDL test file): each statement above succeeds, `EXPLAIN SELECT … WHERE a + 1 = 5` uses `fx`, an invisible index is not used, `SHOW CREATE TABLE` round-trips all of them; `make test` green.
+  - **Partly done 2026-12-18 (1)–(3):** `parse_alter_op` reads table options one after another without commas; `RENAME INDEX|KEY a TO b` and `ALTER INDEX x VISIBLE|INVISIBLE` are catalog changes (`alter_index` in `alter.c`), followed by `mi_invalidate_table`. `INVISIBLE` / `VISIBLE` / `COMMENT` / `KEY_BLOCK_SIZE` / `USING` are read after the key columns of inline `KEY`, `ADD INDEX` and `CREATE INDEX` (`parse_index_opts`). The flag is saved in bit 0x80 of the fulltext byte (catalog v10). `col_is_indexed` and `sp_col` skip invisible indexes, so `EXPLAIN` goes back to a table scan. `SHOW CREATE TABLE` prints `/*!80000 INVISIBLE */`, and `information_schema.STATISTICS.IS_VISIBLE` is `NO`. Limits: PRIMARY and UNIQUE indexes cannot be made invisible (a UNIQUE constraint is enforced through its index), and there is no `optimizer_switch` `use_invisible_indexes`. There are 23 new cases in `tests/test_mysql.c`, including a restart.
+  - **Done 2026-12-18 (4):** a key part `(expr)` in inline `KEY`, `CREATE INDEX` and `ALTER TABLE … ADD INDEX` is stored as `\x02` + the expression text (`parse_key_list`). `func_index_columns` (`src/query/funcindex.c`) adds one hidden generated column `!hidden!<index>!<n>` per part (flag `COLF_HIDDEN`, expression in the column comment) and the index is built on it; `DROP INDEX` drops the hidden columns. Hidden columns are left out of `SELECT *`, `NATURAL JOIN`, `RETURNING *`, positional `INSERT`, `LOAD DATA`, `DESCRIBE`, `information_schema.COLUMNS` and `SHOW CREATE TABLE`, which prints `KEY k ((expr))`. `func_index_rewrite` replaces a WHERE subexpression equal to an indexed expression with the hidden column, so `EXPLAIN SELECT … WHERE a + 1 = 5` is an index lookup. Unnamed functional keys are called `functional_index`. Multi-valued (`ARRAY`) parts and functional parts in UNIQUE indexes are refused. Limits: the rewrite covers WHERE only (not ORDER BY, GROUP BY or ON) and at most 16 expressions; the column type is inferred by static rules; `EXPLAIN` and `STATISTICS` show the hidden column name; functional indexes cannot be created inside a transaction (same rule as ADD COLUMN). There are 21 new cases in `tests/test_mysql.c`, including a restart.
+
+- [x] **P4.27 `[COMPAT]` Parenthesised query expressions are refused: `(SELECT …)` alone and `(SELECT …) UNION (SELECT …)`** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+  - **Where:** `src/query/parser.c:1317` (explicit refusal after UNION / INTERSECT / EXCEPT: "Write the SELECT of a UNION / INTERSECT / EXCEPT without parentheses"); a statement that starts with `(` is rejected by the top-level dispatcher with the generic "Unexpected token: (" (`parser.c:2511`).
+  - **Why:** engine probe 2026-12-12 (`t2.sql`): `(SELECT 1)` → "Unexpected token: ("; `(SELECT a FROM t2 ORDER BY a LIMIT 1) UNION (SELECT a FROM t2 ORDER BY a DESC LIMIT 1)` → same. This is the only standard way to give each UNION arm its own `ORDER BY … LIMIT`, it is what MySQL Workbench and phpMyAdmin's "SQL" tab users paste, and query builders that wrap union arms in parentheses (Laravel's `MySqlGrammar::wrapUnion` `[not-verified: framework source not read]`) fail on every `->union()` call. MySQL 8 / MariaDB 10.11 (UniServerZ / XAMPP) accept all forms.
+  - **Do:** make the query-expression grammar recursive: `query_primary := SELECT … | TABLE t | VALUES … | '(' query_expr ')'`, with an optional `ORDER BY / LIMIT` that applies to the parenthesised arm and another for the whole set operation; the existing set-operation executor already takes one plan per arm, so the change is in the parser plus passing the per-arm sort/limit into each arm's plan. Rejected: stripping the parentheses textually (wrong result as soon as an arm has its own `LIMIT`).
+  - **Done when:** new cases in the parser/set-operation test file: `(SELECT 1)`, `((SELECT 1))`, `(SELECT … LIMIT 1) UNION ALL (SELECT … LIMIT 1) ORDER BY 1 LIMIT 1`, `SELECT … UNION (SELECT …)`, a parenthesised arm inside `INSERT … SELECT` and inside a derived table return the MySQL results; `make test` green.
+  - **Done 2026-12-18:** `parse_query_primary` (`parser.c`) reads `core | '(' query ')'` for the head and every arm. Parentheses around a plain SELECT are dropped. A parenthesised query that has its own `ORDER BY`, `LIMIT`, `WITH` or set operation becomes `SELECT * FROM (query) subquery`, so its sort and limit stay its own and the executor is unchanged. The statement start, `INSERT … [(]SELECT`, `CREATE TABLE … AS`, `CREATE VIEW`, `EXPLAIN` and derived tables skip leading `(` with `query_starts_p`; expression subqueries keep the old check, so `((SELECT 1) + 1)` is still an expression. There are 13 new cases in `tests/test_sql.c`.
+
+- [x] **P4.28 `[COMPAT]` Stored procedures cannot run transaction control, `PREPARE`/`EXECUTE` or `GET DIAGNOSTICS`** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
+  - **Where:** `src/query/parse_routine.c:425-437` (routine body dispatcher: only INSERT / UPDATE / DELETE / REPLACE / query / CALL / temporary DDL / TRUNCATE plus the control-flow statements parsed earlier; everything else fails at `:436`).
+  - **Why:** engine probe 2026-12-12 (`t2.sql`): procedures containing `START TRANSACTION; … COMMIT;`, `DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END`, `PREPARE s FROM @q; EXECUTE s; DEALLOCATE PREPARE s;` or `GET DIAGNOSTICS CONDITION 1 @m = MESSAGE_TEXT` all fail at `CREATE PROCEDURE`. The "exit handler that rolls back and re-signals" is the textbook pattern for any money-moving procedure, and dynamic SQL via `PREPARE` is how procedures build pivot / dynamic-column queries; a dump containing one such routine aborts the import. `RESIGNAL` alone works (probe passed), so only the statements above are missing. MySQL 8 / MariaDB support all of them.
+  - **Do:** (1) allow `START TRANSACTION | BEGIN WORK | COMMIT | ROLLBACK | SAVEPOINT | RELEASE SAVEPOINT` in routine bodies and route them through the session's existing transaction calls (refuse them only inside stored functions and triggers, with MySQL error 1422 text); (2) `PREPARE / EXECUTE [USING @v…] / DEALLOCATE` by reusing the session prepared-statement table the SQL-level `PREPARE` already uses; (3) `GET [CURRENT|STACKED] DIAGNOSTICS` reading the diagnostics area the handler machinery already fills for `RESIGNAL`. Rejected: compiling dynamic SQL ahead of time (impossible by definition).
+  - **Done when:** `tests/test_routines.c` (or the existing procedure test) gains: an exit handler that rolls back a half-done transfer and re-signals, leaving balances unchanged; a procedure that builds and executes a query from a string; `GET DIAGNOSTICS` returning the message and `MYSQL_ERRNO`; `COMMIT` inside a stored function is refused; `make test` green.
+  - **Done 2026-12-18:** routine bodies accept `START TRANSACTION`, `COMMIT`, `ROLLBACK [TO SAVEPOINT]`, `SAVEPOINT`, `RELEASE SAVEPOINT` (`BEGIN WORK` is refused with a hint: inside a routine `BEGIN` opens a block); they run through the session transaction (`routine_tx`, `db_mvcc.c`), and the CALL wrapper (`exec_atomic`) steps aside when the routine manages its own transaction. In a function or trigger they fail with MySQL error 1422. `PREPARE / EXECUTE [USING] / DEALLOCATE` reuse the session prepared-statement table (`routine_dyn`, `db_api.c`); only SELECT / INSERT / UPDATE / DELETE / CALL are allowed as dynamic text. `GET [CURRENT|STACKED] DIAGNOSTICS` reads `NUMBER`, `ROW_COUNT`, `CONDITION 1 MESSAGE_TEXT / MYSQL_ERRNO / RETURNED_SQLSTATE`; the errno map moved from `mysql_server.c` to `sv_errcode` (`routine.c`) so wire and routine agree. 12 cases in `tests/test_mysql.c`. Limits, for the new TODO: `COMMIT` in a function is refused at run time, not at `CREATE`; dynamic text up to 4096 bytes and no dynamic DDL; one diagnostics condition; `ROW_COUNT` counts the whole routine; `SIGNAL` reports 1105/HY000 instead of 1644 and its SQLSTATE.
+
+- [ ] **P4.29 `[SECURITY]` Account management stops at user + table privileges: no roles, `RENAME USER`, column / routine grants, account locking or limits** — `[reproduced]` · **Size:** `L` · **Deps:** `none`
+  - **Where:** `src/bridge/auth.c:745-749` and `:865-867` (privilege words: ALL / SELECT / INSERT / UPDATE / DELETE / CREATE / DROP / ALTER only), `:834` / `:845` (`ALTER USER` requires `IDENTIFIED BY`), `:849` ("Unexpected text after the password"), `src/query/parser.c:2586` (`RENAME` handled only as `RENAME TABLE`).
+  - **Why:** engine probe 2026-12-12 (`t.sql`, `t2.sql`, `t3.sql`): `CREATE ROLE app_ro`, `RENAME USER u1 TO u2`, `GRANT SELECT (a) ON db.t TO u`, `GRANT EXECUTE ON PROCEDURE db.p TO u`, `REVOKE ALL PRIVILEGES, GRANT OPTION FROM u`, `ALTER USER u ACCOUNT LOCK`, `ALTER USER u PASSWORD EXPIRE`, `CREATE USER u … REQUIRE SSL`, `… WITH MAX_QUERIES_PER_HOUR 10` all fail (`SET DEFAULT ROLE ALL TO u` is accepted and does nothing). Consequences: a least-privilege app user cannot be limited to `EXECUTE` on its procedures or to some columns; a leaked account cannot be locked without dropping it; `REQUIRE SSL` from a dump of `mysql.user`-style grants aborts the import; phpMyAdmin's "User accounts" tab issues several of these forms. MariaDB 10.11 (XAMPP) and MySQL 8 (UniServerZ) support all of them. The wire path was not exercised `[not-verified]`, but the parser is shared.
+  - **Do:** extend the grant model in `auth.c` with (1) privilege words `EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION` and object kinds `PROCEDURE|FUNCTION`; (2) column lists per table grant, checked in the planner's column resolution; (3) account attributes `locked`, `password_expired`, `require_tls`, `max_user_connections`, `max_queries_per_hour` stored in the accounts file and enforced at login / per query (TLS check uses the connection's TLS flag already used by the server); (4) `RENAME USER`; (5) roles as accounts with a `role` flag plus a grantee→role edge list, activated by `SET ROLE` / `DEFAULT ROLE`. Rejected: accepting and ignoring the clauses (silently weaker security than the user asked for — worse than refusing).
+  - **Done when:** `tests/test_auth.c` (or `test_grants`) covers each statement above with an allow and a deny case: column grant denies the other column, locked account login fails with MySQL error 3118, `REQUIRE SSL` refuses a plaintext login, `MAX_USER_CONNECTIONS 1` refuses the second session, role grants apply after `SET ROLE`; `make test` green; no regression in `test_sessions`.
+  - **Parte 1 fatta 2026-12-18:** `ALTER USER … ACCOUNT LOCK|UNLOCK`, `PASSWORD EXPIRE [DEFAULT|NEVER]`, `REQUIRE NONE|SSL` (anche in `CREATE USER`), `ALTER USER USER()`/`CURRENT_USER()`, `SET PASSWORD [FOR u] = '…'`. Flag salvati come ultimo campo di `users.dat` (le righe vecchie si leggono ancora). Account bloccato: login rifiutato con 1045, come una password sbagliata (scelta voluta: non dice se l'account esiste; MySQL dà 3118). Password scaduta: tutto dà 1820 tranne `SET` e il cambio della propria password. `REQUIRE SSL`: rifiutato il login MySQL senza TLS (anche su socket Unix) e il login HTTP Basic senza HTTPS (403). Rifiutati, non ignorati: `REQUIRE X509|ISSUER|SUBJECT|CIPHER`, `PASSWORD EXPIRE INTERVAL`, `WITH MAX_…`. Test in `tests/test_auth.c` (180/180) e `tests/test_server.c` (370/370). `RENAME USER a TO b [, c TO d]` tutto o niente (fatto lo stesso giorno). **Parte 3 fatta 2026-12-18:** le 18 parole di privilegio di MySQL (`EXECUTE`, `CREATE ROUTINE`, `ALTER ROUTINE`, `CREATE VIEW`, `SHOW VIEW`, `TRIGGER`, `INDEX`, `REFERENCES`, `EVENT`, `LOCK TABLES`, `CREATE TEMPORARY TABLES`, più `GRANT OPTION` nella lista), controllate in `auth_check`; `users.dat` scrive righe `privs` e le righe `grantx`/`grant` vecchie si espandono (`auth_expand_legacy`) così chi aveva CREATE può ancora creare procedure e viste; la GUI resta a 7 colonne, ognuna un gruppo; `USER_PRIVILEGES`/`SCHEMA_PRIVILEGES` mostrano 18 righe. Il corpo di un evento chiede EVENT, non EXECUTE. Test in `tests/test_auth.c` (209/209). **Fatto 2026-12-18:** `GRANT|REVOKE EXECUTE, ALTER ROUTINE ON PROCEDURE|FUNCTION db.nome` (anche `SELECT f()` chiede EXECUTE sulla funzione; le grant su routine stanno in `users.dat` con un byte di tag davanti al nome, la GUI e `TABLE_PRIVILEGES` non le mostrano). Non fatto: grant automatica a chi crea la routine (`automatic_sp_privileges`), pulizia delle grant con `DROP PROCEDURE`, `ON PROCEDURE db.*`. **Fatto 2026-12-18:** limiti di risorse `WITH MAX_QUERIES_PER_HOUR|MAX_UPDATES_PER_HOUR|MAX_CONNECTIONS_PER_HOUR|MAX_USER_CONNECTIONS n` in `CREATE`/`ALTER USER` (solo l'amministratore li cambia; errori 1226 e 1203; limiti salvati in `users.dat`, contatori solo in memoria e azzerati quando si cambia un limite). Non fatto: limiti di connessione sul login HTTP, `FLUSH USER_RESOURCES`, limiti in `SHOW GRANTS`. Test in `tests/test_auth.c` (234/234). **Resta:** grant per colonna, ruoli. Corretto 2026-12-18: `CREATE`/`DROP PROCEDURE|FUNCTION db.p` e `CALL db.p` girano in `db` (prima `db.` era scartato e `DROP PROCEDURE hr.p` da `shop` cancellava `shop.p`).
+
+- [x] **P4.30 `[COMPAT]` About thirty common MySQL built-in functions are unknown** — `[reproduced]` · **Size:** `M` · **Deps:** `none`
+  - **Where:** `src/query/executor.c:1010` ("Unknown function"), function table in the executor / eval sources.
+  - **Why:** engine probes 2026-12-12 (`t.sql`, `t2.sql`, `t3.sql`) — unknown: `AES_ENCRYPT`, `AES_DECRYPT`, `COMPRESS`, `UNCOMPRESS`, `RANDOM_BYTES`, `UUID_TO_BIN`, `BIN_TO_UUID`, `IS_UUID`, `INET6_ATON`, `INET6_NTOA`, `IS_IPV4`, `IS_IPV6`, `JSON_SCHEMA_VALID`, `JSON_OVERLAPS`, `JSON_VALUE`, `WEIGHT_STRING`, `BENCHMARK`, `PASSWORD`, `FORMAT_BYTES`, `FORMAT_PICO_TIME`, `NAME_CONST`, `BIT_COUNT`, `PERIOD_DIFF`, `GET_FORMAT`, `VALIDATE_PASSWORD_STRENGTH`, `LOAD_FILE`, `UPDATEXML`, `EXTRACTVALUE`, `COERCIBILITY`, and MariaDB's bare `NEXTVAL(seq)` (`NEXT VALUE FOR seq` and `NEXTVAL('seq')` work). `UUID_TO_BIN/BIN_TO_UUID` are what Laravel/Symfony apps with `BINARY(16)` UUID keys call; `INET6_ATON` is used by every IP-logging table; `JSON_VALUE`/`JSON_OVERLAPS` are MySQL 8.0.21+/8.0.17+ JSON idioms; `NAME_CONST` appears in binlog-derived dumps. Many common ones already work (SHA2, CRC32, TO_BASE64, JSON_ARRAYAGG, GET_LOCK, SOUNDEX, `ST_Distance_Sphere`, JSON_TABLE), so this is a long tail, not a hole.
+  - **Do:** add the pure functions as table entries next to their siblings (nothing is linked: OpenSSL is only `dlopen`ed for TLS, `src/server/tls*.c:57`, so `AES_ENCRYPT/AES_DECRYPT` need a small in-tree AES-128-ECB + PKCS7 (~200 lines, test vectors from FIPS-197) rather than a hard libcrypto dependency; `COMPRESS` = 4-byte length + zlib stream, reusing the in-tree deflate behind `gzip_compress` `src/app/png_write.h:25`, `UNCOMPRESS` the in-tree inflate in `src/app/gunzip.c`); `LOAD_FILE` gated by a `secure_file_priv` directory that defaults to empty (= disabled); `BENCHMARK` capped by `max_execution_time`; `PASSWORD()` returns the `*`+SHA1(SHA1) form with a deprecation warning. `NEXTVAL(seq)` with an identifier argument resolves the sequence by name. Skip `UPDATEXML`/`EXTRACTVALUE` (XML, rare) unless asked. Rejected: a generic "unknown function returns NULL" fallback (silent wrong results).
+  - **Done when:** a table-driven test (`tests/test_functions.c` or the existing builtin test) checks each added function against the MySQL 8.0 documented result for 2-3 inputs, including NULL; `AES_DECRYPT(AES_ENCRYPT(x,k),k) = x`; `LOAD_FILE` returns NULL when `secure_file_priv` is unset; `make test` green.
+  - **Fatto 2026-12-18:** 24 funzioni in `src/query/eval_mysql.c` (blocco P4.30): `UUID_TO_BIN`/`BIN_TO_UUID` (con swap), `IS_UUID`, `INET6_ATON`/`INET6_NTOA`, `IS_IPV4`/`IS_IPV6`, `AES_ENCRYPT`/`AES_DECRYPT` (AES-128-ECB + PKCS7 in-tree, vettore FIPS-197), `BIT_COUNT`, `PERIOD_ADD`/`PERIOD_DIFF`, `FORMAT_BYTES`, `FORMAT_PICO_TIME`, `GET_FORMAT`, `NAME_CONST`, `COERCIBILITY`, `VALIDATE_PASSWORD_STRENGTH`, `PASSWORD`, `LOAD_FILE` (sempre NULL: `secure_file_priv` vuoto), `JSON_VALUE`, `JSON_OVERLAPS`, `RANDOM_BYTES`, `BENCHMARK` (interrompibile con KILL). Test in `tests/test_mysql.c` (445/445, anche ASan). Restano, rimandati al nuovo TODO: `COMPRESS`/`UNCOMPRESS` (deflate/inflate sono in `src/app`, fuori dal motore), `WEIGHT_STRING`, `JSON_SCHEMA_VALID`, `UPDATEXML`/`EXTRACTVALUE`, `NEXTVAL(seq)` senza virgolette (forma MariaDB).
+
+- [x] **P4.31 `[COMPAT]` Long tail of MySQL statements and operators refused on the engine path** — `[reproduced]` · **Size:** `L` · **Deps:** `P4.27`
+  - **Where:** `src/query/parser.c:1061` (`STRAIGHT_JOIN` only as a SELECT modifier), `:1502` ("Expected '(' before the values" for `VALUES ROW(…)`), `:1671` ("Expected SET" — `ANALYZE TABLE … UPDATE HISTOGRAM`), `:2371` (SHOW kinds list), `:2511` (generic "Unexpected token"); `src/query/parse_expr.c:1112` (row values only with `=`, `<>`, `IN`).
+  - **Why:** engine probes 2026-12-12 (`t.sql`, `t2.sql`) — refused: `SELECT … FROM a STRAIGHT_JOIN b ON …`, `VALUES ROW(1,2), ROW(3,4)`, `INSERT … VALUES ROW(1,2)`, `(a,b) = (SELECT …)`, `ROW(a,b) < ROW(1,2)`, `x MEMBER OF (j)`, `a SOUNDS LIKE b`, `DO expr`, `COMMIT AND CHAIN`, `CHECKSUM TABLE t`, `HANDLER t OPEN/READ/CLOSE`, `XA START/END/PREPARE/COMMIT`, `PURGE BINARY LOGS TO …`, `RESET MASTER`, `SHOW ENGINE INNODB STATUS`, `SHOW OPEN TABLES`, `SHOW PROFILES`, `ANALYZE TABLE t UPDATE HISTOGRAM ON a`, `TABLESAMPLE`. Impact per statement is small, but monitoring tools (`SHOW ENGINE INNODB STATUS`, `SHOW OPEN TABLES` — phpMyAdmin "Status" and Adminer `[not-verified: tools not run]`), backup scripts (`PURGE BINARY LOGS`, `RESET MASTER` now that P4.4 ships a binlog), `CHECKSUM TABLE` (pt-table-checksum style verification) and Doctrine's `DO` keep-alive `[not-verified]` hit them. Only the engine path (HTTP API / GUI / `--import`) was probed; the wire layer does not special-case any of them (`rg` on `src/server/mysql_*.c`), so the same refusals are expected there `[not-verified]`.
+  - **Do:** in one pass, by cost: (1) trivial accept: `DO expr[, …]` (evaluate and discard), `COMMIT|ROLLBACK AND [NO] CHAIN` / `[NO] RELEASE`, `SOUNDS LIKE` (= `SOUNDEX(a)=SOUNDEX(b)`, SOUNDEX exists), `STRAIGHT_JOIN` as `INNER JOIN` with the join order fixed; (2) small: `CHECKSUM TABLE` (CRC32 over the canonical row encoding, `NULL` for missing tables like MySQL), `PURGE BINARY LOGS TO|BEFORE` and `RESET MASTER` over the P4.4 binlog files, `SHOW OPEN TABLES` from the catalog, `SHOW ENGINE INNODB STATUS` returning one row with the buffer-pool / lock-table / WAL counters already exposed in `SHOW STATUS`, `MEMBER OF` via the JSON array search used by `JSON_CONTAINS`, `VALUES ROW(…)` as a table value constructor (after P4.27 makes query primaries recursive), full row comparison `<, <=, >, >=` lexicographic and `= (subquery)`; (3) refuse with a precise message: `HANDLER`, `XA`, histograms, `TABLESAMPLE` (accepting them silently would lie). Rejected: implementing XA (needs a durable prepared state in the WAL, no demand from local-dev users).
+  - **Done when:** each statement in group 1-2 has a case in the matching test file returning MySQL's result shape; group 3 returns a message naming the feature; the probe file `t.sql`/`t2.sql` re-run shows only group-3 failures; `make test` green.
+  - **Fatto 2026-12-18:** gruppo 1: `DO`, `COMMIT|ROLLBACK [WORK] AND [NO] CHAIN` / `NO RELEASE` (`RELEASE` rifiutato), `SOUNDS LIKE`, `STRAIGHT_JOIN` come join interno. Gruppo 2: `CHECKSUM TABLE` (CRC32 per riga, somma indipendente dall'ordine; `NULL` per una tabella che non c'è), `PURGE BINARY|MASTER LOGS TO|BEFORE` e `RESET MASTER` sui file di P4.4 (`src/tx/binlog.c`), `SHOW OPEN TABLES`, `SHOW ENGINE INNODB STATUS|MUTEX`, `SHOW PROFILES` (vuoto), `MEMBER OF`, `VALUES ROW(…)` come istruzione e in `INSERT`, confronto fra righe `<`, `<=`, `>`, `>=` lessicografico (anche `ROW(…)`), `(a, b) = | IN | NOT IN (SELECT …)` con la logica a tre valori dei NULL. Gruppo 3 con un messaggio che nomina la funzione: `HANDLER`, `XA`, `TABLESAMPLE`, istogrammi. Test in `tests/test_mysql.c`, `tests/test_sql.c` e `tests/test_binlog_rows.c`. Limiti, rimandati al nuovo TODO: `PURGE … BEFORE` usa la data di modifica del file; il valore di `CHECKSUM TABLE` non coincide con quello di MySQL; `(a, b) IN (SELECT …)` scorre le righe senza tabella hash.
 
 ## Code review 2026-11-26 — voci ancora aperte
 

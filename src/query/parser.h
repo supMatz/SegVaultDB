@@ -23,6 +23,8 @@ typedef enum {
     NODE_SET,          // SET @x = ..., SET NAMES ..., SET FOREIGN_KEY_CHECKS = 0, ... (variabili di MySQL)
     NODE_EVENT,        // P4.1: CREATE / ALTER / DROP EVENT (event.op)
     NODE_LOAD_DATA,    // P4.6: LOAD DATA [LOCAL] INFILE ... INTO TABLE (CSV/TSV, come MySQL)
+    NODE_RESTORE,      // P4.4: RESTORE [DATABASE] FROM 'cartella' [TO 'YYYY-MM-DD HH:MM:SS'] (usa backup)
+    NODE_PURGE_LOGS,   // P4.31: PURGE {BINARY|MASTER} LOGS TO 'file' | BEFORE espr, RESET MASTER (usa purge)
 } StmtType;
 
 typedef enum { JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_CROSS, JOIN_FULL } JoinType;
@@ -159,6 +161,7 @@ typedef struct {
     int      ncols;
     char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
     uint8_t  fulltext;               // 1 FULLTEXT, 2 SPATIAL
+    bool     invisible;              // INVISIBLE (MySQL 8): il planner non lo usa
 } TableKeyDef;
 #define SV_MAX_KEY_DEFS SV_MAX_INDEXES       // KEY / INDEX in CREATE TABLE (lista dinamica, P3.12)
 
@@ -243,7 +246,10 @@ enum { INS_NORMAL, INS_IGNORE, INS_REPLACE };
 
 typedef struct ASTNode {
     StmtType type;
+    char*    src_text;         // testo dello statement (solo non DML: il binlog scrive le DDL come QUERY), heap
     bool     if_exists;        // DROP ... IF EXISTS / CREATE ... IF NOT EXISTS
+    bool     tx_chain;         // COMMIT / ROLLBACK AND CHAIN: subito una nuova transazione
+    bool     discard;          // DO expr: si valuta come SELECT, il risultato si butta
     char     qual_db[SV_MAX_NAME_LEN];      // database dei nomi qualificati (shop.prodotto); "" = quello corrente
     bool     qual_mixed;       // anche tabelle senza database: valide solo se il corrente è qual_db
     // tutti i database nominati (shop.prodotto JOIN uni.esame): i permessi si controllano su ognuno
@@ -251,6 +257,9 @@ typedef struct ASTNode {
     int      nqual_dbs;
     int      set_fk_checks;    // NODE_SET: FOREIGN_KEY_CHECKS = 0 / 1 (-1 = non nominato)
     int      set_evsched;      // NODE_SET: event_scheduler = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato)
+    int      set_walarch;      // NODE_SET: wal_archive = OFF 0 / ON 1 (-1 = non nominato, -2 = valore sbagliato), P4.4
+    int      set_logbin;       // NODE_SET: log_bin = OFF 0 / ON 1 (-1 / -2 come sopra), P4.4 fase 3
+    long     set_walarch_mb;   // NODE_SET: wal_archive_max_mb = MB (-1 = non nominato, -2 = valore sbagliato), P4.4
     int      set_sync;         // NODE_SET: synchronous = OFF 0 / NORMAL 1 / FULL 2 (-1 = non nominato, -2 = valore sbagliato)
     long     set_cache_mb;     // NODE_SET: cache_size = MB (-1 = non nominato, -2 = valore sbagliato)
     // NODE_SET: livello di isolamento (SET [GLOBAL | SESSION] TRANSACTION ISOLATION LEVEL x, transaction_isolation = 'x'):
@@ -380,6 +389,7 @@ typedef struct ASTNode {
             char       collation[40];         // [DEFAULT] COLLATE x / CHARSET x
             long long  auto_increment;        // AUTO_INCREMENT = n
             bool       temporary;             // CREATE TEMPORARY TABLE
+            bool       partitioned;           // PARTITION BY ... letto e ignorato (P4.25): avviso alla creazione
             struct ASTNode* as_select;        // CREATE TABLE t AS SELECT ...
             char       like_table[SV_MAX_NAME_LEN];        // CREATE TABLE t LIKE s
         } create_table;
@@ -413,6 +423,9 @@ typedef struct ASTNode {
             long long  opt_auto_inc;
             char       opt_collation[40];     // [DEFAULT] CHARSET x / COLLATE y (P3.13): collation nuova della tabella
             bool       opt_convert;           // CONVERT TO CHARACTER SET x [COLLATE y]: anche tutte le colonne di testo
+            char       index_from[SV_MAX_NAME_LEN];        // RENAME {INDEX | KEY} a TO b / ALTER INDEX a [IN]VISIBLE
+            char       index_to[SV_MAX_NAME_LEN];
+            int8_t     index_vis;             // ALTER INDEX: 1 VISIBLE, 2 INVISIBLE
         } alter_table;
         struct {
             char       table_name[SV_MAX_NAME_LEN];
@@ -427,6 +440,7 @@ typedef struct ASTNode {
             char     (*cols)[SV_MAX_NAME_LEN];             // ncols colonne (heap; AUD-5: prima al più 8, le altre perse)
             int        ncols;
             uint8_t    fulltext;              // 1 FULLTEXT, 2 SPATIAL
+            bool       invisible;
         } create_index;
         struct {
             char       index_name[SV_MAX_NAME_LEN];
@@ -483,7 +497,13 @@ typedef struct ASTNode {
         } call;
         struct {
             char       path[512];
+            char       until[64];      // RESTORE ... TO 'istante' (vuoto = fino all'ultimo stato del backup)
         } backup;
+        struct {
+            char       to[64];         // PURGE ... TO 'binlog.000003' ("" = non detto)
+            void*      before;         // PURGE ... BEFORE espr: ASTNode* di una SELECT che dà l'istante (NULL = non detto)
+            bool       reset;          // RESET MASTER: tutti i file via, si riparte da binlog.000001
+        } purge;
         struct {
             int        op;             // 0 CREATE, 1 ALTER, 2 DROP
             char       name[SV_MAX_NAME_LEN];
@@ -554,13 +574,13 @@ void        parse_result_free(ParseResult* r);
 //   CASE [x] WHEN v THEN ... [ELSE ...] END CASE    (diventa una catena di IF)
 typedef enum { TS_SQL, TS_SET, TS_SIGNAL, TS_IF,
                TS_DECLARE, TS_ASSIGN, TS_RETURN, TS_BLOCK, TS_WHILE, TS_REPEAT, TS_LOOP, TS_LEAVE, TS_ITERATE,
-               TS_HANDLER, TS_CURSOR, TS_OPEN, TS_FETCH, TS_CLOSE, TS_NOOP } TrigStmtKind;
+               TS_HANDLER, TS_CURSOR, TS_OPEN, TS_FETCH, TS_CLOSE, TS_NOOP, TS_DYN, TS_DIAG } TrigStmtKind;
 
 typedef struct TrigStmt {
     TrigStmtKind      kind;
     ASTNode*          sql;          // TS_SQL; TS_CURSOR: la SELECT
     char              col[SV_MAX_NAME_LEN];      // TS_SET: colonna di NEW
-    ASTExpr*          expr;         // TS_SET / TS_RETURN / DEFAULT di TS_DECLARE: valore; TS_SIGNAL: messaggio (NULL = RESIGNAL)
+    ASTExpr*          expr;         // TS_DYN: testo di PREPARE / EXECUTE / DEALLOCATE (stringa); TS_SET / TS_RETURN / DEFAULT di TS_DECLARE: valore; TS_SIGNAL: messaggio (NULL = RESIGNAL)
     ASTExpr*          cond;         // TS_IF / TS_WHILE / TS_REPEAT (UNTIL)
     struct TrigStmt** then_v;       // TS_IF: THEN; blocchi e cicli: corpo; TS_HANDLER: l'istruzione
     int               nthen;
@@ -572,7 +592,7 @@ typedef struct TrigStmt {
     struct ASTExpr**  exprs;        // TS_ASSIGN: un valore per destinazione
     ColumnDef*        vdef;         // TS_DECLARE: tipo
     bool              exit_handler; // TS_HANDLER: EXIT (altrimenti CONTINUE)
-    char            (*conds)[16];   // TS_HANDLER: "NOTFOUND", "SQLEXCEPTION", "SQLWARNING", SQLSTATE o numero
+    char            (*conds)[16];   // TS_HANDLER: "NOTFOUND", "SQLEXCEPTION", "SQLWARNING", SQLSTATE o numero; TS_DIAG: voce per destinazione (cond = numero della CONDITION, NULL = informazioni dell'istruzione)
     int               nconds;
 } TrigStmt;
 

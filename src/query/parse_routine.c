@@ -123,6 +123,43 @@ bool parse_target(ParserState* ps, char* out, size_t n) {
     return true;
 }
 
+// GET [CURRENT | STACKED] DIAGNOSTICS v = NUMBER | ROW_COUNT [, ...]
+//   | GET [CURRENT | STACKED] DIAGNOSTICS CONDITION n v = MESSAGE_TEXT | MYSQL_ERRNO | RETURNED_SQLSTATE [, ...]
+static TrigStmt* parse_diag(ParserState* ps) {
+    static const char* const stmt_items[] = { "NUMBER", "ROW_COUNT", NULL };
+    static const char* const cond_items[] = { "MESSAGE_TEXT", "MYSQL_ERRNO", "RETURNED_SQLSTATE", NULL };
+    consume(ps);
+    if (word_is(ps, "CURRENT") || word_is(ps, "STACKED")) consume(ps);
+    if (!word_is(ps, "DIAGNOSTICS")) { parse_fail(ps, "Expected DIAGNOSTICS after GET", peek(ps)); return NULL; }
+    consume(ps);
+    TrigStmt* t = trig_new(ps, TS_DIAG);
+    if (!t) return NULL;
+    if (word_is(ps, "CONDITION")) {
+        consume(ps);
+        t->cond = parse_expr(ps);
+        if (!t->cond) { trig_stmt_free(t); return NULL; }
+    }
+    const char* const* items = t->cond ? cond_items : stmt_items;
+    do {
+        char nm[SV_MAX_NAME_LEN];
+        if (!parse_target(ps, nm, sizeof(nm)) || !trig_add_name(ps, t, nm)) { trig_stmt_free(t); return NULL; }
+        if (!match(ps, TOK_EQ)) { parse_fail(ps, "Expected '=' in GET DIAGNOSTICS", peek(ps)); trig_stmt_free(t); return NULL; }
+        int k = 0;
+        while (items[k] && !word_is(ps, items[k])) k++;
+        if (!items[k]) {
+            parse_fail(ps, t->cond ? "Expected MESSAGE_TEXT, MYSQL_ERRNO or RETURNED_SQLSTATE" : "Expected NUMBER or ROW_COUNT", peek(ps));
+            trig_stmt_free(t);
+            return NULL;
+        }
+        consume(ps);
+        char (*nc)[16] = sv_realloc(t->conds, sizeof(*t->conds) * (size_t)(t->nconds + 1));
+        if (!nc) { parse_fail(ps, "Out of memory", peek(ps)); trig_stmt_free(t); return NULL; }
+        t->conds = nc;
+        sv_strlcpy(t->conds[t->nconds++], 16, items[k]);
+    } while (match(ps, TOK_COMMA));
+    return t;
+}
+
 // END WHILE / END LOOP / END REPEAT [etichetta]
 static bool parse_end_of(ParserState* ps, const char* word, const char* label) {
     if (!match(ps, TOK_END) || !word_is(ps, word)) {
@@ -290,7 +327,7 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
     }
     if (peek(ps).type == TOK_BEGIN) {
         consume(ps);
-        if (ident_is(ps, "WORK") || peek(ps).type == TOK_TRANSACTION) { parse_fail(ps, "Transactions cannot be started inside a routine", peek(ps)); return NULL; }
+        if (ident_is(ps, "WORK") || peek(ps).type == TOK_TRANSACTION) { parse_fail(ps, "Use START TRANSACTION inside a routine: BEGIN opens a block", peek(ps)); return NULL; }
         return parse_trig_body(ps, TS_BLOCK, label);
     }
     if (ident_is(ps, "WHILE"))  { consume(ps); return parse_trig_body(ps, TS_WHILE, label); }
@@ -356,6 +393,7 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF && peek(ps).type != TOK_END) consume(ps);
         return t;
     }
+    if (ident_is(ps, "GET")) return parse_diag(ps);
     TrigStmt* t = sv_calloc(1, sizeof(TrigStmt));
     if (!t) { parse_fail(ps, "Out of memory", peek(ps)); return NULL; }
     if (peek(ps).type == TOK_SET) {
@@ -427,14 +465,29 @@ static TrigStmt* parse_trig_stmt(ParserState* ps) {
         return t;
     }
     Token k = peek(ps);
+    // SQL dinamico: il testo si rilegge a ogni esecuzione (routine_dyn), come al primo livello
+    if (ident_is(ps, "PREPARE") || ident_is(ps, "EXECUTE") || ident_is(ps, "DEALLOCATE") ||
+        (k.type == TOK_DROP && peek2_ident(ps, "PREPARE"))) {
+        int from = ps->pos;
+        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
+        char buf[4096];
+        t->kind = TS_DYN;
+        if (!tokens_text(ps, from, ps->pos, buf, sizeof(buf))) { parse_fail(ps, "Statement is too long", k); free(t); return NULL; }
+        t->expr = new_expr(EXPR_STRING);
+        if (t->expr) t->expr->str_val = sv_strdup(buf);
+        if (!t->expr || !t->expr->str_val) { parse_fail(ps, "Out of memory", k); trig_stmt_free(t); return NULL; }
+        return t;
+    }
     // CREATE / DROP TEMPORARY TABLE, e DROP TABLE (solo delle tabelle TEMPORARY: controllato all'esecuzione)
     bool temp_ddl = ((k.type == TOK_CREATE || k.type == TOK_DROP) && next_is(ps, 1, TOK_IDENTIFIER) &&
                      !strcasecmp(ps->tokens->tokens[ps->pos + 1].text, "TEMPORARY")) ||
                     (k.type == TOK_DROP && next_is(ps, 1, TOK_TABLE));
     if (k.type != TOK_INSERT && k.type != TOK_UPDATE && k.type != TOK_DELETE && !query_starts(ps, 0) && !ident_is(ps, "CALL") &&
-        !ident_is(ps, "REPLACE") && !temp_ddl && k.type != TOK_TRUNCATE) {
+        !ident_is(ps, "REPLACE") && !temp_ddl && k.type != TOK_TRUNCATE && k.type != TOK_COMMIT && k.type != TOK_ROLLBACK &&
+        k.type != TOK_SAVEPOINT && !(ident_is(ps, "START") && next_is(ps, 1, TOK_TRANSACTION)) &&
+        !(ident_is(ps, "RELEASE") && next_is(ps, 1, TOK_SAVEPOINT))) {
         parse_fail(ps, "A routine can contain SELECT [INTO], INSERT, UPDATE, DELETE, CALL, DECLARE, SET, IF, CASE, WHILE, "
-                       "REPEAT, LOOP, LEAVE, ITERATE, RETURN, cursors, handlers, SIGNAL and CREATE / DROP TEMPORARY TABLE", k);
+                       "REPEAT, LOOP, LEAVE, ITERATE, RETURN, cursors, handlers, SIGNAL, CREATE / DROP TEMPORARY TABLE and transactions", k);
         free(t);
         return NULL;
     }
@@ -664,10 +717,10 @@ void parse_event(ParserState* ps, ASTNode* n, int op) {
         } else if (peek(ps).type == TOK_ON && ps->pos + 1 < ps->tokens->count && ps->tokens->tokens[ps->pos + 1].text &&
                    !strcasecmp(ps->tokens->tokens[ps->pos + 1].text, "COMPLETION")) {
             consume(ps); consume(ps);
-            bool not = match(ps, TOK_NOT);
+            bool neg = match(ps, TOK_NOT);
             if (!word_is(ps, "PRESERVE")) { parse_fail(ps, "Expected ON COMPLETION [NOT] PRESERVE", peek(ps)); return; }
             consume(ps);
-            n->event.preserve = not ? 0 : 1;
+            n->event.preserve = neg ? 0 : 1;
         } else if (word_is(ps, "ENABLE")) {
             consume(ps);
             n->event.status = 1;
@@ -717,9 +770,8 @@ void parse_event(ParserState* ps, ASTNode* n, int op) {
 ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_function) {
     n->type = NODE_CREATE_PROCEDURE;
     n->create_trigger.before = is_function;
-    Token nm = consume(ps);
+    Token nm = table_tok(ps);                             // db.nome: la routine nasce in db
     if (nm.type != TOK_IDENTIFIER) { parse_fail(ps, is_function ? "Expected the function name" : "Expected the procedure name", nm); return n; }
-    if (peek(ps).type == TOK_DOT && next_is(ps, 1, TOK_IDENTIFIER)) { consume(ps); nm = consume(ps); }   // db.nome
     copy_text(ps, n->create_trigger.name, sizeof(n->create_trigger.name), nm.text);
     int start = ps->pos;
     RoutineDef* d = sv_calloc(1, sizeof(RoutineDef));

@@ -62,6 +62,7 @@ char* text_dup(ParserState* ps, int from, int to);
 Token table_tok(ParserState* ps);
 bool stmt_take_quals(ParserState* ps, ASTNode* stmt);
 bool query_starts(ParserState* ps, int ahead);
+bool query_starts_p(ParserState* ps, int ahead);
 void qual_save(const ParserState* ps, QualSave* q);
 void qual_restore(ParserState* ps, const QualSave* q);
 void preg_add(ASTExpr* e);
@@ -72,6 +73,16 @@ bool parse_type_spec(ParserState* ps, ColumnDef* cd);
 void parse_trigger_rest(ParserState* ps, TrigProgram* p);
 bool parse_target(ParserState* ps, char* out, size_t n);
 ASTNode* parse_statement(ParserState* ps);
+ASTNode* ps_load_data(ParserState* ps, ASTNode* n);     // parse_load.c
+void parse_merge(ParserState* ps, ASTNode* n);          // parse_load.c
+bool tf_here(ParserState* ps);                          // parse_tablefunc.c
+void ps_purge(ParserState* ps, ASTNode* n);
+void ps_txend(ParserState* ps, ASTNode* n);               // parse_compat.c
+bool ps_refused(ParserState* ps);                         // HANDLER, XA, TABLESAMPLE: errore con il nome
+TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap);
+void tf_free(TableFunc* t);
+void parse_table_alias(ParserState* ps, char* alias, size_t cap);
+char* expr_text(ParserState* ps);                       // testo di un'espressione
 ASTNode* parse_show_mysql(ParserState* ps);
 ASTNode* parse_select(ParserState* ps);
 ASTNode* parse_query(ParserState* ps);
@@ -82,6 +93,8 @@ void parse_event(ParserState* ps, ASTNode* n, int op);
 void parse_create_table(ParserState* ps, ASTNode* n);
 ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_function);
 void parse_alter_op(ParserState* ps, ASTNode* n);
+int  parse_key_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max);   // parse_ddl.c: colonne o (espressioni)
+void parse_index_opts(ParserState* ps, bool* invisible);       // parse_ddl.c: USING, COMMENT, [IN]VISIBLE
 bool next_is(ParserState* ps, int ahead, TokenType tt);
 ASTExpr* new_expr(ExprType type);
 ASTExpr* new_binary(OpType op, ASTExpr* l, ASTExpr* r);

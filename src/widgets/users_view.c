@@ -240,12 +240,14 @@ static void field(UsersView* v, LineEdit* le, const char* label, int x, int y, i
     widget_draw((Widget*)le, v->win);
 }
 
+// permessi fini di un grant su tabella (db_user_table_grants), "ALL" se ci sono tutti
 static void privs_text(unsigned p, char* out, size_t n) {
-    if ((p & DB_PRIV_ALL) == DB_PRIV_ALL) { snprintf(out, n, "ALL"); return; }
     size_t l = 0;
+    int i = 0;
     out[0] = '\0';
-    for (int i = 0; i < NPRIV; i++)
-        if (p & (1u << i)) l += (size_t)snprintf(out + l, l < n ? n - l : 0, "%s%s", l ? ", " : "", PRIV[i]);
+    for (const char* nm; (nm = db_priv_name(i)); i++)
+        if (p & (1u << i)) l += (size_t)snprintf(out + l, l < n ? n - l : 0, "%s%s", l ? ", " : "", nm);
+    if (p + 1 == 1u << i) snprintf(out, n, "ALL");
 }
 
 void uv_draw(UsersView* v, int W, int H) {
@@ -408,7 +410,7 @@ void uv_draw(UsersView* v, int W, int H) {
             v->tg_rect = (Rect){ x - 8, ty, w + 8, SV_MIN(v->ntg, UV_TG_ROWS) * 26 };
             for (int row = 0; row < UV_TG_ROWS && v->tg_scroll + row < v->ntg; row++) {
                 int i = v->tg_scroll + row;
-                char p[120], line[300];
+                char p[300], line[440];
                 privs_text(v->tg_privs[i], p, sizeof(p));
                 snprintf(line, sizeof(line), "%.60s.%.60s   %s", v->tg_db[i], v->tg_table[i], p);
                 ui_text_clipped(win, line, x, ty + 4, w - 40, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_MONO);

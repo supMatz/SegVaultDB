@@ -25,8 +25,70 @@ static int  cur_iso(void) { return g_iso_next >= 0 ? g_iso_next : g_iso; }
 // in una transazione SERIALIZABLE le letture tengono i lock fino a COMMIT (REPEATABLE READ: vista coerente, rr_install)
 bool reads_hold_locks(void) { return g_db.exec_ctx.tx_id && cur_iso() >= 3; }
 
+// RESTORE [DATABASE] FROM 'dir' [UNTIL 'istante'] (P4.4, solo amministratori: auth_check). Il motore si chiude e
+// riapre sui dati del backup: la sessione resta di chi l'ha chiesto (la chiusura azzera l'utente) e sul suo database,
+// se c'è ancora
+static QueryResult* exec_restore(const ASTNode* stmt) {
+    char err[600] = "", user[sizeof(g_session_user)], see[sizeof(g_see_user)], db[SV_MAX_NAME_LEN];
+    if (!backup_target_ok(stmt->backup.path, err, sizeof(err))) return result_error(err);
+    sv_strlcpy(user, sizeof(user), g_session_user);
+    sv_strlcpy(see, sizeof(see), g_see_user);
+    sv_strlcpy(db, sizeof(db), cur_db_name());
+    UNSAFE_BUMP();
+    bool ok = stmt->backup.until[0] ? db_restore_at_impl(stmt->backup.path, stmt->backup.until, err, sizeof(err))
+                                    : db_restore_impl(stmt->backup.path, err, sizeof(err));
+    if (g_db.initialized) {
+        sv_strlcpy(g_session_user, sizeof(g_session_user), user);
+        sv_strlcpy(g_see_user, sizeof(g_see_user), see);
+        Catalog* c = engine_state_default()->catalog;
+        c->current_db = -1;
+        if (db[0]) catalog_use_db(c, db);
+    }
+    return ok ? result_ok(0) : result_error(err[0] ? err : "Restore failed");
+}
+
+bool is_tx_control(const ASTNode* st) {
+    return st->type == NODE_BEGIN || st->type == NODE_COMMIT || st->type == NODE_ROLLBACK || st->type == NODE_SAVEPOINT ||
+           st->type == NODE_ROLLBACK_TO;
+}
+
+// BEGIN, COMMIT, ROLLBACK [TO], SAVEPOINT [AND CHAIN]: al primo livello e dalle procedure (routine_tx)
+static QueryResult* tx_control(const ASTNode* stmt) {
+    QueryResult* result;
+    if (stmt->type == NODE_BEGIN)
+        result = db_begin() ? result_ok(0) : result_error("Failed to begin transaction");
+    else if (stmt->type == NODE_COMMIT)       // senza transazione aperta è un OK, come in MySQL (i dump finiscono spesso con COMMIT)
+        result = !g_db.exec_ctx.tx_id || db_commit() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
+    else if (stmt->type == NODE_ROLLBACK && stmt->rollback_to.name[0] == 0)
+        result = !g_db.exec_ctx.tx_id || db_rollback() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to rollback");
+    else if (stmt->type == NODE_SAVEPOINT)
+        result = db_savepoint(stmt->savepoint.name) ? result_ok(0) : result_error("Failed to set savepoint");
+    else
+        result = db_rollback_to(stmt->rollback_to.name) ? result_ok(0) : result_error(io_failed() ? io_failed_msg() : "Failed to rollback to savepoint");
+    if ((stmt->type == NODE_COMMIT || stmt->type == NODE_ROLLBACK) && stmt->tx_chain && result && result->success &&
+        !db_begin()) {                                    // AND CHAIN: la transazione successiva parte subito
+        db_result_free(result);
+        result = result_error("Failed to begin the chained transaction");
+    }
+    return result;
+}
+
+// P4.28: START TRANSACTION / COMMIT / ROLLBACK / SAVEPOINT dentro una procedura. CALL è atomica (exec_atomic: una
+// transazione sua o un savepoint in quella aperta); la prima istruzione di transazione la fa finire come in MySQL:
+// quanto fatto prima resta (commit della transazione di CALL; START TRANSACTION fa anche il commit implicito di quella
+// dell'utente) e da lì le istruzioni vanno da sole, senza l'annullamento di CALL alla fine
+QueryResult* routine_tx(const ASTNode* stmt) {
+    if (g_call_wrap == 1 && g_db.exec_ctx.tx_id && !db_commit()) return result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
+    if (g_call_wrap == 2) g_num_savepoints = g_call_sp_before;     // il savepoint di CALL non c'è più per l'utente
+    g_call_wrap = 0;
+    if (stmt->type == NODE_BEGIN && g_db.exec_ctx.tx_id && !db_commit())
+        return result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
+    return tx_control(stmt);
+}
+
 QueryResult* exec_one_in(ASTNode* stmt) {
     QueryResult* result = NULL;
+    int64_t log0 = g_db.wal && wal_archive_dir() ? wal_size(g_db.wal) : -1;   // (P4.4) vedi sotto
     // dopo un errore di I/O: nessuno statement (nemmeno le letture, che vedrebbero pagine non salvate);
     // ROLLBACK libera comunque la transazione in memoria
     if (io_failed()) {
@@ -34,6 +96,8 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         return result_error(io_failed_msg());
     }
     g_db.exec_ctx.auth_hook = g_session_user[0] ? proc_auth : NULL;
+    g_db.exec_ctx.tx_hook = routine_tx;
+    g_db.exec_ctx.dyn_hook = routine_dyn;
     // P4.1: un evento gira coi permessi di chi lo crea (DEFINER = ... del testo ignorato: darlo a un altro utente
     // sarebbe un modo di prendersi i suoi permessi)
     if (stmt->type == NODE_EVENT && stmt->event.op == 0) sv_strlcpy(stmt->event.definer, sizeof(stmt->event.definer), g_session_user);
@@ -47,6 +111,10 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         // shop.prodotto JOIN uni.esame: gli stessi permessi su ogni database nominato
         for (int i = 0; i < stmt->nqual_dbs; i++)
             if (!auth_check(g_session_user, stmt, stmt->qual_dbs[i], err, sizeof(err))) return result_error(err);
+        // MAX_QUERIES / MAX_UPDATES_PER_HOUR (P4.29): una volta per statement di primo livello
+        if (g_lock_depth == TOP_DEPTH && !auth_count_stmt(g_session_user, stmt->type != NODE_SELECT && stmt->type != NODE_SHOW &&
+                                                          stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN, err, sizeof(err)))
+            return result_error(err);
     }
     // SELECT GET_LOCK('nome', secondi): l'attesa qui, fuori dal motore come per i lock delle tabelle (AUD-8); la SELECT
     // restituisce poi il risultato deciso (1 preso, 0 scaduto). Dentro una query più grande GET_LOCK non aspetta
@@ -99,6 +167,32 @@ QueryResult* exec_one_in(ASTNode* stmt) {
             if (why) { db_result_free(result); result = result_error(why); }
             else executor_set_event_scheduler(stmt->set_evsched == 1);
         }
+        if (stmt->set_walarch_mb != -1 && result && result->success) {        // P4.4: prima del limite, poi ON lo usa
+            char why[200] = "";
+            if (g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change wal_archive_max_mb");
+            else if (!db_wal_archive_set_mb(stmt->set_walarch_mb == -2 ? 0 : stmt->set_walarch_mb, why, sizeof(why)) && !why[0])
+                snprintf(why, sizeof(why), "cannot change wal_archive_max_mb");
+            if (why[0]) { db_result_free(result); result = result_error(why); }
+        }
+        if (stmt->set_walarch != -1 && result && result->success) {           // P4.4: SET GLOBAL wal_archive
+            char why[200] = "";
+            if (stmt->set_walarch == -2) snprintf(why, sizeof(why), "wal_archive must be ON or OFF");
+            else if (g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change wal_archive");
+            else if (!db_wal_archive_set(stmt->set_walarch == 1, why, sizeof(why)) && !why[0])
+                snprintf(why, sizeof(why), "cannot change wal_archive");
+            if (why[0]) { db_result_free(result); result = result_error(why); }
+        }
+        if (stmt->set_logbin != -1 && result && result->success) {            // P4.4 fase 3: SET GLOBAL log_bin
+            char why[200] = "";
+            if (stmt->set_logbin == -2) snprintf(why, sizeof(why), "log_bin must be ON or OFF");
+            else if (g_session_user[0] && !auth_is_admin(g_session_user))
+                snprintf(why, sizeof(why), "Access denied: only administrators can change log_bin");
+            else if (!db_log_bin_set(stmt->set_logbin == 1, why, sizeof(why)) && !why[0])
+                snprintf(why, sizeof(why), "cannot change log_bin");
+            if (why[0]) { db_result_free(result); result = result_error(why); }
+        }
         if (stmt->set_iso != -1 && result && result->success) {                // livello di isolamento (P1.19)
             char why[160] = "";
             if (stmt->set_iso == -2)
@@ -112,19 +206,19 @@ QueryResult* exec_one_in(ASTNode* stmt) {
             else g_iso_global = stmt->set_iso;               // come MySQL: non cambia la sessione corrente
             if (why[0]) { db_result_free(result); result = result_error(why); }
         }
-    } else if (stmt->type == NODE_BEGIN) {
-        result = db_begin() ? result_ok(0) : result_error("Failed to begin transaction");
-    } else if (stmt->type == NODE_COMMIT) {
-        // senza transazione aperta è un OK, come in MySQL (i dump finiscono spesso con COMMIT)
-        result = !g_db.exec_ctx.tx_id || db_commit() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
-    } else if (stmt->type == NODE_ROLLBACK && stmt->rollback_to.name[0] == 0) {
-        result = !g_db.exec_ctx.tx_id || db_rollback() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to rollback");
+    } else if (is_tx_control(stmt)) {
+        result = tx_control(stmt);
     } else if (stmt->type == NODE_TABLE_MAINT) {
         result = exec_table_maint(stmt);
     } else if (stmt->type == NODE_BACKUP) {
         char err[600];
         result = backup_target_ok(stmt->backup.path, err, sizeof(err)) && db_backup_impl(stmt->backup.path, err, sizeof(err))
                  ? result_ok(0) : result_error(err);
+    } else if (stmt->type == NODE_RESTORE) {
+        result = exec_restore(stmt);
+        log0 = -1;                                   // il log di prima non c'è più (e, se non è ripartito, il motore)
+    } else if (stmt->type == NODE_PURGE_LOGS) {
+        result = exec_purge_logs(stmt);
     } else if (stmt->type == NODE_VACUUM) {
         int freed = 0;
         bool full = stmt->delete_stmt.num_targets == 1;
@@ -133,10 +227,6 @@ QueryResult* exec_one_in(ASTNode* stmt) {
     } else if (stmt->type == NODE_CHECKPOINT) {
         trees_write();                                    // indici su disco (P1.6)
         result = do_checkpoint() ? result_ok(0) : result_error("Checkpoint failed");   // anche con transazioni aperte (P1.1)
-    } else if (stmt->type == NODE_SAVEPOINT) {
-        result = db_savepoint(stmt->savepoint.name) ? result_ok(0) : result_error("Failed to set savepoint");
-    } else if (stmt->type == NODE_ROLLBACK_TO) {
-        result = db_rollback_to(stmt->rollback_to.name) ? result_ok(0) : result_error(io_failed() ? io_failed_msg() : "Failed to rollback to savepoint");
     } else if (stmt->type == NODE_SELECT) {
         // sola lettura: interrompibile a metà
         atomic_store(&g_read_running, 1);
@@ -167,12 +257,19 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         }
         g_uq.on = false;
     }
+    if (stmt->discard && result && result->success) { db_result_free(result); result = result_ok(0); }   // DO expr
     // DDL (o procedure, che possono contenerne) dentro una transazione: il suo ROLLBACK invalida tutta la cache
     if (g_db.exec_ctx.tx_id && stmt->type != NODE_SELECT && stmt->type != NODE_INSERT && stmt->type != NODE_UPDATE &&
         stmt->type != NODE_DELETE && stmt->type != NODE_MERGE && stmt->type != NODE_SET && stmt->type != NODE_SHOW &&
         stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN && stmt->type != NODE_SAVEPOINT &&
         stmt->type != NODE_ROLLBACK_TO && stmt->type != NODE_BEGIN && stmt->type != NODE_USE &&
         stmt->type != NODE_LOAD_DATA) g_tx_ddl = true;
+    // (P4.4) i record di uno statement in autocommit non hanno un COMMIT: l'istante alla fine dice al ripristino
+    // a un istante fin dove arriva lo statement (solo con l'archivio del log acceso)
+    if (log0 >= 0 && !g_db.exec_ctx.tx_id && g_db.wal && !io_failed() && wal_size(g_db.wal) != log0) {
+        int64_t now_us = db_now_us();
+        wal_write(g_db.wal, LOG_TIME, 0, 0, (SVRID){0, 0}, (const uint8_t*)&now_us, 8, NULL, 0);
+    }
     // scrittura in autocommit: su disco secondo synchronous
     if (result && result->success && !g_db.exec_ctx.tx_id && g_db.wal && g_db.wal->unsynced && !io_failed() &&
         stmt->type != NODE_SELECT && stmt->type != NODE_SHOW && stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN) {

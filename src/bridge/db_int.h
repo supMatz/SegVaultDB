@@ -17,6 +17,7 @@
 #include "../query/executor.h"
 #include "../tx/transaction.h"
 #include "../tx/wal.h"
+#include "../tx/binlog.h"
 #include "platform_compat.h"
 #include <stdio.h>
 #include <string.h>
@@ -81,11 +82,12 @@ typedef struct { uint8_t* bits; uint32_t n; } TreeMarks;
 // lock X sui valori UNIQUE delle righe cancellate (uq_lock_deleted), così chi reinserisce quei valori aspetta l'esito
 typedef struct { bool on; int db; char lk_table[SV_MAX_NAME_LEN]; char table[SV_MAX_NAME_LEN]; char dbname[SV_MAX_NAME_LEN]; } UqPending;
 typedef struct { QueryResult* r; int cap; } MaintOut;
-typedef struct { char name[SV_MAX_NAME_LEN]; int64_t offset; uint64_t chg_seq; } SavepointRec;
+typedef struct { char name[SV_MAX_NAME_LEN]; int64_t offset; uint64_t chg_seq; size_t bl_mark; } SavepointRec;
 struct DbSession {
     bool         fk_off;            // SET FOREIGN_KEY_CHECKS = 0 in questa sessione
     UserVars*    uvars;             // variabili @x della sessione
     int          cur_db;            // indice nel catalogo (-1 = nessuno)
+    char         cur_db_name[SV_MAX_NAME_LEN];   // il suo nome: l'indice vale solo se lì c'è ancora lui (sess_db)
     uint64_t     tx_id;
     SavepointRec sp[64];
     int          nsp;
@@ -100,6 +102,7 @@ struct DbSession {
     bool         rr_on;             // vista REPEATABLE READ della transazione (rr_install): inizio, contatori
     uint64_t     rr_S;
     unsigned     rr_epoch, rr_losses;
+    BlTx*        bl;                // righe della transazione per il binlog (P4.4), scritte al COMMIT
 };
 // (database, tabella) delle modifiche: un id piccolo invece di due nomi copiati in ogni voce (184 -> 56 byte
 // per riga modificata); l'elenco degli id si svuota quando non ci sono più modifiche in sospeso
@@ -300,6 +303,7 @@ bool page_guard(uint32_t pid);
 uint64_t owner_tx(const void* owner);
 long long named_lock_hook(int op, const char* name);
 void maybe_checkpoint(void);
+bool checkpoint_due(void);                      // (P1.23) la corsia di scrittura cede alla via normale quando la manutenzione è dovuta
 bool log_durable(uint64_t* epoch_out);
 bool locking_read(const TokenList* tl);
 const void* lock_owner(void);
@@ -336,12 +340,13 @@ extern atomic_int g_read_running;
 extern atomic_int g_rd_waiting;           // lettori fermi davanti al lock del motore;
 extern int g_open_tx;                     // transazioni aperte, di tutte le sessioni (con il lock del motore);
 extern int g_num_savepoints;
+extern BlTx* g_bl_tx;                   // righe per il binlog della sessione attiva (P4.4)
 extern _Thread_local int g_nsnaps;
 extern int       g_nended;                       // voci di transazioni finite ancora nell'elenco (g_ry_live);
 extern int g_lock_wait_ms;
 extern _Thread_local int g_lock_safe;     // > 0: chi prende il motore fa solo cose sicure (o le controlla dopo);
 extern _Thread_local int g_lock_depth;
-extern double g_last_sync;
+extern _Atomic double g_last_sync;
 extern bool g_iso_next_fresh;           // appena impostato: lo statement SET stesso non lo consuma;
 extern int  g_iso_next;
 extern int  g_iso_global;
@@ -369,6 +374,10 @@ QueryResult* exec_table_maint(ASTNode* stmt);
 QueryResult* exec_one_in(ASTNode* stmt);
 QueryResult* exec_one(ASTNode* stmt);
 QueryResult* exec_atomic(ASTNode* stmt);
+bool         is_tx_control(const ASTNode* st);
+QueryResult* routine_tx(const ASTNode* stmt);                    // COMMIT / ROLLBACK / ... dentro una procedura
+QueryResult* routine_dyn(ExecCtx* ctx, const char* text);        // PREPARE / EXECUTE / DEALLOCATE dentro una procedura
+extern _Thread_local int g_call_wrap, g_call_sp_before;   // CALL atomica: 1 transazione sua, 2 savepoint (routine_tx)
 void ev_ensure_thread(void);
 void engine_step_out(void (*fn)(void*), void* arg);
 bool do_vacuum_full(int* freed);
@@ -382,6 +391,14 @@ void db_lock_api(void);
 void db_lock(void);
 bool db_init_impl(const char* data_directory);
 bool db_backup_impl(const char* dir, char* err, size_t errn);
+bool db_restore_impl(const char* dir, char* err, size_t errn);                      // RESTORE FROM 'dir' (motore preso)
+bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t errn); // ... UNTIL 'istante' (P4.4)
+QueryResult* exec_purge_logs(const ASTNode* stmt);                                 // PURGE BINARY LOGS, RESET MASTER
+bool db_wal_archive_set_mb(long long mb, char* err, size_t errn);   // SET GLOBAL wal_archive_max_mb (P4.4)
+int64_t db_now_us(void);          // microsecondi UTC dall'epoca (istanti di COMMIT e DDL nel log, P4.4)
+bool db_wal_archive_set(bool on, char* err, size_t errn);   // SET GLOBAL wal_archive (P4.4)
+bool db_log_bin_set(bool on, char* err, size_t errn);      // SET GLOBAL log_bin (P4.4 fase 3)
+void db_wal_archive_load(const char* data_dir);               // archivio acceso se c'è <dati>/wal-archive/max_mb
 const char* cur_db_name(void);
 int ctab_id(const char* db, const char* table, bool create);
 uint64_t chg_seq_now(void);
@@ -391,5 +408,22 @@ int cat_save(void);
 int cache_frames(long mb);
 bool backup_target_ok(const char* dir, char* err, size_t errn);
 extern const char* const ISO_NAMES[];
+
+void lane_mx_init(void);                              // strisce delle corsie (db_session_rw.c)
+// condivisi fra db_api.c e db_session_rw.c (vie di lettura e corsie di scrittura, P3.17)
+extern _Thread_local bool g_ro_wait_stmt;
+extern _Thread_local int g_rd_depth;
+extern uint64_t g_engine_gen;
+extern int g_npf;
+bool db_rd_lock(void);
+void db_rd_unlock(bool taken);
+bool phase_d_try(void);
+void phase_d_exit(void);
+int gc_fsync_fd(int fd);
+int session_db_index(const DbSession* s);
+extern uint64_t g_schema_gen;
+extern unsigned long long g_prep_runs;
+bool prep_parse(DbPrepared* p);
+bool prep_bind(ASTExpr* e, const char* lit);
 
 #endif

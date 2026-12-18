@@ -374,7 +374,8 @@ static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* 
                 break;
             }
             case 2:                                              // COLUMNS
-                for (int c = 0; c < tb->num_columns; c++) is_column_row(b, sch, tb->name, tb, &tb->columns[c], c + 1, is_colkey(tb, c));
+                for (int c = 0; c < tb->num_columns; c++)
+                    if (!(tb->columns[c].flags & COLF_HIDDEN)) is_column_row(b, sch, tb->name, tb, &tb->columns[c], c + 1, is_colkey(tb, c));
                 break;
             case 3: {                                            // STATISTICS
                 // chiave primaria e UNIQUE (vincoli), poi gli indici
@@ -401,7 +402,7 @@ static void is_table_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char* 
                         isb_s(b, ix->name); isb_i(b, j + 1); isb_s(b, cn); isb_s(b, ix->fulltext ? NULL : "A");
                         isb_i(b, (long long)tb->num_rows); isb_null(b); isb_null(b);
                         isb_s(b, ci >= 0 && tb->columns[ci].nullable ? "YES" : ""); isb_s(b, ix->fulltext == 2 ? "SPATIAL" : ix->fulltext ? "FULLTEXT" : "BTREE");
-                        isb_s(b, ""); isb_s(b, ""); isb_s(b, "YES"); isb_null(b);
+                        isb_s(b, ""); isb_s(b, ""); isb_s(b, ix->invisible ? "NO" : "YES"); isb_null(b);
                         isb_end(b);
                     }
                 }
@@ -665,7 +666,7 @@ static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char*
                 if (k == 3) { isb_s(b, ""); continue; }                       // SQL_MODE (dopo INTERVAL_FIELD)
                 if (!T6[k]) { isb_null(b); continue; }
                 time_t t = (time_t)T6[k];
-                struct tm tm;
+                struct tm tm = {0};
 #ifdef _WIN32
                 localtime_s(&tm, &t);
 #else
@@ -680,7 +681,7 @@ static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char*
             for (int k = 0; k < 3; k++) {
                 if (!T3[k]) { isb_null(b); continue; }
                 time_t t = (time_t)T3[k];
-                struct tm tm;
+                struct tm tm = {0};
 #ifdef _WIN32
                 localtime_s(&tm, &t);
 #else
@@ -765,6 +766,8 @@ static void is_fixed_rows(ExecCtx* x, ISB* b, int ti) {
             if (!strcmp(SYSVARS[i][0], "transaction_isolation") || !strcmp(SYSVARS[i][0], "tx_isolation"))
                 v = db_isolation(!strcmp(IS_TABLES[ti].name, "GLOBAL_VARIABLES"));
             else if (!strcmp(SYSVARS[i][0], "sql_mode")) v = sql_mode_value();
+            else if (!strcmp(SYSVARS[i][0], "server_uuid")) v = db_server_uuid();
+            else if (!strcmp(SYSVARS[i][0], "log_bin")) v = db_log_bin_on() ? "1" : "0";
             else if (!strcmp(SYSVARS[i][0], "warning_count")) { static _Thread_local char w[24]; snprintf(w, sizeof w, "%d", executor_warning_count()); v = w; }
             isb_row(b); isb_s(b, SYSVARS[i][0]); isb_s(b, v); isb_end(b);
         }
@@ -849,7 +852,7 @@ static void is_priv_rows(ExecCtx* x, ISB* b, int ti) {
     if (pk) {
         bool all = !x->user || !x->user[0] || auth_is_admin(x->user);
         if (pk == 1 && (!x->user || !x->user[0]))
-            for (int k = 0; k < 7 && b->ok; k++) {
+            for (int k = 0; k < AUTH_NPRIVS && b->ok; k++) {
                 isb_row(b); isb_s(b, "'root'@'localhost'"); isb_s(b, "def"); isb_s(b, auth_priv_name(1u << k)); isb_s(b, "YES"); isb_end(b);
             }
         for (int u = 0; u < auth_user_count() && b->ok; u++) {
@@ -865,7 +868,7 @@ static void is_priv_rows(ExecCtx* x, ISB* b, int ti) {
                 if (!auth_grant_at(un, g, gdb, gtb, &pv)) continue;
                 int kind = !strcmp(gdb, "*") ? 1 : !strcmp(gtb, "*") ? 2 : 3;
                 if (kind != pk) continue;
-                for (int k = 0; k < 7 && b->ok; k++) {
+                for (int k = 0; k < AUTH_NPRIVS && b->ok; k++) {
                     if (!(pv & (1u << k))) continue;
                     isb_row(b); isb_s(b, grantee); isb_s(b, "def");
                     if (pk >= 2) isb_s(b, gdb);

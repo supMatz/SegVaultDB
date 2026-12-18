@@ -20,6 +20,7 @@ defaults:
 
 jobs:
   dist:
+    timeout-minutes: 150         # la build 1.10.0 ha superato i 70 minuti
     runs-on: ubuntu-24.04          # glibc 2.39: gli eseguibili Linux girano su glibc 2.38+ come documentato
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,10 +32,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libx11-dev libxft-dev libxrender-dev libfontconfig1-dev \
-            mingw-w64 libarchive-tools
+            mingw-w64 libarchive-tools php-cgi
 
       - name: Build and test
         run: make -j"$(nproc)" all && make test
+
+      - name: Sanitizers and size limits (P3.20, no assets from a commit that fails them)
+        run: make check-sizes test-asan test-tsan
 
       - name: Package (dist/)
         run: make -j"$(nproc)" dist
@@ -44,5 +48,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "SegVault ${TAG#v}" --notes "SegVault ${TAG#v}"
+          NOTES="docs/release-notes-$TAG.md"
+          if [ -f "$NOTES" ]; then
+            python3 tools/release_notes.py "$NOTES" "$TAG" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ -f "$NOTES" ]; then gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"; fi
+          elif [ -f "$NOTES" ]; then
+            gh release create "$TAG" --title "SegVault ${TAG#v}" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" --title "SegVault ${TAG#v}" --generate-notes
+          fi
           gh release upload "$TAG" dist/* --clobber

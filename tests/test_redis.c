@@ -175,6 +175,11 @@ int main(void) {
           eq(&in, "ZREVRANGE z 0 0", "[c]") && eq(&in, "ZRANGEBYSCORE z (1 +inf LIMIT 0 1", "[b]") && eq(&in, "ZSCORE z c", "3") &&
           eq(&in, "ZINCRBY z 10 a", "11") && eq(&in, "ZRANK z a", "2") && eq(&in, "ZREMRANGEBYSCORE z -inf 2", "1") && eq(&in, "ZCARD z", "2"),
           "sorted sets");
+    // P3.19 (fuzz resp): un comando senza argomenti su un insieme che c'è perdeva la copia ordinata; LIMIT negativo
+    // leggeva fuori dall'array
+    CHECK(eq(&in, "ZRANGE z 0", "-ERR wrong number of arguments for 'ZRANGE' command") && eq(&in, "ZRANK z", "-ERR wrong number of arguments for 'ZRANK' command") &&
+          eq(&in, "ZRANGEBYSCORE z -inf +inf LIMIT -1 5", "[]") && eq(&in, "ZRANGEBYSCORE z -inf +inf LIMIT 1 9223372036854775807", "[a]") &&
+          eq(&in, "ZRANGEBYSCORE z -inf +inf LIMIT 9223372036854775807 1", "[]"), "sorted sets: missing arguments and odd LIMITs");
     // KEYS / SCAN / SELECT
     CHECK(eq(&in, "KEYS k*", "[k1,k2]") || eq(&in, "KEYS k*", "[k2,k1]"), "KEYS");
     q(&in, "SCAN 0 MATCH k* COUNT 1000", out, sizeof(out));

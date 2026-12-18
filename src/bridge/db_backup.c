@@ -3,6 +3,7 @@ SCOPO: BACKUP / ripristino della cartella dei dati e cartelle che lo statement B
        Diviso da db_api.c (CR-M6); tipi e funzioni comuni in db_int.h.
 */
 #include "db_int.h"
+#include <sys/time.h>
 
 // ── BACKUP / ripristino ─────────────────────────────────────────
 // Un backup è una cartella di dati completa (si apre direttamente con segvault o segvault-server):
@@ -71,12 +72,257 @@ bool db_backup_impl(const char* dir, char* err, size_t errn) {
     if (!do_checkpoint()) { snprintf(err, errn, "Checkpoint failed"); return false; }
     free_list_save();
     sv_fsync(g_db.db_fd);
-    return bk_copy_dir(g_db.data_dir, dir, err, errn);
+    if (!bk_copy_dir(g_db.data_dir, dir, err, errn)) return false;
+    // P4.4: da dove riparte il log dopo questo backup e quando: il ripristino a un istante rifà l'archivio da qui
+    char w[700];
+    snprintf(w, sizeof(w), "%.600s" SV_PATH_SEP "wal-start.lsn", dir);
+    FILE* f = fopen(w, "w");
+    if (!f || fprintf(f, "%lld %lld\n", (long long)wal_size(g_db.wal), (long long)db_now_us()) < 0) {
+        if (f) fclose(f);
+        snprintf(err, errn, "cannot write %.400s", w);
+        return false;
+    }
+    if (fclose(f) != 0) { snprintf(err, errn, "cannot write %.400s", w); return false; }
+    return true;
 }
 
 bool db_init_impl(const char* data_directory);
 
-static bool db_restore_impl(const char* dir, char* err, size_t errn) {
+// ── archivio del log e ripristino a un istante (P4.4) ──────────────
+// SET GLOBAL wal_archive = ON crea <dati>/wal-archive con il file max_mb (limite dell'archivio in MB): da lì
+// ogni log svuotato o eliminato viene copiato nell'archivio (wal.c: archive_log). Un backup fatto con l'archivio
+// acceso più i segmenti archiviati dopo permettono di ricostruire i dati a un istante qualsiasi successivo.
+int64_t db_now_us(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+}
+
+static void arch_path(const char* data_dir, char* out, size_t n) {
+    snprintf(out, n, "%.560s" SV_PATH_SEP "wal-archive", data_dir);
+}
+
+void db_wal_archive_load(const char* data_dir) {
+    char d[600], m[640];
+    arch_path(data_dir, d, sizeof(d));
+    snprintf(m, sizeof(m), "%s" SV_PATH_SEP "max_mb", d);
+    FILE* f = fopen(m, "r");
+    long long mb = 0;
+    if (f) {
+        if (fscanf(f, "%lld", &mb) != 1 || mb <= 0) mb = 1024;
+        fclose(f);
+        wal_set_archive(d, (int64_t)mb << 20);
+    } else wal_set_archive(NULL, 0);
+}
+
+static bool arch_enable(const char* data_dir, long long mb) {
+    char d[600], m[640];
+    arch_path(data_dir, d, sizeof(d));
+    sv_mkdir(d);
+    snprintf(m, sizeof(m), "%s" SV_PATH_SEP "max_mb", d);
+    FILE* f = fopen(m, "w");
+    if (!f) return false;
+    bool ok = fprintf(f, "%lld\n", mb) > 0;
+    if (fclose(f) != 0) ok = false;
+    if (ok) wal_set_archive(d, (int64_t)mb << 20);
+    return ok;
+}
+
+// SET GLOBAL wal_archive_max_mb: il limite dell'archivio acceso (riscritto in max_mb), o di quello che si accenderà
+static long long g_arch_mb = 1024;
+
+bool db_wal_archive_set_mb(long long mb, char* err, size_t errn) {
+    if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
+    if (mb < 1 || mb > (1LL << 24)) { snprintf(err, errn, "wal_archive_max_mb is a number of megabytes (1 to 16777216)"); return false; }
+    if (wal_archive_dir() && !arch_enable(g_db.data_dir, mb)) { snprintf(err, errn, "cannot write the WAL archive limit"); return false; }
+    g_arch_mb = mb;
+    return true;
+}
+
+bool db_wal_archive_on(void) { return wal_archive_dir() != NULL; }
+
+long long db_wal_archive_mb(void) {
+    int64_t m = wal_archive_max();
+    return m > 0 ? (long long)(m >> 20) : g_arch_mb;
+}
+
+bool db_wal_archive_set(bool on, char* err, size_t errn) {
+    if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
+    if (on) {
+        if (wal_archive_dir()) return true;
+        if (!arch_enable(g_db.data_dir, g_arch_mb)) { snprintf(err, errn, "cannot create the WAL archive folder"); return false; }
+        return true;
+    }
+    char d[600], m[640];
+    arch_path(g_db.data_dir, d, sizeof(d));
+    snprintf(m, sizeof(m), "%s" SV_PATH_SEP "max_mb", d);
+    remove(m);                                            // i segmenti restano: li toglie chi vuole
+    wal_set_archive(NULL, 0);
+    return true;
+}
+
+bool db_log_bin_on(void) { return bl_enabled(); }
+const char* db_server_uuid(void) { return bl_server_uuid(); }
+
+bool db_log_bin_set(bool on, char* err, size_t errn) {   // P4.4 fase 3: SET GLOBAL log_bin
+    if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
+    return bl_set_enabled(on, err, errn);
+}
+
+// l'archivio attuale va in <keep>/wal-archive-<istante> (dopo un ripristino gli LSN ricominciano da quelli del
+// backup: i segmenti vecchi si confonderebbero con i nuovi); se era acceso se ne apre uno nuovo, vuoto
+static void arch_set_aside(const char* data_dir, const char* keep) {
+    char d[600], m[640], to[700];
+    arch_path(data_dir, d, sizeof(d));
+    snprintf(m, sizeof(m), "%s" SV_PATH_SEP "max_mb", d);
+    long long mb = 0;
+    FILE* f = fopen(m, "r");
+    if (f) {
+        if (fscanf(f, "%lld", &mb) != 1 || mb <= 0) mb = 1024;
+        fclose(f);
+    }
+    wal_set_archive(NULL, 0);
+    snprintf(to, sizeof(to), "%.600s" SV_PATH_SEP "wal-archive-%lld", keep, (long long)db_now_us());
+    if (rename(d, to) != 0 && errno != ENOENT)
+        fprintf(stderr, "[SegVault] cannot move the WAL archive %s aside\n", d);
+    if (mb > 0) arch_enable(data_dir, mb);
+}
+
+// 'YYYY-MM-DD HH:MM:SS[.ffffff]' (ora locale) -> microsecondi UTC
+static bool parse_when(const char* s, int64_t* us) {
+    int Y, M, D, h, mi, sec, n = 0;
+    if (!s || sscanf(s, "%d-%d-%d %d:%d:%d%n", &Y, &M, &D, &h, &mi, &sec, &n) != 6) return false;
+    int64_t frac = 0;
+    const char* p = s + n;
+    if (*p == '.') {
+        int digits = 0;
+        for (p++; *p >= '0' && *p <= '9'; p++)
+            if (digits < 6) { frac = frac * 10 + (*p - '0'); digits++; }
+        if (!digits) return false;
+        while (digits++ < 6) frac *= 10;
+    }
+    while (*p == ' ') p++;
+    if (*p || M < 1 || M > 12 || D < 1 || D > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 60) return false;
+    struct tm tm = {0};
+    tm.tm_year = Y - 1900; tm.tm_mon = M - 1; tm.tm_mday = D;
+    tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = sec; tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    if (t == (time_t)-1) return false;
+    *us = (int64_t)t * 1000000 + frac;
+    return true;
+}
+
+// PURGE {BINARY|MASTER} LOGS TO 'file' | BEFORE espr, RESET MASTER (P4.31)
+QueryResult* exec_purge_logs(const ASTNode* stmt) {
+    char err[300] = "";
+    if (stmt->purge.reset) return bl_reset(err, sizeof(err)) ? result_ok(0) : result_error(err);
+    if (stmt->purge.to[0]) return bl_purge(stmt->purge.to, 0, err, sizeof(err)) ? result_ok(0) : result_error(err);
+    g_db.exec_ctx.priv_off++;                         // espressione dell'utente, i permessi sono già di un admin
+    QueryResult* r = executor_run(&g_db.exec_ctx, (ASTNode*)stmt->purge.before);
+    g_db.exec_ctx.priv_off--;
+    int64_t us = 0;
+    bool ok = r && r->success && r->num_rows == 1 && r->num_cols == 1 && !r->rows[0].cells[0].is_null
+              && parse_when(r->rows[0].cells[0].value, &us);
+    if (!ok) snprintf(err, sizeof(err), "%.250s", r && !r->success ? r->error : "Incorrect DATETIME value in PURGE ... BEFORE");
+    db_result_free(r);
+    if (!ok) return result_error(err);
+    return bl_purge(NULL, us, err, sizeof(err)) ? result_ok(0) : result_error(err);
+}
+
+// alberi degli indici su disco via dal catalogo (le loro pagine non sono nel log: dopo il ripristino potrebbero
+// contenere altro). Le pagine restano occupate finché VACUUM non le recupera
+static bool cat_drop_trees(const char* cat_path) {
+    Catalog* c = catalog_load(cat_path);
+    if (!c) return false;
+    for (int d = 0; d < c->num_databases; d++)
+        for (int t = 0; t < c->databases[d].num_tables; t++) {
+            TableSchema* ts = c->databases[d].tables[t];
+            ts->ntrees = 0;
+            ts->tail_page = ts->tail_root = 0;
+        }
+    bool ok = catalog_save(c, cat_path) == SV_OK;
+    catalog_free(c);
+    return ok;
+}
+
+// i dati come erano all'istante when: backup in dir (fatto con l'archivio acceso), poi i record dell'archivio
+// fino all'ultimo COMMIT / DDL non successivo a when; le transazioni ancora aperte a quel punto si annullano.
+// Utenti e sequenze restano quelli attuali; i dati di prima vanno in <dati>/before-restore
+bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t errn) {
+    if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
+    if (g_open_tx > 0) { snprintf(err, errn, "Restore is not allowed while a transaction is open"); return false; }
+    if (!dir || !bk_has_data(dir)) { snprintf(err, errn, "%.300s is not a SegVault backup (segvault.db missing)", dir ? dir : ""); return false; }
+    if (!strcmp(dir, g_db.data_dir)) { snprintf(err, errn, "That is the data folder itself"); return false; }
+    int64_t until = 0;
+    if (!parse_when(when, &until)) { snprintf(err, errn, "Invalid point in time '%.100s' (use 'YYYY-MM-DD HH:MM:SS')", when ? when : ""); return false; }
+    char sp[700];
+    snprintf(sp, sizeof(sp), "%.600s" SV_PATH_SEP "wal-start.lsn", dir);
+    FILE* f = fopen(sp, "r");
+    long long from = 0, taken = 0;
+    bool have = f && fscanf(f, "%lld %lld", &from, &taken) == 2 && from > 0;
+    if (f) fclose(f);
+    if (!have) { snprintf(err, errn, "%.300s has no wal-start.lsn: it was not made by BACKUP of this version", dir); return false; }
+    if (until < taken) { snprintf(err, errn, "The point in time is before the backup was taken"); return false; }
+    char ad[600];
+    arch_path(g_db.data_dir, ad, sizeof(ad));
+    if (!do_checkpoint()) { snprintf(err, errn, "Checkpoint failed"); return false; }   // il log attuale va nell'archivio
+    free_list_save();
+    sv_fsync(g_db.db_fd);
+    char dd[512], keep[600], pitr[700];
+    sv_strlcpy(dd, sizeof(dd), g_db.data_dir);
+    snprintf(keep, sizeof(keep), "%.560s" SV_PATH_SEP "before-restore", dd);
+    snprintf(pitr, sizeof(pitr), "%.600s" SV_PATH_SEP "segvault.wal.pitr", dd);
+    if (wal_archive_build(ad, (int64_t)from, until, pitr, err, errn) != SV_OK) return false;
+    sv_mkdir(keep);
+    if (!bk_copy_dir(dd, keep, err, errn)) { remove(pitr); return false; }
+    db_shutdown_impl();
+    wal_set_archive(NULL, 0);                             // il recupero qui sotto non archivia il log rifatto
+    bool ok = true;
+    char db_p[700], cat_p[700], log_p[700];
+    snprintf(db_p, sizeof(db_p), "%s" SV_PATH_SEP "segvault.db", dd);
+    snprintf(cat_p, sizeof(cat_p), "%s" SV_PATH_SEP "segvault.cat", dd);
+    snprintf(log_p, sizeof(log_p), "%s" SV_PATH_SEP "segvault.wal", dd);
+    for (int i = 0; ok && i < 3; i++) {                   // pagine, catalogo, pagine libere (utenti e sequenze no)
+        char a[700], b[700];
+        snprintf(a, sizeof(a), "%.600s" SV_PATH_SEP "%s", dir, BK_FILES[i]);
+        snprintf(b, sizeof(b), "%.600s" SV_PATH_SEP "%s", dd, BK_FILES[i]);
+        ok = bk_copy(a, b, i < 2, err, errn);
+    }
+    if (ok) ok = cat_drop_trees(cat_p);                   // anche prima: una caduta durante il recupero lo rifà
+    if (ok && sv_replace_file(pitr, log_p) != 0) { ok = false; snprintf(err, errn, "cannot put the rebuilt transaction log in place"); }
+    if (ok) {
+        char rerr[400] = "";
+        if (wal_recovery(log_p, db_p, cat_p, rerr, sizeof(rerr)) != SV_OK) {
+            ok = false;
+            snprintf(err, errn, "recovery of the rebuilt log failed: %.300s", rerr[0] ? rerr : "I/O error");
+        }
+    }
+    if (ok) {                                             // il prossimo log riparte oltre gli LSN rifatti
+        int fd = sv_open(db_p, SV_O_RDWR, 0);
+        uint64_t hl = 1;
+        if (fd >= 0) page_header_read(fd, &hl);
+        uint64_t end = (uint64_t)wal_recovery_end_lsn();
+        ok = fd >= 0 && (end <= hl || page_header_write(fd, end) == SV_OK) && sv_fsync(fd) == 0;
+        if (fd >= 0) sv_close(fd);
+        if (ok) ok = cat_drop_trees(cat_p);
+        if (!ok) snprintf(err, errn, "cannot finish the point-in-time restore");
+    }
+    if (ok) arch_set_aside(dd, keep);
+    if (!ok) {                                            // rimette i dati di prima
+        char e2[300];
+        remove(log_p);
+        remove(pitr);
+        bk_copy_dir(keep, dd, e2, sizeof(e2));
+    }
+    db_wal_archive_load(dd);
+    if (!db_init_impl(dd)) {
+        snprintf(err, errn, "Restored files cannot be opened: %.200s (previous data in %.200s)", g_init_error, keep);
+        return false;
+    }
+    return ok;
+}
+
+bool db_restore_impl(const char* dir, char* err, size_t errn) {
     if (!g_db.initialized) { snprintf(err, errn, "Database not initialized"); return false; }
     if (g_open_tx > 0) { snprintf(err, errn, "Restore is not allowed while a transaction is open"); return false; }
     if (!dir || !bk_has_data(dir)) { snprintf(err, errn, "%.300s is not a SegVault backup (segvault.db missing)", dir ? dir : ""); return false; }
@@ -92,6 +338,7 @@ static bool db_restore_impl(const char* dir, char* err, size_t errn) {
     sv_fsync(g_db.db_fd);
     if (!bk_copy_dir(dd, keep, err, errn)) return false;
     db_shutdown_impl();
+    arch_set_aside(dd, keep);                             // l'archivio del log è di un'altra storia
     bool ok = bk_copy_dir(dir, dd, err, errn);
     if (!ok) {                                            // rimette i dati di prima
         char e2[300];
@@ -222,6 +469,14 @@ bool db_restore(const char* dir, char* err, size_t errn) {
     db_lock();
     UNSAFE_BUMP();
     bool r = db_restore_impl(dir, err, errn);
+    db_unlock();
+    return r;
+}
+
+bool db_restore_at(const char* dir, const char* when, char* err, size_t errn) {
+    db_lock();
+    UNSAFE_BUMP();
+    bool r = db_restore_at_impl(dir, when, err, errn);
     db_unlock();
     return r;
 }

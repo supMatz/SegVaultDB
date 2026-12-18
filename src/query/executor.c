@@ -149,7 +149,7 @@ bool default_is_now(const char* d) {
 // ora attuale come testo per una colonna DATE / DATETIME (UTC_TIMESTAMP: in UTC)
 void col_now_text(const char* fn, DataType t, char* out, size_t n) {
     time_t now = time(NULL);
-    struct tm tmv;
+    struct tm tmv = {0};
 #ifdef _WIN32
     if (fn && !strcasecmp(fn, "UTC_TIMESTAMP")) gmtime_s(&tmv, &now); else localtime_s(&tmv, &now);
 #else
@@ -212,6 +212,35 @@ QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n);
 
 // CREATE [TEMPORARY] TABLE: una tabella TEMPORARY creata in una routine sparisce alla fine della CALL
 // più esterna (fuori dalle routine è una tabella normale, da eliminare con DROP)
+static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n);
+
+// KEY con parti (espressione) in CREATE TABLE: passano da CREATE INDEX, che aggiunge le colonne nascoste.
+// NULL se tutto bene, altrimenti l'errore (la tabella va tolta da chi chiama)
+static QueryResult* create_func_keys(ExecCtx* ctx, ASTNode* n) {
+    int auto_n = 0;
+    for (int k = 0; k < n->create_table.num_keys; k++) {
+        TableKeyDef* kd = &n->create_table.keys[k];
+        bool func = false;
+        for (int c = 0; c < kd->ncols; c++) func |= kd->cols[c][0] == FUNC_KEY_MARK;
+        if (!func) continue;
+        ASTNode ci;
+        memset(&ci, 0, sizeof ci);
+        ci.type = NODE_CREATE_INDEX;
+        sv_strlcpy(ci.create_index.table_name, sizeof ci.create_index.table_name, n->create_table.table_name);
+        if (kd->name[0]) sv_strlcpy(ci.create_index.index_name, sizeof ci.create_index.index_name, kd->name);
+        else if (auto_n++) snprintf(ci.create_index.index_name, sizeof ci.create_index.index_name, "functional_index_%d", auto_n);
+        else sv_strlcpy(ci.create_index.index_name, sizeof ci.create_index.index_name, "functional_index");
+        ci.create_index.cols = kd->cols;
+        ci.create_index.ncols = kd->ncols;
+        ci.create_index.fulltext = kd->fulltext;
+        ci.create_index.invisible = kd->invisible;
+        QueryResult* r = exec_create_index(ctx, &ci);                 // shortcut: usa il db corrente, come tutto CREATE TABLE qui
+        if (!r || !r->success) return r ? r : result_error_msg("Out of memory");
+        db_result_free(r);
+    }
+    return NULL;
+}
+
 static QueryResult* exec_create_table(ExecCtx* ctx, ASTNode* n) {
     Database* db = catalog_current_db(ctx->catalog);
     if (!db) return result_error_msg("No database selected");
@@ -228,6 +257,8 @@ static QueryResult* exec_create_table(ExecCtx* ctx, ASTNode* n) {
                    : n->create_table.like_table[0] ? exec_create_table_like(ctx, n)
                    : exec_create_table_impl(ctx, n);
     if (temp && r && r->success) rt_temp_created(db->name, n->create_table.table_name);
+    if (r && r->success && n->create_table.partitioned)
+        executor_warning(1478, "Partitioning is ignored: table '%s' is stored unpartitioned", n->create_table.table_name);
     return r;
 }
 
@@ -442,6 +473,9 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
         // KEY / INDEX / FULLTEXT di MySQL: indici (si cerca con la prima colonna)
         for (int k = 0; k < n->create_table.num_keys && saved->num_indexes < SV_MAX_INDEXES; k++) {
             const TableKeyDef* kd = &n->create_table.keys[k];
+            bool func = false;
+            for (int c = 0; c < kd->ncols; c++) func |= kd->cols[c][0] == FUNC_KEY_MARK;
+            if (func) continue;                                       // le chiavi funzionali vanno dopo, con CREATE INDEX
             bool ok = kd->ncols > 0;
             for (int c = 0; c < kd->ncols && ok; c++) ok = catalog_get_col_index(saved, kd->cols[c]) >= 0;
             if (!ok) {
@@ -458,9 +492,11 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             sv_strlcpy(ix->col_name, sizeof(ix->col_name), kd->cols[0]);
             snprintf(ix->type, sizeof(ix->type), "%s", kd->fulltext == 2 ? "SPATIAL" : "BTREE");
             ix->ncols = (uint8_t)kd->ncols;
-            ix->fulltext = kd->fulltext;
+            ix->fulltext = kd->fulltext; ix->invisible = kd->invisible;
             for (int c = 0; c < kd->ncols; c++) sv_strlcpy(ix->cols[c], sizeof(ix->cols[c]), kd->cols[c]);
         }
+        QueryResult* fr = create_func_keys(ctx, n);
+        if (fr) { catalog_drop_table(ctx->catalog, db->name, n->create_table.table_name); return fr; }
     }
     return result_ok_msg(0);
 }
@@ -852,6 +888,12 @@ static const FuncDef FUNCS[] = {
     { "SOUNDEX", 1, 1 }, { "OVERLAY", 3, 4 }, { "DATE_TRUNC", 2, 2 }, { "DATE_PART", 2, 2 }, { "STARTS_WITH", 2, 2 },
     { "REGEXP_COUNT", 2, 2 }, { "MAKE_SET", 2, 65 }, { "EXPORT_SET", 3, 5 },
     { "NEXTVAL", 1, 1 }, { "CURRVAL", 1, 1 }, { "SETVAL", 2, 3 }, { "LASTVAL", 0, 0 },
+    { "UUID_TO_BIN", 1, 2 }, { "BIN_TO_UUID", 1, 2 }, { "IS_UUID", 1, 1 }, { "INET6_ATON", 1, 1 }, { "INET6_NTOA", 1, 1 },
+    { "IS_IPV4", 1, 1 }, { "IS_IPV6", 1, 1 }, { "AES_ENCRYPT", 2, 3 }, { "AES_DECRYPT", 2, 3 }, { "BIT_COUNT", 1, 1 },
+    { "PERIOD_ADD", 2, 2 }, { "PERIOD_DIFF", 2, 2 }, { "FORMAT_BYTES", 1, 1 }, { "FORMAT_PICO_TIME", 1, 1 },
+    { "GET_FORMAT", 2, 2 }, { "NAME_CONST", 2, 2 }, { "COERCIBILITY", 1, 1 }, { "VALIDATE_PASSWORD_STRENGTH", 1, 1 },
+    { "PASSWORD", 1, 1 }, { "LOAD_FILE", 1, 1 }, { "JSON_VALUE", 2, 2 }, { "JSON_OVERLAPS", 2, 2 },
+    { "RANDOM_BYTES", 1, 1 }, { "BENCHMARK", 2, 2 },
 };
 
 static const FuncDef* find_func(const char* name) {
@@ -864,7 +906,7 @@ static const FuncDef* find_func(const char* name) {
 // (si può valutare più volte sulla stessa riga). Le funzioni dell'utente no: non si sa cosa fanno
 bool func_is_pure(const char* name) {
     static const char* const impure[] = { "RAND", "UUID", "UUID_SHORT", "SLEEP", "SYSDATE", "GET_LOCK", "RELEASE_LOCK",
-        "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "LAST_INSERT_ID", "NEXTVAL", "SETVAL", "__UVAR", "__UASSIGN" };
+        "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "LAST_INSERT_ID", "NEXTVAL", "SETVAL", "RANDOM_BYTES", "BENCHMARK", "LOAD_FILE", "__UVAR", "__UASSIGN" };
     if (!name || !find_func(name)) return false;
     for (size_t i = 0; i < sizeof(impure) / sizeof(impure[0]); i++) if (!strcmp(impure[i], name)) return false;
     return true;
@@ -914,6 +956,11 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
             e->outer = 0;
             e->rt_const = false;
             int s = 0, c = 0;
+            // in HAVING un alias della SELECT vale prima di una colonna con lo stesso nome (MySQL; Connector/J
+            // getTables fa `CASE … END AS TABLE_TYPE … HAVING TABLE_TYPE IN (…)`)
+            if (b->clause && !strcmp(b->clause, "HAVING") && !b->in_agg && !e->table_name[0])
+                for (int k = 0; k < b->nsel; k++)
+                    if (b->sel[k]->alias[0] && !b->sel[k]->alias_auto && !strcasecmp(b->sel[k]->alias, e->col_name)) { e->bound = -(k + 1); return; }
             int r = find_column(b, e->table_name, e->col_name, &s, &c);
             int rk, rc;
             if (r == 1 && !e->table_name[0] && b->plan && plan_joined_copy(b->plan, s, c, &rk, &rc) == JOIN_FULL) {
@@ -996,6 +1043,10 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
             return;
         case EXPR_FUNC: {
             const FuncDef* f = find_func(e->func);
+            if (!f && !strcmp(e->func, "__ROW")) {               // riga a sinistra di IN (SELECT ...): il parser la ammette solo lì
+                for (int i = 0; i < e->nargs; i++) bind_expr(e->args[i], b);
+                return;
+            }
             if (!f) {
                 // funzione definita dall'utente (CREATE FUNCTION) nel database corrente
                 Database* udb = b->x ? catalog_current_db(b->x->catalog) : NULL;
@@ -1035,8 +1086,11 @@ void bind_expr(ASTExpr* e, BindCtx* b) {
                 q->plan = sp;
                 q->plan_free = plan_free_void;
             }
-            if (e->subkind != SUBQ_EXISTS && plan_width((SelectPlan*)q->plan) != 1) {
-                snprintf(msg, sizeof(msg), "The subquery in %s must return exactly one column", b->clause);
+            bool row = e->left && e->left->type == EXPR_FUNC && !strcmp(e->left->func, "__ROW");
+            int want = row ? e->left->nargs : 1;
+            if (e->subkind != SUBQ_EXISTS && plan_width((SelectPlan*)q->plan) != want) {
+                if (row) snprintf(msg, sizeof(msg), "Operand should contain %d column(s)", want);
+                else snprintf(msg, sizeof(msg), "The subquery in %s must return exactly one column", b->clause);
                 bind_error(b, msg);
             }
             return;
@@ -1134,6 +1188,13 @@ bool executor_fk_checks(void) { return g_fk_checks; }
 // impostato una volta da db_init, poi solo letto
 static ExecChangeHook g_change_hook;
 void executor_set_change_hook(ExecChangeHook hook) { g_change_hook = hook; }
+static ExecRowHook g_row_hook;
+void executor_set_row_hook(ExecRowHook hook) { g_row_hook = hook; }
+static void row_notify(ExecCtx* ctx, uint8_t type, const Tuple* newt, const Tuple* oldt, const TableSchema* ts) {
+    if (!g_row_hook) return;
+    Database* db = catalog_current_db(ctx->catalog);
+    g_row_hook(db ? db->name : "", ts, type, newt, oldt);
+}
 
 // true: la riga di prima (old) è passata al registro delle modifiche, che la libererà
 static bool change_notify(ExecCtx* ctx, uint8_t type, RID rid, RID nrid, uint8_t* old, size_t ol, TableSchema* ts) {
@@ -1148,12 +1209,14 @@ void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const T
                         uint8_t* ser, size_t serl) {
     trees_on_write(ctx, ts);                       // gli alberi su disco della tabella non valgono più (P1.6)
     if (!ctx->wal) { free(ser); return; }
+    row_notify(ctx, type, newt, oldt, ts);
     size_t nl = serl, ol = 0;
     uint8_t* ns = ser ? ser : newt ? tuple_serialize((Tuple*)newt, ts, &nl) : NULL;
     uint8_t* os = oldt ? tuple_serialize((Tuple*)oldt, ts, &ol) : NULL;
-    if (wal_write(ctx->wal, type, ctx->tx_id, rid.page_id, (SVRID){rid.page_id, rid.slot_id},
-                  ns, (uint32_t)nl, os, (uint32_t)ol) == SV_OK)
-        bp_note_lsn(ctx->bp, rid.page_id, ctx->wal->last_lsn);      // LSN della pagina (redo, doppia scrittura)
+    int64_t lsn;
+    if (wal_write_at(ctx->wal, type, ctx->tx_id, rid.page_id, (SVRID){rid.page_id, rid.slot_id},
+                     ns, (uint32_t)nl, os, (uint32_t)ol, &lsn) == SV_OK)
+        bp_note_lsn(ctx->bp, rid.page_id, lsn);                     // LSN della pagina (redo, doppia scrittura)
     free(ns);
     if (!change_notify(ctx, type, rid, rid, os, ol, ts)) free(os);   // (la riga di prima passa al registro, senza copia)
 }
@@ -1164,6 +1227,7 @@ static void wal_log(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, cons
 static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts) {
     trees_on_write(ctx, ts);
     if (!ctx->wal) return;
+    row_notify(ctx, LOG_UPDATE_MOVE, newt, oldt, ts);
     size_t nl = 0, ol = 0;
     uint8_t* ns = tuple_serialize((Tuple*)newt, ts, &nl);
     uint8_t* os = tuple_serialize((Tuple*)oldt, ts, &ol);
@@ -1172,10 +1236,11 @@ static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* ne
         memcpy(data, &new_rid.page_id, 4);
         memcpy(data + 4, &new_rid.slot_id, 2);
         memcpy(data + 6, ns, nl);
-        if (wal_write(ctx->wal, LOG_UPDATE_MOVE, ctx->tx_id, old_rid.page_id, (SVRID){old_rid.page_id, old_rid.slot_id},
-                      data, (uint32_t)(nl + 6), os, (uint32_t)ol) == SV_OK) {
-            bp_note_lsn(ctx->bp, old_rid.page_id, ctx->wal->last_lsn);
-            bp_note_lsn(ctx->bp, new_rid.page_id, ctx->wal->last_lsn);
+        int64_t lsn;
+        if (wal_write_at(ctx->wal, LOG_UPDATE_MOVE, ctx->tx_id, old_rid.page_id, (SVRID){old_rid.page_id, old_rid.slot_id},
+                         data, (uint32_t)(nl + 6), os, (uint32_t)ol, &lsn) == SV_OK) {
+            bp_note_lsn(ctx->bp, old_rid.page_id, lsn);
+            bp_note_lsn(ctx->bp, new_rid.page_id, lsn);
         }
     }
     free(data);
@@ -1388,7 +1453,7 @@ const char* cs_cascade(ChangeSet* cs, char* msg, size_t mn) {
                     if (!tuple_key(T, cs->v[i].old, pcols, f->ncols, okey, sizeof(okey))) continue;
                     bool is_del = cs->v[i].nt == NULL;
                     if (!is_del && tuple_key(T, cs->v[i].nt, pcols, f->ncols, nkey, sizeof(nkey)) && !strcmp(okey, nkey)) continue;
-                    int fcols[SV_MAX_KEY_COLS];
+                    int fcols[SV_MAX_KEY_COLS] = {0};
                     for (int k = 0; k < f->ncols; k++) fcols[k] = f->cols[k];
                     MemIndex* cix = mi_get_cols(cs->x, db->name, C, fcols, f->ncols);
                     if (!cix) { fail = "Out of memory (foreign key index)"; break; }
@@ -1489,7 +1554,7 @@ static void fk_message(const TableSchema* C, const Constraint* f, const char* ke
     char shown[200], cols[200];
     snprintf(shown, sizeof(shown), "%.190s", key);
     for (char* p = shown; *p; p++) if (*p == '\x1f') *p = ',';
-    int fc[SV_MAX_KEY_COLS];
+    int fc[SV_MAX_KEY_COLS] = {0};
     for (int k = 0; k < f->ncols; k++) fc[k] = f->cols[k];
     key_cols_text(C, fc, f->ncols, cols, sizeof(cols));
     snprintf(msg, n, "Foreign key '%.40s' is violated: no row of '%.40s' has (%.60s) = (%.60s)", f->name, f->ref_table, cols, shown);
@@ -1611,7 +1676,7 @@ const char* cs_validate(ChangeSet* cs, char* msg, size_t mn) {
             for (int fi = 0; g_fk_checks && fi < T->num_constraints && !fail; fi++) {
                 const Constraint* f = &T->constraints[fi];
                 if (f->kind != CONS_FOREIGN) continue;
-                int fc[SV_MAX_KEY_COLS];
+                int fc[SV_MAX_KEY_COLS] = {0};
                 for (int k = 0; k < f->ncols; k++) fc[k] = f->cols[k];
                 char nkey[KEY_BUF], okey[KEY_BUF];
                 if (!tuple_key(T, ch->nt, fc, f->ncols, nkey, sizeof(nkey))) continue;     // con un NULL: non controllata
@@ -1639,6 +1704,8 @@ void executor_set_yield_hook(void (*fn)(void)) { g_yield_hook = fn; }
 int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail) {
     int direct = 0;
     *fail = NULL;
+    // corsia (P1.23): una sola riga aggiornata, prima di toccare qualcosa
+    if (g_lane && (cs->n > 1 || (cs->n == 1 && !cs->v[0].nt))) { g_lane_bail = true; *fail = "lane"; return 0; }
     for (int i = 0; i < cs->n; i++) {
         if (i && !(i & 63) && g_yield_hook && !cs->x->trig_depth) g_yield_hook();   // (fra una modifica e l'altra)
         Change* ch = &cs->v[i];
@@ -1653,6 +1720,7 @@ int cs_apply(ChangeSet* cs, char* msg, size_t mn, const char** fail) {
         } else {
             RID nrid = ch->rid;
             if (heap_update(hf, ch->rid, ch->nt, T, &nrid) != SV_OK) {
+                if (g_lane_bail) { *fail = "lane"; free(hf); break; }    // niente toccato: si rifà in esclusiva
                 mi_invalidate_table(cs->db->name, T->name);
                 snprintf(msg, mn, "Failed to update row %d of %d (the previous rows were updated)", i + 1, cs->n);
                 *fail = msg;
@@ -1977,25 +2045,30 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
     TableSchema* ts = catalog_get_table(ctx->catalog, db->name, n->create_index.table_name);
     if (!ts) return result_error_msg("Table not found");
 
-    if (catalog_get_col_index(ts, n->create_index.col_name) < 0)
-        return unknown_column_error(n->create_index.col_name, "CREATE INDEX");
-    for (int k = 1; k < n->create_index.ncols; k++)
-        if (catalog_get_col_index(ts, n->create_index.cols[k]) < 0) return unknown_column_error(n->create_index.cols[k], "CREATE INDEX");
+    char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];                  // copia: le parti (espressione) prendono il nome della colonna nascosta
+    int nc = n->create_index.ncols > 0 ? n->create_index.ncols : 1;
+    for (int k = 0; k < nc; k++)
+        sv_strlcpy(cols[k], sizeof(cols[k]), n->create_index.ncols > 0 ? n->create_index.cols[k] : n->create_index.col_name);
+    for (int k = 0; k < nc; k++)
+        if (cols[k][0] != FUNC_KEY_MARK && catalog_get_col_index(ts, cols[k]) < 0) return unknown_column_error(cols[k], "CREATE INDEX");
     for (int i = 0; i < ts->num_indexes; i++)
         if (!strcasecmp(ts->indexes[i].name, n->create_index.index_name))
             return result_error_msg("An index with this name already exists on the table");
     if (ts->num_indexes >= SV_MAX_INDEXES) return result_error_msg("Too many indexes on this table (max 64)");
     if (!sv_name_ok_opt(n->create_index.index_name)) return bad_name_error("index");
+    char msg[300];
+    const char* fail = func_index_columns(ctx, db->name, ts->name, n->create_index.index_name, n->create_index.fulltext, cols, nc, msg, sizeof msg);
+    if (fail) return result_error_msg(fail);
 
     Index idx;
     memset(&idx, 0, sizeof(idx));
     sv_strlcpy(idx.name, sizeof(idx.name), n->create_index.index_name);
-    sv_strlcpy(idx.col_name, sizeof(idx.col_name), n->create_index.col_name);
+    sv_strlcpy(idx.col_name, sizeof(idx.col_name), cols[0]);
     snprintf(idx.type, sizeof(idx.type), "%s", n->create_index.fulltext == 2 ? "SPATIAL" : "BTREE");
-    idx.fulltext = n->create_index.fulltext;
-    if (n->create_index.ncols > 1) {                               // tutte le colonne, come KEY in CREATE TABLE
-        idx.ncols = (uint8_t)n->create_index.ncols;
-        for (int k = 0; k < n->create_index.ncols; k++) sv_strlcpy(idx.cols[k], sizeof(idx.cols[k]), n->create_index.cols[k]);
+    idx.fulltext = n->create_index.fulltext; idx.invisible = n->create_index.invisible;
+    if (nc > 1) {                                                  // tutte le colonne, come KEY in CREATE TABLE
+        idx.ncols = (uint8_t)nc;
+        for (int k = 0; k < nc; k++) sv_strlcpy(idx.cols[k], sizeof(idx.cols[k]), cols[k]);
     }
 
     if (catalog_add_index(ctx->catalog, db->name, n->create_index.table_name, &idx) != SV_OK)
@@ -2014,9 +2087,11 @@ static QueryResult* exec_drop_index(ExecCtx* ctx, ASTNode* n) {
     if (!ts) return result_error_msg("Table not found");
     for (int i = 0; i < ts->num_indexes; i++) {
         if (strcasecmp(ts->indexes[i].name, n->drop_index.index_name) == 0) {
+            Index gone = ts->indexes[i];
             mi_invalidate_table(db->name, ts->name);
             memmove(&ts->indexes[i], &ts->indexes[i+1], (ts->num_indexes - i - 1) * sizeof(Index));
             ts->num_indexes--;
+            func_index_drop_hidden(ctx, db->name, ts->name, &gone);   // le colonne nascoste di un indice funzionale
             return result_ok_msg(0);
         }
     }
@@ -2449,6 +2524,7 @@ static QueryResult* exec_returning(ExecCtx* ctx, ASTNode* stmt) {
             ASTExpr* e = stmt->returning[k];
             if (e->type == EXPR_STAR) {
                 for (int ci = 0; ci < ts->num_columns && nc < SV_MAX_COLUMNS; ci++) {
+                    if (ts->columns[ci].flags & COLF_HIDDEN) continue;
                     ASTExpr* c = sv_calloc(1, sizeof(ASTExpr));
                     if (!c) break;
                     c->type = EXPR_COLUMN;

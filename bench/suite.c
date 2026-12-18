@@ -326,7 +326,7 @@ static void cold(Eng* e, int id, int rows) {
 }
 
 // lettori e scrittori in parallelo: ognuno con la sua connessione (SQLite) o sessione (SegVault)
-typedef struct { Eng* e; int rows; bool writer; atomic_long* done; atomic_int* stop; int tid; } Worker;
+typedef struct { Eng* e; int rows; bool writer; bool own; atomic_long* done; atomic_int* stop; int tid; } Worker;
 
 static void* worker(void* a) {
     Worker* w = a;
@@ -339,20 +339,39 @@ static void* worker(void* a) {
         sqlite3_open(path, &lite);
         sqlite3_busy_timeout(lite, 10000);
         sqlite3_exec(lite, "PRAGMA synchronous = NORMAL", NULL, NULL, NULL);   // vale per connessione
-    } else if (w->writer) ds = db_session_new();
+    } else if (w->writer) {
+        char err[128];
+        ds = db_session_new();
+        db_session_use(ds, "b", NULL, err, sizeof(err));     // una sessione nuova non ha un database corrente
+    }
     long k = 0;
     while (!atomic_load(w->stop)) {
         long i = (k * 7919L + w->tid * 104729L) % w->rows;
-        if (w->writer) snprintf(q, sizeof(q), "UPDATE s SET anno = anno + 1 WHERE id = %ld", i);
+        if (w->writer && w->own) snprintf(q, sizeof(q), "UPDATE w%d SET anno = anno + 1 WHERE id = %ld", w->tid, i % 10000);
+        else if (w->writer) snprintf(q, sizeof(q), "UPDATE s SET anno = anno + 1 WHERE id = %ld", i);
         else snprintf(q, sizeof(q), "SELECT nome FROM s WHERE id = %ld", i);
         bool ok;
         if (lite) ok = sqlite3_exec(lite, q, NULL, NULL, NULL) == SQLITE_OK;
         else if (w->writer) {
+            // prima la corsia di scrittura (P1.23, come fa il server): autocommit su una riga, in parallelo con le
+            // altre tabelle; rifiutato (statement fuori corsia, motore occupato) si passa dalla sessione esclusiva
+            bool refused = false;
+            QueryResult* r = db_session_write(ds, q, NULL, &refused);
+            if (!refused) {
+                ok = r && r->success;
+                db_result_free(r);
+                if (ok) atomic_fetch_add(w->done, 1);
+                k++;
+                continue;
+            }
             bool in = false;
-            while (!(in = db_session_enter(ds)) && !atomic_load(w->stop)) usleep(50);
+            for (;;) {                                       // occupato: si dorme finché una sessione esce
+                unsigned long long seq = db_session_seq();
+                if ((in = db_session_enter(ds)) || atomic_load(w->stop)) break;
+                db_session_wait(seq, 10);
+            }
             if (!in) break;                                  // (entrata: si esce sempre con db_session_leave)
-            if (k == 0) db_result_free(db_execute("USE b"));   // una sessione nuova non ha un database corrente
-            QueryResult* r = db_execute(q);
+            r = db_execute(q);
             ok = r && r->success;
             db_result_free(r);
             db_session_leave(ds);
@@ -373,22 +392,31 @@ static void* worker(void* a) {
 static void concurrent(Eng* e, int id, int rows) {
     static const int R[] = { 1, 4, 16 };
     double secs = g_scale < 1 ? 0.5 : 1.0;
-    for (int mode = 0; mode < 2; mode++)
+    // scrittori su tabelle diverse (P1.23): una tabella di 10 000 righe per thread
+    for (int t = 0; t < 4; t++) {
+        char q[200];
+        snprintf(q, sizeof(q), "CREATE TABLE w%d (id INTEGER PRIMARY KEY, anno INTEGER)", t);
+        e->exec(e, q);
+        snprintf(q, sizeof(q), "INSERT INTO w%d SELECT id, anno FROM s WHERE id < 10000", t);
+        e->exec(e, q);
+    }
+    for (int mode = 0; mode < 3; mode++)
         for (int ri = 0; ri < 3; ri++) {
             int nt = R[ri];
-            if (mode == 1 && nt == 16) continue;                // scrittori: 1 e 4
+            if (mode >= 1 && nt == 16) continue;                // scrittori: 1 e 4
+            if (mode == 2 && nt == 1) continue;                 // (una tabella sola: uguale a writers_1)
             atomic_long done = 0;
             atomic_int stop = 0;
             pthread_t th[16];
             Worker w[16];
-            for (int t = 0; t < nt; t++) { w[t] = (Worker){ e, rows, mode == 1, &done, &stop, t }; pthread_create(&th[t], NULL, worker, &w[t]); }
+            for (int t = 0; t < nt; t++) { w[t] = (Worker){ e, rows, mode >= 1, mode == 2, &done, &stop, t }; pthread_create(&th[t], NULL, worker, &w[t]); }
             usleep((useconds_t)(secs * 1e6));
             atomic_store(&stop, 1);
             for (int t = 0; t < nt; t++) pthread_join(th[t], NULL);
             char name[48], what[120];
-            snprintf(name, sizeof(name), "%s_%d", mode ? "writers" : "readers", nt);
-            snprintf(what, sizeof(what), "%d concurrent %s (point %s), own connection each", nt, mode ? "writers" : "readers",
-                     mode ? "UPDATE, autocommit" : "SELECT");
+            snprintf(name, sizeof(name), "%s_%d%s", mode ? "writers" : "readers", nt, mode == 2 ? "_tables" : "");
+            snprintf(what, sizeof(what), "%d concurrent %s (point %s), own connection each%s", nt, mode ? "writers" : "readers",
+                     mode ? "UPDATE, autocommit" : "SELECT", mode == 2 ? ", one table each" : "");
             put(name, "ops/s", what, id, (double)done / secs);
         }
 }

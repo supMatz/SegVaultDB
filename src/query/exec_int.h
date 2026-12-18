@@ -374,6 +374,14 @@ static inline void arena_free(Arena* a) {
     while (a->head) { ArenaBlk* n = a->head->next; free(a->head); a->head = n; }
 }
 
+// svuota l'arena tenendo il blocco più recente, riusato dalle allocazioni successive
+static inline void arena_reset(Arena* a) {
+    if (!a->head) return;
+    for (ArenaBlk* b = a->head->next; b; ) { ArenaBlk* n = b->next; free(b); b = n; }
+    a->head->next = NULL;
+    a->head->used = 0;
+}
+
 typedef struct {
     char         name[SV_MAX_NAME_LEN];    // nome con cui la si qualifica (alias o nome)
     char         table[SV_MAX_NAME_LEN];   // nome reale
@@ -515,8 +523,9 @@ typedef struct {
     Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
     EvalVal best;
     StrMap* seen;                                 // agg(DISTINCT ...): valori già contati (P1.14, malloc'd)
-    TextBuf gc;                                   // GROUP_CONCAT senza ORDER BY: testo finora (P1.14)
+    TextBuf gc;                                   // GROUP_CONCAT: testo finora, o il risultato finale (P1.14)
     bool    gc_any, gc_full;
+    struct GcHeap* gch;                           // GROUP_CONCAT ... ORDER BY: pezzi in attesa (malloc'd)
 } AggAcc;
 #define GAGG_BLOCK 256
 struct GroupAggs {
@@ -701,7 +710,7 @@ typedef struct MemIndex {
     // all'ultimo checkpoint); in map ci sono solo le chiavi lette o cambiate da allora, con la lista intera dei RID
     // (una lista vuota nasconde la chiave della base). Niente lettura della tabella per costruirlo
     uint32_t  base_root;
-    uint8_t   base_fl;      // forma delle chiavi della base (TREE_ORD, TREE_DUPS del descrittore dell'albero)
+    uint8_t   base_fl;      // forma delle chiavi della base: tree_ci del descrittore dell'albero (TREE_ORD, TREE_DUPS, TREE_TXT, piegatura)
     BufferPool* bp;
     int       pkcol;        // colonna della chiave primaria intera di una colonna sola (-1: nessuna; vedi RidList)
     long      nrids;        // RID nelle liste (stima della memoria senza scorrerle: executor_index_bytes)
@@ -730,6 +739,8 @@ bool text_row(QueryResult* r, int* cap, const char* const* vals);
 typedef struct KeyChecks KeyChecks;
 #define TREE_ORD 0x80
 #define TREE_DUPS 0x40
+#define TREE_TXT 0x20                                         // chiavi di testo: ordine dei byte = ordine di ORDER BY
+bool tkey_txt_ok(const char* k, bool ci);                    // chiave di testo (piegata se ci) nell'ordine dei byte = ORDER BY
 #define TREE_DUPS_HI "\x01zzzzzzzzzzzz"                       // dopo ogni suffisso (cifre esadecimali < 'z')
 typedef struct { RID* r; int n, cap; bool oom; } RidAcc;
 struct KeyChecks { int n; struct { int cols[SV_MAX_KEY_COLS]; int ncols; bool pk; const char* name; StrMap seen; } k[]; };
@@ -749,6 +760,8 @@ void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid);
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid);
 void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple* nt, RID rid, RID nrid);
 MemIndex* mi_peek(const char* db, const char* table, const char* col);
+bool mi_tree_walk(MemIndex* ix, const char* lo, const char* hi, bool desc,
+                  bool (*fn)(void* ctx, const char* key, const RID* rids, int n), void* ctx);
 bool mi_range(MemIndex* ix, bool numeric, const EvalVal* lo, const EvalVal* hi, RID** out, int* nout);
 bool rid_acc_cb(void* ctx, const char* key, const RID* rids, int n);
 bool col_is_spatial(const TableSchema* ts, int ci);
@@ -800,6 +813,7 @@ struct SelectPlan {
     int       nout, cap_out;
     ASTExpr** sel;               // le loro espressioni (stessa capacità di out)
     bool      grouped;
+    bool      row_having;        // HAVING senza GROUP BY né aggregati: filtra riga per riga (un gruppo per riga, come MySQL)
     struct GroupAggs* gaggs;    // P1.14: aggregati calcolati durante la scansione (NULL = sui gruppi di righe)
     bool      correlated;        // usa colonne di una query esterna: rieseguita per ogni riga esterna
     bool      compound;          // primo ramo di UNION / INTERSECT / EXCEPT
@@ -817,6 +831,9 @@ struct SelectPlan {
     bool* used_index;
     bool* used_tree;     // la ricerca per chiave ha usato l'albero su disco (P1.6)
     int       batch;                      // righe per blocco della lettura (0 = tutte insieme)
+    bool      sort_keys_out;              // P1.14: chiavi di ORDER BY in coda alle righe, non ordinate (ordinamento esterno)
+    bool      stream_next;                // P1.14: blocco successivo di uno streaming: si rilegge solo la sorgente 0
+    struct JPipe* jstream;                // P1.14: join a blocchi, tabelle hash delle sorgenti 1.. tenute fra i blocchi
     // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti
     int* range_col;
     ASTExpr** range_lo;
@@ -869,11 +886,17 @@ void collect_conj(ASTExpr* e, ExprVec* out);
 bool expr_has_agg(const ASTExpr* e);
 void expr_refs(const ASTExpr* e, uint64_t* mask, bool* outer, bool* opaque);
 static inline bool is_int_type(DataType t) { return t == SV_TYPE_INT || t == SV_TYPE_BIGINT; }
+// intero il cui ordine è quello di un int64 con segno: BIGINT UNSIGNED no (da 2^63 i valori sono salvati negativi)
+static inline bool int_signed_order(const Column* c) {
+    return is_int_type(c->type) && !(c->type == SV_TYPE_BIGINT && (c->flags & COLF_UNSIGNED));
+}
 void need_minus(uint8_t* need, int s, const struct ASTExpr* e);
 static inline OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (size_t)(r->ncols > 0 ? r->ncols : 1); }
 void orows_free(ORows* r);
+void orows_set(ORows* r, SortKey* k, const EvalVal* v);   // nell'arena di r se sarena, altrimenti key_set
 bool plan_add_window(SelectPlan* p, ASTExpr* w);
 void plan_free(SelectPlan* p);
+void join_stream_free(SelectPlan* p);
 void plan_free_void(void* p);
 int plan_join_type(const SelectPlan* p, int s);
 int plan_joined_copy(const SelectPlan* p, int s, int c, int* rk, int* rc);
@@ -883,6 +906,9 @@ int plan_using_left(const SelectPlan* p, int s, int c);
 int plan_width(const SelectPlan* p);
 bool probe_text_ci(const EvalVal* v, DataType col, char* buf, size_t n, bool ci);
 bool query_exec(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res);
+QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
+bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* res);                         // a blocchi se si può (P1.14)
+QueryResult* stream_select_try(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth);   // NULL = non in streaming
 QueryResult* run_select(ExecCtx* ctx, ASTNode* n, int depth, bool explain);
 void source_free(Source* s);
 bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_index, char* plan, size_t plann);
@@ -890,10 +916,14 @@ bool source_load(ExecCtx* ctx, const char* db, Source* s, ASTExpr* where_for_ind
 extern void (*g_yield_hook)(void);     // P1.17 fase 2: cessione del motore alle letture (executor.c)
 
 #define MAX_VIEW_DEPTH   16           // viste dentro viste
-#define MAX_JOIN_ROWS    10000000     // combinazioni tenute in memoria da un join materializzato
+#define MAX_JOIN_PTRS    (1L << 28)   // puntatori tenuti in memoria da un join materializzato (2 GiB)
 
 // combinazioni di righe (una tupla per sorgente) e stato di un ramo della SELECT (select.c)
 typedef struct { Tuple** v; int n, cap, w; } Combos;
+// quante combinazioni di w tuple stanno nel budget: 268 milioni di righe da una tabella, 134 milioni da due...
+static inline int combos_max(const Combos* c) { return (int)(MAX_JOIN_PTRS / (c->w > 0 ? c->w : 1)); }
+static inline bool combos_full(const Combos* c) { return c->n >= combos_max(c); }
+const char* combos_full_msg(const Combos* c, bool groups);   // "...too many rows (over N million)"
 
 #define COMBO(c, i) ((c)->v + (size_t)(i) * (size_t)(c)->w)
 
@@ -967,6 +997,12 @@ QueryResult* exec_insert(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_dml_multi(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_delete(ExecCtx* ctx, ASTNode* n);
 QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n);
+// funcindex.c (P4.26): le parti (espressione) di una chiave diventano colonne calcolate nascoste e cols[k] prende il
+// loro nome; NULL o il messaggio. func_index_drop_hidden toglie quelle di un indice eliminato
+const char* func_index_columns(ExecCtx* ctx, const char* db, const char* table, const char* index, int fulltext,
+                               char (*cols)[SV_MAX_NAME_LEN], int ncols, char* msg, size_t mn);
+void        func_index_drop_hidden(ExecCtx* ctx, const char* db, const char* table, const Index* ix);
+void        func_index_rewrite(ASTExpr** where, BindCtx* b);   // WHERE: espressioni degli indici funzionali → colonna
 const char* ev_store_text(const EvalVal* v);
 void dup_clear(void);
 const char* cs_validate(ChangeSet* cs, char* msg, size_t mn);

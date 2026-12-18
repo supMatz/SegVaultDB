@@ -2,7 +2,9 @@
 SCOPO: manutenzione: VACUUM (pagine di overflow e catene liberate), CHECK / ANALYZE / OPTIMIZE / REPAIR TABLE.
        Diviso da db_api.c (CR-M6); tipi e funzioni comuni in db_int.h.
 */
+#include <stdatomic.h>
 #include "db_int.h"
+#include "sv_strbuf.h"
 
 // ── VACUUM: pagine di overflow non più usate -> riusabili ───────
 
@@ -119,6 +121,7 @@ bool do_vacuum(int* freed) {
         free(lr);
     }
     { uint32_t* g = NULL; executor_trees_garbage(&g); free(g); }   // liberate qui (non due volte; quelle in uso restano)
+    { uint32_t* g = NULL; executor_trees_garbage_pages(&g); free(g); }
     // una catena interrotta (pagina danneggiata) farebbe sembrare libere le pagine dopo: niente VACUUM
     if (heap_damage(NULL, 0)) {
         heap_damage_clear();
@@ -187,6 +190,18 @@ void maybe_checkpoint(void) {
     }
 }
 
+// P1.23: una corsia di scrittura (db_session_write) non fa manutenzione: se c'è da fare un VACUUM o un checkpoint
+// rifiuta, e lo statement va per la via normale, che la fa dopo di sé. Gli indici in memoria non si misurano qui
+// (le corsie li cambiano insieme): una corsia ogni LANE_MAINT_EVERY va comunque per la via normale
+#define LANE_MAINT_EVERY 4096
+bool checkpoint_due(void) {
+    static atomic_uint lane_n;
+    if ((atomic_fetch_add_explicit(&lane_n, 1, memory_order_relaxed) + 1) % LANE_MAINT_EVERY == 0) return true;
+    if (g_open_tx == 0 && atomic_load(&g_sv_abandoned_pages) > SV_AUTO_VACUUM_PAGES) return true;
+    int64_t b = wal_bytes(g_db.wal);
+    return b > g_ckpt_bytes && b > 2 * g_ckpt_kept;
+}
+
 int64_t g_tx_start;      // transazione attiva: posizione del suo BEGIN nel log
 bool g_tx_ddl;           // ... e se ha cambiato lo schema (o eseguito procedure)
 bool g_chg_lost;         // una modifica non è stata registrata (memoria): ROLLBACK invalida tutto
@@ -215,20 +230,30 @@ QueryResult* exec_atomic(ASTNode* stmt) {
                         (dml && stmt->returning) ||          // RETURNING si calcola dopo la scrittura: se fallisce, niente righe
                         stmt->type == NODE_MERGE;            // MERGE: più statement interni
     if (stmt->type != NODE_CALL && !mysql_insert && (!dml || !db || db->num_triggers == 0)) return executor_run(&g_db.exec_ctx, stmt);
+    // g_call_wrap: una procedura con COMMIT / ROLLBACK / START TRANSACTION toglie a CALL la sua atomicità (routine_tx)
+    int outer_wrap = g_call_wrap, outer_before = g_call_sp_before;
     if (!g_db.exec_ctx.tx_id) {
         if (!db_begin()) return executor_run(&g_db.exec_ctx, stmt);
+        g_call_wrap = 1;
         QueryResult* r = executor_run(&g_db.exec_ctx, stmt);
-        if (r && r->success) db_commit(); else db_rollback();
+        if (g_call_wrap) { if (r && r->success) db_commit(); else db_rollback(); }
+        g_call_wrap = outer_wrap;
         return r;
     }
     int before = g_num_savepoints;
     bool sp = db_savepoint("__sv_statement");
     if (!sp) return result_error("Too many savepoints in this transaction (max 64): COMMIT or ROLLBACK first");
+    g_call_wrap = 2; g_call_sp_before = before;
     QueryResult* r = executor_run(&g_db.exec_ctx, stmt);
-    if (sp && (!r || !r->success)) db_rollback_to("__sv_statement");
-    if (sp) g_num_savepoints = before;          // il savepoint interno non resta visibile
+    if (g_call_wrap) {
+        if (!r || !r->success) db_rollback_to("__sv_statement");
+        g_num_savepoints = before;              // il savepoint interno non resta visibile
+    }
+    g_call_wrap = outer_wrap; g_call_sp_before = outer_before;
     return r;
 }
+
+_Thread_local int g_call_wrap, g_call_sp_before;
 
 // database di uno statement con nomi qualificati (shop.prodotto): indice, o -1 con un messaggio
 
@@ -263,7 +288,7 @@ bool db_backup_impl(const char* dir, char* err, size_t errn);
 bool backup_target_ok(const char* dir, char* err, size_t errn);
 
 // statement con shop.prodotto: gira nel database shop (solo per questo statement e questo thread)
-QueryResult* exec_one(ASTNode* stmt) {
+static QueryResult* exec_one_db(ASTNode* stmt) {
     // USE information_schema: le letture senza prefisso vanno sulle tabelle virtuali (le scritture trovano "nessun
     // database" e falliscono)
     bool in_is = !stmt->qual_db[0] && catalog_current_index(engine_state_default()->catalog) == CATALOG_DB_INFOSCHEMA &&
@@ -296,12 +321,45 @@ QueryResult* exec_one(ASTNode* stmt) {
     return r;
 }
 
+// binlog (P4.4) intorno allo statement di primo livello: senza transazione le righe che ha cambiato si scrivono come una
+// transazione sua; in una transazione uno statement non riuscito toglie le sue righe (le altre restano fino a COMMIT /
+// ROLLBACK, in tx_end). Le DDL si scrivono come QUERY col loro testo, senza le righe che hanno toccato dentro
+static _Thread_local int g_exec_depth;
+QueryResult* exec_one(ASTNode* stmt) {
+    if (g_exec_depth || !bl_enabled()) {
+        g_exec_depth++;
+        QueryResult* r = exec_one_db(stmt);
+        g_exec_depth--;
+        return r;
+    }
+    static _Atomic uint64_t xid_next;
+    size_t m = bl_tx_mark(g_bl_tx);
+    g_exec_depth++;
+    QueryResult* r = exec_one_db(stmt);
+    g_exec_depth--;
+    bool ok = r && r->success;
+    bool ddl = ok && implicit_commit_stmt(stmt) && stmt->type != NODE_BEGIN && stmt->type != NODE_TABLE_MAINT;
+    if (!ok || ddl) bl_tx_truncate(g_bl_tx, m);
+    if (!g_db.exec_ctx.tx_id) {
+        uint64_t xid = g_db.exec_ctx.stmt_tx ? g_db.exec_ctx.stmt_tx : atomic_fetch_add(&xid_next, 1) + 1;
+        if (ok && !ddl) bl_tx_commit(g_bl_tx, xid);   // (la DDL ha già confermato con tx_end la transazione aperta)
+        bl_tx_free(g_bl_tx);
+        g_bl_tx = NULL;
+    }
+    if (ddl && stmt->src_text) {
+        Database* d = catalog_current_db(engine_state_default()->catalog);
+        const char* db = stmt->qual_db[0] ? stmt->qual_db : d ? d->name : "";
+        bl_query(db, stmt->src_text, strlen(stmt->src_text));
+    }
+    return r;
+}
+
 
 // ── manutenzione delle tabelle (CHECK / ANALYZE / OPTIMIZE / REPAIR TABLE) ──
 // Risultato come MySQL: Table | Op | Msg_type | Msg_text, una riga per messaggio.
 
 
-static void maint_row(MaintOut* m, const char* table, const char* op, const char* type, const char* text) {
+static void maint_rowv(MaintOut* m, int n, const char* const* v) {
     if (!m->r) return;
     if (m->r->num_rows >= m->cap) {
         int nc = m->cap ? m->cap * 2 : 8;
@@ -310,8 +368,22 @@ static void maint_row(MaintOut* m, const char* table, const char* op, const char
         m->r->rows = nr;
         m->cap = nc;
     }
+    if (db_row_set(&m->r->rows[m->r->num_rows], n, v, NULL)) m->r->num_rows++;
+}
+static void maint_row(MaintOut* m, const char* table, const char* op, const char* type, const char* text) {
     const char* v[4] = { table, op, type, text };
-    if (db_row_set(&m->r->rows[m->r->num_rows], 4, v, NULL)) m->r->num_rows++;
+    maint_rowv(m, 4, v);
+}
+// risultato vuoto con le colonne names (VARCHAR); NULL se la memoria è finita
+static QueryResult* maint_result(const char* const* names, int n) {
+    QueryResult* r = sv_calloc(1, sizeof(QueryResult));
+    if (!r) return NULL;
+    r->success = true;
+    r->num_cols = n;
+    r->col_names = sv_calloc((size_t)n, sizeof(char*));
+    r->col_types = sv_calloc((size_t)n, sizeof(char*));
+    for (int i = 0; r->col_names && r->col_types && i < n; i++) { r->col_names[i] = sv_strdup(names[i]); r->col_types[i] = sv_strdup("VARCHAR"); }
+    return r;
 }
 
 // una query interna con un solo numero come risultato (-1 = errore, messaggio in err)
@@ -475,6 +547,37 @@ static void maint_check(MaintOut* m, const char* db, TableSchema* ts) {
     maint_row(m, ts->name, "check", errors ? "error" : "status", msg);
 }
 
+// CHECKSUM TABLE t [, ...]: Table (db.t) | Checksum. Somma dei CRC32 delle righe, ognuna come testo dei valori in
+// esadecimale ('N' per NULL): non dipende dall'ordine delle righe. Non è il numero di MySQL (calcolato sul formato
+// interno di InnoDB), ma due tabelle con le stesse righe hanno lo stesso; NULL se la tabella non esiste
+static QueryResult* maint_checksum(const ASTNode* stmt, const char* dbname) {
+    static const char* const NAMES[2] = { "Table", "Checksum" };
+    MaintOut m = { maint_result(NAMES, 2), 0 };
+    if (!m.r) return result_error("Out of memory");
+    for (int i = 0; i < stmt->maint.ntables; i++) {
+        const char* tn = stmt->maint.tables[i];
+        char full[2 * SV_MAX_NAME_LEN + 2], num[32], err[300];
+        snprintf(full, sizeof(full), "%s.%s", dbname, tn);
+        const char* v[2] = { full, NULL };
+        TableSchema* ts = catalog_get_table(engine_state_default()->catalog, dbname, tn);
+        if (ts) {
+            SvStrBuf q = { 0 };
+            svsb_puts(&q, "SELECT COALESCE(SUM(CRC32(CONCAT_WS(','");
+            for (int c = 0; c < ts->num_columns; c++) svsb_printf(&q, ", IFNULL(HEX(`%s`), 'N')", ts->columns[c].name);
+            svsb_printf(&q, "))), 0) FROM `%s`", ts->name);
+            char* sql = svsb_take(&q);
+            if (!sql) snprintf(err, sizeof(err), "Out of memory");
+            long long sum = sql ? maint_count(sql, err, sizeof(err)) : -1;
+            free(sql);
+            if (sum < 0) { db_result_free(m.r); return result_error(err); }
+            snprintf(num, sizeof(num), "%lld", sum);
+            v[1] = num;
+        }
+        maint_rowv(&m, 2, v);
+    }
+    return m.r;
+}
+
 QueryResult* exec_table_maint(ASTNode* stmt) {
     Database* d = catalog_current_db(engine_state_default()->catalog);
     if (!d) return result_error("No database selected");
@@ -486,14 +589,10 @@ QueryResult* exec_table_maint(ASTNode* stmt) {
     for (char* c = opl; *c; c++) *c = (char)tolower((unsigned char)*c);
     bool optimize = !strcmp(op, "OPTIMIZE");
     if ((optimize) && g_open_tx > 0) return result_error("OPTIMIZE TABLE is not allowed while a transaction is open");
-    MaintOut m = { sv_calloc(1, sizeof(QueryResult)), 0 };
-    if (!m.r) return result_error("Out of memory");
+    if (!strcmp(op, "CHECKSUM")) return maint_checksum(stmt, dbname);
     static const char* const NAMES[4] = { "Table", "Op", "Msg_type", "Msg_text" };
-    m.r->success = true;
-    m.r->num_cols = 4;
-    m.r->col_names = sv_calloc(4, sizeof(char*));
-    m.r->col_types = sv_calloc(4, sizeof(char*));
-    for (int i = 0; m.r->col_names && m.r->col_types && i < 4; i++) { m.r->col_names[i] = sv_strdup(NAMES[i]); m.r->col_types[i] = sv_strdup("VARCHAR"); }
+    MaintOut m = { maint_result(NAMES, 4), 0 };
+    if (!m.r) return result_error("Out of memory");
     bool vacuumed = false;
     for (int i = 0; i < stmt->maint.ntables; i++) {
         const char* tn = stmt->maint.tables[i];
@@ -549,7 +648,9 @@ int ddl_durable(void) {
     uint8_t* rec = g_db.wal ? catalog_delta(engine_state_default()->catalog, &n) : NULL;
     if (!rec && n == 0 && g_db.wal) return 1;                    // niente di cambiato nel catalogo
     if (rec) {
-        bool ok = wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0) == SV_OK;
+        int64_t now_us = db_now_us();      // (P4.4) istante della modifica, per il ripristino a un istante
+        bool ok = wal_write(g_db.wal, LOG_CATALOG, 0, 0, (SVRID){0, 0}, rec, (uint32_t)n, NULL, 0) == SV_OK &&
+                  wal_write(g_db.wal, LOG_TIME, 0, 0, (SVRID){0, 0}, (const uint8_t*)&now_us, 8, NULL, 0) == SV_OK;
         free(rec);
         if (ok) {
             double now = get_time_ms();
@@ -575,9 +676,9 @@ bool implicit_commit_stmt(const ASTNode* s) {
         case NODE_DROP_TABLE:   return !s->drop_table.temporary;
         case NODE_CREATE_DB: case NODE_DROP_DB: case NODE_CREATE_INDEX: case NODE_DROP_INDEX: case NODE_CREATE_VIEW:
         case NODE_DROP_VIEW: case NODE_ALTER_TABLE: case NODE_TRUNCATE: case NODE_CREATE_TRIGGER: case NODE_DROP_TRIGGER:
-        case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE: case NODE_SEQUENCE: case NODE_TABLE_MAINT: case NODE_BEGIN:
-        case NODE_EVENT:
+        case NODE_CREATE_PROCEDURE: case NODE_DROP_PROCEDURE: case NODE_SEQUENCE: case NODE_BEGIN: case NODE_EVENT:
             return true;
+        case NODE_TABLE_MAINT: return strcmp(s->maint.op, "CHECKSUM") != 0;   // CHECKSUM legge e basta
         default:
             return false;
     }

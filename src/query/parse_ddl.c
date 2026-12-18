@@ -54,14 +54,35 @@ bool tokens_text(ParserState* ps, int from, int to, char* out, size_t cap) {
     return true;
 }
 
-// '(' nome {, nome} ')'
-static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) {
+// '(' nome {, nome} ')'. Con expr_ok una parte può essere un'espressione tra parentesi (indice funzionale di MySQL 8,
+// P4.26): il nome diventa FUNC_KEY_MARK seguito dal testo dell'espressione, che l'executor trasforma in colonna nascosta
+static int name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max, bool expr_ok) {
     int n = 0;
     if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the column list", peek(ps)); return 0; }
     do {
+        if (n >= max) { char m[60]; snprintf(m, sizeof(m), "Too many columns in the key (max %d)", max); parse_fail(ps, m, peek(ps)); return n; }
+        if (peek(ps).type == TOK_LPAREN) {
+            if (!expr_ok) { parse_fail(ps, "Functional key parts are only supported in plain indexes (KEY / INDEX)", peek(ps)); return n; }
+            consume(ps);
+            int st = ps->pos;
+            ASTExpr* e = parse_expr(ps);
+            if (!e) return n;
+            ast_expr_free(e);
+            int en = ps->pos;
+            if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the expression of the key part", peek(ps)); return n; }
+            names[n][0] = FUNC_KEY_MARK;
+            // shortcut: espressione al più 191 caratteri (sta nel nome della parte), basta per gli indici funzionali reali
+            if (!tokens_text(ps, st, en, names[n] + 1, SV_MAX_NAME_LEN - 1)) { parse_fail(ps, "Functional key part is too long (max 191 characters)", peek(ps)); return n; }
+            n++;
+            for (int i = st; i < en; i++) {                       // CAST(... AS tipo ARRAY): il tipo lo prende sf_cast
+                Token x = ps->tokens->tokens[i];
+                if (x.type == TOK_IDENTIFIER && x.text && !strcasecmp(x.text, "ARRAY")) { parse_fail(ps, "Multi-valued indexes (CAST ... AS ... ARRAY) are not supported", x); return n; }
+            }
+            if (peek(ps).type == TOK_ASC || peek(ps).type == TOK_DESC) consume(ps);
+            continue;
+        }
         Token c = consume(ps);
         if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return n; }
-        if (n >= max) { char m[60]; snprintf(m, sizeof(m), "Too many columns in the key (max %d)", max); parse_fail(ps, m, c); return n; }
         copy_text(ps, names[n++], SV_MAX_NAME_LEN, c.text);
         // MySQL: prefisso dell'indice col(191) e direzione
         if (peek(ps).type == TOK_LPAREN && next_is(ps, 1, TOK_INTEGER) && next_is(ps, 2, TOK_RPAREN)) { consume(ps); consume(ps); consume(ps); }
@@ -70,6 +91,9 @@ static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int m
     if (!match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the column list", peek(ps));
     return n;
 }
+
+static int parse_name_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) { return name_list(ps, names, max, false); }
+int parse_key_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max) { return name_list(ps, names, max, true); }
 
 static int parse_fk_action(ParserState* ps) {
     if (ident_is(ps, "CASCADE"))  { consume(ps); return FK_CASCADE; }
@@ -153,13 +177,18 @@ static ConstraintDef* new_cons(ParserState* ps, ASTNode* n) {
     return c;
 }
 
-// USING BTREE | HASH e altre opzioni d'indice di MySQL (KEY_BLOCK_SIZE = n, COMMENT 'x', VISIBLE)
-static void skip_index_using(ParserState* ps) {
+// USING BTREE | HASH e altre opzioni d'indice di MySQL (KEY_BLOCK_SIZE = n, COMMENT 'x', [IN]VISIBLE);
+// invisible NULL: [IN]VISIBLE accettato e ignorato (vincoli PRIMARY KEY / UNIQUE)
+void parse_index_opts(ParserState* ps, bool* invisible) {
     for (;;) {
         if (ident_is(ps, "USING")) { consume(ps); consume(ps); continue; }
         if (ident_is(ps, "KEY_BLOCK_SIZE")) { consume(ps); match(ps, TOK_EQ); consume(ps); continue; }
         if (ident_is(ps, "COMMENT") && next_is(ps, 1, TOK_STRING)) { consume(ps); consume(ps); continue; }
-        if (ident_is(ps, "VISIBLE") || ident_is(ps, "INVISIBLE")) { consume(ps); continue; }
+        if (ident_is(ps, "VISIBLE") || ident_is(ps, "INVISIBLE")) {
+            if (invisible) *invisible = ident_is(ps, "INVISIBLE");
+            consume(ps);
+            continue;
+        }
         return;
     }
 }
@@ -170,9 +199,9 @@ static bool parse_table_constraint(ParserState* ps, ConstraintDef* c) {
         consume(ps);
         expect(ps, TOK_KEY);
         c->kind = CONS_PRIMARY;
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
         c->ncols = parse_name_list(ps, c->cols, SV_MAX_KEY_COLS);
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
     } else if (ident_is(ps, "UNIQUE")) {
         consume(ps);
         if (peek(ps).type == TOK_KEY || peek(ps).type == TOK_INDEX) consume(ps);
@@ -181,9 +210,9 @@ static bool parse_table_constraint(ParserState* ps, ConstraintDef* c) {
             if (!c->name[0]) copy_text(ps, c->name, sizeof(c->name), nm.text);
         }
         c->kind = CONS_UNIQUE;
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
         c->ncols = parse_name_list(ps, c->cols, SV_MAX_KEY_COLS);
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
     } else if (ident_is(ps, "FOREIGN")) {
         consume(ps);
         expect(ps, TOK_KEY);
@@ -539,9 +568,9 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
         copy_text(ps, n->create_table.like_table, sizeof(n->create_table.like_table), src.text);
         return;
     }
-    if (peek(ps).type == TOK_AS || query_starts(ps, 0)) {        // CREATE TABLE t [AS] SELECT ...: colonne e righe del risultato
+    if (peek(ps).type == TOK_AS || query_starts_p(ps, 0)) {        // CREATE TABLE t [AS] SELECT ...: colonne e righe del risultato
         match(ps, TOK_AS);
-        if (!query_starts(ps, 0)) { parse_fail(ps, "Expected SELECT after AS", peek(ps)); return; }
+        if (!query_starts_p(ps, 0)) { parse_fail(ps, "Expected SELECT after AS", peek(ps)); return; }
         n->create_table.as_select = parse_query(ps);
         return;
     }
@@ -579,9 +608,9 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
                 return;
             }
             if (peek(ps).type == TOK_IDENTIFIER && !ident_is(ps, "USING")) { Token nm = consume(ps); copy_text(ps, k->name, sizeof(k->name), nm.text); }
-            skip_index_using(ps);
-            k->ncols = parse_name_list(ps, k->cols, SV_MAX_KEY_COLS);
-            skip_index_using(ps);
+            parse_index_opts(ps, &k->invisible);
+            k->ncols = parse_key_list(ps, k->cols, SV_MAX_KEY_COLS);
+            parse_index_opts(ps, &k->invisible);
             k->fulltext = fulltext ? 1 : spatial ? 2 : 0;    // SPATIAL: R-tree in memoria (spatial_index.c)
             if (!ps->result->success) return;
             continue;
@@ -599,7 +628,20 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
         char opt[40];
         copy_text(ps, opt, sizeof(opt), o.text);
         if (!strcasecmp(opt, "CHARACTER") && (ident_is(ps, "SET") || peek(ps).type == TOK_SET)) { consume(ps); snprintf(opt, sizeof(opt), "CHARSET"); }
-        if (!strcasecmp(opt, "PARTITION")) { parse_fail(ps, "PARTITION BY is not supported", o); return; }
+        if (!strcasecmp(opt, "PARTITION")) {
+            // P4.25: PARTITION BY ... [PARTITIONS n] [SUBPARTITION ...] [(PARTITION ..., ...)] chiude l'istruzione
+            // (mysqldump lo scrive in /*!50100 ... */): righe in un solo heap, avviso a CREATE TABLE
+            if (!ident_is(ps, "BY") && peek(ps).type != TOK_BY) { parse_fail(ps, "Expected BY after PARTITION", peek(ps)); return; }
+            int depth = 0;
+            while (peek(ps).type != TOK_EOF && (depth > 0 || peek(ps).type != TOK_SEMICOLON)) {
+                Token k = consume(ps);
+                if (k.type == TOK_LPAREN) depth++;
+                else if (k.type == TOK_RPAREN && --depth < 0) { parse_fail(ps, "Unbalanced ')' in PARTITION BY", k); return; }
+            }
+            if (depth) { parse_fail(ps, "Expected ')' in PARTITION BY", peek(ps)); return; }
+            n->create_table.partitioned = true;
+            return;
+        }
         match(ps, TOK_EQ);
         Token v = consume(ps);
         if (v.type == TOK_EOF || v.type == TOK_SEMICOLON) { parse_fail(ps, "Expected a value for the table option", v); return; }
@@ -636,7 +678,7 @@ void parse_view_def(ParserState* ps, ASTNode* n) {
         cols_to = ps->pos;
     }
     if (!expect(ps, TOK_AS)) return;
-    if (!query_starts(ps, 0)) { parse_fail(ps, "A view must be defined by a SELECT", peek(ps)); return; }
+    if (!query_starts_p(ps, 0)) { parse_fail(ps, "A view must be defined by a SELECT", peek(ps)); return; }
     int start = ps->pos;
     ASTNode* probe = parse_query(ps);                    // la definizione deve essere una SELECT valida
     free_node(probe);
@@ -743,6 +785,47 @@ static ASTNode* parse_generated(ParserState* ps, const char* sql) {
     return st;
 }
 
+// SHOW PRIVILEGES: l'elenco statico di MySQL 8 (Adminer lo legge per la pagina dell'utente)
+static void show_privileges_sql(char* sql, size_t n) {
+    static const char* const rows[][3] = {
+        { "Alter", "Tables", "To alter the table" },
+        { "Alter routine", "Functions,Procedures", "To alter or drop stored functions/procedures" },
+        { "Create", "Databases,Tables,Indexes", "To create new databases and tables" },
+        { "Create routine", "Databases", "To use CREATE FUNCTION/PROCEDURE" },
+        { "Create role", "Server Admin", "To create new roles" },
+        { "Create temporary tables", "Databases", "To use CREATE TEMPORARY TABLE" },
+        { "Create view", "Tables", "To create new views" },
+        { "Create user", "Server Admin", "To create new users" },
+        { "Delete", "Tables", "To delete existing rows" },
+        { "Drop", "Databases,Tables", "To drop databases, tables, and views" },
+        { "Drop role", "Server Admin", "To drop roles" },
+        { "Event", "Server Admin", "To create, alter, drop and execute events" },
+        { "Execute", "Functions,Procedures", "To execute stored routines" },
+        { "File", "File access on server", "To read and write files on the server" },
+        { "Grant option", "Databases,Tables,Functions,Procedures", "To give to other users those privileges you possess" },
+        { "Index", "Tables", "To create or drop indexes" },
+        { "Insert", "Tables", "To insert data into tables" },
+        { "Lock tables", "Databases", "To use LOCK TABLES (together with SELECT privilege)" },
+        { "Process", "Server Admin", "To view the plain text of currently executing queries" },
+        { "References", "Databases,Tables", "To have references on tables" },
+        { "Reload", "Server Admin", "To reload or refresh tables, logs and privileges" },
+        { "Select", "Tables", "To retrieve rows from table" },
+        { "Show databases", "Server Admin", "To see all databases with SHOW DATABASES" },
+        { "Show view", "Tables", "To see views with SHOW CREATE VIEW" },
+        { "Shutdown", "Server Admin", "To shut down the server" },
+        { "Super", "Server Admin", "To use KILL thread, SET GLOBAL, etc." },
+        { "Trigger", "Tables", "To use triggers" },
+        { "Update", "Tables", "To update existing rows" },
+        { "Usage", "Server Admin", "No privileges - allow connect only" },
+    };
+    size_t l = 0;
+    sql[0] = '\0';
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]) && l < n; i++)
+        l += (size_t)snprintf(sql + l, n - l, i ? " UNION ALL SELECT '%s', '%s', '%s'"
+                                                : "SELECT '%s' AS `Privilege`, '%s' AS `Context`, '%s' AS `Comment`",
+                              rows[i][0], rows[i][1], rows[i][2]);
+}
+
 // NULL (posizione invariata) se non è uno dei SHOW di MySQL gestiti così
 ASTNode* parse_show_mysql(ParserState* ps) {
     int save = ps->pos;
@@ -806,23 +889,12 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(create, sizeof(create), "CREATE DATABASE `%s` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */", db);
         sql_quote(cq, sizeof(cq), create);
         snprintf(sql, sizeof(sql), "SELECT SCHEMA_NAME AS `Database`, %s AS `Create Database` FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s", cq, schema);
-    } else if (!full && ((ident_is(ps, "MASTER") && peek2_ident(ps, "STATUS")) ||
-                         (ident_is(ps, "BINARY") && peek2_ident(ps, "LOG") && next_is(ps, 2, TOK_IDENTIFIER)))) {
-        // SHOW MASTER STATUS / SHOW BINARY LOG STATUS (8.4): il log binario non c'è (P4.4), quindi nessuna riga, come
-        // un MySQL con il binlog spento (mysqldump --source-data, strumenti di replica)
-        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
-        snprintf(sql, sizeof(sql), "SELECT '' AS `File`, 0 AS `Position`, '' AS `Binlog_Do_DB`, '' AS `Binlog_Ignore_DB`, "
-                 "'' AS `Executed_Gtid_Set` FROM information_schema.SCHEMATA WHERE 1 = 0");
-    } else if (!full && ((ident_is(ps, "BINLOG") || ident_is(ps, "RELAYLOG")) && peek2_ident(ps, "EVENTS"))) {
-        // SHOW BINLOG / RELAYLOG EVENTS [IN ...] [FROM n] [LIMIT ...]: niente log binario (P4.4), nessun evento
+    } else if (!full && ident_is(ps, "RELAYLOG") && peek2_ident(ps, "EVENTS")) {
+        // SHOW RELAYLOG EVENTS [IN ...] [FROM n] [LIMIT ...]: non è una replica, nessun evento (SHOW BINARY LOGS,
+        // MASTER STATUS e BINLOG EVENTS leggono il log binario: parser.c e show.c, P4.4 fase 3)
         while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
         snprintf(sql, sizeof(sql), "SELECT '' AS `Log_name`, 0 AS `Pos`, '' AS `Event_type`, 0 AS `Server_id`, 0 AS `End_log_pos`, "
                  "'' AS `Info` FROM information_schema.SCHEMATA WHERE 1 = 0");
-    } else if (!full && (ident_is(ps, "BINARY") || ident_is(ps, "MASTER")) && peek2_ident(ps, "LOGS")) {
-        // SHOW BINARY / MASTER LOGS: nessun file (MySQL con il binlog spento dà l'errore 1381; un elenco vuoto è più
-        // comodo per gli strumenti che lo chiedono, come la pagina del log binario di phpMyAdmin)
-        while (peek(ps).type != TOK_SEMICOLON && peek(ps).type != TOK_EOF) consume(ps);
-        snprintf(sql, sizeof(sql), "SELECT '' AS `Log_name`, 0 AS `File_size`, '' AS `Encrypted` FROM information_schema.SCHEMATA WHERE 1 = 0");
     } else if (!full && (ident_is(ps, "REPLICA") || ident_is(ps, "SLAVE")) && peek2_ident(ps, "STATUS")) {
         // SHOW REPLICA / SLAVE STATUS [FOR CHANNEL x]: non è una replica, nessuna riga (le colonne principali di MySQL,
         // con i nomi nuovi o vecchi secondo la parola usata)
@@ -977,6 +1049,33 @@ ASTNode* parse_show_mysql(ParserState* ps) {
         snprintf(sql, sizeof(sql), "SELECT * FROM (SELECT VARIABLE_NAME AS `Variable_name`, VARIABLE_VALUE AS `Value` "
                  "FROM information_schema.GLOBAL_STATUS WHERE 1 = 1%s) AS v", like);
         if (where[0]) { size_t l = strlen(sql); snprintf(sql + l, sizeof(sql) - l, " WHERE %s", where); }
+    } else if (!full && ident_is(ps, "OPEN") && peek2_ident(ps, "TABLES")) {
+        // SHOW OPEN TABLES [FROM db] [LIKE | WHERE] (P4.31): ogni tabella è aperta, nessun lock di tabella
+        consume(ps);
+        consume(ps);
+        if (match(ps, TOK_FROM) || match(ps, TOK_IN)) { Token d = consume(ps); copy_text(ps, db, sizeof(db), d.text); sql_quote(schema, sizeof(schema), db); }
+        if (!show_filter(ps, "TABLE_NAME", like, sizeof(like), where, sizeof(where))) return NULL;
+        snprintf(sql, sizeof(sql), "SELECT TABLE_SCHEMA AS `Database`, TABLE_NAME AS `Table`, 0 AS `In_use`, 0 AS `Name_locked` "
+                 "FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE'%s%s%s ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                 db[0] ? " AND TABLE_SCHEMA = " : "", db[0] ? schema : "", like);
+    } else if (!full && word_is(ps, "ENGINE") && peek2_ident(ps, "INNODB")) {
+        // SHOW ENGINE INNODB STATUS | MUTEX (P4.31): una riga con i contatori di SHOW GLOBAL STATUS, che i monitor leggono
+        consume(ps);
+        consume(ps);
+        Token k = consume(ps);
+        if (k.type != TOK_IDENTIFIER || (strcasecmp(k.text, "STATUS") && strcasecmp(k.text, "MUTEX"))) { parse_fail(ps, "Expected STATUS or MUTEX", k); return NULL; }
+        if (!strcasecmp(k.text, "MUTEX"))
+            snprintf(sql, sizeof(sql), "SELECT '' AS `Type`, '' AS `Name`, '' AS `Status` FROM information_schema.SCHEMATA WHERE 1 = 0");
+        else
+            snprintf(sql, sizeof(sql), "SELECT 'InnoDB' AS `Type`, '' AS `Name`, GROUP_CONCAT(CONCAT(VARIABLE_NAME, ' ', VARIABLE_VALUE) "
+                     "SEPARATOR '\n') AS `Status` FROM information_schema.GLOBAL_STATUS");
+    } else if (!full && ident_is(ps, "PROFILES")) {
+        // SHOW PROFILES (P4.31): la profilazione per query non c'è, nessuna riga
+        consume(ps);
+        snprintf(sql, sizeof(sql), "SELECT 0 AS `Query_ID`, 0.0 AS `Duration`, '' AS `Query` FROM information_schema.SCHEMATA WHERE 1 = 0");
+    } else if (!full && ident_is(ps, "PRIVILEGES")) {
+        consume(ps);
+        show_privileges_sql(sql, sizeof(sql));
     } else if (!full && ident_is(ps, "ENGINES")) {
         consume(ps);
         snprintf(sql, sizeof(sql), "SELECT ENGINE AS `Engine`, SUPPORT AS `Support`, COMMENT AS `Comment`, TRANSACTIONS AS `Transactions`, "
@@ -1122,7 +1221,22 @@ static bool parse_alter_table_option(ParserState* ps, ASTNode* n) {
 }
 
 void parse_alter_op(ParserState* ps, ASTNode* n) {
-            if (parse_alter_table_option(ps, n)) return;
+            if (parse_alter_table_option(ps, n)) {        // ENGINE=InnoDB ROW_FORMAT=DYNAMIC ...: più opzioni senza virgola
+                while (ps->result->success && parse_alter_table_option(ps, n)) ;
+                return;
+            }
+            // ALTER {INDEX | KEY} nome {VISIBLE | INVISIBLE}
+            if (peek(ps).type == TOK_ALTER && (next_is(ps, 1, TOK_INDEX) || next_is(ps, 1, TOK_KEY))) {
+                consume(ps);
+                consume(ps);
+                Token in = consume(ps);
+                if (in.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the index name", in); return; }
+                if (!ident_is(ps, "VISIBLE") && !ident_is(ps, "INVISIBLE")) { parse_fail(ps, "Expected VISIBLE or INVISIBLE", peek(ps)); return; }
+                n->alter_table.index_vis = ident_is(ps, "INVISIBLE") ? 2 : 1;
+                consume(ps);
+                copy_text(ps, n->alter_table.index_from, sizeof(n->alter_table.index_from), in.text);
+                return;
+            }
             // ALTER TABLE t DISABLE / ENABLE KEYS (ogni tabella di un dump di mysqldump): in MySQL vale solo per MyISAM,
             // InnoDB lo ignora; qui nessun effetto (gli indici si aggiornano a ogni riga)
             if ((ident_is(ps, "DISABLE") || ident_is(ps, "ENABLE")) && peek2_ident(ps, "KEYS")) {
@@ -1168,6 +1282,15 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                 if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new column name after TO", b); return; }
                 copy_text(ps, n->alter_table.rename_from, sizeof(n->alter_table.rename_from), a.text);
                 copy_text(ps, n->alter_table.rename_to, sizeof(n->alter_table.rename_to), b.text);
+            } else if (ps->tokens->tokens[ps->pos - 1].type == TOK_RENAME && (peek(ps).type == TOK_INDEX || peek(ps).type == TOK_KEY)) {
+                consume(ps);                                                   // RENAME {INDEX | KEY} a TO b
+                Token a = consume(ps);
+                if (a.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the index name", a); return; }
+                if (!expect(ps, TOK_TO)) return;
+                Token b = consume(ps);
+                if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new index name after TO", b); return; }
+                copy_text(ps, n->alter_table.index_from, sizeof(n->alter_table.index_from), a.text);
+                copy_text(ps, n->alter_table.index_to, sizeof(n->alter_table.index_to), b.text);
             } else if (ps->tokens->tokens[ps->pos - 1].type == TOK_RENAME) {
                 expect(ps, TOK_TO);
                 Token nn = consume(ps);
@@ -1183,22 +1306,27 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     else consume(ps);
                     char iname[SV_MAX_NAME_LEN] = "";
                     if (peek(ps).type == TOK_IDENTIFIER) copy_text(ps, iname, sizeof(iname), consume(ps).text);
-                    if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' and the index columns", peek(ps)); return; }
-                    Token c0 = consume(ps);
-                    if (c0.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", c0); return; }
-                    while (peek(ps).type != TOK_RPAREN && peek(ps).type != TOK_EOF) consume(ps);    // altre colonne, prefissi, ASC / DESC
-                    match(ps, TOK_RPAREN);
-                    if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
+                    parse_index_opts(ps, NULL);                                    // USING BTREE prima delle colonne
+                    char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
+                    int ncols = parse_key_list(ps, cols, SV_MAX_KEY_COLS);        // tutte le colonne (prima solo la prima)
+                    if (!ps->result->success) return;
                     ASTNode* ix = sv_calloc(1, sizeof(ASTNode));
                     if (!ix) { parse_fail(ps, "Out of memory", peek(ps)); return; }
                     ix->type = NODE_CREATE_INDEX;
-                    if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, c0.text);
+                    n->chain = ix;                                                 // liberato con n anche se le opzioni falliscono
+                    n->alter_table.noop = true;
+                    parse_index_opts(ps, &ix->create_index.invisible);
+                    if (!iname[0] && cols[0][0] == FUNC_KEY_MARK)          // shortcut: un secondo indice funzionale senza nome dà "already exists" (MySQL usa _2)
+                        sv_strlcpy(iname, sizeof(iname), "functional_index");
+                    else if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, cols[0]);
                     sv_strlcpy(ix->create_index.index_name, sizeof(ix->create_index.index_name), iname);
                     sv_strlcpy(ix->create_index.table_name, sizeof(ix->create_index.table_name), n->alter_table.table_name);
-                    copy_text(ps, ix->create_index.col_name, sizeof(ix->create_index.col_name), c0.text);
+                    sv_strlcpy(ix->create_index.col_name, sizeof(ix->create_index.col_name), cols[0]);
+                    ix->create_index.cols = sv_calloc((size_t)ncols, sizeof(*ix->create_index.cols));
+                    if (!ix->create_index.cols) { parse_fail(ps, "Out of memory", peek(ps)); return; }
+                    for (int k = 0; k < ncols; k++) sv_strlcpy(ix->create_index.cols[k], sizeof(ix->create_index.cols[k]), cols[k]);
+                    ix->create_index.ncols = ncols;
                     ix->create_index.fulltext = kind;
-                    n->alter_table.noop = true;
-                    n->chain = ix;
                     return;
                 }
                 if (ident_is(ps, "COLUMN") || (peek(ps).type == TOK_IDENTIFIER && !ident_is(ps, "CONSTRAINT") &&

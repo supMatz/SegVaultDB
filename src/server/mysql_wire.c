@@ -322,6 +322,22 @@ bool mw_spill(MwOut* o, size_t limit) {
     return true;
 }
 
+void mw_mark(const MwOut* o, MwMark* m) {
+    m->n = o->n;
+    m->seq = o->seq;
+    m->spill = o->spill;
+}
+
+void mw_rewind(MwOut* o, const MwMark* m) {
+    if (o->spill && o->spill != m->spill) fclose((FILE*)o->spill);   // creato dopo il punto: si butta tutto
+    o->spill = m->spill;
+    o->spill_err = false;
+    o->oom = false;
+    o->n = m->n <= o->n ? m->n : o->n;                     // (se il file c'era già, n è stato azzerato: resta)
+    o->start = o->n;
+    o->seq = m->seq;
+}
+
 void mw_resultset(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
     mw_resultset_head(o, r, db, status);
     for (int i = 0; i < r->num_rows && !o->oom; i++) {
@@ -410,7 +426,7 @@ static const Var VARS[] = {
     { "sql_select_limit", "18446744073709551615" }, { "max_connections", g_max_conn }, { "innodb_version", "" },
     { "local_infile", "ON" },
     // P4.4 fase 1: come un MySQL con il binlog spento (stessi valori della tabella dell'executor, eval.c)
-    { "log_bin", "0" }, { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" },
+    { "log_bin", "0" }, { "server_id", "1" }, { "server_uuid", "" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" },
     { "log_bin_index", "" }, { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
     { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
     { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
@@ -506,7 +522,8 @@ static bool known_sysvar(const char* n, size_t l) {
                                          "interactive_timeout", "autocommit", "transaction", "lc_time_names",
                                          "lc_messages", "long_query_time", "profiling", "big_tables", "div_precision_increment",
                                          "explicit_defaults_for_timestamp", "information_schema_stats_expiry",
-                                         "cte_max_recursion_depth", "lock_wait_timeout", "foreign_key_checks", "synchronous", "cache_size" };
+                                         "cte_max_recursion_depth", "lock_wait_timeout", "foreign_key_checks", "synchronous", "cache_size",
+                                         "wal_archive", "wal_archive_max_mb", "log_bin" };
     char b[80];
     if (l == 0 || l >= sizeof(b)) return false;
     for (size_t i = 0; i < l; i++) b[i] = (char)tolower((unsigned char)n[i]);
@@ -568,6 +585,9 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "sql_mode", 8)) return false;   // P4.5: applicato dal motore
             if ((*c == 's' || *c == 'S') && !strncasecmp(c, "synchronous", 11)) return false;   // applicate dal motore
             if ((*c == 'c' || *c == 'C') && !strncasecmp(c, "cache_size", 10)) return false;
+            if ((*c == 'w' || *c == 'W') && !strncasecmp(c, "wal_archive", 11)) return false;   // e wal_archive_max_mb (P4.4)
+            if ((*c == 'l' || *c == 'L') && !strncasecmp(c, "log_bin", 7) && !isalnum((unsigned char)c[7]) && c[7] != '_' &&
+                (c == p || (!isalnum((unsigned char)c[-1]) && c[-1] != '_'))) return false;   // non sql_log_bin (P4.4 fase 3)
             if ((*c == 'i' || *c == 'I') && !strncasecmp(c, "isolation", 9)) return false;   // SET TRANSACTION ISOLATION LEVEL, transaction_isolation (P1.19)
         }
         char unk[80];
@@ -602,6 +622,8 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
                 if (like(VARS[i].name, pat)) {
                     const char* v[2] = { VARS[i].name, VARS[i].value };
                     if (strstr(VARS[i].name, "_isolation")) v[1] = db_isolation(false);   // quello della sessione (P1.19)
+                    if (!strcmp(VARS[i].name, "log_bin")) v[1] = db_log_bin_on() ? "ON" : "OFF";   // P4.4 fase 3
+                    if (!strcmp(VARS[i].name, "server_uuid")) v[1] = db_server_uuid();
                     text_row(o, 2, v);
                 }
             mw_eof(o, status);
@@ -643,6 +665,7 @@ bool mw_client_noise(MwOut* o, const char* sql, unsigned status) {
         while ((isalnum((unsigned char)*q) || *q == '_') && l < sizeof(var) - 1) var[l++] = *q++;
         var[l] = '\0';
         if (!strcasecmp(var, "synchronous") || !strcasecmp(var, "cache_size") || !strcasecmp(var, "foreign_key_checks") ||
+            !strcasecmp(var, "wal_archive") || !strcasecmp(var, "wal_archive_max_mb") || !strcasecmp(var, "log_bin") ||
             !strcasecmp(var, "identity") || !strcasecmp(var, "last_insert_id") ||
             !strcasecmp(var, "warning_count") || !strcasecmp(var, "error_count") ||
             !strcasecmp(var, "transaction_isolation") || !strcasecmp(var, "tx_isolation"))
@@ -781,7 +804,7 @@ static void put_datetime(MwOut* o, const char* v) {
 }
 
 // tipi binari delle colonne (INT come BIGINT: vedi column_def_ex); NULL se manca la memoria
-static unsigned* binary_types(const QueryResult* r, const char* db) {
+unsigned* mw_binary_types(const QueryResult* r, const char* db) {
     unsigned* types = calloc((size_t)(r->num_cols ? r->num_cols : 1), sizeof(unsigned));
     if (!types) return NULL;
     for (int c = 0; c < r->num_cols; c++) {
@@ -840,7 +863,7 @@ static void binary_rows(MwOut* o, const QueryResult* r, const unsigned* types, i
 }
 
 void mw_resultset_binary(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
-    unsigned* types = binary_types(r, db);
+    unsigned* types = mw_binary_types(r, db);
     if (!types) { o->oom = true; return; }
     binary_header(o, r, db);
     mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
@@ -849,13 +872,23 @@ void mw_resultset_binary(MwOut* o, const QueryResult* r, const char* db, unsigne
     mw_eof(o, status);
 }
 
+void mw_resultset_binary_head(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
+    binary_header(o, r, db);
+    mw_eof(o, status & ~MW_STATUS_MORE_RESULTS);
+}
+
+void mw_resultset_binary_rows(MwOut* o, const QueryResult* r, const unsigned* types) {
+    if (!types) { o->oom = true; return; }
+    binary_rows(o, r, types, 0, r->num_rows);
+}
+
 void mw_cursor_open(MwOut* o, const QueryResult* r, const char* db, unsigned status) {
     binary_header(o, r, db);
     mw_eof(o, (status & ~MW_STATUS_MORE_RESULTS) | MW_STATUS_CURSOR_EXISTS);
 }
 
 void mw_cursor_fetch(MwOut* o, const QueryResult* r, int* pos, uint32_t count, unsigned status) {
-    unsigned* types = binary_types(r, "");                // (r->source_db: il database dell'apertura, vedi server.c)
+    unsigned* types = mw_binary_types(r, "");                // (r->source_db: il database dell'apertura, vedi server.c)
     if (!types) { o->oom = true; return; }
     int from = *pos, to = from;
     while (to < r->num_rows && (uint32_t)(to - from) < count) to++;

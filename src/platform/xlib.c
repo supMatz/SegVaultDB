@@ -813,6 +813,27 @@ void platform_fill_rect(PlatformWindow* win, Rect r, Color c) {
     phys_fill_rect(win, SCR(win, r), c);
 }
 
+// un poligono è una sola richiesta XRender (rasterizzato dal server, con antialiasing),
+// al posto di una striscia di rettangoli per ogni riga di pixel
+bool platform_fill_polygon(PlatformWindow* win, const float* xy, int n, Color c) {
+    enum { MAXN = 64 };
+    if (n < 3 || n > MAXN) return true;
+    if (c.a == 0) return true;
+    XPointDouble pt[MAXN];
+    for (int i = 0; i < n; i++) {
+        pt[i].x = (double)xy[i * 2] * win->scale;
+        pt[i].y = (double)xy[i * 2 + 1] * win->scale;
+    }
+    XRenderColor rc = to_render(c);
+    Picture src = XRenderCreateSolidFill(win->display, &rc);
+    if (!src) return false;
+    XRenderCompositeDoublePoly(win->display, PictOpOver, src, XftDrawPicture(win->xft),
+                               XRenderFindStandardFormat(win->display, PictStandardA8),
+                               0, 0, 0, 0, pt, n, 0);
+    XRenderFreePicture(win->display, src);
+    return true;
+}
+
 void platform_draw_rect(PlatformWindow* win, Rect r, Color c, int thickness) {
     r = SCR(win, r);
     thickness = thickness <= 1 ? (win->scale >= 2.0f ? (int)win->scale : 1) : SC(win, thickness);

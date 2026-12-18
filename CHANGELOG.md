@@ -2,6 +2,235 @@
 
 ## Non rilasciato
 
+- **Limiti di risorse per utente** (P4.29): `CREATE USER` e `ALTER USER` accettano `WITH MAX_QUERIES_PER_HOUR`,
+  `MAX_UPDATES_PER_HOUR`, `MAX_CONNECTIONS_PER_HOUR`, `MAX_USER_CONNECTIONS n` (0 = nessun limite). Oltre il limite
+  lo statement o il login MySQL viene rifiutato con l'errore 1226 o 1203, come in MySQL. Prima queste opzioni erano rifiutate.
+- **`GRANT EXECUTE | ALTER ROUTINE ON PROCEDURE | FUNCTION db.nome`** (P4.29): un utente può eseguire o cancellare
+  una sola routine senza avere i permessi su tutto il database. Vale anche per le funzioni chiamate in una `SELECT`.
+  `SHOW GRANTS` mostra le righe `ON PROCEDURE`; `REVOKE` le toglie.
+- **Correzione: routine con nome qualificato.** `DROP PROCEDURE hr.p` lanciato da `shop` cancellava `shop.p`, perché il
+  `hr.` veniva scartato; anche `CREATE PROCEDURE hr.p` creava in `shop`. Ora `CREATE`/`DROP PROCEDURE|FUNCTION db.p` e
+  `CALL db.p` girano nel database indicato, con i permessi di quel database.
+- **Le 18 parole di privilegio di MySQL** (P4.29, terza parte): `GRANT EXECUTE`, `CREATE ROUTINE`, `ALTER ROUTINE`,
+  `CREATE VIEW`, `SHOW VIEW`, `TRIGGER`, `INDEX`, `REFERENCES`, `EVENT`, `LOCK TABLES`, `CREATE TEMPORARY TABLES` e
+  `GRANT OPTION` nella lista. Ogni comando chiede la sua parola, come in MySQL (`CALL` vuole `EXECUTE`, un trigger
+  vuole `TRIGGER`). I grant già salvati continuano a valere: chi aveva `CREATE` può ancora creare viste e procedure.
+- **Blocco account, password scaduta e REQUIRE SSL** (P4.29, prima parte): `ALTER USER … ACCOUNT LOCK|UNLOCK`,
+  `PASSWORD EXPIRE`, `REQUIRE SSL|NONE` (anche in `CREATE USER`), `ALTER USER CURRENT_USER()`, `SET PASSWORD` e `RENAME USER`
+  (tutto o niente: se una coppia non va, nessun nome cambia).
+  Un account bloccato non entra; con la password scaduta ogni comando dà l'errore 1820 finché non la si cambia;
+  con `REQUIRE SSL` il login senza TLS (MySQL) o senza HTTPS (API) è rifiutato. Le clausole non supportate
+  (`REQUIRE X509`, `WITH MAX_…`) danno errore invece di essere ignorate.
+- **Transazioni, SQL dinamico e GET DIAGNOSTICS nelle procedure** (P4.28): `START TRANSACTION`, `COMMIT`,
+  `ROLLBACK`, `SAVEPOINT` e `RELEASE SAVEPOINT` dentro le procedure (rifiutati in funzioni e trigger con l'errore
+  1422), `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE`, e `GET DIAGNOSTICS` con `MESSAGE_TEXT`, `MYSQL_ERRNO` e
+  `RETURNED_SQLSTATE`. Il classico gestore che annulla un trasferimento a metà e rilancia l'errore ora funziona.
+- **Sei target di fuzz in più** (P3.19): `mycmd`, `resp`, `fcgi`, `wal`, `binlog` e `vhosts`. La matrice notturna
+  ora ne ha 20, ognuno per 600 s sotto ASan + UBSan.
+
+- **Indici funzionali** (P4.26, seconda parte): `KEY k ((LOWER(s)))`, `CREATE INDEX k ON t ((a + 1))` e
+  `ALTER TABLE t ADD INDEX ((a * 3))`. Ogni parte è una colonna generata nascosta che non compare in `SELECT *`,
+  `DESCRIBE`, `INSERT` posizionale e `SHOW CREATE TABLE`; una WHERE con la stessa espressione usa l'indice. Gli indici
+  `ARRAY` e le parti funzionali negli indici UNIQUE sono rifiutati.
+
+- **DDL delle migrazioni** (P4.26, prima parte): `ALTER TABLE … RENAME INDEX|KEY a TO b`,
+  `ALTER TABLE … ALTER INDEX x VISIBLE|INVISIBLE`, `INVISIBLE` dopo le colonne di `KEY`, `ADD INDEX` e `CREATE INDEX`, e
+  più opzioni di tabella senza virgola (`ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4`). Il planner ignora
+  gli indici invisibili; `SHOW CREATE TABLE` li scrive come `/*!80000 INVISIBLE */` e `STATISTICS.IS_VISIBLE` vale `NO`.
+  Gli indici PRIMARY e UNIQUE restano sempre visibili.
+
+- **Le istruzioni MySQL che mancavano** (P4.31): `DO expr`, `COMMIT|ROLLBACK AND [NO] CHAIN`, `SOUNDS LIKE`,
+  `STRAIGHT_JOIN`, `MEMBER OF`, `CHECKSUM TABLE`, `PURGE BINARY LOGS TO|BEFORE` e `RESET MASTER` sul binlog,
+  `SHOW OPEN TABLES`, `SHOW ENGINE INNODB STATUS`, `SHOW PROFILES`, `VALUES ROW(…)` (anche in `INSERT`), confronto
+  fra righe con `<`, `<=`, `>`, `>=` e `(a, b) = | IN | NOT IN (SELECT …)`. `HANDLER`, `XA`, `TABLESAMPLE` e gli
+  istogrammi danno un errore che dice cosa usare al loro posto.
+- **24 funzioni MySQL in più** (P4.30): `UUID_TO_BIN`/`BIN_TO_UUID`/`IS_UUID` (chiavi `BINARY(16)` di Laravel e
+  Symfony), `INET6_ATON`/`INET6_NTOA`/`IS_IPV4`/`IS_IPV6`, `AES_ENCRYPT`/`AES_DECRYPT` (AES-128-ECB, senza OpenSSL),
+  `JSON_VALUE`, `JSON_OVERLAPS`, `RANDOM_BYTES`, `BENCHMARK`, `PASSWORD`, `VALIDATE_PASSWORD_STRENGTH`, `BIT_COUNT`,
+  `PERIOD_ADD`/`PERIOD_DIFF`, `FORMAT_BYTES`, `FORMAT_PICO_TIME`, `GET_FORMAT`, `NAME_CONST`, `COERCIBILITY`,
+  `LOAD_FILE` (restituisce NULL: lettura di file dal server disabilitata).
+- **Redis, `ZRANGEBYSCORE … LIMIT`**: un offset negativo o enorme restituisce una lista vuota come Redis, invece di
+  far traboccare il calcolo degli indici; `ZRANK`/`ZPOPMIN` con troppi pochi argomenti non perdono più memoria.
+
+## 1.10.0 — 2026-12-18
+
+Release notes: [docs/release-notes-v1.10.0.md](docs/release-notes-v1.10.0.md). Corsie di scrittura (4 scrittori su
+tabelle diverse 3,2× uno), letture parallele che scalano, indici su disco aggiornati dal checkpoint, binlog e replica
+MySQL, ripristino a un istante, `ORDER BY` / funzioni finestra / JOIN a memoria costante. Formati su disco invariati:
+una cartella della 1.9.x si apre così com'è.
+
+- **Dump con tabelle partizionate** (P4.25): `CREATE TABLE … PARTITION BY HASH|KEY|RANGE|LIST …`, anche dentro
+  `/*!50100 … */` come lo scrive mysqldump, ora si importa. Le righe stanno in un'unica tabella e `SHOW WARNINGS` riporta
+  l'avviso 1478 "Partitioning is ignored". `ALTER TABLE … ADD|DROP PARTITION` resta un errore.
+
+- **Query tra parentesi** (P4.27): `(SELECT …)`, `((SELECT …))` e `(SELECT … ORDER BY … LIMIT n) UNION (SELECT …)`
+  sono accettate come in MySQL. Valgono come istruzione, come ramo di UNION / INTERSECT / EXCEPT, in `INSERT … SELECT`,
+  `CREATE TABLE … AS`, `CREATE VIEW`, `EXPLAIN`, nei WITH e nelle tabelle derivate. L'`ORDER BY` / `LIMIT` di un ramo
+  tra parentesi vale solo per quel ramo; quello scritto dopo l'ultimo ramo vale per il risultato intero (stile di
+  `->union()` in Laravel).
+- **ThreadSanitizer e analisi statica dove girano i thread** (P3.20): `make test-tsan` passa da 6 a 10 suite (si
+  aggiungono MySQL wire, HTTP/2, durabilità con iniezione di guasti, binlog), senza segnalazioni. cppcheck legge
+  anche `src/query`, `src/server` e `src/index`, e il job `analyze` ora blocca la CI; i falsi positivi verificati sono
+  elencati in `.cppcheck-suppressions` con il motivo. Il workflow di release esegue `make check-sizes test-asan
+  test-tsan` prima di costruire gli asset.
+
+- **`db_api.c` diviso** (P3.17): le vie di lettura delle sessioni, le corsie di scrittura e le prepared in lettura
+  passano in `src/bridge/db_session_rw.c`; `db_api.c` scende da 3 203 a 2 767 righe e `make check-sizes` (passo
+  bloccante della CI) torna verde. Nessun cambiamento di comportamento.
+- **La CI gira su ogni ramo** (P3.18): non più solo su `main`; un gruppo `concurrency` per ramo annulla le esecuzioni
+  superate. I job `compat` (client MySQL veri), `windows-native` e `macos` ora possono far fallire l'esecuzione;
+  resta informativo solo `analyze`.
+- **`HAVING` come MySQL**: un alias della SELECT vale prima di una colonna omonima, e senza `GROUP BY` né aggregati
+  `HAVING` filtra riga per riga (prima teneva al più una riga). Sistema `DatabaseMetaData.getTables` di
+  MySQL Connector/J, che non trovava nessuna tabella.
+- Correzioni emerse dalla CI: `KILL` su una connessione in dump del binlog senza corsa dati (TSan), `qsort` con
+  puntatore nullo nell'indice in memoria (UBSan), avviso `-Wmaybe-uninitialized` nel parser con GCC della dist.
+
+- **Corsie di scrittura** (P1.23, passi 2 e 3): un UPDATE in autocommit su una tabella senza chiavi esterne, trigger,
+  colonne generate o alberi su disco non prende più il motore in esclusiva. Gira accanto agli UPDATE delle altre
+  connessioni su altre tabelle, separato dagli scrittori esclusivi da un lock in lettura, dalle letture parallele dalla
+  fase D, dagli statement della via normale e dai lettori dal lock IX della tabella; due corsie sulla stessa tabella
+  eseguono in fila su una striscia di mutex, solo durante lo statement. Se manca una condizione lo statement passa dalla via normale
+  prima di aver scritto qualcosa. Il log ha un doppio buffer: la write() avviene fuori dal mutex e una sola write()
+  porta le voci di tutte le corsie in attesa, con una breve attesa come `commit_delay` di PostgreSQL. `synchronous`
+  FULL e NORMAL restano invariati (fsync di gruppo). Il rilascio dei lock della corsia è mirato, senza scorrere tutta
+  la tabella dei lock. Il mutex del log e quello della tabella dei lock girano qualche centinaio di volte su un
+  trylock prima di addormentarsi sul futex (passo 3: le sospensioni costavano il 10-18% della CPU delle corsie). Su
+  btrfs 4 scrittori su tabelle diverse fanno ~3,2× uno solo (prima 2,7×, poi 2,2×, all'inizio meno di uno). Sulla
+  stessa tabella la corsia teneva il lock X fino all'fsync e la seconda ripiegava sulla via esclusiva perdendo il
+  commit di gruppo (`writers_4` -22% rispetto a SQLite, fermato da `make bench`): con IX e la striscia l'fsync di
+  una corsia si sovrappone allo statement della successiva, `writers_4` 147 k op/s, 7,7× SQLite e 1,13× uno solo.
+
+- **Gli indici su disco seguono le scritture** (P1.15 chiusa): dopo la prima scrittura una tabella usava l'indice su
+  disco più un elenco in memoria delle modifiche, e al checkpoint ogni albero toccato veniva riscritto da capo. Ora il
+  checkpoint fonde le modifiche nell'albero esistente copiando solo i cammini toccati: dopo 4 scritture su una tabella
+  di 60 000 righe scrive 17 pagine invece di tutto l'indice. Le pagine vecchie non vengono mai sovrascritte e tornano
+  libere solo dopo che il catalogo nuovo è salvato. Così una caduta di corrente in qualsiasi punto del checkpoint lascia
+  l'albero vecchio o quello nuovo, mai uno a metà: il test la prova a ogni scrittura (236 punti). L'albero si
+  ricostruisce da capo solo se è cambiata più di una chiave su 16. Limite: dopo un arresto non pulito le tabelle
+  scritte dall'ultimo checkpoint ripartono senza indice su disco, e la prima query le legge per intero (P1.24).
+- **Log binario e replica MySQL** (P4.4, fase 3: P4.4 chiusa): `SET GLOBAL log_bin = ON` (resta acceso anche dopo il
+  riavvio) scrive un binlog nel formato di MySQL 8 in `<dati>/binlog/binlog.000001`, con `binlog.index`, eventi a
+  righe (ROW) e CRC32. Ogni transazione finisce nel file solo al COMMIT: BEGIN, TABLE_MAP e WRITE/UPDATE/DELETE_ROWS
+  v2, poi XID. ROLLBACK la scarta, ROLLBACK TO SAVEPOINT la accorcia, le DDL sono un QUERY a sé, e oltre 1 GB
+  (`max_binlog_size`) si passa al file successivo. `SHOW BINARY LOGS`, `SHOW MASTER STATUS` / `BINARY LOG STATUS` e
+  `SHOW BINLOG EVENTS [IN '…'] [FROM n] [LIMIT …]` leggono i file veri. `@@server_uuid` resta fisso in
+  `<dati>/auto.cnf`. Sul protocollo MySQL una replica MySQL/MariaDB, o uno strumento come Debezium o
+  `mysqlbinlog --read-from-remote-server`, può registrarsi (`COM_REGISTER_SLAVE`) e chiedere il flusso
+  (`COM_BINLOG_DUMP`). Riceve un ROTATE iniziale, il Format_desc, gli eventi dalla posizione chiesta, poi i nuovi
+  eventi man mano e un heartbeat ogni 15 s quando non succede niente. Con `NON_BLOCK` il flusso finisce con un EOF.
+  La connessione del dump compare in `SHOW PROCESSLIST` come `Binlog Dump` e `KILL` la chiude. Servono i privilegi
+  di amministratore: senza, l'errore è 1227, e un file sconosciuto dà 1236 come in MySQL. Limiti: il binlog non fa
+  un commit a due fasi con il WAL, quindi una caduta fra i due perde la transazione dal binlog ma non dal database.
+  Mancano ancora `PURGE BINARY LOGS`, `FLUSH BINARY LOGS`, `sql_log_bin = 0` e i GTID. Test in
+  `tests/test_binlog_rows.c` e `tests/test_server.c`.
+- **Letture parallele davvero parallele** (P1.14 chiusa): ogni lettura di una pagina già in memoria prendeva il blocco
+  della sua partizione in modo esclusivo, così più query sulla stessa tabella si mettevano in fila. Ora una pagina in
+  cache si legge in modo condiviso, e solo il caricamento e lo sfratto restano esclusivi. Con 8 query di lettura in
+  parallelo sulla stessa tabella il lavoro scala di 7,6 volte rispetto a una sola query (era 7,4) e di 6,6 volte con
+  un filtro numerico (era 6,3). Con 8 `COUNT(*)` passa da 1,07 a 1,3 volte.
+- **Designer veloce anche con centinaia di tabelle**: con molte tabelle lo schema ER/UML scendeva a pochi fotogrammi
+  al secondo e teneva la CPU al massimo. Il problema di prima, cioè 16 campioni per ogni pixel dei poligoni, non era
+  tornato. La causa era un'altra: linee diagonali, gomiti e rombi erano rasterizzati a mano, una richiesta al server
+  grafico per ogni pezzo di riga coperto, cioè circa 238 000 richieste per fotogramma con 300 tabelle. In più la
+  finestra si ridisegnava a ogni movimento del mouse. Ora le tabelle e le linee fuori dalla vista non si disegnano, i
+  rombi e le frecce sono un solo poligono con antialiasing di XRender (su Linux) e la finestra si ridisegna al massimo
+  circa 120 volte al secondo. Con 300 tabelle un fotogramma passa da 35 ms a 0,15 ms.
+- **Linee ER pulite**: nella modalità ER le relazioni facevano percorsi strani e saltavano mentre si spostavano le
+  tabelle. Ora sono solo segmenti orizzontali e verticali e partono dal lato sinistro o destro dell'entità: a Z se c'è
+  spazio fra le tabelle, a C altrimenti. Il tipo di percorso cambia con un margine, così non oscilla quando una tabella
+  è vicina alla soglia, e con lo spostamento di un pixel la linea si sposta di pochi pixel e non salta. Il nuovo
+  `test_schema_view` verifica la forma delle linee, la continuità durante il trascinamento e il numero di operazioni di
+  disegno.
+- **Scritture più veloci con molte sessioni e nelle transazioni grandi**: il cambio di sessione copiava ogni volta
+  tutto l'elenco dei savepoint (64 posti, ~5 KB) anche quando era vuoto; ora copia solo quelli aperti. La tabella dei
+  lock cercava le voci scorrendole tutte, quindi una transazione con migliaia di righe bloccate (per esempio 10 000
+  `INSERT` fra `BEGIN` e `COMMIT`) rallentava in modo quadratico; ora ha un indice hash. Con UPDATE in autocommit si
+  passa da circa 163 000 a 178 000 operazioni al secondo con una connessione, e da 143 000 a 156 000 con quattro.
+- **Funzioni finestra anche sui join grandi** (P1.14): `ROW_NUMBER`, `RANK`, `SUM(…) OVER`, `LAG` e le altre
+  ordinavano in memoria tutte le righe con le loro chiavi. Ora le righe passano per l'ordinamento su disco e si
+  calcolano scorrendole in ordine: `ROW_NUMBER` / `RANK` / `DENSE_RANK` non tengono nulla, gli aggregati senza
+  cornice tengono solo le righe pari, le altre funzioni una partizione alla volta. Su un join di 20 milioni di
+  combinazioni la memoria scende da 2 418 a 1 197 MB (8,1 → 9,6 s). Anche le tabelle derivate, le viste e le `WITH`
+  con JOIN si costruiscono a blocchi, e il limite dei join materializzati non è più fisso a 10 milioni di
+  combinazioni ma dipende dal numero di tabelle (circa 134 milioni con due); il messaggio d'errore dice il limite.
+- **`GROUP_CONCAT … ORDER BY` anche sui join grandi** (P1.14): con un `ORDER BY` dentro `GROUP_CONCAT` la query
+  raccoglieva tutte le combinazioni del join prima di aggregare e oltre 10 milioni si fermava con un errore. Ora ogni
+  gruppo tiene i pezzi in un mucchio limitato (si scartano subito quelli che finirebbero oltre il limite di 1 MB) e
+  la query aggrega durante la lettura: 20 milioni di combinazioni in 11,5 s con 583 MB. I `NULL` nelle chiavi vanno
+  per primi in ordine crescente e per ultimi in ordine decrescente (come MySQL), e a parità di chiave resta l'ordine
+  di lettura.
+- **I risultati dei JOIN arrivano al client a blocchi** (P1.14): un `SELECT` con JOIN (INNER, LEFT, RIGHT, FULL, CROSS,
+  anche fra più tabelle e con condizioni non di uguaglianza) senza `GROUP BY` / `DISTINCT` / `LIMIT` legge la prima
+  tabella 2 048 righe alla volta e manda ogni blocco appena unito, invece di costruire tutto il risultato in memoria;
+  le tabelle di hash delle altre si costruiscono una volta sola. Con `ORDER BY` i blocchi vanno all'ordinamento su
+  disco. L'ordine delle righe e le righe senza corrispondenza di RIGHT / FULL JOIN sono gli stessi di prima.
+- **Ripristino a un istante** (P4.4, fase 2): con `SET GLOBAL wal_archive = ON` il log delle scritture non si
+  cancella più ai checkpoint ma si archivia in `wal-archive` (fino a 1 GB, poi si scartano i pezzi più vecchi).
+  Partendo dall'ultimo `BACKUP TO` si può tornare a un istante preciso (`'2026-12-11 10:00:00'`), per esempio
+  subito prima di una migrazione sbagliata: le transazioni confermate fino a quell'istante restano, le successive
+  spariscono, e i dati di prima finiscono in `before-restore`. Da SQL: `RESTORE [DATABASE] FROM 'cartella'
+  [UNTIL | TO 'istante']` (solo amministratori, non dentro una transazione; dopo il ripristino la sessione resta
+  sullo stesso utente e database). Il limite dell'archivio si cambia con `SET GLOBAL wal_archive_max_mb = N` e si
+  legge con `@@wal_archive` / `@@wal_archive_max_mb`. Nella GUI, *Ripristina backup* accetta `cartella @ istante`.
+- **Database corrente di una sessione per nome**: se un'altra connessione cancellava il database corrente e ne
+  creava un altro, la sessione poteva ritrovarsi sul database nuovo. Ora, come in MySQL, resta sul nome: le query
+  falliscono finché non si fa `USE` o il database non torna.
+- **Pagine da liberare dopo un riavvio del motore**: le pagine in attesa di essere liberate sopravvivevano a uno
+  spegnimento e riaccensione nello stesso processo (ripristino da backup) e potevano finire in un file nuovo.
+- **Ordine dall'indice anche per testi e date** (P1.15): `ORDER BY … LIMIT`, `MIN` / `MAX` e gli intervalli
+  (`BETWEEN`, `>=`, `<`) su colonne `VARCHAR`, `CHAR`, `TEXT`, `DATE` e `DATETIME` indicizzate leggono l'albero
+  su disco invece di tutta la tabella, anche dopo le scritture (prima solo le colonne intere). Sulle colonne senza
+  distinzione di maiuscole l'ordine è quello di sempre, accenti compresi.
+- **`BIGINT UNSIGNED` oltre 2^63**: `ORDER BY … LIMIT`, `MIN` / `MAX` e gli intervalli su una colonna indicizzata
+  potevano mettere i valori da 9 223 372 036 854 775 808 in su prima dei piccoli. Ora quelle colonne si leggono
+  senza l'ordine dell'albero e il risultato è giusto.
+- **Intervalli e `ORDER BY … LIMIT` veloci anche dopo le scritture** (P1.15): dopo la prima scrittura su una
+  tabella, gli intervalli (`BETWEEN`, `>`, `<`), `ORDER BY … LIMIT` e `MIN` / `MAX` sulle colonne intere
+  indicizzate leggevano tutta la tabella fino al checkpoint successivo. Ora uniscono in ordine l'albero su disco e le
+  modifiche in memoria: su 300 000 righe un intervallo di 1 000 id passa da 13,9 ms a 0,08 ms, `ORDER BY id DESC
+  LIMIT` da 18 ms a 0,01 ms.
+- **Trigger con `SET NEW.c = NEW.c`**: assegnare a una colonna il suo stesso valore in un trigger `BEFORE` leggeva
+  memoria già liberata (trovato dal fuzz notturno). Ora il testo vecchio si libera solo dopo la copia.
+- **Scritture concorrenti un po' più veloci** (P1.23, primo passo): lexer e parser di `INSERT`, `UPDATE`,
+  `DELETE`, `SELECT` e `REPLACE` lavorano fuori dal lock esclusivo del motore, così più connessioni analizzano le
+  query insieme. Con un solo scrittore 145 k → 163 k scritture/s, con quattro 123 k → 134 k.
+- **`ORDER BY` senza `LIMIT` a memoria costante** (P1.14): un `SELECT … ORDER BY` su una tabella grande non
+  costruisce più tutto il risultato in memoria. Le righe si ordinano a pezzi da 32 MB versati in file temporanei e
+  fusi alla fine, poi partono al client a blocchi. Su un milione di righe il picco di memoria scende da +371 MB a
+  +35 MB; l'ordine è identico a prima, pareggi compresi.
+- **Query preparate a blocchi** (P1.14): i risultati delle query preparate (mysqli, PDO senza emulazione,
+  Connector/J) non vengono più costruiti interi in memoria prima dell'invio: partono a blocchi di 2 048 righe come
+  quelli delle query testuali, quindi un `SELECT` grande via `prepare()` non fa più crescere la memoria del server.
+- **Adminer e phpMyAdmin nella CI** (P3.13): `tests/compat/webapps.sh` avvia `segvault-server`, crea un database di
+  prova e visita le pagine principali di Adminer 6.3.2 e phpMyAdmin 5.2.3, poi esporta e reimporta il dump. Trovati e
+  corretti `SHOW PRIVILEGES` (mancava) e `SHOW GRANTS` / `SHOW GRANTS FOR root` per l'amministratore, che ora
+  restituisce `GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION` invece di un errore.
+- **Java (Connector/J) nella CI**: le variabili di sistema che il driver MySQL legge alla connessione
+  (`@@init_connect`, `@@net_buffer_length`, `@@query_cache_type`, `@@tx_read_only` e altre) ora esistono anche
+  per il motore. MariaDB Connector/J 4 rifiuta la CA locale del server: con lui serve `sslMode=trust` (o
+  `sslMode=disable`) nell'URL, spiegato in `docs/API.md`.
+- **CI di nuovo verde**: corretti due avvisi di GCC 13 nel pacchetto di rilascio e divisi i file troppo
+  lunghi per `make check-sizes` (`port_owner.c` da `server.c`, `parse_load.c` con LOAD DATA e MERGE da
+  `parser.c`).
+- **Il server non parte più da solo aprendo la sua pagina**: entrare nel pannello Server (dal menu, dalla scelta
+  iniziale o da *At startup open*) lo lascia spento finché non si preme *Start server*, così un clic per
+  sbaglio non espone porte. Lo accendono solo i comandi espliciti: pulsante o menu *Server*, `--server`,
+  `--tray` (avvio con il computer) e l'icona nell'area di notifica.
+- **Barra dei menu anche nel pannello Server**: File, Server, Vista, Siti, Strumenti, Impostazioni e Aiuto (anche
+  con Alt+lettera). Avvio/arresto e riavvio, copia di indirizzo, indirizzo LAN, MySQL, token API e password di
+  root; apertura del sito (HTTP/HTTPS), del pannello di amministrazione, della posta, delle cartelle web e dati,
+  di `server.ini` e `php.ini`; schede e filtri del registro richieste; nuovo sito, importazione, strumenti per
+  sviluppatori con i link di download di PHP, Composer, Node.js, Git e VS Code. Le voci non disponibili sono
+  disattivate.
+- **Editor: selezione per parole e righe intere**: dopo un doppio clic, trascinando con il tasto premuto si
+  selezionano parole intere; dopo un triplo clic (o un clic sul margine dei numeri di riga) righe intere, in
+  entrambe le direzioni. Test in `tests/test_textbox.c`.
+- **Versioni di PHP scaricate e verificate (P4.7, fine)**: su Windows il pannello Strumenti aggiunge PHP 8.5, 8.4 o
+  8.3 con un clic (`php\<versione>`, subito nel menu PHP dei siti); lo zip viene da `releases.json` di
+  windows.php.net e viene confrontato con lo SHA-256 pubblicato: se non coincide è cancellato e non usato.
+  `get-php.cmd` fa lo stesso controllo e accetta una versione (`get-php.cmd 8.3`).
+
 ## 1.9.0 — 2026-12-11
 
 Release notes: [docs/release-notes-v1.9.0.md](docs/release-notes-v1.9.0.md). Interfaccia in italiano, funzioni

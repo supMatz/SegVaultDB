@@ -52,6 +52,8 @@ typedef struct {
 #define COLF_GENERATED     0x04   // GENERATED ALWAYS AS (espressione): l'espressione sta in comment
 #define COLF_CI            0x08   // COLLATE ..._ci sulla colonna: confronti senza maiuscole (prevale sulla tabella)
 #define COLF_BIN           0x10   // COLLATE ..._bin / _cs sulla colonna: confronti byte per byte (prevale sulla tabella)
+#define COLF_HIDDEN        0x20   // colonna nascosta di un indice funzionale (P4.26): fuori da *, DESCRIBE, INSERT posizionale
+#define FUNC_KEY_MARK      '\x02' // parte di chiave = FUNC_KEY_MARK + testo dell'espressione (dal parser all'executor)
 
 // -- definizione indice --
 #define SV_MAX_KEY_COLS    16     // colonne di una chiave / di un indice, come MySQL (P3.12: erano 8)
@@ -64,7 +66,8 @@ typedef struct {
     uint32_t root_page_id;     // Prima pagina del B+Tree di questo indice
     // ── dal formato v5: tutte le colonne (col_name è la prima, quella usata per cercare) ──
     uint8_t  ncols;            // 0 = solo col_name (cataloghi precedenti)
-    uint8_t  fulltext;         // FULLTEXT KEY
+    uint8_t  fulltext;         // FULLTEXT KEY (1), SPATIAL (2)
+    bool     invisible;        // INVISIBLE: il planner non lo usa, i vincoli sì (su disco: bit 0x80 di fulltext, v10)
     char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];   // (P3.12: 16 come MySQL; nei cataloghi v5-v7 erano 8)
 } Index;
 

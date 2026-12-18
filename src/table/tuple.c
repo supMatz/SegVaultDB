@@ -199,9 +199,17 @@ bool tuple_view(Tuple* t, const uint8_t* data, size_t len, const TableSchema* s,
     return true;
 }
 
+static void value_fill_from_text(Value* v, DataType type, const char* text);
+
 void value_set_from_text(Value* v, DataType type, const char* text) {
-    if (v->owns_str) free(v->str_val);
+    // text può puntare dentro la stringa di v (SET NEW.c = NEW.c in un trigger): la vecchia si libera dopo la copia
+    char* old = v->owns_str ? v->str_val : NULL;
     memset(v, 0, sizeof(*v));
+    value_fill_from_text(v, type, text);
+    free(old);
+}
+
+static void value_fill_from_text(Value* v, DataType type, const char* text) {
     if (!text) { v->is_null = true; return; }   // NULL SQL = puntatore nullo (la stringa 'NULL' è testo)
     switch (type) {
         case SV_TYPE_INT:    v->int_val = atoi(text); break;

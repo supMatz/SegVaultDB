@@ -628,7 +628,7 @@ int main(void) {
     t("CREATE INDEX ix2 ON wi (c3, c9)", "OK:0");
     t("SELECT index_name, COUNT(*) FROM information_schema.statistics WHERE table_name = 'wi' GROUP BY index_name ORDER BY index_name",
       "ix2|2;u10|10");
-    t("CREATE INDEX ix17 ON wi (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c1, c2, c3, c4, c5, c6, c7)", "ERR:Too many columns in the index");
+    t("CREATE INDEX ix17 ON wi (c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c1, c2, c3, c4, c5, c6, c7)", "ERR:Too many columns in the key");
     t("CREATE INDEX ixbad ON wi (c1, nope)", "ERR:Unknown column 'nope'");
     t("DROP TABLE wi", "OK:0");
     // AUD-3: FLOOR / CEIL / DIV / MOD / ABS / CAST esatti per interi oltre 2^53 e decimali lunghi (prima un double)
@@ -1262,6 +1262,23 @@ int main(void) {
     t("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", "1");                 // INTERSECT lega più di UNION
     t("SELECT 2 UNION SELECT 1 UNION SELECT 2 ORDER BY 1 DESC LIMIT 1", "2");
     t("SELECT 1 UNION SELECT 1, 2", "ERR:same number of columns");
+    // P4.27: query tra parentesi, con ORDER BY / LIMIT propri di ogni ramo
+    t("(SELECT 1)", "1");
+    t("((SELECT 2) ORDER BY 1)", "2");
+    t("(SELECT matricola FROM esame ORDER BY voto DESC, matricola LIMIT 1) UNION ALL (SELECT matricola FROM esame ORDER BY voto, matricola LIMIT 1) "
+      "ORDER BY 1 DESC", "2;1");
+    t("SELECT 3 UNION (SELECT 4) ORDER BY 1 DESC LIMIT 1", "4");
+    t("(SELECT 1 UNION SELECT 2) INTERSECT (SELECT 2)", "2");
+    t("SELECT COUNT(*) FROM ((SELECT matricola FROM esame LIMIT 2) UNION ALL (SELECT matricola FROM studente LIMIT 3)) AS u", "5");
+    t("WITH w(n) AS ((SELECT 7) UNION (SELECT 8)) SELECT SUM(n) FROM w", "15");
+    t("(SELECT 1", "ERR:Expected ')'");
+    t("(WITH w AS (SELECT 1) SELECT * FROM w", "ERR:Expected ')'");       // fuzz: i WITH interni non vanno persi
+    t("(WITH w AS (SELECT 1) SELECT * FROM w UNION SELECT 1 x", "ERR:");
+    t("CREATE TABLE p427 AS (SELECT 1 AS x) UNION ALL (SELECT 2)", "OK:2");
+    t("INSERT INTO p427 (SELECT 3) UNION (SELECT 4)", "OK:2");
+    t("INSERT INTO p427 (x) (SELECT 5)", "OK:1");
+    t("SELECT SUM(x) FROM p427", "15");
+    t("DROP TABLE p427", "OK:0");
     t("SELECT nome FROM studente UNION SELECT titolo FROM corso ORDER BY voto", "ERR:must name a result column");
     // funzioni finestra
     t("SELECT corso, matricola, ROW_NUMBER() OVER (PARTITION BY corso ORDER BY voto DESC) AS pos FROM esame ORDER BY corso, pos",
@@ -1717,6 +1734,11 @@ int main(void) {
         tl("INSERT INTO nota VALUES (1, '%s')", M, NULL, "OK:1");
         t("SELECT LENGTH(s), RIGHT(s, 2) FROM nota", "3006|-M");
         free(M);
+        // assegnazione su sé stessa: il testo nuovo punta dentro quello vecchio (heap-use-after-free trovato dal fuzz)
+        t("CREATE TABLE stesso (id INT, s VARCHAR(20), c CHAR(5))", "OK:0");
+        t("CREATE TRIGGER stesso_t BEFORE INSERT ON stesso FOR EACH ROW BEGIN SET NEW.s = NEW.s; SET NEW.c = NEW.c; END", "OK:0");
+        t("INSERT INTO stesso VALUES (1, 'ab', 'xy')", "OK:1");
+        t("SELECT s, c FROM stesso", "ab|xy");
         // riga più grande di una pagina: va nelle pagine di overflow e si rilegge intera
         tl("INSERT INTO nota VALUES (2, CONCAT('%s', '%s'))", L, L, "OK:1");
         t("SELECT COUNT(*) FROM nota", "2");
@@ -1941,9 +1963,22 @@ int main(void) {
     t("SELECT nome FROM dip WHERE (rep, stip) IN (('IT', 3000), ('HR', 2800)) ORDER BY id", "Ada;Carla");
     t("SELECT nome FROM dip WHERE (id, rep) = (2, 'IT')", "Bruno");
     t("SELECT nome FROM dip WHERE (id, rep) <> (2, 'IT') AND id < 3", "Ada");
-    t("SELECT nome FROM dip WHERE (id, rep) < (2, 'IT')", "ERR:Row values can be compared");
+    // P4.31: righe confrontate in ordine lessicografico, ROW(...), righe a sinistra di una sottoquery
+    t("SELECT nome FROM dip WHERE (id, rep) < (2, 'IT')", "Ada");
+    t("SELECT (1, 2) < (1, 3), (2, 0) > (1, 9), (1, 2) <= (1, 2), (1, 2, 3) >= (1, 2, 4), (1, NULL) < (2, 0)", "1|1|1|0|1");
+    t("SELECT ROW(1, 2) = ROW(1, 2), ROW(1, 2) IN (ROW(1, 2), ROW(3, 4))", "1|1");
+    t("SELECT (1, 2) < (1, 2, 3)", "ERR:same number of values");
+    t("SELECT nome FROM dip WHERE (id, rep) = (SELECT 2, 'IT')", "Bruno");
+    t("SELECT nome FROM dip WHERE (rep, stip) IN (SELECT rep, MAX(stip) FROM dip GROUP BY rep) ORDER BY id", "Ada;Carla");
+    t("SELECT COUNT(*) FROM dip WHERE (id, rep) NOT IN (SELECT 2, 'IT')", "4");
+    t("SELECT (1, NULL) IN (SELECT 1, 2), (1, NULL) IN (SELECT 2, 2), (1, 2) NOT IN (SELECT 1, NULL)", "NULL|0|NULL");
+    t("SELECT nome FROM dip WHERE (id, rep) IN (SELECT id FROM dip)", "ERR:Operand should contain 2 column(s)");
     t("SELECT y FROM (VALUES (1, 'a'), (2, 'b')) AS v(x, y) ORDER BY x DESC", "b;a");
     t("VALUES (1, 2), (3, 4)", "1|2;3|4");
+    t("VALUES ROW(1, 2), ROW(3, 4) ORDER BY 1 DESC", "3|4;1|2");
+    t("CREATE TABLE vrow (a INT, b INT)", "OK:0");
+    t("INSERT INTO vrow VALUES ROW(1, 2), ROW(3, 4)", "OK:2");
+    t("SELECT SUM(a + b) FROM vrow", "10");
     t("SELECT t.k FROM (SELECT id, nome FROM dip) AS t(k, n) WHERE t.k = 1", "1");
     t("TABLE dip ORDER BY id DESC LIMIT 1", "5|Elena|IT|2600.00");
     t("SELECT nome FROM dip USE INDEX (PRIMARY) WHERE id = 1", "Ada");
@@ -2488,11 +2523,32 @@ int main(void) {
         }
         // agg(DISTINCT ...) e GROUP_CONCAT durante la lettura (accumulatori): prima tutte le righe in memoria
         t("SELECT g, COUNT(DISTINCT id % 7), GROUP_CONCAT(id) FROM tn WHERE id < 25 GROUP BY g ORDER BY g LIMIT 3", "0|3|0,10,20;1|3|1,11,21;2|3|2,12,22");
-        t("SELECT GROUP_CONCAT(DISTINCT g ORDER BY g DESC) FROM tn WHERE id < 30", "9,8,7,6,5,4,3,2,1,0");   // ORDER BY: strada vecchia
+        t("SELECT GROUP_CONCAT(DISTINCT g ORDER BY g DESC) FROM tn WHERE id < 30", "9,8,7,6,5,4,3,2,1,0");
+        // GROUP_CONCAT ... ORDER BY con l'accumulatore: a parità l'ordine delle righe, NULL per primi in ASC, le due
+        // strade (scansione che aggrega e righe del gruppo, forzata da HAVING con una sottoquery) uguali
+        t("SELECT g, GROUP_CONCAT(id ORDER BY id % 3, id DESC) FROM tn WHERE id < 40 GROUP BY g ORDER BY g LIMIT 2",
+          "0|30,0,10,20;1|21,31,1,11");
+        t("SELECT g, GROUP_CONCAT(id ORDER BY id % 3, id DESC) FROM tn WHERE id < 40 GROUP BY g HAVING (SELECT 1) = 1 ORDER BY g LIMIT 2",
+          "0|30,0,10,20;1|21,31,1,11");
+        t("SELECT GROUP_CONCAT(id ORDER BY g) FROM tn WHERE id IN (5, 3, 12, 1, 15, 22)", "1,12,22,3,5,15");   // parità: righe in ordine
+        t("SELECT GROUP_CONCAT(id ORDER BY NULLIF(id % 4, 0) DESC SEPARATOR '') FROM tn WHERE id < 9", "372615048");
+        t("SELECT GROUP_CONCAT(id ORDER BY NULLIF(id % 4, 0) SEPARATOR '') FROM tn WHERE id < 9", "048152637");
+        t("SELECT LENGTH(GROUP_CONCAT(s ORDER BY id DESC)) = LENGTH(GROUP_CONCAT(s)), "
+          "LEFT(GROUP_CONCAT(id ORDER BY id DESC), 12) FROM tn", "1|19999,19998,");
+        // oltre il limite di 1 MB: i pezzi che cadrebbero dopo il taglio si scartano già durante la lettura
+        t("SELECT LENGTH(g), RIGHT(g, 16) FROM (SELECT GROUP_CONCAT(CONCAT(REPEAT('x', 50), id) ORDER BY id DESC) AS g FROM tn) q",
+          "1048576|1117,xxxxxxxxxxx");
+        t("SELECT RIGHT(GROUP_CONCAT(CONCAT(REPEAT('x', 50), id) ORDER BY id DESC), 16) FROM tn HAVING (SELECT 1) = 1",
+          "1117,xxxxxxxxxxx");
         t("SELECT COUNT(DISTINCT g, id % 2), SUM(DISTINCT g), AVG(DISTINCT g) FROM tn", "10|45|4.5000");
         t("SELECT g, GROUP_CONCAT(DISTINCT id % 3 SEPARATOR '') FROM tn WHERE g < 2 GROUP BY g", "0|012;1|120");
         t("SELECT GROUP_CONCAT(s) FROM tn WHERE id < 0", "NULL");
         t("SELECT g FROM tn GROUP BY g HAVING g > 7", "8;9");                           // senza aggregati: una riga per gruppo
+        // in HAVING l'alias della SELECT vale prima della colonna omonima (Connector/J getTables)
+        t("SELECT id, CASE WHEN id = 1 THEN 9 ELSE 0 END AS id FROM tn WHERE id < 3 HAVING id = 9", "1|9");
+        t("SELECT id FROM tn WHERE id < 5 HAVING id > 2 ORDER BY id", "3;4");          // senza GROUP BY né aggregati: per riga
+        t("SELECT id FROM tn WHERE id < 0 HAVING id > 2", "");
+        t("SELECT COUNT(*) FROM tn WHERE id < 0 HAVING COUNT(*) = 0", "0");
         t("SELECT g, s FROM tn WHERE id < 3 GROUP BY g, s ORDER BY g", "0|s00000;1|s00037;2|s00074");
         {   // ORDER BY alias / posizione di una colonna non pura: la colonna mostrata è quella ordinata (RAND() una volta
             // per riga, come MySQL; prima si ricalcolava per l'output: valori fuori ordine)

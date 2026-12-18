@@ -3,25 +3,20 @@ SCOPO: funzioni finestra (OVER, PARTITION BY, frame ROWS / RANGE) sulle unità d
        Diviso da select.c (CR-M6); tipi e funzioni comuni in exec_int.h.
 */
 #include "exec_int.h"
+#include "select_sort.h"
 
 // ── funzioni finestra ──
 // Le unità vengono ordinate per (PARTITION BY, ORDER BY). Con ORDER BY il frame va dall'inizio
 // della partizione alla riga corrente compresi i suoi pari (righe con le stesse chiavi), come il
 // RANGE predefinito di SQL; senza ORDER BY è l'intera partizione.
-
-// (_Thread_local: qsort gira nel thread che ordina, e più SELECT in parallelo ordinano insieme)
-static _Thread_local struct { const SortKey* keys; int K, npart; const bool* desc; } g_wsort;
-
-static int wsort_cmp(const void* a, const void* b) {
-    int ia = *(const int*)a, ib = *(const int*)b;
-    const SortKey* x = &g_wsort.keys[(size_t)ia * (size_t)g_wsort.K];
-    const SortKey* y = &g_wsort.keys[(size_t)ib * (size_t)g_wsort.K];
-    for (int k = 0; k < g_wsort.K; k++) {
-        int c = key_cmp(&x[k], &y[k]);
-        if (c) return (k >= g_wsort.npart && g_wsort.desc[k - g_wsort.npart]) ? -c : c;
-    }
-    return ia < ib ? -1 : ia > ib;
-}
+//
+// L'ordinamento passa da XSort (in memoria se le righe stanno nel budget di un run, altrimenti su
+// file temporanei) e le righe ordinate arrivano una alla volta: ROW_NUMBER / RANK / DENSE_RANK non
+// tengono nulla, gli aggregati senza frame tengono il gruppo di pari corrente, le altre funzioni
+// la partizione corrente. La memoria è quindi un run di XSort più la partizione più grande, oltre
+// ai risultati (vals).
+//
+// Riga ordinata: [unità][argomenti 1..A][chiavi PARTITION BY, ORDER BY], A = min(nargs, 3).
 
 static bool keys_equal(const SortKey* x, const SortKey* y, int from, int to) {
     for (int k = from; k < to; k++) if (key_cmp(&x[k], &y[k])) return false;
@@ -34,8 +29,39 @@ void oval_copy(SortKey* dst, const SortKey* src) {
     dst->str = src->str ? sv_strdup(src->str) : NULL;
 }
 
-typedef struct { int64_t count, isum; double dsum; bool all_int, overflow; const SortKey* best;
+enum { WM_RANK, WM_PEERS, WM_PART };   // senza buffer / gruppo di pari / partizione
+
+typedef struct { int64_t count, isum; double dsum; bool all_int, overflow, has_best; SortKey best;
                  Dec ddec; bool any_dec, dec_bad; int scale; } WinAcc;
+
+typedef struct {
+    const WindowSpec* ws;
+    const char*       f;
+    const ASTExpr*    w;
+    EvalCtx*          ec;
+    int               A, K, S;          // argomenti, chiavi, colonne di una riga
+    SortKey*          vals;
+    bool              star, aggregate, framed;
+    int               mode;
+    ORows             buf;              // partizione (o gruppo di pari) corrente
+    int*              dq;               // coda monotona di MIN / MAX nei frame
+    int               dqcap;
+    int64_t           seen, gstart, dense;
+    SortKey*          ref;              // chiavi del gruppo di pari corrente (WM_RANK)
+    bool              have_ref;
+    WinAcc            acc;
+} WinRun;
+
+static const SortKey k_zero;           // argomento assente (come uno slot mai valorizzato)
+#define WKEY(rows, r)    ((rows) + (size_t)(r) * (size_t)c->S + 1 + c->A)
+#define WARG(rows, r, a) ((a) < c->A ? (rows) + (size_t)(r) * (size_t)c->S + 1 + (a) : &k_zero)
+#define WOUT(rows, r)    (&c->vals[(rows)[(size_t)(r) * (size_t)c->S].inum])
+
+static void wacc_reset(WinAcc* a) {
+    free(a->best.str);
+    memset(a, 0, sizeof(*a));
+    a->all_int = true;
+}
 
 // decimale esatto di un valore conservato (decimale o intero)
 static bool key_get_dec(const SortKey* v, Dec* d) {
@@ -60,8 +86,8 @@ static void wacc_add(WinAcc* a, const char* f, const SortKey* v, bool star) {
         if (v->is_int && !a->overflow) { if (__builtin_add_overflow(a->isum, v->inum, &a->isum)) a->overflow = true; }
         else a->all_int = false;
     } else if (!strcmp(f, "MIN") || !strcmp(f, "MAX")) {
-        int c = a->best ? key_cmp(v, a->best) : 0;
-        if (!a->best || (f[1] == 'I' ? c < 0 : c > 0)) a->best = v;
+        int c = a->has_best ? key_cmp(v, &a->best) : 0;
+        if (!a->has_best || (f[1] == 'I' ? c < 0 : c > 0)) { oval_copy(&a->best, v); a->has_best = true; }
     }
 }
 
@@ -84,7 +110,7 @@ static void wacc_result(const WinAcc* a, const char* f, SortKey* out) {
     }
     if (!strcmp(f, "SUM")) { out->is_num = true; out->num = a->dsum; return; }
     if (!strcmp(f, "AVG")) { out->is_num = true; out->num = a->dsum / (double)a->count; return; }
-    if (a->best) oval_copy(out, a->best);
+    if (a->has_best) oval_copy(out, &a->best);
     else out->null = true;
 }
 
@@ -104,14 +130,17 @@ static bool range_key(const SortKey* k, bool time, double* out) {
     return true;
 }
 
-// Funzione finestra con un frame esplicito su una partizione [start, end) (posizioni in idx).
+// Funzione finestra con un frame esplicito su una partizione di n righe ordinate.
 // Gli estremi del frame [lo, hi] non diminuiscono mai passando alla riga successiva: il
 // frame "scorre" e ogni riga entra ed esce una volta sola (somme e conteggi aggiornati,
 // MIN / MAX con una coda monotona), quindi il costo è lineare anche con frame grandi.
-static bool window_frame(const WindowSpec* ws, const char* f, bool star, int start, int end, const int* idx,
-                         const SortKey* keys, int K, const SortKey* argv, const int* units, SortKey* vals, int* dq) {
-    #define KEY(r) (&keys[(size_t)idx[r] * (size_t)K])
-    #define ARG(r) (&argv[(size_t)idx[r] * 3])
+static void window_frame(const WinRun* c, const SortKey* rows, int n) {
+    #define KEY(r) WKEY(rows, r)
+    #define ARG(r) WARG(rows, r, 0)
+    const WindowSpec* ws = c->ws;
+    const char* f = c->f;
+    bool star = c->star;
+    int K = c->K, start = 0, end = n, *dq = c->dq;
     bool is_min = !strcmp(f, "MIN"), is_max = !strcmp(f, "MAX");
     int64_t count = 0, isum = 0;
     double dsum = 0;
@@ -181,8 +210,9 @@ static bool window_frame(const WindowSpec* ws, const char* f, bool star, int sta
         if (lo > end) lo = end;
         if (hi < start - 1) hi = start - 1;
         while (ch < hi) {                       // righe che entrano
-            const SortKey* v = ARG(++ch);
+            ch++;                               // fuori dalla macro: WARG non valuta l'indice senza argomenti
             if (star) { count++; continue; }
+            const SortKey* v = ARG(ch);
             if (v->null) continue;
             count++;
             if (v->is_num) dsum += v->num;
@@ -190,8 +220,8 @@ static bool window_frame(const WindowSpec* ws, const char* f, bool star, int sta
             else nonint++;
             if (is_min || is_max) {
                 while (qt > qh) {
-                    int c = key_cmp(ARG(dq[qt - 1]), v);
-                    if (is_min ? c > 0 : c < 0) qt--; else break;
+                    int cm = key_cmp(ARG(dq[qt - 1]), v);
+                    if (is_min ? cm > 0 : cm < 0) qt--; else break;
                 }
                 dq[qt++] = ch;
             }
@@ -211,7 +241,7 @@ static bool window_frame(const WindowSpec* ws, const char* f, bool star, int sta
             cl++;
         }
         if (ch < cl - 1) ch = cl - 1;           // frame vuoto oltre la riga attuale
-        SortKey* o = &vals[units[idx[r]]];
+        SortKey* o = WOUT(rows, r);
         free(o->str);
         memset(o, 0, sizeof(*o));
         bool empty = lo > hi;
@@ -228,121 +258,193 @@ static bool window_frame(const WindowSpec* ws, const char* f, bool star, int sta
     #undef RV
     #undef KEY
     #undef ARG
+}
+
+
+// Funzioni che guardano tutta la partizione (o un frame): NTILE, LAG / LEAD, FIRST_VALUE,
+// LAST_VALUE, NTH_VALUE, PERCENT_RANK, CUME_DIST.
+static bool win_part(WinRun* c, const SortKey* rows, int n) {
+    if (c->framed) {
+        if (n > c->dqcap) {
+            int* nd = sv_realloc(c->dq, sizeof(int) * (size_t)n);
+            if (!nd) return false;
+            c->dq = nd;
+            c->dqcap = n;
+        }
+        window_frame(c, rows, n);
+        return true;
+    }
+    const WindowSpec* ws = c->ws;
+    const char* f = c->f;
+    int nargs = c->w->nargs, start = 0, end = n;
+    EvalCtx* ec = c->ec;
+    for (int g = start; g < end; ) {                      // gruppi di pari
+        int ge = g + 1;
+        while (ge < end && keys_equal(WKEY(rows, g), WKEY(rows, ge), ws->npart, c->K)) ge++;
+        for (int r = g; r < ge; r++) {
+            SortKey* o = WOUT(rows, r);
+            free(o->str);
+            memset(o, 0, sizeof(*o));
+            if (!strcmp(f, "NTILE")) {
+                const SortKey* b = WARG(rows, start, 0);
+                int64_t buckets = b->is_num ? (int64_t)b->num : 0;
+                if (buckets < 1) { snprintf(ec->err, sizeof(ec->err), "NTILE needs a positive number of groups"); return false; }
+                int64_t cnt = end - start, size = cnt / buckets, extra = cnt % buckets, pos = r - start;
+                int64_t iv = pos < extra * (size + 1) ? pos / (size + 1) + 1 : extra + (size ? (pos - extra * (size + 1)) / size : 0) + 1;
+                o->is_num = o->is_int = true; o->inum = iv; o->num = (double)iv;
+            } else if (!strcmp(f, "LAG") || !strcmp(f, "LEAD")) {
+                const SortKey* ov = WARG(rows, r, 1);
+                int64_t off = nargs > 1 ? (ov->is_num ? (int64_t)ov->num : 0) : 1;
+                int64_t t = !strcmp(f, "LAG") ? r - off : r + off;
+                if (t >= start && t < end) oval_copy(o, WARG(rows, t, 0));
+                else if (nargs > 2) oval_copy(o, WARG(rows, r, 2));
+                else o->null = true;
+            } else if (!strcmp(f, "FIRST_VALUE")) oval_copy(o, WARG(rows, start, 0));
+            else if (!strcmp(f, "PERCENT_RANK")) { o->is_num = true; o->num = end - start > 1 ? (double)(g - start) / (double)(end - start - 1) : 0; }
+            else if (!strcmp(f, "CUME_DIST"))    { o->is_num = true; o->num = (double)(ge - start) / (double)(end - start); }
+            else if (!strcmp(f, "NTH_VALUE")) {      // n-esima riga della finestra (fino ai pari della riga corrente)
+                const SortKey* nv = WARG(rows, r, 1);
+                int64_t nth = nv->is_num ? (int64_t)nv->num : 0;
+                int last = ws->nord ? ge - 1 : end - 1;
+                if (nth < 1) { snprintf(ec->err, sizeof(ec->err), "NTH_VALUE needs a positive row number"); return false; }
+                if (start + nth - 1 <= last) oval_copy(o, WARG(rows, start + nth - 1, 0)); else o->null = true;
+            }
+            else oval_copy(o, WARG(rows, ws->nord ? ge - 1 : end - 1, 0));      // LAST_VALUE
+        }
+        g = ge;
+    }
     return true;
 }
 
-bool window_compute(SelectPlan* p, ArmState* st, EvalCtx* ec, ASTExpr* w, const int* units, int n, SortKey* vals) {
-    WindowSpec* ws = w->win;
-    const char* f = w->func;
-    int K = ws->npart + ws->nord;
-    SortKey* keys = sv_calloc((size_t)n * (size_t)(K ? K : 1) + 1, sizeof(SortKey));
-    SortKey* argv = sv_calloc((size_t)n * 3 + 1, sizeof(SortKey));      // argomenti 1, 2, 3 di ogni riga
-    int* idx = sv_malloc(sizeof(int) * (size_t)(n ? n : 1));
-    bool ok = keys && argv && idx;
-    for (int i = 0; ok && i < n; i++) {
-        arm_set_unit(p, st, ec, units[i]);
-        for (int k = 0; k < K; k++) {
-            EvalVal v;
-            eval_expr(k < ws->npart ? ws->part[k] : ws->ord[k - ws->npart], ec, &v);
-            key_set(&keys[(size_t)i * (size_t)K + (size_t)k], &v);
-        }
-        for (int a = 0; a < w->nargs && a < 3; a++) {
-            EvalVal v;
-            eval_expr(w->args[a], ec, &v);
-            key_set(&argv[(size_t)i * 3 + (size_t)a], &v);
-        }
-        idx[i] = i;
-    }
-    if (ok && ec->err[0]) ok = false;
-    if (ok && K) {
-        g_wsort.keys = keys; g_wsort.K = K; g_wsort.npart = ws->npart; g_wsort.desc = ws->desc;
-        qsort(idx, (size_t)n, sizeof(int), wsort_cmp);
-    }
-    #define KEY(r) (&keys[(size_t)idx[r] * (size_t)K])
-    #define ARG(r, a) (&argv[(size_t)idx[r] * 3 + (a)])
-    #define OUT(r) (&vals[units[idx[r]]])
-    bool star = !strcmp(f, "COUNT") && w->nargs == 0;
-    bool aggregate = !strcmp(f, "COUNT") || !strcmp(f, "SUM") || !strcmp(f, "AVG") || !strcmp(f, "MIN") || !strcmp(f, "MAX");
-    // frame esplicito (ROWS / RANGE BETWEEN ...): aggregati e FIRST_VALUE / LAST_VALUE
-    bool framed = ws->frame && (aggregate || !strcmp(f, "FIRST_VALUE") || !strcmp(f, "LAST_VALUE"));
-    int* dq = framed ? sv_malloc(sizeof(int) * (size_t)(n ? n : 1)) : NULL;
-    if (framed && !dq) ok = false;
-    for (int start = 0; ok && start < n; ) {
-        int end = start + 1;
-        while (end < n && keys_equal(KEY(start), KEY(end), 0, ws->npart)) end++;
-        if (framed) {
-            if (!window_frame(ws, f, star, start, end, idx, keys, K, argv, units, vals, dq)) { ok = false; break; }
-            start = end;
-            continue;
-        }
-        int dense = 0;
-        WinAcc acc;
-        memset(&acc, 0, sizeof(acc));
-        acc.all_int = true;
-        if (aggregate && ws->nord == 0) {                     // tutta la partizione
-            for (int r = start; r < end; r++) wacc_add(&acc, f, ARG(r, 0), star);
-            for (int r = start; r < end; r++) wacc_result(&acc, f, OUT(r));
-        }
-        for (int g = start; g < end; ) {                      // gruppi di pari
-            int ge = g + 1;
-            while (ge < end && keys_equal(KEY(g), KEY(ge), ws->npart, K)) ge++;
-            dense++;
-            if (aggregate && ws->nord) {
-                for (int r = g; r < ge; r++) wacc_add(&acc, f, ARG(r, 0), star);
-                for (int r = g; r < ge; r++) wacc_result(&acc, f, OUT(r));
-            }
-            for (int r = g; r < ge && !aggregate; r++) {
-                SortKey* o = OUT(r);
-                free(o->str);
-                memset(o, 0, sizeof(*o));
-                int64_t iv = 0;
-                bool is_int = true;
-                if (!strcmp(f, "ROW_NUMBER")) iv = r - start + 1;
-                else if (!strcmp(f, "RANK")) iv = g - start + 1;
-                else if (!strcmp(f, "DENSE_RANK")) iv = dense;
-                else if (!strcmp(f, "NTILE")) {
-                    const SortKey* b = ARG(start, 0);
-                    int64_t buckets = b->is_num ? (int64_t)b->num : 0;
-                    if (buckets < 1) { snprintf(ec->err, sizeof(ec->err), "NTILE needs a positive number of groups"); ok = false; break; }
-                    int64_t cnt = end - start, size = cnt / buckets, extra = cnt % buckets, pos = r - start;
-                    iv = pos < extra * (size + 1) ? pos / (size + 1) + 1 : extra + (size ? (pos - extra * (size + 1)) / size : 0) + 1;
-                } else {
-                    is_int = false;
-                    if (!strcmp(f, "LAG") || !strcmp(f, "LEAD")) {
-                        const SortKey* ov = ARG(r, 1);
-                        int64_t off = w->nargs > 1 ? (ov->is_num ? (int64_t)ov->num : 0) : 1;
-                        int64_t t = !strcmp(f, "LAG") ? r - off : r + off;
-                        if (t >= start && t < end) oval_copy(o, ARG(t, 0));
-                        else if (w->nargs > 2) oval_copy(o, ARG(r, 2));
-                        else o->null = true;
-                    } else if (!strcmp(f, "FIRST_VALUE")) oval_copy(o, ARG(start, 0));
-                    else if (!strcmp(f, "PERCENT_RANK")) { o->is_num = true; o->num = end - start > 1 ? (double)(g - start) / (double)(end - start - 1) : 0; }
-                    else if (!strcmp(f, "CUME_DIST"))    { o->is_num = true; o->num = (double)(ge - start) / (double)(end - start); }
-                    else if (!strcmp(f, "NTH_VALUE")) {      // n-esima riga della finestra (fino ai pari della riga corrente)
-                        const SortKey* nv = ARG(r, 1);
-                        int64_t nth = nv->is_num ? (int64_t)nv->num : 0;
-                        int last = ws->nord ? ge - 1 : end - 1;
-                        if (nth < 1) { snprintf(ec->err, sizeof(ec->err), "NTH_VALUE needs a positive row number"); ok = false; break; }
-                        if (start + nth - 1 <= last) oval_copy(o, ARG(start + nth - 1, 0)); else o->null = true;
-                    }
-                    else oval_copy(o, ARG(ws->nord ? ge - 1 : end - 1, 0));      // LAST_VALUE
-                }
-                if (is_int) { o->is_num = o->is_int = true; o->inum = iv; o->num = (double)iv; }
-            }
-            g = ge;
-        }
-        start = end;
-    }
-    #undef KEY
-    #undef ARG
-    #undef OUT
-    free(dq);
-    for (size_t i = 0; keys && i < (size_t)n * (size_t)K; i++) free(keys[i].str);
-    for (size_t i = 0; argv && i < (size_t)n * 3; i++) free(argv[i].str);
-    free(keys);
-    free(argv);
-    free(idx);
+// calcola il buffer (gruppo di pari o partizione) e lo svuota
+static bool win_flush(WinRun* c) {
+    int n = c->buf.nrows;
+    if (!n) return true;
+    const SortKey* rows = c->buf.v;
+    bool ok = true;
+    if (c->mode == WM_PEERS) {
+        for (int r = 0; r < n; r++) wacc_add(&c->acc, c->f, WARG(rows, r, 0), c->star);
+        for (int r = 0; r < n; r++) wacc_result(&c->acc, c->f, WOUT(rows, r));
+    } else ok = win_part(c, rows, n);
+    arena_reset(&c->buf.sa);
+    c->buf.nrows = 0;
     return ok;
 }
 
+// una riga ordinata (stride S): letta subito (WM_RANK) o messa nel buffer
+static bool win_push(WinRun* c, const SortKey* row) {
+    const SortKey* k = row + 1 + c->A;
+    int np = c->ws->npart, K = c->K;
+    if (c->mode == WM_RANK) {
+        bool newpart = !c->have_ref || !keys_equal(c->ref, k, 0, np);
+        bool newpeer = newpart || !keys_equal(c->ref, k, np, K);
+        if (newpart) c->seen = c->dense = 0;
+        if (newpeer) {
+            c->gstart = c->seen;
+            c->dense++;
+            for (int j = 0; j < K; j++) oval_copy(&c->ref[j], &k[j]);
+            c->have_ref = true;
+        }
+        int64_t iv = !strcmp(c->f, "ROW_NUMBER") ? c->seen + 1 : !strcmp(c->f, "RANK") ? c->gstart + 1 : c->dense;
+        SortKey* o = &c->vals[row[0].inum];
+        free(o->str);
+        memset(o, 0, sizeof(*o));
+        o->is_num = o->is_int = true; o->inum = iv; o->num = (double)iv;
+        c->seen++;
+        return true;
+    }
+    if (c->buf.nrows) {
+        const SortKey* b = orow(&c->buf, 0) + 1 + c->A;
+        bool newpart = !keys_equal(b, k, 0, np);
+        if (newpart || (c->mode == WM_PEERS && !keys_equal(b, k, np, K))) {
+            if (!win_flush(c)) return false;
+            if (newpart) wacc_reset(&c->acc);
+        }
+    }
+    SortKey* d = orows_add(&c->buf);
+    if (!d) return false;
+    for (int j = 0; j < c->S; j++) {
+        d[j] = row[j];
+        if (!row[j].str) continue;
+        size_t l = strlen(row[j].str) + 1;
+        if (!(d[j].str = arena_alloc(&c->buf.sa, l))) return false;
+        memcpy(d[j].str, row[j].str, l);
+    }
+    return true;
+}
 
+#define WIN_BATCH 2048
+
+bool window_compute(SelectPlan* p, ArmState* st, EvalCtx* ec, ASTExpr* w, const int* units, int n, SortKey* vals) {
+    if (n <= 0) return true;
+    WindowSpec* ws = w->win;
+    WinRun run, *c = &run;
+    memset(c, 0, sizeof(*c));
+    c->ws = ws; c->f = w->func; c->w = w; c->ec = ec; c->vals = vals;
+    c->K = ws->npart + ws->nord;
+    c->A = w->nargs < 3 ? w->nargs : 3;
+    c->S = 1 + c->A + c->K;
+    const char* f = w->func;
+    c->star = !strcmp(f, "COUNT") && w->nargs == 0;
+    c->aggregate = !strcmp(f, "COUNT") || !strcmp(f, "SUM") || !strcmp(f, "AVG") || !strcmp(f, "MIN") || !strcmp(f, "MAX");
+    // frame esplicito (ROWS / RANGE BETWEEN ...): aggregati e FIRST_VALUE / LAST_VALUE
+    c->framed = ws->frame && (c->aggregate || !strcmp(f, "FIRST_VALUE") || !strcmp(f, "LAST_VALUE"));
+    c->mode = !strcmp(f, "ROW_NUMBER") || !strcmp(f, "RANK") || !strcmp(f, "DENSE_RANK") ? WM_RANK
+            : c->aggregate && !c->framed ? WM_PEERS : WM_PART;
+    c->acc.all_int = true;
+    c->buf.ncols = c->S;
+    c->buf.sarena = true;
+    ORows blk = {0}, in = {0};
+    blk.ncols = c->S;
+    blk.sarena = true;
+    bool* desc = sv_calloc((size_t)(c->K ? c->K : 1), sizeof(bool));
+    c->ref = sv_calloc((size_t)(c->K ? c->K : 1), sizeof(SortKey));
+    for (int k = ws->npart; desc && k < c->K; k++) desc[k] = ws->desc[k - ws->npart];
+    XSort* xs = desc && c->ref ? xsort_new(1 + c->A, c->K, desc, NULL) : NULL;
+    bool ok = xs != NULL;
+    if (ok) xsort_keep_keys(xs);
+    for (int i = 0; ok && i < n; i++) {
+        arm_set_unit(p, st, ec, units[i]);
+        SortKey* row = orows_add(&blk);
+        if (!row) { ok = false; break; }
+        row[0].is_num = row[0].is_int = true;
+        row[0].inum = units[i];
+        row[0].num = (double)units[i];
+        for (int a = 0; a < c->A; a++) {
+            EvalVal v;
+            eval_expr(w->args[a], ec, &v);
+            orows_set(&blk, &row[1 + a], &v);
+        }
+        for (int k = 0; k < c->K; k++) {
+            EvalVal v;
+            eval_expr(k < ws->npart ? ws->part[k] : ws->ord[k - ws->npart], ec, &v);
+            orows_set(&blk, &row[1 + c->A + k], &v);
+        }
+        if (ec->err[0]) ok = false;
+        else if (blk.nrows == WIN_BATCH || i == n - 1) {
+            ok = xsort_add(xs, &blk);
+            arena_reset(&blk.sa);
+            blk.nrows = 0;
+        }
+    }
+    if (ok) ok = xsort_finish(xs);
+    while (ok) {
+        int got = xsort_next(xs, &in, WIN_BATCH);
+        if (got <= 0) { ok = got == 0; break; }
+        for (int r = 0; ok && r < in.nrows; r++) ok = win_push(c, orow(&in, r));
+        arena_reset(&in.sa);
+        in.nrows = 0;
+    }
+    if (ok) ok = win_flush(c);
+    if (!ok && !ec->err[0] && xs) snprintf(ec->err, sizeof(ec->err), "%s", xsort_error(xs));
+    xsort_free(xs);
+    orows_free(&blk);
+    orows_free(&in);
+    orows_free(&c->buf);
+    for (int k = 0; c->ref && k < c->K; k++) free(c->ref[k].str);
+    free(c->ref);
+    free(desc);
+    free(c->acc.best.str);
+    free(c->dq);
+    return ok;
+}

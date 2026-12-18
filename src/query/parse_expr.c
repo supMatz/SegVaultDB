@@ -201,6 +201,13 @@ bool query_starts(ParserState* ps, int ahead) {
     return t->type == TOK_SELECT || (t->type == TOK_IDENTIFIER && strcasecmp(t->text, "WITH") == 0);
 }
 
+// come query_starts, ma salta le '(' davanti: "(SELECT ...) UNION ..." (P4.27). Solo dove un'espressione non può stare
+bool query_starts_p(ParserState* ps, int ahead) {
+    int i = ps->pos + ahead;
+    while (i < ps->tokens->count && ps->tokens->tokens[i].type == TOK_LPAREN) i++;
+    return query_starts(ps, i - ps->pos);
+}
+
 // '(' query ')' -> espressione subquery del tipo indicato (il '(' non è ancora consumato)
 static ASTExpr* parse_subquery(ParserState* ps, int kind, OpType op, ASTExpr* left) {
     if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the subquery", peek(ps)); ast_expr_free(left); return NULL; }
@@ -308,6 +315,8 @@ bool del_target_push(ParserState* ps, ASTNode* n, Token t) {
     return true;
 }
 
+static ASTExpr* mkstr(const char* text);
+
 // nome '(' argomenti ')' -> EXPR_FUNC o EXPR_AGG
 static ASTExpr* parse_call(ParserState* ps) {
     Token fn = consume(ps);
@@ -336,6 +345,11 @@ static ASTExpr* parse_call(ParserState* ps) {
         } while (ps->result->success && match(ps, TOK_COMMA));
     }
     if (!match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' to close the function call", peek(ps));
+    // GET_FORMAT(DATE, 'USA'): il primo argomento è una parola, non una colonna
+    if (!strcmp(e->func, "GET_FORMAT") && e->nargs && e->args[0]->type == EXPR_COLUMN && !e->args[0]->table_name[0]) {
+        ASTExpr* w = mkstr(e->args[0]->col_name);
+        if (w) { ast_expr_free(e->args[0]); e->args[0] = w; }
+    }
     int want = !strcmp(e->func, "JSON_OBJECTAGG") ? 2 : 1;
     bool count_multi = agg && e->agg_distinct && !strcmp(e->func, "COUNT") && e->nargs > 1;   // COUNT(DISTINCT a, b)
     if (agg && !count_multi && e->nargs != (strcmp(e->col_name, "*") == 0 ? 0 : want))
@@ -864,6 +878,10 @@ ASTExpr* parse_primary(ParserState* ps) {
         case TOK_CASE:
             consume(ps);
             return parse_case(ps);
+        case TOK_ROW:                                            // ROW(a, b, ...) di MySQL: come (a, b, ...)
+            if (!next_is(ps, 1, TOK_LPAREN) || query_starts(ps, 2)) break;
+            consume(ps);
+            /* fall through */
         case TOK_LPAREN: {
             if (query_starts(ps, 1)) return parse_subquery(ps, SUBQ_SCALAR, OP_EQ, NULL);
             consume(ps);
@@ -1105,22 +1123,43 @@ static ASTExpr* op_call(ParserState* ps, const char* name, ASTExpr* a, ASTExpr* 
 
 static bool is_row(const ASTExpr* e) { return e && e->type == EXPR_FUNC && !strcmp(e->func, "__ROW"); }
 
-// confronto, anche fra valori di riga: (a, b) = (x, y) -> a = x AND b = y; <> -> NOT (...)
+// confronto, anche fra valori di riga: (a, b) = (x, y) -> a = x AND b = y; <> -> NOT (...); < <= > >= in ordine
+// lessicografico: (a, b) < (x, y) -> a < x OR (a = x AND b < y), con i NULL di MySQL (P4.31)
 static ASTExpr* row_or_binary(ParserState* ps, OpType op, ASTExpr* l, ASTExpr* r) {
     if (!l || !r || (!is_row(l) && !is_row(r))) return new_binary(op, l, r);
-    if (!is_row(l) || !is_row(r) || l->nargs != r->nargs || (op != OP_EQ && op != OP_NEQ)) {
-        parse_fail(ps, "Row values can be compared with = and <> (or IN) only, with the same number of values", peek(ps));
+    if (is_row(l) && r->type == EXPR_SUBQUERY && r->subkind == SUBQ_SCALAR && !r->left && (op == OP_EQ || op == OP_NEQ)) {
+        // shortcut: (a, b) = (SELECT ...) diventa IN (SELECT ...), senza l'errore di MySQL se la sottoquery dà più righe
+        r->subkind = op == OP_EQ ? SUBQ_ANY : SUBQ_ALL;
+        r->op = op;
+        r->left = l;
+        r->depth = 1 + l->depth;
+        return r;
+    }
+    if (!is_row(l) || !is_row(r) || l->nargs != r->nargs) {
+        parse_fail(ps, "Row values can be compared only with a row of the same number of values (or IN)", peek(ps));
         ast_expr_free(l); ast_expr_free(r);
         return NULL;
     }
     ASTExpr* acc = NULL;
-    for (int i = 0; i < l->nargs; i++) {
-        ASTExpr* eq = new_binary(OP_EQ, l->args[i], r->args[i]);
-        l->args[i] = r->args[i] = NULL;
-        acc = acc ? new_binary(OP_AND, acc, eq) : eq;
+    if (op == OP_EQ || op == OP_NEQ) {
+        for (int i = 0; i < l->nargs; i++) {
+            ASTExpr* eq = new_binary(OP_EQ, l->args[i], r->args[i]);
+            l->args[i] = r->args[i] = NULL;
+            acc = acc ? new_binary(OP_AND, acc, eq) : eq;
+        }
+    } else {
+        // dall'ultima colonna: acc = l_i <stretto> r_i OR (l_i = r_i AND acc); l'ultima usa l'operatore scritto
+        OpType strict = op == OP_LE ? OP_LT : op == OP_GE ? OP_GT : op;
+        for (int i = l->nargs - 1; i >= 0; i--) {
+            if (!acc) { acc = new_binary(op, l->args[i], r->args[i]); l->args[i] = r->args[i] = NULL; continue; }
+            ASTExpr* eq = new_binary(OP_EQ, ast_expr_clone(l->args[i]), ast_expr_clone(r->args[i]));
+            ASTExpr* lt = new_binary(strict, l->args[i], r->args[i]);
+            l->args[i] = r->args[i] = NULL;
+            acc = new_binary(OP_OR, lt, new_binary(OP_AND, eq, acc));
+        }
     }
     ast_expr_free(l); ast_expr_free(r);
-    return op == OP_NEQ ? new_unary(OP_NOT, acc) : acc;
+    return depth_check(ps, op == OP_NEQ ? new_unary(OP_NOT, acc) : acc);
 }
 
 // a | b, a & b, a << b, a >> b (MySQL): sopra + e -, sotto i confronti
@@ -1166,6 +1205,18 @@ static ASTExpr* parse_predicate(ParserState* ps) {
         return new_unary(neg ? OP_IS_NOT_NULL : OP_IS_NULL, left);
     }
     if (match(ps, TOK_NSEQ)) return op_call(ps, "__NSEQ", left, parse_bitor(ps));     // a <=> b
+    if (ident_is(ps, "SOUNDS") && next_is(ps, 1, TOK_LIKE)) {     // a SOUNDS LIKE b = SOUNDEX(a) = SOUNDEX(b)
+        consume(ps); consume(ps);
+        ASTExpr* r = parse_bitor(ps);
+        if (!r) { ast_expr_free(left); return NULL; }
+        return depth_check(ps, new_binary(OP_EQ, json_call("SOUNDEX", left, NULL), json_call("SOUNDEX", r, NULL)));
+    }
+    if (ident_is(ps, "MEMBER") && peek2_ident(ps, "OF")) {        // v MEMBER OF (arr) = JSON_OVERLAPS(arr, JSON_ARRAY(v))
+        consume(ps); consume(ps);
+        ASTExpr* arr = parse_bitor(ps);
+        if (!arr) { ast_expr_free(left); return NULL; }
+        return op_call(ps, "JSON_OVERLAPS", arr, json_call("JSON_ARRAY", left, NULL));
+    }
     bool neg = match(ps, TOK_NOT);
     if (match(ps, TOK_LIKE)) {
         ASTExpr* pat = parse_bitor(ps);

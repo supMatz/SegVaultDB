@@ -30,11 +30,15 @@ SCOPO: gestore dei lock delle tabelle (vedi locks.h).
   static void cv_init(void) {}
 #else
   #include <pthread.h>
+  #include "../platform_lock.h"
   #include <time.h>
   #include <errno.h>
   static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
   static pthread_cond_t  g_cv;
-  static void mx_lock(void)   { pthread_mutex_lock(&g_mx); }
+  static void mx_lock(void) {                             // sezioni brevi: qualche giro prima del futex (vedi sv_mx_lock)
+      for (int i = 0; i < SV_MX_SPINS; i++) { if (pthread_mutex_trylock(&g_mx) == 0) return; sv_cpu_relax(); }
+      pthread_mutex_lock(&g_mx);
+  }
   static void mx_unlock(void) { pthread_mutex_unlock(&g_mx); }
   static void cv_init(void) {
       pthread_condattr_t a;
@@ -65,6 +69,7 @@ typedef struct { const void* owner; uint8_t mode; } LkHolder;
 
 typedef struct {
     int       db;
+    uint32_t  hv;                     // hash di (db, tabella): posizione nell'indice g_hix
     char      table[LK_NAME_MAX];
     LkHolder* h;
     int       nh, caph;
@@ -94,9 +99,66 @@ void lk_init(void) {
     g_ready = true;
 }
 
+// Indice hash di g_e (indirizzamento aperto, sondaggio lineare): slot = posizione in g_e + 1, 0 = vuoto.
+// Una transazione con molti lock di riga (10.000 INSERT in un BEGIN) rendeva quadratica la ricerca lineare.
+// La cancellazione sposta indietro gli slot successivi (niente lapidi), così l'indice resta denso.
+static int*     g_hix;
+static uint32_t g_hcap;                      // potenza di 2, almeno il doppio delle voci
+
+static uint32_t lk_hash(int db, const char* table) {
+    uint32_t h = 2166136261u ^ (uint32_t)db;
+    for (const unsigned char* p = (const unsigned char*)table; *p; p++) { h ^= *p; h *= 16777619u; }
+    return h ^ (h >> 15);
+}
+
+static uint32_t hix_slot_of(int idx) {       // lo slot che punta a g_e[idx] (c'è sempre)
+    uint32_t m = g_hcap - 1, k = g_e[idx].hv & m;
+    while (g_hix[k] != idx + 1) k = (k + 1) & m;
+    return k;
+}
+
+static bool hix_grow(void) {
+    uint32_t nc = g_hcap ? g_hcap * 2 : 128;
+    int* nx = sv_calloc(nc, sizeof(int));
+    if (!nx) return false;
+    free(g_hix);
+    g_hix = nx;
+    g_hcap = nc;
+    for (int i = 0; i < g_ne; i++) {
+        uint32_t k = g_e[i].hv & (nc - 1);
+        while (g_hix[k]) k = (k + 1) & (nc - 1);
+        g_hix[k] = i + 1;
+    }
+    return true;
+}
+
+// toglie g_e[idx] (senza titolari, h già liberato): l'ultima voce prende il suo posto
+static void entry_remove(int idx) {
+    uint32_t m = g_hcap - 1, k = hix_slot_of(idx);
+    g_hix[k] = 0;
+    for (uint32_t j = (k + 1) & m; g_hix[j]; j = (j + 1) & m) {       // backward shift
+        uint32_t home = g_e[g_hix[j] - 1].hv & m;
+        if (((j - home) & m) >= ((j - k) & m)) { g_hix[k] = g_hix[j]; g_hix[j] = 0; k = j; }
+    }
+    int last = g_ne - 1;
+    if (idx != last) {
+        g_hix[hix_slot_of(last)] = idx + 1;
+        g_e[idx] = g_e[last];
+    }
+    g_ne--;
+}
+
 static LkEntry* find(int db, const char* table, bool create) {
-    for (int i = 0; i < g_ne; i++) if (g_e[i].db == db && !strcmp(g_e[i].table, table)) return &g_e[i];
+    uint32_t hv = lk_hash(db, table);
+    if (g_hcap) {
+        uint32_t m = g_hcap - 1;
+        for (uint32_t k = hv & m; g_hix[k]; k = (k + 1) & m) {
+            LkEntry* e = &g_e[g_hix[k] - 1];
+            if (e->hv == hv && e->db == db && !strcmp(e->table, table)) return e;
+        }
+    }
     if (!create) return NULL;
+    if ((uint32_t)(g_ne + 1) * 2 > g_hcap && !hix_grow()) return NULL;
     if (g_ne >= g_cape) {
         int nc = g_cape ? g_cape * 2 : 64;
         LkEntry* ne = sv_realloc(g_e, sizeof(LkEntry) * (size_t)nc);
@@ -104,10 +166,15 @@ static LkEntry* find(int db, const char* table, bool create) {
         g_e = ne;
         g_cape = nc;
     }
-    LkEntry* e = &g_e[g_ne++];
+    int idx = g_ne++;
+    LkEntry* e = &g_e[idx];
     memset(e, 0, sizeof(*e));
     e->db = db;
+    e->hv = hv;
     sv_strlcpy(e->table, sizeof(e->table), table);
+    uint32_t m = g_hcap - 1, k = hv & m;
+    while (g_hix[k]) k = (k + 1) & m;
+    g_hix[k] = idx + 1;
     return e;
 }
 
@@ -393,6 +460,7 @@ void lk_reset(void) {
     g_nnl = 0;
     for (int i = 0; i < g_ne; i++) free(g_e[i].h);
     g_ne = 0;
+    if (g_hix) memset(g_hix, 0, sizeof(int) * g_hcap);
     atomic_store(&g_nwriters, 0);
     for (int i = 0; i < g_nw; i++) free(g_w[i].req);
     g_nw = 0;
@@ -414,10 +482,28 @@ void lk_release_all(const void* owner) {
             }
             else j++;
         }
-        if (e->nh == 0) { free(e->h); g_e[i] = g_e[--g_ne]; }
+        if (e->nh == 0) { free(e->h); entry_remove(i); }
         else i++;
     }
     if (wait_of(owner)) { drop_wait(owner); changed = true; }
+    if (changed) { g_seq++; cv_broadcast(); }
+    mx_unlock();
+}
+
+void lk_release(const void* owner, const LkReq* req, int n) {
+    mx_lock();
+    bool changed = false;
+    for (int i = 0; i < n; i++) {
+        LkEntry* e = find(req[i].db, req[i].table, false);
+        for (int j = 0; e && j < e->nh; j++)
+            if (e->h[j].owner == owner) {
+                if (e->h[j].mode & LK_W) atomic_fetch_sub(&g_nwriters, 1);
+                e->h[j] = e->h[--e->nh];
+                changed = true;
+                break;
+            }
+        if (e && e->nh == 0) { free(e->h); entry_remove((int)(e - g_e)); }
+    }
     if (changed) { g_seq++; cv_broadcast(); }
     mx_unlock();
 }
@@ -446,7 +532,7 @@ void lk_release_reads(const void* owner, const LkReq* req, int n, const uint8_t*
                 if ((e->h[j].mode & LK_S) && !(e->h[j].mode & LK_X)) { e->h[j].mode = prior[i]; changed = true; }
                 break;
             }
-        if (e && e->nh == 0) { free(e->h); *e = g_e[--g_ne]; }
+        if (e && e->nh == 0) { free(e->h); entry_remove((int)(e - g_e)); }
     }
     if (changed) { g_seq++; cv_broadcast(); }
     mx_unlock();

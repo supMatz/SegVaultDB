@@ -132,6 +132,7 @@ void gaggs_free(struct GroupAggs* g) {
 void plan_free(SelectPlan* p) {
     while (p) {
         SelectPlan* nx = p->next_arm;
+        join_stream_free(p);
         gaggs_free(p->gaggs);
         p->gaggs = NULL;
         for (int s = 0; s < p->cap_src; s++) free(p->using_left[s]);
@@ -236,7 +237,7 @@ static bool source_materialize(ExecCtx* x, Source* s, ASTNode* q, int depth, con
     SelectPlan* sp = plan_prepare(x, q, depth + 1, NULL, scope, perr, sizeof(perr));
     t_mat_yield = false;
     ORows rows = {0};
-    if (!sp || !query_exec(sp, NULL, 0, &rows)) {
+    if (!sp || !query_exec_all(sp, NULL, &rows)) {
         snprintf(err, errn, "%s '%.64s': %.200s", what, s->table, sp ? sp->err : perr);
         orows_free(&rows);
         plan_free(sp);
@@ -604,6 +605,7 @@ static void find_range(SelectPlan* p, int s, ExprVec* conds) {
             if (p->range_col[s] >= 0 && p->range_col[s] != ci) continue;
             DataType t = ts->columns[ci].type;
             if ((!is_int_type(t) && !is_text_type(t)) || !col_is_indexed(ts, ci)) continue;
+            if (is_int_type(t) && !int_signed_order(&ts->columns[ci])) continue;   // BIGINT UNSIGNED: chiavi da 2^63 negative
             // colonna < chiave (o chiave > colonna): estremo superiore
             bool upper = (w->op == OP_LT || w->op == OP_LE) != (side == 1);
             ASTExpr** slot = upper ? &p->range_hi[s] : &p->range_lo[s];
@@ -696,37 +698,45 @@ bool range_rids(SelectPlan* p, int s, EvalCtx* ec, RID** rids, int* n) {
             bv[k]->str = keep[k];
         }
     }
-    // P1.15: albero su disco con chiavi intere ordinate e nessun indice completo in memoria (dopo un riavvio): l'intervallo
-    // dall'albero, senza costruire l'indice leggendo tutta la tabella (5 milioni di righe: 340 ms per 1 000 righe)
-    int ti = numeric ? tree_for(S->ts, ci) : -1;
-    if (ti >= 0 && (S->ts->tree_ci[ti] & TREE_ORD) && !heap_snapshot_active(S->ts->root_page_id)) {
-        MemIndex* have = mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name);
-        if (!have || have->base_root) {
-            char lb[24], hb[40];
-            const char* lk = NULL, *hk = NULL;
-            if (bx[0]) {
-                double d = lo.is_int ? (double)lo.inum : ceil(lo.num);
-                long long v = lo.is_int ? lo.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
-                snprintf(lb, sizeof(lb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
-                lk = lb;
-            }
-            if (bx[1]) {
-                double d = hi.is_int ? (double)hi.inum : floor(hi.num);
-                long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
-                snprintf(hb, sizeof(hb), "%016llx%s", (unsigned long long)v ^ 0x8000000000000000ULL,
-                         (S->ts->tree_ci[ti] & TREE_DUPS) ? TREE_DUPS_HI : "");
-                hk = hb;
-            }
-            RidAcc acc = { NULL, 0, 0, false };
-            if (bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc) && !acc.oom) {
-                *rids = acc.r;
-                *n = acc.n;
-                return true;
-            }
-            free(acc.r);
-            tree_mark_bad(S->ts->tree_root[ti]);
-            return false;
+    // P1.15: albero su disco con chiavi ordinate (intere TREE_ORD, di testo TREE_TXT) e nessun indice completo in memoria
+    // (dopo un riavvio): l'intervallo dall'albero, senza costruire l'indice leggendo tutta la tabella (5 milioni di righe:
+    // 340 ms per 1 000 righe). Dopo una scrittura l'albero vive nell'indice pigro (base + modifiche in memoria): da lì
+    uint8_t want = numeric ? TREE_ORD : TREE_TXT;
+    bool fold = col_is_ci(S->ts, ci);                                  // piegata: la chiave cercata deve essere UTF-8 corretto
+    if (!numeric && fold && ((bx[0] && !tkey_txt_ok(keep[0], true)) || (bx[1] && !tkey_txt_ok(keep[1], true)))) want = 0;
+    int ti = want ? tree_for(S->ts, ci) : -1;
+    MemIndex* have = want ? mi_peek(S->db[0] ? S->db : db->name, S->ts->name, S->ts->columns[ci].name) : NULL;
+    bool lazy = have && have->base_root && (have->base_fl & want);
+    if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & want))) && !heap_snapshot_active(S->ts->root_page_id)) {
+        bool dups = lazy ? (have->base_fl & TREE_DUPS) != 0 : (S->ts->tree_ci[ti] & TREE_DUPS) != 0;
+        char lb[24], hb[EV_STR_MAX + 1 + sizeof(TREE_DUPS_HI)];
+        const char* lk = NULL, *hk = NULL;
+        if (bx[0] && numeric) {
+            double d = lo.is_int ? (double)lo.inum : ceil(lo.num);
+            long long v = lo.is_int ? lo.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
+            snprintf(lb, sizeof(lb), "%016llx", (unsigned long long)v ^ 0x8000000000000000ULL);
+            lk = lb;
+        } else if (bx[0]) lk = keep[0];                                // (con una voce per riga: chiave + \x01..., dopo)
+        if (bx[1] && numeric) {
+            double d = hi.is_int ? (double)hi.inum : floor(hi.num);
+            long long v = hi.is_int ? hi.inum : d <= -9.2e18 ? LLONG_MIN : d >= 9.2e18 ? LLONG_MAX : (long long)d;
+            snprintf(hb, sizeof(hb), "%016llx%s", (unsigned long long)v ^ 0x8000000000000000ULL, dups ? TREE_DUPS_HI : "");
+            hk = hb;
+        } else if (bx[1]) {
+            snprintf(hb, sizeof(hb), "%s%s", keep[1], dups ? TREE_DUPS_HI : "");
+            hk = hb;
         }
+        RidAcc acc = { NULL, 0, 0, false };
+        bool read = lazy ? mi_tree_walk(have, lk, hk, false, rid_acc_cb, &acc)
+                         : bpt_range(p->x->bp, S->ts->tree_root[ti], lk, hk, false, rid_acc_cb, &acc);
+        if (read && !acc.oom) {
+            *rids = acc.r;
+            *n = acc.n;
+            return true;
+        }
+        free(acc.r);
+        if (!lazy && !read) tree_mark_bad(S->ts->tree_root[ti]);
+        return false;
     }
     MemIndex* ix = mi_get(p->x, db->name, S->ts, ci);
     return ix && mi_range(ix, numeric, bx[0] ? &lo : NULL, bx[1] ? &hi : NULL, rids, n);
@@ -1048,6 +1058,7 @@ static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj,
             if (pick < 0 || tot < pick_cost || (tot == pick_cost && strcasecmp(S[t].name, S[pick].name) < 0)) { pick = t; pick_cost = tot; }
         }
         best[k] = pick;
+        // cppcheck-suppress negativeIndex ; ns > k tables, so one is still unused and pick >= 0
         used[pick] = true;
     }
     double c_orig, c_best;
@@ -1077,6 +1088,7 @@ static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj,
         for (int k = 0; k < ns; k++) {
             if (e->table_name[0] && strcasecmp(e->table_name, S[k].name) && strcasecmp(e->table_name, S[k].table)) continue;
             for (int c = 0; c < S[k].ts->num_columns; c++) {
+                if (S[k].ts->columns[c].flags & COLF_HIDDEN) continue;   // colonna di un indice funzionale
                 ASTExpr* col = sv_calloc(1, sizeof(ASTExpr));
                 col->type = EXPR_COLUMN;
                 col->depth = 1;
@@ -1191,7 +1203,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         int nn = 0;
         if (jn->natural) {
             for (int c = 0; c < R->ts->num_columns && nn < SV_MAX_COLUMNS; c++)
-                for (int q = 0; q < k; q++)
+                for (int q = 0; q < k && !(R->ts->columns[c].flags & COLF_HIDDEN); q++)
                     if (catalog_get_col_index(p->src[q].ts, R->ts->columns[c].name) >= 0) {
                         names[nn++] = R->ts->columns[c].name;
                         break;
@@ -1247,6 +1259,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
                 any = true;
                 for (int c = 0; c < sr->ts->num_columns; c++) {
                     if (!e->table_name[0] && plan_using_left(p, s, c)) continue;    // copia di destra di una colonna unita
+                    if (sr->ts->columns[c].flags & COLF_HIDDEN) continue;           // colonna di un indice funzionale
                     if (p->nout >= SV_MAX_COLUMNS) FAIL("Too many columns in the result (max %d)", SV_MAX_COLUMNS);
                     ASTExpr* col = sv_calloc(1, sizeof(ASTExpr));
                     if (!col) FAIL("Out of memory");
@@ -1324,6 +1337,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         has_agg = b.saw_agg;
         b.mode = BIND_ROW; b.clause = "WHERE";
         bind_expr(n->select_stmt.where, &b);
+        func_index_rewrite(&n->select_stmt.where, &b);              // WHERE a + 1 = 5 → colonna dell'indice ((a + 1))
         b.sel = p->sel; b.nsel = p->nout;
         b.clause = "GROUP BY";
         for (int i = 0; i < n->select_stmt.num_group; i++) {
@@ -1384,6 +1398,7 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
         else                                                               ast_expr_format(e, oc->name, sizeof(oc->name));
     }
     p->grouped = has_agg || n->select_stmt.num_group > 0 || n->select_stmt.having;
+    p->row_having = !has_agg && !n->select_stmt.num_group && n->select_stmt.having;
 
     // 4. dove applicare le condizioni (quelle che chiamano funzioni dell'utente per ultime: costano
     // un'esecuzione della funzione per riga, meglio dopo i filtri e i join che riducono le righe)

@@ -54,9 +54,6 @@ lunghi). Dopo l'aggiornamento la 1.8.x non la apre più: fate un backup prima di
 - **`REPEATABLE READ` predefinito (P1.19).** Come in MySQL e MariaDB, ogni transazione legge una fotografia dei dati.
 - **Variabili del binlog (P4.4, fase 1).** Rispondono come un MySQL con `log_bin = OFF`, così gli strumenti di backup
   e di migrazione non si fermano.
-- **Pannello dei siti nella GUI.**
-  - Una scheda per ogni sito.
-  - Procedura *New site* in tre passi, con database e `.env` facoltativi.
 - **Controlli della posta catturata (P4.14).**
   - Si trovano nella scheda *Checks* della casella e in `GET /.segvault/mail/api/messages/ID/check`.
   - Senza collegarsi a nulla, segnalano:
@@ -80,6 +77,38 @@ lunghi). Dopo l'aggiornamento la 1.8.x non la apre più: fate un backup prima di
   *Scarica PHP ora* mette PHP accanto a SegVault e lo usa subito. Se PHP manca, la vista Siti lo dice e offre di
   prenderlo. Le schede hanno *Apri in VS Code*. I modelli che richiedono Composer aprono getcomposer.org, e se
   WordPress non si scarica c'è il link per farlo a mano. Ci sono anche i link a WordPress, Laragon e XAMPP.
+- **Siti pronti in pochi clic.**
+  - Ogni sito ha la sua scheda: apri, HTTPS, cartella, richieste del sito, versione di PHP (con un menu per
+    sceglierla), copia dell'indirizzo e della password del database, rimozione dall'elenco.
+  - La procedura *New site* crea pagine statiche, app PHP, siti da una cartella esistente o un dev server, con
+    database, utente e `.env` facoltativi.
+  - Modelli pronti: **WordPress** (scaricato da wordpress.org con controllo dell'impronta, `wp-config.php` già
+    compilato con database e chiavi), **Laravel**, **Symfony** e **Drupal** (con Composer).
+  - Il registro delle richieste mostra il sito di ogni richiesta.
+- **phpMyAdmin e Adminer funzionano per intero.**
+  - phpMyAdmin: navigazione, modifica, pagina di stato, esportazione e reimportazione senza perdere
+    `AUTO_INCREMENT`.
+  - Adminer: procedure e funzioni (modifica e salvataggio), viste, esportazione e reimportazione.
+  - `information_schema` dà i parametri delle routine, le colonne delle viste e `ROUTINE_DEFINITION` come MySQL.
+- **Pagine di amministrazione più facili da aprire.** Pulsante *Admin pages* nella scheda Server; la pagina *Sign in*
+  spiega dove cliccare e accetta la password di root.
+- **WordPress e le app con `sql_mode` non strict.** `SET sql_mode` vale per la sessione: senza modalità strict INSERT e
+  UPDATE salvano il valore che salverebbe MySQL (testo troncato, numeri nei limiti, date non valide a zero) invece di
+  fallire.
+- **Ricerca `FULLTEXT` come InnoDB (P4.3).** `MATCH ... AGAINST` calcola la pertinenza come InnoDB (TF × IDF², parole
+  vuote, parole da 3 caratteri), verificata contro MariaDB.
+- **Altre compatibilità con MySQL.**
+  - `ALTER TABLE ... ADD COLUMN ... AFTER x` / `FIRST` mettono la colonna nella posizione chiesta; `MODIFY` / `CHANGE`
+    applicano anche `COMMENT`, `AFTER` e `FIRST`.
+  - I nomi delle colonne del risultato sono il testo scritto (`count(*)`, `a+b`), come in MySQL.
+  - L'indirizzo base dell'API (`/api/v1`) elenca gli endpoint.
+  - Un PHP di sistema con `mysqli` / `pdo_mysql` spenti nel `php.ini` li carica comunque.
+- **Correzioni.**
+  - `GROUP BY ... WITH ROLLUP` seguito da `UNION` perdeva le righe dei totali.
+  - Nel protocollo MySQL `SELECT 2.50` arrivava come colonna "50" della tabella "2".
+  - Redis: `SCAN` poteva saltare chiavi.
+  - Impostazioni di `segvault.json` perse oltre certi limiti, percorsi JSON lunghi, espressioni regolari su stack
+    piccoli e con ASan.
 - **Motore.**
   - Lo stato globale è stato raccolto in `EngineState`, il primo passo verso più scrittori in parallelo.
   - Le letture concorrenti tornano alla velocità della 1.8.1.

@@ -185,12 +185,17 @@ const char* const SYSVARS[][2] = {
         { "gtid_mode", "OFF" }, { "enforce_gtid_consistency", "OFF" }, { "log_bin", "0" }, { "net_read_timeout", "30" },
         // P4.4 fase 1: il binlog non c'è, ma gli strumenti leggono queste variabili prima di partire (mysqldump,
         // canali di replica, Debezium). Valori di un MySQL 8 con log_bin = OFF; server_id come MariaDB (1).
-        { "server_id", "1" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" }, { "log_bin_index", "" },
+        { "server_id", "1" }, { "server_uuid", "" }, { "binlog_format", "ROW" }, { "log_bin_basename", "" }, { "log_bin_index", "" },
         { "log_bin_trust_function_creators", "0" }, { "binlog_expire_logs_seconds", "2592000" },
         { "max_binlog_size", "1073741824" }, { "sync_binlog", "1" }, { "binlog_checksum", "CRC32" },
         { "log_replica_updates", "ON" }, { "log_slave_updates", "ON" },
         { "net_write_timeout", "60" }, { "information_schema_stats_expiry", "86400" }, { "innodb_lock_wait_timeout", "50" },
         { "local_infile", "ON" },
+        // lette da Connector/J all'apertura insieme a @@transaction_isolation: senza, la connessione fallisce con
+        // "Unknown system variable" (stessi valori della risposta rapida di mysql_wire.c)
+        { "init_connect", "" }, { "character_set_system", "utf8mb3" }, { "net_buffer_length", "16384" },
+        { "query_cache_size", "0" }, { "query_cache_type", "OFF" }, { "performance_schema", "0" },
+        { "tx_read_only", "0" }, { "innodb_version", "" },
         { NULL, NULL },
 };
 // sql_mode che descrive i controlli che il motore fa davvero (P4.5; prima ''): errori sui valori fuori tipo
@@ -303,6 +308,18 @@ static bool eval_internal(ASTExpr* e, EvalCtx* c, EvalVal* out) {
             return true;
         }
         if (!strcasecmp(vn, "cache_size")) { ev_int(out, db_cache_size()); return true; }
+        if (!strcasecmp(vn, "log_bin")) { ev_int(out, db_log_bin_on()); return true; }   // P4.4 fase 3
+        if (!strcasecmp(vn, "server_uuid")) {
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;
+            out->str = db_server_uuid();
+            return true;
+        }
+        if (!strcasecmp(vn, "wal_archive_max_mb")) { ev_int(out, db_wal_archive_mb()); return true; }
+        if (!strcasecmp(vn, "wal_archive")) {
+            out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false;
+            out->str = db_wal_archive_on() ? "ON" : "OFF";
+            return true;
+        }
         if (!strcasecmp(vn, "synchronous")) {
             out->null = false; out->is_num = out->is_int = false; out->ci = false; out->is_dec = false; out->str = db_synchronous();
             return true;
@@ -646,7 +663,7 @@ void tb_result(EvalCtx* c, EvalVal* out, TextBuf* t) {
 
 static void now_text(char* buf, size_t n, bool date_only) {
     time_t t = time(NULL);
-    struct tm tmv;
+    struct tm tmv = {0};
 #ifdef _WIN32
     localtime_s(&tmv, &t);
 #else
@@ -1047,7 +1064,8 @@ static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, in
     const size_t flen = strlen(f);
     // ELT, FIELD, GREATEST, LEAST, ISNULL, CHAR, CONCAT-like: i NULL hanno regole proprie
     bool null_ok = FIS("FIELD") || FIS("ELT") || FIS("ISNULL") || FIS("CHAR") || FIS("VALUES") ||
-                   FIS("ANY_VALUE") || FIS("LAST_INSERT_ID") || FIS("QUOTE") || FIS("CAST");
+                   FIS("ANY_VALUE") || FIS("LAST_INSERT_ID") || FIS("QUOTE") || FIS("CAST") ||
+                   FIS("NAME_CONST") || FIS("COERCIBILITY") || FIS("BENCHMARK");
     for (int i = 0; i < na; i++) {
         eval_expr(e->args[i], c, &a[i]);
         if (a[i].null && !null_ok) { ev_null(out); return true; }
@@ -1184,85 +1202,27 @@ static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, in
     return false;
 }
 
-// GROUP_CONCAT: argomenti = valori, chiavi di ORDER BY, separatore; col_name = "#gc nv no flags"
-typedef struct { char* text; EvalVal* keys; int nk; const char* flags; } GcItem;
-static int gc_cmp(const void* x, const void* y) {
-    const GcItem* a = x;
-    const GcItem* b = y;
-    for (int k = 0; k < a->nk; k++) {
-        int r;
-        if (a->keys[k].null || b->keys[k].null) r = a->keys[k].null - b->keys[k].null;
-        else r = ev_cmp(&a->keys[k], &b->keys[k]);
-        if (r) return a->flags[k] == 'D' ? -r : r;
-    }
-    return 0;
-}
-
+// GROUP_CONCAT: argomenti = valori, chiavi di ORDER BY, separatore; col_name = "#gc nv no flags". Sulle righe del
+// gruppo con lo stesso accumulatore della scansione che aggrega (agg_acc_row): un'unica regola per le due strade
+static void agg_acc_final(AggAcc* a, const ASTExpr* e, EvalCtx* c, EvalVal* out);
 static void eval_group_concat(ASTExpr* e, EvalCtx* c, EvalVal* out) {
-    int nv = 1, no = 0;
-    char flags[40] = "";
-    sscanf(e->col_name, "#gc %d %d %39s", &nv, &no, flags);
-    const char* sep = e->args[e->nargs - 1]->str_val ? e->args[e->nargs - 1]->str_val : ",";
     Tuple** saved = c->cur;
-    GcItem* items = sv_calloc((size_t)(c->ngrp > 0 ? c->ngrp : 1), sizeof(GcItem));
-    EvalVal* keys = no ? sv_calloc((size_t)(c->ngrp > 0 ? c->ngrp : 1) * (size_t)no, sizeof(EvalVal)) : NULL;
-    int n = 0;
-    StrMap seen = {0};
-    bool oom = !items || (no && !keys);
-    for (int k = 0; k < c->ngrp && !oom; k++) {
+    AggAcc acc;
+    agg_acc_init(&acc, e);
+    bool ok = true;
+    for (int k = 0; k < c->ngrp && ok; k++) {
         c->cur = c->grp[k];
-        TextBuf tb = {0};
-        bool null = false;
-        for (int i = 0; i < nv && !null; i++) {
-            EvalVal v;
-            eval_expr(e->args[i], c, &v);
-            if (v.null) null = true; else { const char* s = ev_s(&v); tb_put(&tb, s, strlen(s)); }
-        }
-        if (null) { free(tb.p); continue; }                    // una riga con un NULL non conta (come MySQL)
-        tb_put(&tb, "", 1);
-        if (tb.oom) { free(tb.p); oom = true; break; }
-        if (e->agg_distinct) {
-            char key[KEY_BUF];
-            key_text(key, sizeof(key), tb.p);
-            SMSlot* sl = sm_slot(&seen, key, true);
-            if (!sl) { free(tb.p); oom = true; break; }
-            if (sl->val >= 0) { free(tb.p); continue; }
-            sl->val = 1;
-        }
-        items[n].text = tb.p;
-        items[n].nk = no;
-        items[n].flags = flags;
-        items[n].keys = keys ? &keys[(size_t)n * (size_t)no] : NULL;
-        for (int j = 0; j < no; j++) {
-            EvalVal* kv = &items[n].keys[j];
-            eval_expr(e->args[nv + j], c, kv);
-            if (!kv->null && !kv->is_num) {                    // il testo punta alla riga: copia
-                char* dup = sv_strdup(ev_s(kv));
-                if (!dup) { oom = true; break; }
-                kv->str = dup;
-            }
-        }
-        n++;
+        ok = agg_acc_row(&acc, e, c);
     }
     c->cur = saved;
-    sm_free(&seen);
-    if (!oom && no) qsort(items, (size_t)n, sizeof(GcItem), gc_cmp);
-    TextBuf res = {0};
-    size_t limit = 1024 * 1024;                                // group_concat_max_len (MySQL: 1024; qui più generoso)
-    for (int i = 0; i < n && !oom; i++) {
-        if (i) tb_put(&res, sep, strlen(sep));
-        tb_put(&res, items[i].text, strlen(items[i].text));
-        if (res.n > limit) { res.n = limit; break; }
+    if (!ok) { agg_acc_free(&acc); ev_null(out); return; }
+    agg_acc_final(&acc, e, c, out);
+    if (!out->null) {                                            // il testo è dell'accumulatore: al risultato
+        TextBuf res = acc.gc;
+        memset(&acc.gc, 0, sizeof(acc.gc));
+        tb_result(c, out, &res);
     }
-    for (int i = 0; i < n; i++) {
-        free(items[i].text);
-        for (int j = 0; j < no; j++) if (!items[i].keys[j].null && !items[i].keys[j].is_num) free((char*)items[i].keys[j].str);
-    }
-    free(items);
-    free(keys);
-    if (oom) { free(res.p); ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); ev_null(out); return; }
-    if (n == 0) { free(res.p); ev_null(out); return; }
-    tb_result(c, out, &res);
+    agg_acc_free(&acc);
 }
 
 // valore SQL come testo JSON: numeri così come sono, NULL -> null, oggetti / array JSON così come sono, testo tra virgolette
@@ -1500,7 +1460,7 @@ static bool em_conv(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t 
 }
 
 static bool em_soundex(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
-    char b[256];
+    char b[256] = "";
     static const char* const CODE = "01230120022455012623010202";   // A..Z
     const char* sv = ev_s(&a[0]);
     int k = 0;
@@ -1660,6 +1620,40 @@ static bool eval_more(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     return true;
 }
 
+// MATCH(colonne) AGAINST('parole'): punteggio di pertinenza (0 = nessuna corrispondenza)
+static void eval_match_against(ASTExpr* e, EvalCtx* c, EvalVal* out) {
+    int nc = e->nargs - 2;
+    EvalVal q, m;
+    eval_expr(e->args[nc], c, &q);
+    eval_expr(e->args[nc + 1], c, &m);
+    if (q.null) { ev_null(out); return; }
+    char* qs = sv_strdup(ev_s(&q));
+    char** docs = sv_calloc((size_t)nc, sizeof(char*));
+    bool oom = !qs || !docs;
+    for (int i = 0; !oom && i < nc; i++) {
+        EvalVal v;
+        eval_expr(e->args[i], c, &v);
+        if (!v.null && !(docs[i] = sv_strdup(ev_s(&v)))) oom = true;
+    }
+    if (oom) ctx_error(c, "%s", "Out of memory");
+    bool boolean = m.is_int && m.inum == 1;
+    FtQuery* fq = &g_ftq;
+    if (!oom && (!fq->ready || fq->e != e || fq->gen != g_stmt_gen || fq->boolean != boolean || strncmp(fq->q, qs, sizeof(fq->q) - 1))) {
+        memset(fq, 0, sizeof(*fq));                // ricerca nuova (o statement nuovo): analisi e statistiche
+        fq->e = e; fq->gen = g_stmt_gen; fq->boolean = boolean;
+        snprintf(fq->q, sizeof(fq->q), "%s", qs);
+        ft_parse(fq);
+        snprintf(fq->q, sizeof(fq->q), "%s", qs);   // (ft_parse l'ha resa minuscola: la chiave resta quella data)
+        ft_stats(fq, e, c, nc);
+        fq->ready = true;
+    }
+    double sc = oom ? 0 : ft_rank(fq, (const char* const*)docs, nc);
+    for (int i = 0; docs && i < nc; i++) free(docs[i]);
+    free(docs);
+    free(qs);
+    ev_num(out, sc);
+}
+
 static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     const char* f = e->func;
     const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
@@ -1673,40 +1667,7 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
 
     if (eval_mysql(e, c, out)) return;
 
-    // MATCH(colonne) AGAINST('parole'): punteggio di pertinenza (0 = nessuna corrispondenza)
-    if (FIS("MATCH_AGAINST")) {
-        int nc = e->nargs - 2;
-        EvalVal q, m;
-        eval_expr(e->args[nc], c, &q);
-        eval_expr(e->args[nc + 1], c, &m);
-        if (q.null) { ev_null(out); return; }
-        char* qs = sv_strdup(ev_s(&q));
-        char** docs = sv_calloc((size_t)nc, sizeof(char*));
-        bool oom = !qs || !docs;
-        for (int i = 0; !oom && i < nc; i++) {
-            EvalVal v;
-            eval_expr(e->args[i], c, &v);
-            if (!v.null && !(docs[i] = sv_strdup(ev_s(&v)))) oom = true;
-        }
-        if (oom) ctx_error(c, "%s", "Out of memory");
-        bool boolean = m.is_int && m.inum == 1;
-        FtQuery* fq = &g_ftq;
-        if (!oom && (!fq->ready || fq->e != e || fq->gen != g_stmt_gen || fq->boolean != boolean || strncmp(fq->q, qs, sizeof(fq->q) - 1))) {
-            memset(fq, 0, sizeof(*fq));                // ricerca nuova (o statement nuovo): analisi e statistiche
-            fq->e = e; fq->gen = g_stmt_gen; fq->boolean = boolean;
-            snprintf(fq->q, sizeof(fq->q), "%s", qs);
-            ft_parse(fq);
-            snprintf(fq->q, sizeof(fq->q), "%s", qs);   // (ft_parse l'ha resa minuscola: la chiave resta quella data)
-            ft_stats(fq, e, c, nc);
-            fq->ready = true;
-        }
-        double sc = oom ? 0 : ft_rank(fq, (const char* const*)docs, nc);
-        for (int i = 0; docs && i < nc; i++) free(docs[i]);
-        free(docs);
-        free(qs);
-        ev_num(out, sc);
-        return;
-    }
+    if (FIS("MATCH_AGAINST")) { eval_match_against(e, c, out); return; }
 
     // JSON_OBJECT / JSON_ARRAY: tutti gli argomenti (anche oltre 3); numeri così come sono, NULL -> null
     if (FIS("JSON_OBJECT") || FIS("JSON_ARRAY")) {
@@ -2068,6 +2029,105 @@ static void distinct_key(EvalVal* v, char* key, size_t kn) {
 // ── accumulatore di un aggregato (COUNT / SUM / AVG / MIN / MAX): lo stesso per la valutazione su un gruppo di righe e
 // per l'aggregazione durante la scansione (P1.14), così i due modi danno sempre lo stesso risultato
 
+// GROUP_CONCAT ... ORDER BY: i pezzi in un max-heap per (chiavi, ordine d'arrivo). Il testo finale si taglia a
+// GC_LIMIT byte, quindi il pezzo in cima (l'ultimo nell'ordine) si scarta appena quelli prima riempiono già il limite
+// con il separatore: non comparirebbe comunque. La memoria resta limitata anche su milioni di righe (join grandi)
+#define GC_LIMIT ((size_t)1024 * 1024)                  // group_concat_max_len (MySQL: 1024; qui più generoso)
+typedef struct GcIt { char* text; size_t len; uint64_t seq; SortKey k[]; } GcIt;   // una sola malloc con i testi
+struct GcHeap { GcIt** it; int n, cap, nk; uint64_t seq; size_t total; char flags[40]; };
+static int gc_it_cmp(const struct GcHeap* h, const GcIt* a, const GcIt* b) {
+    for (int k = 0; k < h->nk; k++) {
+        int r = key_cmp(&a->k[k], &b->k[k]);                     // NULL per primi in ASC, come ORDER BY
+        if (r) return h->flags[k] == 'D' ? -r : r;
+    }
+    return a->seq < b->seq ? -1 : a->seq > b->seq;               // a parità l'ordine delle righe (stabile)
+}
+static void gc_sift_down(struct GcHeap* h, int i, int n) {
+    for (;;) {
+        int l = 2 * i + 1, m = i;
+        if (l < n && gc_it_cmp(h, h->it[l], h->it[m]) > 0) m = l;
+        if (l + 1 < n && gc_it_cmp(h, h->it[l + 1], h->it[m]) > 0) m = l + 1;
+        if (m == i) return;
+        GcIt* t = h->it[i]; h->it[i] = h->it[m]; h->it[m] = t;
+        i = m;
+    }
+}
+static void gc_heap_free(struct GcHeap* h) {
+    if (!h) return;
+    for (int i = 0; i < h->n; i++) free(h->it[i]);
+    free(h->it);
+    free(h);
+}
+// un pezzo (text, len) con le chiavi della riga corrente; false = memoria esaurita
+static bool gc_push(AggAcc* a, ASTExpr* e, EvalCtx* c, int nv, int no, const char* text, size_t len, size_t seplen) {
+    struct GcHeap* h = a->gch;
+    if (no > 39) no = 39;                                        // come i flag di ASC / DESC nel nome
+    if (!h) {
+        if (!(h = a->gch = sv_try_calloc(1, sizeof(*h)))) return false;
+        h->nk = no;
+        sscanf(e->col_name, "#gc %*d %*d %39s", h->flags);
+    }
+    if (h->n == h->cap) {
+        int nc = h->cap ? h->cap * 2 : 16;
+        GcIt** ni = realloc(h->it, (size_t)nc * sizeof(*ni));
+        if (!ni) return false;
+        h->it = ni; h->cap = nc;
+    }
+    EvalVal kv[40];
+    size_t sz = sizeof(GcIt) + (size_t)no * sizeof(SortKey) + len + 1;
+    for (int j = 0; j < no; j++) {
+        eval_expr(e->args[nv + j], c, &kv[j]);
+        if (!kv[j].null && !(kv[j].is_num && !kv[j].str)) sz += strlen(ev_s(&kv[j])) + 1;
+    }
+    GcIt* it = malloc(sz);
+    if (!it) return false;
+    char* p = (char*)&it->k[no];
+    for (int j = 0; j < no; j++) {                               // key_set, con il testo nella stessa malloc
+        SortKey* k = &it->k[j];
+        const EvalVal* v = &kv[j];
+        k->null = v->null; k->is_num = v->is_num; k->is_int = v->is_int; k->inum = v->inum; k->num = v->num;
+        k->ci = v->ci && !v->is_num; k->is_dec = !v->null && v->is_dec; k->is_unsigned = !v->null && v->is_unsigned;
+        k->str = NULL;
+        if (!v->null && !(v->is_num && !v->str)) { size_t l = strlen(ev_s(v)); memcpy(p, ev_s(v), l + 1); k->str = p; p += l + 1; }
+    }
+    memcpy(p, text, len); p[len] = '\0';
+    it->text = p; it->len = len; it->seq = h->seq++;
+    if (h->n) h->total += seplen;
+    h->total += len;
+    int i = h->n++;                                              // sift up
+    h->it[i] = it;
+    while (i > 0 && gc_it_cmp(h, h->it[(i - 1) / 2], h->it[i]) < 0) {
+        GcIt* t = h->it[i]; h->it[i] = h->it[(i - 1) / 2]; h->it[(i - 1) / 2] = t;
+        i = (i - 1) / 2;
+    }
+    while (h->n > 1 && h->total - h->it[0]->len - seplen >= GC_LIMIT) {   // la cima cadrebbe tutta oltre il taglio
+        h->total -= h->it[0]->len + seplen;
+        free(h->it[0]);
+        h->it[0] = h->it[--h->n];
+        gc_sift_down(h, 0, h->n);
+    }
+    return true;
+}
+// i pezzi in ordine (heapsort sul posto), uniti con il separatore e tagliati nel testo dell'accumulatore
+static bool gc_finish(AggAcc* a, const char* sep) {
+    struct GcHeap* h = a->gch;
+    a->gch = NULL;
+    if (!h) return true;
+    for (int n = h->n; n > 1; n--) {
+        GcIt* t = h->it[0]; h->it[0] = h->it[n - 1]; h->it[n - 1] = t;
+        gc_sift_down(h, 0, n - 1);
+    }
+    size_t seplen = strlen(sep);
+    for (int i = 0; i < h->n && !a->gc.oom; i++) {
+        if (i) tb_put(&a->gc, sep, seplen);
+        tb_put(&a->gc, h->it[i]->text, h->it[i]->len);
+        if (!a->gc.oom && a->gc.n > GC_LIMIT) { a->gc.n = GC_LIMIT; a->gc.p[GC_LIMIT] = '\0'; break; }
+    }
+    a->gc_any = h->n > 0;
+    gc_heap_free(h);
+    return !a->gc.oom;
+}
+
 int agg_kind(const char* f) {
     return !strcmp(f, "COUNT") ? AGG_COUNT : !strcmp(f, "SUM") ? AGG_SUM : !strcmp(f, "AVG") ? AGG_AVG
          : !strcmp(f, "MIN") ? AGG_MIN : !strcmp(f, "MAX") ? AGG_MAX : AGG_OTHER;
@@ -2082,14 +2142,16 @@ void agg_acc_init(AggAcc* a, const ASTExpr* e) {
 void agg_acc_free(AggAcc* a) {
     if (a->seen) { sm_free(a->seen); free(a->seen); a->seen = NULL; }
     svsb_free(&a->gc);
+    gc_heap_free(a->gch);
+    a->gch = NULL;
 }
 // P1.14: aggregato calcolabile riga per riga con un accumulatore: COUNT / SUM / AVG / MIN / MAX (anche DISTINCT;
-// COUNT(DISTINCT a, b, ...)), GROUP_CONCAT senza ORDER BY. Gli argomenti li controlla chi chiama
+// COUNT(DISTINCT a, b, ...)), GROUP_CONCAT (anche con ORDER BY). Gli argomenti li controlla chi chiama
 bool agg_streamable(const ASTExpr* e) {
     if (!strcmp(e->func, "GROUP_CONCAT")) {
         int nv = 1, no = 0;
         if (sscanf(e->col_name, "#gc %d %d", &nv, &no) < 2) return false;
-        return no == 0 && nv >= 1 && e->nargs == nv + 1;
+        return no >= 0 && no <= 39 && nv >= 1 && e->nargs == nv + no + 1;
     }
     int k = agg_kind(e->func);
     if (k == AGG_OTHER) return false;
@@ -2114,49 +2176,43 @@ bool agg_acc_row(AggAcc* a, ASTExpr* e, EvalCtx* c) {
         int nv = 1, no = 0;
         sscanf(e->col_name, "#gc %d %d", &nv, &no);
         const char* sep = e->args[e->nargs - 1]->str_val ? e->args[e->nargs - 1]->str_val : ",";
+        TextBuf tb = {0};
+        const char* s;
         if (nv == 1) {                                           // un valore (il caso comune): niente testo temporaneo
             eval_expr(e->args[0], c, &v);
             if (v.null) return true;
-            const char* s1 = ev_s(&v);
-            if (e->agg_distinct) {
-                char key[KEY_BUF];
-                key_text(key, sizeof(key), s1);
-                bool dup = false;
-                if (!acc_seen(a, key, &dup, c)) return false;
-                if (dup) return true;
+            s = ev_s(&v);
+        } else {
+            for (int i = 0; i < nv; i++) {
+                eval_expr(e->args[i], c, &v);
+                if (v.null) { free(tb.p); return true; }        // una riga con un NULL non conta (come MySQL)
+                const char* si = ev_s(&v);
+                tb_put(&tb, si, strlen(si));
             }
-            if (a->gc_any) tb_put(&a->gc, sep, strlen(sep));
-            tb_put(&a->gc, s1, strlen(s1));
-            a->gc_any = true;
-            size_t lim1 = 1024 * 1024;
-            if (!a->gc.oom && a->gc.n > lim1) { a->gc.n = lim1; a->gc.p[lim1] = '\0'; a->gc_full = true; }
-            if (a->gc.oom) { ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
-            return true;
+            tb_put(&tb, "", 1);
+            if (tb.oom) { free(tb.p); ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
+            s = tb.p;
         }
-        TextBuf tb = {0};
-        for (int i = 0; i < nv; i++) {
-            eval_expr(e->args[i], c, &v);
-            if (v.null) { free(tb.p); return true; }            // una riga con un NULL non conta (come MySQL)
-            const char* s = ev_s(&v);
-            tb_put(&tb, s, strlen(s));
-        }
-        tb_put(&tb, "", 1);
-        if (tb.oom) { free(tb.p); ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
         if (e->agg_distinct) {
             char key[KEY_BUF];
-            key_text(key, sizeof(key), tb.p);
+            key_text(key, sizeof(key), s);
             bool dup = false;
             if (!acc_seen(a, key, &dup, c)) { free(tb.p); return false; }
             if (dup) { free(tb.p); return true; }
         }
-        if (a->gc_any) tb_put(&a->gc, sep, strlen(sep));
-        tb_put(&a->gc, tb.p, strlen(tb.p));
+        size_t len = strlen(s), seplen = strlen(sep);
+        bool ok;
+        if (no > 0) ok = gc_push(a, e, c, nv, no, s, len, seplen);
+        else {
+            if (a->gc_any) tb_put(&a->gc, sep, seplen);
+            tb_put(&a->gc, s, len);
+            a->gc_any = true;
+            if (!a->gc.oom && a->gc.n > GC_LIMIT) { a->gc.n = GC_LIMIT; a->gc.p[GC_LIMIT] = '\0'; a->gc_full = true; }
+            ok = !a->gc.oom;
+        }
         free(tb.p);
-        a->gc_any = true;
-        size_t limit = 1024 * 1024;                              // come eval_group_concat
-        if (!a->gc.oom && a->gc.n > limit) { a->gc.n = limit; a->gc.p[limit] = '\0'; a->gc_full = true; }
-        if (a->gc.oom) { ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); return false; }
-        return true;
+        if (!ok) ctx_error(c, "%s", "Out of memory in GROUP_CONCAT");
+        return ok;
     }
     if (e->nargs == 0) { a->count++; return true; }              // COUNT(*)
     if (e->nargs > 1) {                                          // COUNT(DISTINCT a, b, ...): righe con un NULL escluse
@@ -2219,8 +2275,11 @@ bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
     }
     return true;
 }
-static void agg_acc_final(const AggAcc* a, EvalVal* out) {
+static void agg_acc_final(AggAcc* a, const ASTExpr* e, EvalCtx* c, EvalVal* out) {
     if (a->kind == AGG_GCONCAT) {                                // il testo resta dell'accumulatore (chi lo usa lo copia)
+        if (a->gch && !gc_finish(a, e->args[e->nargs - 1]->str_val ? e->args[e->nargs - 1]->str_val : ",")) {
+            ctx_error(c, "%s", "Out of memory in GROUP_CONCAT"); ev_null(out); return;
+        }
         if (!a->gc_any) { ev_null(out); return; }
         out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->is_unsigned = false;
         out->str = a->gc.p ? a->gc.p : "";
@@ -2252,7 +2311,7 @@ static void agg_acc_final(const AggAcc* a, EvalVal* out) {
 static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     // calcolato durante la scansione (P1.14): l'unità corrente è il gruppo
     if (c->gaggs && e->agg_slot > 0 && e->agg_slot <= c->gaggs->nagg && c->win_row >= 0 && c->win_row < c->gaggs->ngroups) {
-        agg_acc_final(gagg_acc(c->gaggs, c->win_row, e->agg_slot - 1), out);
+        agg_acc_final(gagg_acc(c->gaggs, c->win_row, e->agg_slot - 1), e, c, out);
         return;
     }
     if (!c->grp) { ctx_error(c, "%s", "Aggregate used outside of a group"); ev_null(out); return; }
@@ -2301,7 +2360,7 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     }
     sm_free(&seen);
     c->cur = saved;
-    agg_acc_final(&acc, out);
+    agg_acc_final(&acc, e, c, out);
 }
 
 void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out) {

@@ -833,6 +833,118 @@ static void long_write_test(void) {
     CHECK(ok("DELETE FROM t WHERE id > 30000") && num("SELECT COUNT(*) FROM t") == 30000, "long DELETE");
 }
 
+// P1.23: corsie di scrittura. 8 thread, ognuno con la sua sessione e la sua tabella, UPDATE di una riga in
+// autocommit con db_session_write: insieme, senza perdere aggiornamenti; i casi fuori corsia tornano alla via normale
+#define LN_T 8
+#define LN_ROWS 50
+#define LN_OPS 3000
+typedef struct { int k; long done, refused, failed; } LnArg;
+static void* lane_writer(void* p) {
+    LnArg* a = p;
+    DbSession* s = db_session_new();
+    char err[200], sql[96];
+    if (!s || !db_session_use(s, "ln", NULL, err, sizeof(err))) { a->failed = LN_OPS; if (s) db_session_end(s); return NULL; }
+    for (int i = 0; i < LN_OPS; i++) {
+        snprintf(sql, sizeof(sql), "UPDATE w%d SET v = v + 1 WHERE id = %d", a->k, 1 + i % LN_ROWS);
+        bool refused = false;
+        QueryResult* r = db_session_write(s, sql, NULL, &refused);
+        if (refused) {                              // via normale, come farebbe il server
+            a->refused++;
+            enter_wait(s);
+            r = db_execute(sql);
+            db_session_leave(s);
+        }
+        if (r && r->success && r->rows_affected == 1) a->done++; else a->failed++;
+        db_result_free(r);
+    }
+    db_session_end(s);
+    return NULL;
+}
+static void lane_test(void) {
+    char sql[160];
+    CHECK(ok("CREATE DATABASE ln"), "lane database");
+    for (int k = 0; k < LN_T; k++) {
+        snprintf(sql, sizeof(sql), "CREATE TABLE ln.w%d (id INT PRIMARY KEY, v INT)", k);
+        bool g = ok(sql);
+        for (int i = 1; i <= LN_ROWS && g; i++) {
+            snprintf(sql, sizeof(sql), "INSERT INTO ln.w%d VALUES (%d, 0)", k, i);
+            g = ok(sql);
+        }
+        CHECK(g, "lane table w%d", k);
+    }
+    pthread_t th[LN_T];
+    LnArg a[LN_T];
+    for (int k = 0; k < LN_T; k++) { a[k] = (LnArg){ .k = k }; pthread_create(&th[k], NULL, lane_writer, &a[k]); }
+    long done = 0, nref = 0, failed = 0;
+    for (int k = 0; k < LN_T; k++) { pthread_join(th[k], NULL); done += a[k].done; nref += a[k].refused; failed += a[k].failed; }
+    CHECK(failed == 0 && done == (long)LN_T * LN_OPS, "8 lane writers: %ld done, %ld failed", done, failed);
+    CHECK(nref < done / 2, "most writes went through the lanes (%ld of %ld refused)", nref, done);
+    bool same = true;
+    for (int k = 0; k < LN_T; k++) {
+        snprintf(sql, sizeof(sql), "SELECT SUM(v) FROM ln.w%d", k);
+        long long v = num(sql);
+        if (v != LN_OPS) { same = false; printf("  w%d: SUM(v) = %lld (want %d)\n", k, v, LN_OPS); }
+    }
+    CHECK(same, "no update lost: every table summed to %d", LN_OPS);
+
+    // fuori corsia: più righe, chiave esterna, transazione aperta, non UPDATE
+    DbSession* s = db_session_new();
+    char err[200];
+    CHECK(s && db_session_use(s, "ln", NULL, err, sizeof(err)), "lane session");
+    CHECK(ok("CREATE TABLE ln.par (id INT PRIMARY KEY, v INT)") && ok("INSERT INTO ln.par VALUES (1, 0)") &&
+          ok("CREATE TABLE ln.fig (id INT PRIMARY KEY, pid INT, v INT, FOREIGN KEY (pid) REFERENCES par(id))") &&
+          ok("INSERT INTO ln.fig VALUES (1, 1, 0)"), "foreign key tables");
+    const char* outside[] = {
+        "UPDATE w0 SET v = v + 1",                                   // più righe: rifiutata prima di scrivere
+        "UPDATE par SET v = 1 WHERE id = 1",                         // riferita da una chiave esterna
+        "UPDATE fig SET v = 1 WHERE id = 1",                         // ha una chiave esterna
+        "UPDATE w0 SET v = (SELECT 1) WHERE id = 1",                 // sottoquery
+        "INSERT INTO w0 VALUES (999, 0)",
+        "UPDATE w0 SET v = 1 WHERE id = 1; UPDATE w1 SET v = 1 WHERE id = 1",
+    };
+    for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); i++) {
+        bool refused = false;
+        QueryResult* r = db_session_write(s, outside[i], NULL, &refused);
+        CHECK(refused && !r, "refused by the lane: %s", outside[i]);
+        db_result_free(r);
+    }
+    CHECK(num("SELECT SUM(v) FROM ln.w0") == LN_OPS && num("SELECT COUNT(*) FROM ln.w0") == LN_ROWS,
+          "refused statements wrote nothing");
+    {   // errore nella corsia: chiave duplicata sulla PK, la riga resta com'era
+        bool refused = true;
+        QueryResult* r = db_session_write(s, "UPDATE w0 SET id = 2 WHERE id = 1", NULL, &refused);
+        CHECK(!refused && r && !r->success && num("SELECT COUNT(*) FROM ln.w0 WHERE id IN (1, 2)") == 2,
+              "duplicate key in a lane is an error, nothing changed (%s)", r && r->error ? r->error : "-");
+        db_result_free(r);
+    }
+    {   // una transazione aperta in un'altra sessione sulla stessa tabella: la corsia si fa da parte
+        DbSession* t = db_session_new();
+        CHECK(t && db_session_use(t, "ln", NULL, err, sizeof(err)), "second session");
+        enter_wait(t);
+        bool g = ok("BEGIN") && ok("UPDATE w1 SET v = v + 100 WHERE id = 1");
+        db_session_leave(t);
+        bool refused = false;
+        QueryResult* r = db_session_write(s, "UPDATE w1 SET v = v + 1 WHERE id = 2", NULL, &refused);
+        CHECK(g && refused && !r, "an open transaction sends lane writes the normal way");
+        db_result_free(r);
+        enter_wait(t);
+        ok("ROLLBACK");
+        db_session_leave(t);
+        db_session_end(t);
+    }
+    db_session_end(s);
+
+    // le scritture della corsia sopravvivono a un riavvio
+    db_shutdown();
+    CHECK(db_init("sv_sess_crash"), "restart after the lanes");
+    bool kept = true;
+    for (int k = 0; k < LN_T; k++) {
+        snprintf(sql, sizeof(sql), "SELECT SUM(v) FROM ln.w%d", k);
+        if (num(sql) != LN_OPS) kept = false;
+    }
+    CHECK(kept, "lane writes kept after the restart");
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_sess_test && mkdir -p sv_sess_test") != 0) return 1;
@@ -853,6 +965,19 @@ int main(void) {
     db_session_leave(s2);
     CHECK(db_session_enter(s1) && !strcmp(cur(), "b") && num("SELECT COUNT(*) FROM t") == 0, "s1 back on b");
     db_session_leave(s1);
+    // il database corrente si segue per nome: eliminato da un'altra sessione, non diventa quello creato dopo
+    {
+        char nm[64];
+        CHECK(ok("CREATE DATABASE zz") && db_session_enter(s1) && ok("USE zz"), "s1 on zz");
+        db_session_leave(s1);
+        CHECK(ok("DROP DATABASE zz") && ok("CREATE DATABASE yy") && ok("CREATE TABLE yy.w (id INT)"), "zz dropped, yy created");
+        db_session_db(s1, nm, sizeof nm);
+        CHECK(strcmp(nm, "yy") != 0, "an idle session does not move to yy: '%s'", nm);
+        CHECK(db_session_enter(s1) && strcmp(cur(), "yy") != 0 && !ok("SELECT * FROM w"), "s1 does not land on yy: '%s'", cur());
+        CHECK(ok("USE b") && !strcmp(cur(), "b"), "s1 back on b after the drop");
+        db_session_leave(s1);
+        CHECK(ok("DROP DATABASE yy") && !strcmp(cur(), "a"), "default session still on a");
+    }
 
     // AUD-8: lock con nome per sessione (prima GET_LOCK rispondeva sempre 1: nessuna mutua esclusione)
     {
@@ -1620,6 +1745,7 @@ int main(void) {
     ddl_mdl_test();
     default_session_iso_test();
     composite_row_lock_test();
+    lane_test();
     db_shutdown();
     if (system("rm -rf sv_sess_crash")) {}
     if (g_fail) { printf("session tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

@@ -196,7 +196,7 @@ static bool sp_maybe_pack(SpIndex* ix) {
 // ── costruzione e ricerca ──
 static int sp_col(const TableSchema* ts, int ci) {
     for (int i = 0; i < ts->num_indexes; i++)
-        if (ts->indexes[i].fulltext == 2 && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return 1;
+        if (ts->indexes[i].fulltext == 2 && !ts->indexes[i].invisible && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return 1;
     return 0;
 }
 
