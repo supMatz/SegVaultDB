@@ -1,6 +1,9 @@
 # Changelog
 
-## Non rilasciato
+## 2.0.0 — 2026-12-19
+
+Release notes: [docs/release-notes-v2.0.0.md](docs/release-notes-v2.0.0.md). Comprende la 1.11.0, mai pubblicata
+da sola.
 
 - Eseguibili più leggeri (circa 0,9 MB in meno nel pacchetto): i font incorporati perdono le tabelle OpenType
   (GSUB, GPOS, GDEF) che Xft e GDI non usano, con gli stessi glifi e le stesse larghezze, e le opzioni del server
@@ -41,7 +44,7 @@
   li scrive in `server.ini.databases.sql` e li importa. Salta i database di sistema e quelli già presenti; utenti e
   permessi non vengono copiati (P4.13). Un job di CI li copia da un MariaDB 10.11 vero.
 
-## 1.11.0 — 2026-12-18
+## 1.11.0 — 2026-12-18 (mai pubblicata, inclusa nella 2.0.0)
 
 Release notes: [docs/release-notes-v1.11.0.md](docs/release-notes-v1.11.0.md). Account come in MySQL (ruoli, permessi
 per colonna e per routine, limiti di risorse, blocco, password scaduta, `REQUIRE SSL`), transazioni e SQL dinamico

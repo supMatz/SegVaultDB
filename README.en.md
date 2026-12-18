@@ -19,11 +19,11 @@ vs 382 MB; fsync-bound commits level (×0.96-×1.06). In-process against SQLite 
 a million rows, one writer completes 19 197 short transactions in 2 s instead of 9. Full tables in
 [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md) (Italian).
 
-**New in 1.11.0:** MySQL-style accounts (roles, column and routine grants, per-user resource limits, account lock,
-expired passwords, `REQUIRE SSL`), transactions and dynamic SQL inside stored procedures, functional and invisible
-indexes, 24 more MySQL functions and the missing statements (`DO`, `CHECKSUM TABLE`, row comparisons…). Catalog v10:
-1.10.x data folders are upgraded on open. Notes in [docs/release-notes-v1.11.0.md](docs/release-notes-v1.11.0.md)
-(Italian).
+**New in 2.0.0** (includes 1.11.0, never released on its own): MySQL-style accounts (roles, column and routine
+grants, resource limits, account lock, `REQUIRE SSL`), transactions and dynamic SQL inside stored procedures, *Import
+from XAMPP* that also copies the old MySQL databases, a mailbox per site, a full-text index, and a 3 MB Windows
+package. Catalog v10: 1.10.x data folders are upgraded on open. Notes in
+[docs/release-notes-v2.0.0.md](docs/release-notes-v2.0.0.md) (Italian).
 
 **New in 1.10.0:** autocommit UPDATEs on different tables run in parallel (4 writers 3.2× one; 4 on the same table no longer slower than one), reads on the same
 table scale 7.6× with 8 queries, on-disk indexes follow the writes, a MySQL 8 binary log that replicas and Debezium
