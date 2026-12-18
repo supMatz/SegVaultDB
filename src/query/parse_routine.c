@@ -664,10 +664,10 @@ void parse_event(ParserState* ps, ASTNode* n, int op) {
         } else if (peek(ps).type == TOK_ON && ps->pos + 1 < ps->tokens->count && ps->tokens->tokens[ps->pos + 1].text &&
                    !strcasecmp(ps->tokens->tokens[ps->pos + 1].text, "COMPLETION")) {
             consume(ps); consume(ps);
-            bool not = match(ps, TOK_NOT);
+            bool neg = match(ps, TOK_NOT);
             if (!word_is(ps, "PRESERVE")) { parse_fail(ps, "Expected ON COMPLETION [NOT] PRESERVE", peek(ps)); return; }
             consume(ps);
-            n->event.preserve = not ? 0 : 1;
+            n->event.preserve = neg ? 0 : 1;
         } else if (word_is(ps, "ENABLE")) {
             consume(ps);
             n->event.status = 1;

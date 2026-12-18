@@ -663,7 +663,7 @@ void tb_result(EvalCtx* c, EvalVal* out, TextBuf* t) {
 
 static void now_text(char* buf, size_t n, bool date_only) {
     time_t t = time(NULL);
-    struct tm tmv;
+    struct tm tmv = {0};
 #ifdef _WIN32
     localtime_s(&tmv, &t);
 #else
@@ -1459,7 +1459,7 @@ static bool em_conv(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t 
 }
 
 static bool em_soundex(ASTExpr* e, EvalCtx* c, EvalVal* out, const char* f, size_t flen, EvalVal* a, int na) {
-    char b[256];
+    char b[256] = "";
     static const char* const CODE = "01230120022455012623010202";   // A..Z
     const char* sv = ev_s(&a[0]);
     int k = 0;

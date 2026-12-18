@@ -73,7 +73,7 @@ static void prune_backups(void) {
 #endif
     qsort(names, (size_t)n, sizeof(char*), cmp_str);
     for (int i = 0; i < n; i++) {
-        if (names[i] && i < n - g_bk_keep) {
+        if (i < n - g_bk_keep && names[i]) {
             char p[800];
             snprintf(p, sizeof(p), "%.600s/%s", g_bk_dir, names[i]);
             remove_backup(p);

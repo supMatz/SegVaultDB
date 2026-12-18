@@ -34,7 +34,7 @@ static void wb_patch32(WB* w, size_t at, uint32_t v) { if (!w->oom) for (int i =
 // risultato: byte veri -> valore BLOB (codifica binesc)
 static void geo_result(EvalCtx* c, EvalVal* out, const uint8_t* p, size_t n) {
     TextBuf tb = {0};
-    for (size_t i = 0; i < n; i++) { char e2[2]; tb_put(&tb, e2, sv_bin_put(p[i], e2)); }
+    for (size_t i = 0; i < n; i++) { char e2[2] = {0}; tb_put(&tb, e2, sv_bin_put(p[i], e2)); }
     tb_result(c, out, &tb);
 }
 

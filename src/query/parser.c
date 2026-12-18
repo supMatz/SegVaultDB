@@ -873,7 +873,7 @@ static bool parse_group_by(ParserState* ps, ASTNode* n, uint32_t* sets, int* nse
             plain |= G_BIT(ix);
             part[np++] = G_BIT(ix);
         }
-        uint32_t nx[64];
+        uint32_t nx[64] = {0};
         int nn = 0;
         for (int a = 0; a < nacc; a++)
             for (int b = 0; b < np; b++) {
@@ -2054,7 +2054,7 @@ static bool pst_set(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                     const char* vt = v.text ? v.text : "";
                     char norm[64];
                     size_t k = 0;
-                    for (; vt[k] && k < sizeof(norm) - 1; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
+                    for (; k < sizeof(norm) - 1 && vt[k]; k++) norm[k] = vt[k] == ' ' || vt[k] == '_' ? '-' : vt[k];
                     norm[k] = 0;
                     int lv = !strcasecmp(norm, "READ-UNCOMMITTED") ? 0 : !strcasecmp(norm, "READ-COMMITTED") ? 1 :
                              !strcasecmp(norm, "REPEATABLE-READ") ? 2 : !strcasecmp(norm, "SERIALIZABLE") ? 3 :

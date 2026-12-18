@@ -191,7 +191,7 @@ void temporal_operand(ASTExpr* cmp, BindCtx* b) {
 
 void local_now(MyDT* t, bool utc) {
     time_t now = time(NULL);
-    struct tm tmv;
+    struct tm tmv = {0};
 #ifdef _WIN32
     if (utc) gmtime_s(&tmv, &now); else localtime_s(&tmv, &now);
 #else
@@ -205,7 +205,7 @@ void local_now(MyDT* t, bool utc) {
 
 // differenza fra l'ora locale e UTC in secondi (per UNIX_TIMESTAMP / FROM_UNIXTIME)
 long long tz_offset(time_t at) {
-    struct tm l, g;
+    struct tm l = {0}, g = {0};
 #ifdef _WIN32
     localtime_s(&l, &at); gmtime_s(&g, &at);
 #else

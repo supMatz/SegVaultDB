@@ -84,7 +84,7 @@ TableFunc* parse_table_func(ParserState* ps, char* alias, size_t acap) {
     TableFunc* t = sv_calloc(1, sizeof(TableFunc));
     if (!t) { parse_fail(ps, "Out of memory", peek(ps)); return NULL; }
     Token fn = consume(ps);
-    for (int i = 0; fn.text[i] && i < 31; i++) t->func[i] = (char)toupper((unsigned char)fn.text[i]);
+    for (int i = 0; i < 31 && fn.text[i]; i++) t->func[i] = (char)toupper((unsigned char)fn.text[i]);
     consume(ps);                                          // '('
     bool json = !strcmp(t->func, "JSON_TABLE");
     do {

@@ -943,7 +943,7 @@ const char* fire_cascaded(ExecCtx* ctx, Database* db, ChangeSet* cs, bool before
     for (int i = 0; i < cs->n; i++) {
         Change* ch = &cs->v[i];
         if (ch->direct) continue;
-        int changed[SV_MAX_COLUMNS], nch = 0;
+        int changed[SV_MAX_COLUMNS] = {0}, nch = 0;
         for (int c = 0; ch->nt && c < ch->ts->num_columns; c++) {
             char a[KEY_BUF], b[KEY_BUF];
             const Value* x = &ch->old->values[c];
@@ -1013,7 +1013,7 @@ static bool ev_step(const char* qty, const char* unit, long long* secs, long lon
 
 static int64_t ev_add_months(int64_t t0, long long months) {
     time_t t = (time_t)t0;
-    struct tm tm;
+    struct tm tm = {0};
 #ifdef _WIN32
     localtime_s(&tm, &t);
 #else
@@ -1076,7 +1076,7 @@ static bool ev_time(ExecCtx* ctx, ASTExpr* a, int64_t* out, char* msg, size_t mn
     if (!ev_value(ctx, a, s, sizeof(s), msg, mn)) return false;
     MyDT d;
     if (!mydt_parse(s, &d) || !d.has_date) { snprintf(msg, mn, "Incorrect ON SCHEDULE value: '%.60s'", s); return false; }
-    struct tm tm;
+    struct tm tm = {0};
     memset(&tm, 0, sizeof(tm));
     tm.tm_year = d.y - 1900; tm.tm_mon = d.mo - 1; tm.tm_mday = d.d;
     tm.tm_hour = d.h; tm.tm_min = d.mi; tm.tm_sec = d.s; tm.tm_isdst = -1;

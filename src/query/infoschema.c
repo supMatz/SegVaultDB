@@ -665,7 +665,7 @@ static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char*
                 if (k == 3) { isb_s(b, ""); continue; }                       // SQL_MODE (dopo INTERVAL_FIELD)
                 if (!T6[k]) { isb_null(b); continue; }
                 time_t t = (time_t)T6[k];
-                struct tm tm;
+                struct tm tm = {0};
 #ifdef _WIN32
                 localtime_s(&tm, &t);
 #else
@@ -680,7 +680,7 @@ static void is_object_rows(ExecCtx* x, ISB* b, int ti, Database* db, const char*
             for (int k = 0; k < 3; k++) {
                 if (!T3[k]) { isb_null(b); continue; }
                 time_t t = (time_t)T3[k];
-                struct tm tm;
+                struct tm tm = {0};
 #ifdef _WIN32
                 localtime_s(&tm, &t);
 #else

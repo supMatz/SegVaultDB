@@ -1058,6 +1058,7 @@ static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj,
             if (pick < 0 || tot < pick_cost || (tot == pick_cost && strcasecmp(S[t].name, S[pick].name) < 0)) { pick = t; pick_cost = tot; }
         }
         best[k] = pick;
+        // cppcheck-suppress negativeIndex ; ns > k tables, so one is still unused and pick >= 0
         used[pick] = true;
     }
     double c_orig, c_best;

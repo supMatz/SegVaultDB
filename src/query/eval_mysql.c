@@ -192,7 +192,7 @@ static bool my_ord(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
 // byte veri, anche CHAR(0) (binesc.h)
 static bool my_char(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
     TextBuf tb = {0};
-    for (int i = 0; i < na; i++) if (!a[i].null) { long long v = I(i); char e2[2]; tb_put(&tb, e2, sv_bin_put((uint8_t)(v & 0xff), e2)); }
+    for (int i = 0; i < na; i++) if (!a[i].null) { long long v = I(i); char e2[2] = {0}; tb_put(&tb, e2, sv_bin_put((uint8_t)(v & 0xff), e2)); }
     tb_result(c, out, &tb);
     return true;
 }
@@ -222,7 +222,7 @@ static bool my_unhex(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
         int hi = isdigit((unsigned char)s[i]) ? s[i] - '0' : isxdigit((unsigned char)s[i]) ? (tolower((unsigned char)s[i]) - 'a' + 10) : -1;
         int lo = isdigit((unsigned char)s[i + 1]) ? s[i + 1] - '0' : isxdigit((unsigned char)s[i + 1]) ? (tolower((unsigned char)s[i + 1]) - 'a' + 10) : -1;
         if (hi < 0 || lo < 0) { free(tb.p); ev_null(out); return true; }
-        char e2[2];
+        char e2[2] = {0};
         tb_put(&tb, e2, sv_bin_put((uint8_t)(hi * 16 + lo), e2));
     }
     tb_result(c, out, &tb);
@@ -290,7 +290,7 @@ static bool my_from_base64(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int
         if (!k || !*p) { free(tb.p); ev_null(out); return true; }
         acc = acc << 6 | (uint32_t)(k - B64);
         bits += 6;
-        if (bits >= 8) { bits -= 8; char e2[2]; tb_put(&tb, e2, sv_bin_put((uint8_t)((acc >> bits) & 0xff), e2)); }
+        if (bits >= 8) { bits -= 8; char e2[2] = {0}; tb_put(&tb, e2, sv_bin_put((uint8_t)((acc >> bits) & 0xff), e2)); }
     }
     tb_result(c, out, &tb);
     return true;
