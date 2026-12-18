@@ -329,6 +329,12 @@ static bool ins_row(void* ud, int nc, const McCol* c, const char* const* v, cons
         if (!v[i]) { fputs("NULL", s->f); s->stmt += 5; continue; }
         uint8_t t = c[i].type;
         if (numeric_type(t)) { fwrite(v[i], 1, l[i], s->f); s->stmt += l[i] + 1; continue; }
+        if (t == 16 && l[i] <= 8) {   // BIT(n) arriva come byte big-endian: il numero, non una stringa binaria
+            unsigned long long b = 0;
+            for (size_t k = 0; k < l[i]; k++) b = b << 8 | (unsigned char)v[i][k];
+            s->stmt += (size_t)fprintf(s->f, "%llu", b) + 1;
+            continue;
+        }
         bool bin = t == 16 || t == 255 || (c[i].charset == 63 && (t == 15 || t == 253 || t == 254 || (t >= 249 && t <= 252)));
         if (bin) {
             if (!l[i]) { fputs("''", s->f); s->stmt += 3; continue; }
