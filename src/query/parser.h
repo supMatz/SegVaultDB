@@ -161,6 +161,7 @@ typedef struct {
     int      ncols;
     char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
     uint8_t  fulltext;               // 1 FULLTEXT, 2 SPATIAL
+    bool     invisible;              // INVISIBLE (MySQL 8): il planner non lo usa
 } TableKeyDef;
 #define SV_MAX_KEY_DEFS SV_MAX_INDEXES       // KEY / INDEX in CREATE TABLE (lista dinamica, P3.12)
 
@@ -422,6 +423,9 @@ typedef struct ASTNode {
             long long  opt_auto_inc;
             char       opt_collation[40];     // [DEFAULT] CHARSET x / COLLATE y (P3.13): collation nuova della tabella
             bool       opt_convert;           // CONVERT TO CHARACTER SET x [COLLATE y]: anche tutte le colonne di testo
+            char       index_from[SV_MAX_NAME_LEN];        // RENAME {INDEX | KEY} a TO b / ALTER INDEX a [IN]VISIBLE
+            char       index_to[SV_MAX_NAME_LEN];
+            int8_t     index_vis;             // ALTER INDEX: 1 VISIBLE, 2 INVISIBLE
         } alter_table;
         struct {
             char       table_name[SV_MAX_NAME_LEN];
@@ -436,6 +440,7 @@ typedef struct ASTNode {
             char     (*cols)[SV_MAX_NAME_LEN];             // ncols colonne (heap; AUD-5: prima al più 8, le altre perse)
             int        ncols;
             uint8_t    fulltext;              // 1 FULLTEXT, 2 SPATIAL
+            bool       invisible;
         } create_index;
         struct {
             char       index_name[SV_MAX_NAME_LEN];

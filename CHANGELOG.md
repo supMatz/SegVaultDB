@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **DDL delle migrazioni** (P4.26, prima parte): `ALTER TABLE … RENAME INDEX|KEY a TO b`,
+  `ALTER TABLE … ALTER INDEX x VISIBLE|INVISIBLE`, `INVISIBLE` dopo le colonne di `KEY`, `ADD INDEX` e `CREATE INDEX`, e
+  più opzioni di tabella senza virgola (`ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4`). Il planner ignora
+  gli indici invisibili; `SHOW CREATE TABLE` li scrive come `/*!80000 INVISIBLE */` e `STATISTICS.IS_VISIBLE` vale `NO`.
+  Gli indici PRIMARY e UNIQUE restano sempre visibili.
+
 - **Le istruzioni MySQL che mancavano** (P4.31): `DO expr`, `COMMIT|ROLLBACK AND [NO] CHAIN`, `SOUNDS LIKE`,
   `STRAIGHT_JOIN`, `MEMBER OF`, `CHECKSUM TABLE`, `PURGE BINARY LOGS TO|BEFORE` e `RESET MASTER` sul binlog,
   `SHOW OPEN TABLES`, `SHOW ENGINE INNODB STATUS`, `SHOW PROFILES`, `VALUES ROW(…)` (anche in `INSERT`), confronto

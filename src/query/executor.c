@@ -460,7 +460,7 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
             sv_strlcpy(ix->col_name, sizeof(ix->col_name), kd->cols[0]);
             snprintf(ix->type, sizeof(ix->type), "%s", kd->fulltext == 2 ? "SPATIAL" : "BTREE");
             ix->ncols = (uint8_t)kd->ncols;
-            ix->fulltext = kd->fulltext;
+            ix->fulltext = kd->fulltext; ix->invisible = kd->invisible;
             for (int c = 0; c < kd->ncols; c++) sv_strlcpy(ix->cols[c], sizeof(ix->cols[c]), kd->cols[c]);
         }
     }
@@ -2026,7 +2026,7 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
     sv_strlcpy(idx.name, sizeof(idx.name), n->create_index.index_name);
     sv_strlcpy(idx.col_name, sizeof(idx.col_name), n->create_index.col_name);
     snprintf(idx.type, sizeof(idx.type), "%s", n->create_index.fulltext == 2 ? "SPATIAL" : "BTREE");
-    idx.fulltext = n->create_index.fulltext;
+    idx.fulltext = n->create_index.fulltext; idx.invisible = n->create_index.invisible;
     if (n->create_index.ncols > 1) {                               // tutte le colonne, come KEY in CREATE TABLE
         idx.ncols = (uint8_t)n->create_index.ncols;
         for (int k = 0; k < n->create_index.ncols; k++) sv_strlcpy(idx.cols[k], sizeof(idx.cols[k]), n->create_index.cols[k]);

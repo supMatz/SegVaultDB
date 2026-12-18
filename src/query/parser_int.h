@@ -93,6 +93,7 @@ void parse_event(ParserState* ps, ASTNode* n, int op);
 void parse_create_table(ParserState* ps, ASTNode* n);
 ASTNode* parse_create_procedure(ParserState* ps, ASTNode* n, bool is_function);
 void parse_alter_op(ParserState* ps, ASTNode* n);
+void parse_index_opts(ParserState* ps, bool* invisible);       // parse_ddl.c: USING, COMMENT, [IN]VISIBLE
 bool next_is(ParserState* ps, int ahead, TokenType tt);
 ASTExpr* new_expr(ExprType type);
 ASTExpr* new_binary(OpType op, ASTExpr* l, ASTExpr* r);
