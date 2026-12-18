@@ -2,6 +2,7 @@
 SCOPO: esecuzione delle query in un thread (RunJob): avvio, avanzamento, fine, cronologia, risultati nelle schede.
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 
 // ── esecuzione delle query ───────────────────────────────────────
@@ -241,7 +242,7 @@ void run_text(AppWindow* app, char* text, int base, bool from_editor, const char
             line += textbox_line_of_offset(tb, base);
             textbox_set_error_line(tb, line);
             textbox_scroll_to_line(tb, line);
-            snprintf(msg, sizeof(msg), "Line %d: %s \xc2\xb7 nothing was executed", line + 1, why);
+            snprintf(msg, sizeof(msg), tr("Line %d: %s \xc2\xb7 nothing was executed"), line + 1, why);
         } else {
             snprintf(msg, sizeof(msg), "%s \xc2\xb7 nothing was executed", why);
         }
@@ -340,18 +341,18 @@ void finish_run(AppWindow* app) {
         }
 
         char title[128];
-        if (j->total_code > 1) snprintf(title, sizeof(title), "Statement %d of %d failed", j->failed_idx, j->total_code);
-        else                   snprintf(title, sizeof(title), "Query failed");
-        if (app->job_base_line >= 0) snprintf(msg, sizeof(msg), "Line %d: %s", line + 1, err);
-        else snprintf(msg, sizeof(msg), "%s%sstatement %d: %s", j->label, j->label[0] ? " failed at " : "Failed at ",
+        if (j->total_code > 1) snprintf(title, sizeof(title), tr("Statement %d of %d failed"), j->failed_idx, j->total_code);
+        else                   snprintf(title, sizeof(title), tr("Query failed"));
+        if (app->job_base_line >= 0) snprintf(msg, sizeof(msg), tr("Line %d: %s"), line + 1, err);
+        else snprintf(msg, sizeof(msg), tr("%s%sstatement %d: %s"), j->label, j->label[0] ? tr(" failed at ") : tr("Failed at "),
                       j->failed_idx, err);
-        snprintf(meta, sizeof(meta), "%d of %d executed", j->failed_idx - 1, j->total_code);
+        snprintf(meta, sizeof(meta), tr("%d of %d executed"), j->failed_idx - 1, j->total_code);
         show_result(app, NULL);
         table_view_set_message(app->results, TABLE_MSG_ERROR, title, err);
         set_status(app, STATUS_ERROR, msg, meta);
     } else if (j->cancelled || cancelled_select) {
         int done_ok = j->executed - (cancelled_select ? 1 : 0);
-        snprintf(msg, sizeof(msg), "Cancelled after %d of %d statement%s", done_ok, j->total_code,
+        snprintf(msg, sizeof(msg), tr("Cancelled after %d of %d statement%s"), done_ok, j->total_code,
                  j->total_code == 1 ? "" : "s");
         snprintf(meta, sizeof(meta), "%.1f s", wall / 1000.0);
         show_result(app, NULL);
@@ -363,19 +364,19 @@ void finish_run(AppWindow* app) {
         QueryResult* grid = j->grids[ng - 1];
         set_result_tabs(app, j->grids, ng, ng - 1);   // la proprietà passa alle schede
         j->ngrids = 0;
-        if (ng > 1)          snprintf(msg, sizeof(msg), "%d statements executed \xc2\xb7 %d result sets", j->executed, ng);
-        else if (j->executed > 1) snprintf(msg, sizeof(msg), "%d statements executed", j->executed);
-        else                 snprintf(msg, sizeof(msg), "%d row%s returned", grid->num_rows, grid->num_rows == 1 ? "" : "s");
-        snprintf(meta, sizeof(meta), "%d rows  \xc2\xb7  %d cols  \xc2\xb7  %.1f ms",
+        if (ng > 1)          snprintf(msg, sizeof(msg), tr("%d statements executed \xc2\xb7 %d result sets"), j->executed, ng);
+        else if (j->executed > 1) snprintf(msg, sizeof(msg), tr("%d statements executed"), j->executed);
+        else                 snprintf(msg, sizeof(msg), tr("%d row%s returned"), grid->num_rows, grid->num_rows == 1 ? "" : "s");
+        snprintf(meta, sizeof(meta), tr("%d rows  \xc2\xb7  %d cols  \xc2\xb7  %.1f ms"),
                  grid->num_rows, grid->num_cols, j->total_ms);
         set_status(app, STATUS_OK, msg, meta);
     } else {
         show_result(app, NULL);
         char detail[160];
-        snprintf(detail, sizeof(detail), "%d row%s affected  \xc2\xb7  %.1f ms",
+        snprintf(detail, sizeof(detail), tr("%d row%s affected  \xc2\xb7  %.1f ms"),
                  j->affected, j->affected == 1 ? "" : "s", j->total_ms);
-        if (j->executed > 1) snprintf(msg, sizeof(msg), "%d statements executed", j->executed);
-        else                 snprintf(msg, sizeof(msg), "Query OK");
+        if (j->executed > 1) snprintf(msg, sizeof(msg), tr("%d statements executed"), j->executed);
+        else                 snprintf(msg, sizeof(msg), tr("Query OK"));
         table_view_set_message(app->results, TABLE_MSG_OK, msg, detail);
         snprintf(meta, sizeof(meta), "%.1f ms", j->total_ms);
         set_status(app, STATUS_OK, msg, meta);
@@ -386,7 +387,7 @@ void finish_run(AppWindow* app) {
         int line = SV_MAX(0, app->job_base_line);
         for (int k = 0; k < j->failed_offset && j->text[k]; k++) if (j->text[k] == '\n') line++;
         if (app->job_base_line >= 0) { textbox_set_error_line(tb, line); textbox_scroll_to_line(tb, line); }
-        snprintf(msg, sizeof(msg), "%d of %d statements failed \xc2\xb7 first at line %d: %s", j->nerrors,
+        snprintf(msg, sizeof(msg), tr("%d of %d statements failed \xc2\xb7 first at line %d: %s"), j->nerrors,
                  j->executed, line + 1, j->failed ? j->failed->error : "?");
         set_status(app, STATUS_ERROR, msg, "");
     } else if (j->label[0] && j->failed_idx == 0 && !j->cancelled && j->routines_skipped) {
@@ -397,7 +398,7 @@ void finish_run(AppWindow* app) {
         set_status(app, STATUS_INFO, msg, "");
         if (app->results->msg_kind != TABLE_MSG_NONE) {   // nessuna griglia: il riepilogo va anche al centro
             char title[160], detail[700];
-            snprintf(title, sizeof(title), "Import done \xc2\xb7 %d statements", j->executed - j->routines_skipped);
+            snprintf(title, sizeof(title), tr("Import done \xc2\xb7 %d statements"), j->executed - j->routines_skipped);
             snprintf(detail, sizeof(detail), "Tables, views, triggers and data were imported. %d stored procedure%s / "
                      "function%s use statements SegVault does not run yet (DECLARE, RETURN, SELECT ... INTO, loops) "
                      "and were left out: %s.", j->routines_skipped, j->routines_skipped == 1 ? "" : "s",
@@ -405,7 +406,7 @@ void finish_run(AppWindow* app) {
             table_view_set_message(app->results, TABLE_MSG_OK, title, detail);
         }
     } else if (j->label[0] && j->failed_idx == 0 && !j->cancelled) {
-        snprintf(msg, sizeof(msg), "%s: done \xc2\xb7 %d statement%s", j->label, j->executed, j->executed == 1 ? "" : "s");
+        snprintf(msg, sizeof(msg), tr("%s: done \xc2\xb7 %d statement%s"), j->label, j->executed, j->executed == 1 ? "" : "s");
         set_status(app, STATUS_OK, msg, "");
     }
 

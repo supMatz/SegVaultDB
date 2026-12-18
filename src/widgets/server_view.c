@@ -580,7 +580,7 @@ static void service_switch(ServerPanel* p, int* setting, bool on, SvService svc)
             server_panel_start(p);                       // senza php-cgi il server riparte senza PHP e lo dice
             return;
         }
-        snprintf(p->error, sizeof(p->error), "%s%s", e, strstr(e, "is in use") ? ". Stop that program or change the port in Settings > Server" : "");
+        snprintf(p->error, sizeof(p->error), "%s%s", e, strstr(e, "is in use") ? tr(". Stop that program or change the port in Settings > Server") : "");
         *setting = !on;
         save_settings(p);
         port_fix_prepare(p, e, on ? setting : NULL);
@@ -672,7 +672,7 @@ bool server_panel_start(ServerPanel* p) {
     p->srv = sv_server_start(&cfg, err, sizeof(err));
     // porte occupate: chi le usa, e come uscirne (fermare l'altro programma o cambiare porta)
     if (!p->srv && strstr(err, "is in use"))
-        snprintf(err + strlen(err), sizeof(err) - strlen(err), ". Stop that program, turn the service off, or change its port in Settings > Server");
+        snprintf(err + strlen(err), sizeof(err) - strlen(err), tr(". Stop that program, turn the service off, or change its port in Settings > Server"));
     if (!p->srv) { snprintf(p->error, sizeof(p->error), "%s", err); port_fix_prepare(p, err, NULL); return false; }
     panel_addrs(p);
     p->thread = platform_thread_start(run_server_thread, p->srv);
@@ -904,7 +904,7 @@ static void draw_toolbar(ServerPanel* p, int W) {
     }
     char st[96];
     if (running) snprintf(st, sizeof(st), tr("%s \xc2\xb7 port %d"), tr(p->stats.busy ? "Busy" : "Running"), g_settings.server_port);
-    else snprintf(st, sizeof(st), "%s", tr(p->error[0] ? "Not running" : "Stopped"));
+    else snprintf(st, sizeof(st), "%s", tr(p->error[0] ? tr("Not running") : "Stopped"));
     int sw = platform_measure_text_ex(win, st, -1, TH_FONT_UI, FONT_UI_BOLD);
     Rect pill = { right - (sw + 40), cy - 15, sw + 40, 30 };
     if (pill.x > x + 16) {
@@ -1033,8 +1033,8 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     segmented(p, HIT_MYSQL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mysql ? 1 : 0, true);
     y += 28 + 4;
     if (g_settings.server_mysql) {
-        snprintf(lb, sizeof(lb), "PHP, Python, Java and the mysql client connect as to MySQL: host 127.0.0.1, port %d, "
-                 "a user from Users & permissions (or root with the token as password).", g_settings.server_mysql_port);
+        snprintf(lb, sizeof(lb), tr("PHP, Python, Java and the mysql client connect as to MySQL: host 127.0.0.1, port %d, "
+                 "a user from Users & permissions (or root with the token as password)."), g_settings.server_mysql_port);
         y += text_wrap(win, lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
     }
     y += 12;
@@ -1079,10 +1079,10 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
         char msg[800];
         if (running && p->php_desc[0])
             snprintf(msg, sizeof(msg), "%s. Pretty URLs go to index.php; PHP warnings appear in the request log.%s", p->php_desc,
-                     g_settings.server_mysql ? "" : " Turn the MySQL protocol on so scripts reach the database (mysqli, PDO).");
+                     g_settings.server_mysql ? "" : tr(" Turn the MySQL protocol on so scripts reach the database (mysqli, PDO)."));
         else
             snprintf(msg, sizeof(msg), "php-cgi is looked for in a php folder next to SegVault, the PATH, C:\\xampp\\php "
-                     "(or set php_cgi=PATH in server.ini).%s", g_settings.server_mysql ? "" : " Scripts reach the database through the MySQL protocol.");
+                     "(or set php_cgi=PATH in server.ini).%s", g_settings.server_mysql ? "" : tr(" Scripts reach the database through the MySQL protocol."));
         y += text_wrap(win, msg, x, y + 2, w, !g_settings.server_mysql && running ? TH_WARNING : TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
         int ew = link_w(p, "Edit php.ini");
         link_btn(p, HIT_EDIT_PHPINI, (Rect){x - 8, y, ew, 24}, "Edit php.ini", true);
@@ -1137,8 +1137,8 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
             link_btn(p, HIT_OPEN_MAIL, (Rect){x - 8, y, mw, 24}, lbl, true);
             y += 26;
         }
-        snprintf(lb, sizeof(lb), "Apps send mail to 127.0.0.1:%d (any user and password, no TLS); PHP mail() goes there by itself. "
-                 "Nothing leaves this computer.", g_settings.server_mail_port);
+        snprintf(lb, sizeof(lb), tr("Apps send mail to 127.0.0.1:%d (any user and password, no TLS); PHP mail() goes there by itself. "
+                 "Nothing leaves this computer."), g_settings.server_mail_port);
         y += text_wrap(win, lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
     }
     y += 12;
@@ -1161,7 +1161,7 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     y += text_wrap(win, ex, x, y + 2, w, TH_TEXT_MUTED, TH_FONT_SMALL) + 2;
     link_btn(p, HIT_COPY_EXAMPLE, (Rect){x - 8, y, cw, 24}, "Copy curl", true);
     y += 30;
-    platform_draw_text_ex(win, running ? "Option changes restart the server" : "Saved in settings.ini", -1,
+    platform_draw_text_ex(win, running ? tr("Option changes restart the server") : tr("Saved in settings.ini"), -1,
                           (Point){x, y}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     y += 28;
     p->side_content = y + p->side_scroll - y0 + 4;
@@ -1216,9 +1216,9 @@ static void fmt_bytes(double b, char* out, size_t n) {
 // riquadro con un numero: etichetta, valore grande, dettaglio
 static void stat_tile(PlatformWindow* win, Rect r, const char* label, const char* value, const char* detail, Color vc) {
     ui_round_box(win, r, TH_SURFACE, TH_BORDER, 8);
-    platform_draw_text_ex(win, label, -1, (Point){r.x + 14, r.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr(label), -1, (Point){r.x + 14, r.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     platform_draw_text_ex(win, value, -1, (Point){r.x + 14, r.y + 32}, vc, 22, FONT_UI_BOLD);
-    if (detail) ui_text_clipped(win, detail, r.x + 14, r.y + r.h - 22, r.w - 28, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+    if (detail) ui_text_clipped(win, tr(detail), r.x + 14, r.y + r.h - 22, r.w - 28, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
 }
 
 // scala "bella" per l'asse: 1, 2, 5 x 10^k sopra il massimo
@@ -1243,9 +1243,9 @@ static void chart_grid(PlatformWindow* win, Rect plot, double max, const char* u
         int tw = platform_measure_text_ex(win, t, -1, TH_FONT_SMALL, FONT_MONO);
         platform_draw_text_ex(win, t, -1, (Point){plot.x - tw - 8, y - 7}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_MONO);
     }
-    platform_draw_text_ex(win, "2 min ago", -1, (Point){plot.x, plot.y + plot.h + 6}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
-    int nw = platform_measure_text_ex(win, "now", -1, TH_FONT_SMALL, FONT_UI);
-    platform_draw_text_ex(win, "now", -1, (Point){plot.x + plot.w - nw, plot.y + plot.h + 6}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+    platform_draw_text_ex(win, tr("2 min ago"), -1, (Point){plot.x, plot.y + plot.h + 6}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+    int nw = platform_measure_text_ex(win, tr("now"), -1, TH_FONT_SMALL, FONT_UI);
+    platform_draw_text_ex(win, tr("now"), -1, (Point){plot.x + plot.w - nw, plot.y + plot.h + 6}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
 }
 
 static void legend_item(PlatformWindow* win, int* x, int y, Color c, const char* t, bool dot) {
@@ -1305,12 +1305,12 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
     // ── riquadri ──
     char v[6][32], d[6][64];
     snprintf(v[0], 32, "%.1f", r10 / 10.0);                       snprintf(d[0], 64, "peak %.0f/s in 2 min", peak);
-    snprintf(v[1], 32, "%.1f ms", r60 ? ms60 / r60 : 0.0);         snprintf(d[1], 64, "p95 %.1f ms (last %d)", p95, nl);
-    snprintf(v[2], 32, "%.1f%%", r60 ? 100.0 * e60 / r60 : 0.0);  snprintf(d[2], 64, "%.0f in the last minute", e60);
-    fmt_count(rows60, v[3], 32);                                   snprintf(d[3], 64, "rows sent in the last minute");
-    snprintf(v[4], 32, "%d", p->stats.connections);                snprintf(d[4], 64, "%s", p->stats.busy ? "engine busy now" : "engine idle");
+    snprintf(v[1], 32, "%.1f ms", r60 ? ms60 / r60 : 0.0);         snprintf(d[1], 64, tr("p95 %.1f ms (last %d)"), p95, nl);
+    snprintf(v[2], 32, "%.1f%%", r60 ? 100.0 * e60 / r60 : 0.0);  snprintf(d[2], 64, tr("%.0f in the last minute"), e60);
+    fmt_count(rows60, v[3], 32);                                   snprintf(d[3], 64, tr("rows sent in the last minute"));
+    snprintf(v[4], 32, "%d", p->stats.connections);                snprintf(d[4], 64, "%s", p->stats.busy ? tr("engine busy now") : tr("engine idle"));
     double hit = p->have_es && p->es.pool_requests ? 100.0 * (double)p->es.pool_hits / (double)p->es.pool_requests : 100.0;
-    snprintf(v[5], 32, "%.1f%%", hit);                             snprintf(d[5], 64, "page cache hits");
+    snprintf(v[5], 32, "%.1f%%", hit);                             snprintf(d[5], 64, tr("page cache hits"));
     static const char* const L[6] = { "REQUESTS / S", "AVG RESPONSE", "ERRORS", "ROWS / MIN", "CONNECTIONS", "CACHE" };
     int cols = cw >= 980 ? 6 : 3, tw = (w - (cols - 1) * 10) / cols, th = 92;
     for (int i = 0; i < 6; i++) {
@@ -1395,18 +1395,18 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
         // motore
         Rect e = { x + colw + 16, by, w - colw - 16, bh };
         ui_round_box(win, e, TH_SURFACE, TH_BORDER, 8);
-        platform_draw_text_ex(win, "ENGINE", -1, (Point){e.x + 14, e.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        platform_draw_text_ex(win, tr("ENGINE"), -1, (Point){e.x + 14, e.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
         if (p->have_es) {
             char rows[8][2][64];
             int nr = 0;
             char t1[32], t2[32];
             fmt_bytes((double)p->es.db_pages * p->es.page_size, t1, sizeof(t1));
             snprintf(rows[nr][0], 64, "%s", tr("Data file")); snprintf(rows[nr++][1], 64, "%s (%lld pages)", t1, p->es.db_pages);
-            snprintf(rows[nr][0], 64, "%s", tr("Page cache")); snprintf(rows[nr++][1], 64, "%d of %d pages used", p->es.pool_used, p->es.pool_frames);
-            snprintf(rows[nr][0], 64, "%s", tr("Disk reads")); snprintf(rows[nr++][1], 64, "%llu pages (%llu evicted)", p->es.pool_misses, p->es.pool_evictions);
+            snprintf(rows[nr][0], 64, "%s", tr("Page cache")); snprintf(rows[nr++][1], 64, tr("%d of %d pages used"), p->es.pool_used, p->es.pool_frames);
+            snprintf(rows[nr][0], 64, "%s", tr("Disk reads")); snprintf(rows[nr++][1], 64, tr("%llu pages (%llu evicted)"), p->es.pool_misses, p->es.pool_evictions);
             fmt_bytes((double)p->es.wal_bytes, t2, sizeof(t2));
             snprintf(rows[nr][0], 64, "%s", tr("Write-ahead log")); snprintf(rows[nr++][1], 64, "%s, %llu checkpoints", t2, p->es.checkpoints);
-            snprintf(rows[nr][0], 64, "%s", tr("Databases")); snprintf(rows[nr++][1], 64, "%d (%d tables)", p->es.databases, p->es.tables);
+            snprintf(rows[nr][0], 64, "%s", tr("Databases")); snprintf(rows[nr++][1], 64, tr("%d (%d tables)"), p->es.databases, p->es.tables);
             snprintf(rows[nr][0], 64, "%s", tr("Transaction")); snprintf(rows[nr++][1], 64, "%s", p->es.in_transaction ? "open" : "none");
             int ry = e.y + 34;
             for (int i = 0; i < nr && ry + 20 <= e.y + e.h - 6; i++, ry += 22) {
@@ -1432,10 +1432,10 @@ static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
         int cx = pr.x + (int)((i + 0.5f) * bw);
         platform_fill_rect(win, (Rect){cx, pr.y, 1, pr.h}, ui_alpha(TH_TEXT_DIM, 120));
         char l1[64], l2[96];
-        snprintf(l1, sizeof(l1), "%d s ago", MON_SECS - 1 - i);
-        if (b->requests) snprintf(l2, sizeof(l2), "%d req Â· %d err Â· avg %.1f ms Â· max %.1f ms",
+        snprintf(l1, sizeof(l1), tr("%d s ago"), MON_SECS - 1 - i);
+        if (b->requests) snprintf(l2, sizeof(l2), tr("%d req \xc2\xb7 %d err \xc2\xb7 avg %.1f ms \xc2\xb7 max %.1f ms"),
                                   b->requests, b->errors, b->total_ms / b->requests, b->max_ms);
-        else snprintf(l2, sizeof(l2), "no requests");
+        else snprintf(l2, sizeof(l2), tr("no requests"));
         tooltip(win, p->mx, p->my, l1, l2, (Rect){x0, top, cw, bottom - top});
     }
 }
@@ -1598,7 +1598,7 @@ static void draw_footer(ServerPanel* p, int W, int H) {
     x += platform_draw_text_ex(win, buf, -1, (Point){x, ty}, TH_TEXT_DIM, fs, FONT_UI) + 18;
     snprintf(buf, sizeof(buf), tr("API server %s"), tr(running ? "running" : "stopped"));
     x += platform_draw_text_ex(win, buf, -1, (Point){x, ty}, running ? TH_TEXT_MUTED : TH_TEXT_DIM, fs, FONT_UI) + 18;
-    snprintf(buf, sizeof(buf), "%s%s%s", tr(g_settings.server_lan ? "local network" : "this computer only"),
+    snprintf(buf, sizeof(buf), "%s%s%s", tr(g_settings.server_lan ? tr("local network") : tr("this computer only")),
              token_required() ? tr(" \xc2\xb7 token required") : "", g_settings.server_cors ? tr(" \xc2\xb7 CORS any origin") : "");
     ui_text_clipped(win, buf, x, ty, W - 16 - hw - 18 - x, TH_TEXT_DIM, fs, FONT_UI);
 }
@@ -1670,7 +1670,7 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
     case SA_OPEN_URL: {
         char m[900];
         if (!p->srv && !server_panel_start(p)) {         // Open a server fermo: prima lo avvia; se non parte, niente browser
-            snprintf(m, sizeof(m), tr("The server did not start: %.700s"), p->error[0] ? p->error : "see the left column");
+            snprintf(m, sizeof(m), tr("The server did not start: %.700s"), p->error[0] ? p->error : tr("see the left column"));
             sites_view_status(p->sites_view, m, true);
             return VIEW_REDRAW;
         }
@@ -1801,7 +1801,7 @@ static ViewAction hit_action(ServerPanel* p, int hit) {
             // php.ini del php-cgi in uso (creato da php.ini-development se manca); vale dal prossimo avvio
             char php[1024] = "", ini[1200];
             if (p->php_cgi[0]) snprintf(php, sizeof(php), "%s", p->php_cgi);
-            else if (!fcgi_find_php_cgi(php, sizeof(php))) { snprintf(p->error, sizeof(p->error), "php-cgi not found"); break; }
+            else if (!fcgi_find_php_cgi(php, sizeof(php))) { snprintf(p->error, sizeof(p->error), tr("php-cgi not found")); break; }
             if (!fcgi_php_ini(php, true, ini, sizeof(ini)) || !platform_open_file(ini)) {
                 snprintf(p->error, sizeof(p->error), tr("Cannot open %.200s"), ini);
                 break;

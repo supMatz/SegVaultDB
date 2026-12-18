@@ -2,6 +2,7 @@
 SCOPO: barra comandi: trova, sostituisci, vai alla riga e le altre richieste di una riga (per esempio il percorso di un backup).
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 
 // ── barra comandi: trova / sostituisci / vai alla riga ───────────
@@ -113,7 +114,7 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
         line_edit_set_text(app->bar_input, w && textbox_has_selection(app->editor) ? w : "");
         free(w);
         static char ph[120];
-        snprintf(ph, sizeof(ph), "Text to find in every table of %.60s (any column, any case)", app->search_db);
+        snprintf(ph, sizeof(ph), tr("Text to find in every table of %.60s (any column, any case)"), app->search_db);
         app->bar_input->placeholder = ph;
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_BACKUP || mode == BAR_RESTORE) {
@@ -195,7 +196,7 @@ void bar_replace_all(AppWindow* app) {
     bar_apply_search(app, false);
     int n = textbox_replace_all(app->editor, app->bar_replace_input->text);
     char msg[96];
-    snprintf(msg, sizeof(msg), n ? "Replaced %d occurrence%s" : "No occurrences to replace", n, n == 1 ? "" : "s");
+    snprintf(msg, sizeof(msg), n ? tr("Replaced %d occurrence%s") : tr("No occurrences to replace"), n, n == 1 ? "" : "s");
     set_status(app, n ? STATUS_OK : STATUS_INFO, msg, "");
 }
 
@@ -246,12 +247,12 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             free(out);
             char msg[1200];
             if (ok) {
-                snprintf(msg, sizeof(msg), "Exported %d rows as %s to %s", table_view_row_count(app->results),
+                snprintf(msg, sizeof(msg), tr("Exported %d rows as %s to %s"), table_view_row_count(app->results),
                          export_format_name(fmt), path);
                 set_status(app, STATUS_OK, msg, "");
                 bar_close(app);
             } else {
-                snprintf(msg, sizeof(msg), "Cannot write %s: %s", path, strerror(errno));
+                snprintf(msg, sizeof(msg), tr("Cannot write %s: %s"), path, strerror(errno));
                 set_status(app, STATUS_ERROR, msg, "");
                 in->error = true;
             }
@@ -273,9 +274,9 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             int found = r->num_rows;
             show_result(app, r);
             char msg[300], meta[96];
-            if (found) snprintf(msg, sizeof(msg), "'%.100s': %d value%s found in %d table%s%s", in->text, found, found == 1 ? "" : "s",
-                                tables, tables == 1 ? "" : "s", truncated ? " (first 1000 shown)" : "");
-            else snprintf(msg, sizeof(msg), "'%.100s' was not found in %.60s", in->text, app->search_db);
+            if (found) snprintf(msg, sizeof(msg), tr("'%.100s': %d value%s found in %d table%s%s"), in->text, found, found == 1 ? "" : "s",
+                                tables, tables == 1 ? "" : "s", truncated ? tr(" (first 1000 shown)") : "");
+            else snprintf(msg, sizeof(msg), tr("'%.100s' was not found in %.60s"), in->text, app->search_db);
             snprintf(meta, sizeof(meta), "%.1f ms", r->exec_time_ms);
             set_status(app, found ? STATUS_OK : STATUS_INFO, msg, meta);
             in->error = found == 0;
@@ -300,7 +301,7 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             if (ok && backup) snprintf(msg, sizeof(msg), tr("Backup written to %.900s"), path);
             else if (ok && until) snprintf(msg, sizeof(msg), tr("Data restored from %.700s as it was at %.60s (previous data in before-restore)"), path, until);
             else if (ok) snprintf(msg, sizeof(msg), tr("Data restored from %.900s (previous data in before-restore)"), path);
-            else snprintf(msg, sizeof(msg), tr(backup ? "Backup failed: %.600s" : "Restore failed: %.600s"), err);
+            else snprintf(msg, sizeof(msg), tr(backup ? tr("Backup failed: %.600s") : tr("Restore failed: %.600s")), err);
             set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
             if (ok && !backup) refresh_tree(app);
             if (ok) bar_close(app); else in->error = true;

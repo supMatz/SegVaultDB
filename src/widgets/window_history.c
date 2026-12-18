@@ -2,6 +2,7 @@
 SCOPO: cronologia delle query e query salvate (pannello, file, ricerca).
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 
 // ── cronologia delle query ───────────────────────────────────────
@@ -168,7 +169,7 @@ void saved_show(AppWindow* app) {
     app->showing_history = true;
     app->list_saved = true;
     char meta[64];
-    snprintf(meta, sizeof(meta), "%d quer%s", app->saved_count, app->saved_count == 1 ? "y" : "ies");
+    snprintf(meta, sizeof(meta), tr("%d quer%s"), app->saved_count, app->saved_count == 1 ? "y" : "ies");
     set_status(app, STATUS_INFO, app->saved_count ? "Saved queries \xc2\xb7 double-click or Enter inserts it into the editor, Del removes it"
                                                   : "No saved queries yet: Query \xe2\x80\xba Save query\xe2\x80\xa6 stores the statement under the cursor", meta);
 }
@@ -198,7 +199,7 @@ bool saved_add(AppWindow* app, const char* name_in) {
     app->saved[idx].sql = text;
     saved_write(app);
     char msg[160];
-    snprintf(msg, sizeof(msg), "Saved as '%.80s' (Query \xe2\x80\xba Saved queries)", name);
+    snprintf(msg, sizeof(msg), tr("Saved as '%.80s' (Query \xe2\x80\xba Saved queries)"), name);
     set_status(app, STATUS_OK, msg, "");
     return true;
 }
@@ -206,7 +207,7 @@ bool saved_add(AppWindow* app, const char* name_in) {
 void saved_delete(AppWindow* app, int row) {
     if (row < 0 || row >= app->saved_count) return;
     char msg[160];
-    snprintf(msg, sizeof(msg), "Removed '%.80s'", app->saved[row].name);
+    snprintf(msg, sizeof(msg), tr("Removed '%.80s'"), app->saved[row].name);
     free(app->saved[row].sql);
     memmove(&app->saved[row], &app->saved[row + 1], sizeof(SavedQuery) * (size_t)(app->saved_count - row - 1));
     app->saved_count--;
@@ -263,7 +264,7 @@ static void history_show(AppWindow* app) {
     app->showing_history = true;
     app->list_saved = false;
     char meta[64];
-    snprintf(meta, sizeof(meta), "%d entr%s", n, n == 1 ? "y" : "ies");
+    snprintf(meta, sizeof(meta), tr("%d entr%s"), n, n == 1 ? "y" : "ies");
     set_status(app, STATUS_INFO, n ? "Query history \xc2\xb7 double-click or Enter inserts the statement into the editor"
                                    : "Query history is empty", meta);
 }

@@ -7,6 +7,7 @@ SCOPO: Entry point di SegVault.
        5. Shutdown ordinato (flush WAL, salva catalogo)
 */
 
+#include "app/i18n.h"
 #include "widgets/ui_script.h"
 #include "../include/common.h"
 #include "platform/platform.h"
@@ -81,7 +82,7 @@ int main(int argc, char** argv) {
     }
     if (!db_init(data_dir)) {
         char msg[700];
-        snprintf(msg, sizeof(msg), "Cannot open the data directory '%.300s': %.300s", data_dir, db_init_error());
+        snprintf(msg, sizeof(msg), tr("Cannot open the data directory '%.300s': %.300s"), data_dir, db_init_error());
         platform_error_box(SV_NAME " cannot start", msg);
         return 1;
     }

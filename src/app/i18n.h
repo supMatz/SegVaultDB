@@ -16,6 +16,9 @@ enum { LANG_AUTO = 0, LANG_EN, LANG_IT };
 void        i18n_set(int choice);          // LANG_AUTO = dal sistema
 int         i18n_lang(void);               // LANG_EN o LANG_IT (quella in uso)
 int         i18n_system_lang(void);        // quella del sistema
+#if defined(__GNUC__)
+__attribute__((format_arg(1)))             // i formati tradotti restano controllati sul testo inglese
+#endif
 const char* tr(const char* en);            // traduzione (o en); NULL -> NULL
 
 // per i test: coppie del catalogo italiano

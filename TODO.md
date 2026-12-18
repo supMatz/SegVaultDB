@@ -95,7 +95,7 @@ parallelo, C alla fine.
 ### Fase C — distribuzione
 - [ ] **P4.18** eseguibili firmati, SBOM, provenienza (serve un certificato: decisione)
 - [ ] **P4.19** aggiornamenti automatici (motore, GUI, runtime PHP)
-- [~] **P4.15** GUI in italiano (catalogo + impostazione Lingua + pannello server tradotti; restano testi d'aiuto lunghi e viste griglia/designer/utenti/schema), poi **P4.16** accessibilità (lettori di schermo)
+- [x] **P4.15** GUI in italiano (fatto il 2026-12-18: tutti i testi visibili, controllo `tests/i18n_lint.py` in `make test`), poi **P4.16** accessibilità (lettori di schermo)
 - [x] **P4.23** zero telemetria dimostrata da un test (fatto il 2026-12-11: anche la GUI)
 - [x] **P4.24** GUI senza terminale: pannello *Strumenti* (PHP, Composer, Node.js, Git, VS Code: trovati o no, versione, pagina di download, comando del gestore di pacchetti), PHP scaricato con un clic su Windows, avviso "PHP non installato", *Apri in VS Code* sulle schede, link a WordPress / Laragon / XAMPP (fatto il 2026-12-11)
 - [ ] **P4.17** macOS (prima il server, poi la GUI)
@@ -1492,7 +1492,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | DX — one-click apps | ✓ WordPress, Laravel and others (P4.9) | ✗ | ✗ | ✓ |
 | DX — migration from another stack | ✓ sites, php.ini and databases (P4.13) | — | — | — |
 | DX — updates | ✗ (P4.19) | ✗ n/d | ✗ n/d | Partial: paid tiers |
-| DX — GUI language | Partial: English and Italian; rest of P4.15 | ✗ n/d | ✗ n/d | ✗ n/d |
+| DX — GUI language | English and Italian, every visible text (P4.15) | ✗ n/d | ✗ n/d | ✗ n/d |
 | DX — accessibility / HiDPI | ✗ screen readers (P4.16); ✓ per-monitor DPI | ✗ n/d | ✗ n/d | Partial: "full High DPI" |
 | **Security — network exposure** | ✓ 127.0.0.1 only; LAN needs a token; DNS rebinding and Origin checks | ✗ n/d | ✗ n/d | ✗ n/d |
 | Security — DB login by default | ✓ root password on new data dirs (P4.21) | ✗ empty root, security console | ✗ n/d | ✗ empty root password |
@@ -1526,7 +1526,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P4.30** missing functions.~~ Done 2026-12-18.
 - ~~**P4.31** remaining statements (needs P4.27 for `VALUES ROW`).~~ Done 2026-12-18.
 - **P4.29** accounts, roles and grants, then the **P4.5** `mysql` schema views on top of P4.29.
-- Remaining parts of P4.3 (FULLTEXT ranking), P4.2, P4.14 and P4.15.
+- Remaining parts of P4.3 (FULLTEXT ranking), P4.2 and P4.14.
 
 *Why this order:* importing a dump is the first thing a user moving off XAMPP does, so P4.25 comes first. Query builders and migrations come next. Accounts are last because the `mysql.user` views and phpMyAdmin's account pages both need the P4.29 model.
 
@@ -1838,12 +1838,13 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     anche nel testo semplice), `http:` in chiaro, `<script>`, `<form>`. Test in `tests/test_mail.c` (messaggio pieno di
     errori, messaggio pulito senza segnalazioni, 404, 405). **Restano:** pannello nella GUI, casella per sito (sopra).
 
-- [~] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [x] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).
   - **Why:** the README and every release note are Italian and the users include Italian schools, but menus, dialogs and errors are English. Laragon, XAMPP and UniServerZ localisation was not verified [not-verified].
   - **Do:** a string table with IDs (`tr(S_SERVER_START)`), Italian and English catalogs compiled in (no gettext dependency, single binary), language from the OS locale with an override in Settings; CI check that draw / status calls receive `tr()` results, plus a pseudo-localised build (+40 % length) to catch truncation in the hand-made layouts.
   - **Done when:** every visible string comes from the table; the Italian build passes a screenshot walk-through of all panels without truncation.
   - **Status (2026-12-11):** done — `src/app/i18n.c` + `i18n_it.inc` (≈515 entries, keyed by the English text so an untranslated string shows in English instead of an ID), FNV hash lookup, language from the OS (`GetUserDefaultUILanguage` / `LC_ALL`·`LC_MESSAGES`·`LANG`) with a **Language** choice in Settings › Appearance; `tr()` at the choke points (button, label, bar buttons, menu bar, context menu, settings panel, status meta, server and sites panels); `SEGVAULT_PSEUDO_L10N=1` gives the +40 % pseudo-locale; `test_i18n` checks no duplicates and that every Italian entry keeps the English printf specs in order. Italian screenshots of the start screen, editor and server panel checked (section headings, tabs, stats line and footer translated; the "Required (forced)" segment shortened to fit). Open: the long help paragraphs in the server panel, a pseudo-locale walk-through, the remaining literals in the grid / designer / users / schema views, and a CI grep for untranslated draw literals.
+  - **Status (2026-12-18):** done — every visible text of the widgets and `main.c` goes through `tr()` (helpers such as `button()`, `field()`, `stat_tile()`, `set_msg()` and the line-edit placeholder translate inside); visible `snprintf` formats too, with `tr` declared `format_arg(1)` so `-Wformat` still checks them against the English literal. The catalog has 841 entries. `tests/i18n_lint.py` (run by `make test`) fails when a draw / status literal or a `tr("…")` key has no Italian entry. Left in English on purpose: the UI-script commands, units (KB, ms), product names and engine error matching. A full pseudo-locale walk-through of every panel was not repeated [not-verified].
 
 - [ ] **P4.16 `[UX]` No accessibility layer: screen readers see an empty window** — `[code]` · **Size:** `L` · **Deps:** `P4.15`
   - **Where:** custom-drawn widgets (`src/widgets/*`, `src/platform/xlib.c`, `src/platform/win32.c`); no UI Automation / MSAA / AT-SPI code (grep `UIAutomation`, `IAccessible`, `at-spi`: none).

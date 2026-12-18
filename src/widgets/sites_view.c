@@ -310,8 +310,8 @@ void sites_view_draw(SitesView* v, Rect a) {
     }
     // riga d'intestazione: quanti siti e dove
     char head[1300];
-    if (v->web_dir[0]) snprintf(head, sizeof(head), tr(v->n == 1 ? "%d site \xc2\xb7 web folder %s" : "%d sites \xc2\xb7 web folder %s"), v->n, v->web_dir);
-    else snprintf(head, sizeof(head), tr(v->n == 1 ? "%d site \xc2\xb7 no web folder yet (New site creates one)" : "%d sites \xc2\xb7 no web folder yet (New site creates one)"), v->n);
+    if (v->web_dir[0]) snprintf(head, sizeof(head), tr(v->n == 1 ? tr("%d site \xc2\xb7 web folder %s") : tr("%d sites \xc2\xb7 web folder %s")), v->n, v->web_dir);
+    else snprintf(head, sizeof(head), tr(v->n == 1 ? tr("%d site \xc2\xb7 no web folder yet (New site creates one)") : tr("%d sites \xc2\xb7 no web folder yet (New site creates one)")), v->n);
     ui_text_clipped(win, head, a.x + PAD, a.y + 14, head_w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
     if (v->status[0])
         ui_text_clipped(win, v->status, a.x + PAD, a.y + 34, a.w - 2 * PAD, v->status_err ? TH_ERROR : TH_SUCCESS, TH_FONT_SMALL + 1, FONT_UI);
@@ -328,11 +328,11 @@ void sites_view_draw(SitesView* v, Rect a) {
     if (!v->n) {                                         // stato vuoto: un invito
         int cx = a.x + a.w / 2, cy = a.y + a.h / 2 - 40;
         ui_icon_logo(win, cx, cy - 30, 40);
-        text_center(win, (Rect){a.x, cy + 6, a.w, 26}, "No sites yet", TH_TEXT, 17, FONT_UI_BOLD);
+        text_center(win, (Rect){a.x, cy + 6, a.w, 26}, tr("No sites yet"), TH_TEXT, 17, FONT_UI_BOLD);
         char t[160];
         snprintf(t, sizeof(t), tr("A site is a folder served at http://NAME.localhost:%d/, with PHP and its own database if you want"), v->port);
         text_center(win, (Rect){a.x, cy + 34, a.w, 20}, t, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
-        int bw = text_w(v, "New site", TH_FONT_UI, FONT_UI_BOLD) + 40;
+        int bw = text_w(v, tr("New site"), TH_FONT_UI, FONT_UI_BOLD) + 40;
         v->empty_btn = (Rect){cx - bw / 2, cy + 66, bw, 38};
         button(v, v->empty_btn, "New site", 1);
         v->content_h = 0;
@@ -513,7 +513,7 @@ static void wiz_prepare(SitesView* v) {                  // copia dei campi per 
 }
 
 static void field(SitesView* v, LineEdit* le, const char* label, int x, int y, int w) {
-    platform_draw_text_ex(v->win, label, -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(v->win, tr(label), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     le->base.bounds = (Rect){x, y + 18, w, 32};
     le->base.visible = true;
     widget_draw((Widget*)le, v->win);
@@ -554,7 +554,7 @@ static void draw_step1(SitesView* v, Rect P) {
         platform_draw_text_ex(v->win, TPL_TITLE[i], -1, (Point){r.x + 16, r.y + 16}, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT,
                               TH_FONT_UI + 1, FONT_UI_BOLD);
         if (i >= TPL_WORDPRESS)                            // scaricati dalla rete: lo si dice subito
-            platform_draw_text_ex(v->win, "download", -1, (Point){r.x + r.w - 16 - text_w(v, "download", TH_FONT_SMALL, FONT_UI), r.y + 19},
+            platform_draw_text_ex(v->win, tr("download"), -1, (Point){r.x + r.w - 16 - text_w(v, tr("download"), TH_FONT_SMALL, FONT_UI), r.y + 19},
                                   TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
         text_wrap(v->win, en ? TPL_TEXT[i] : "Needs Composer: click to open getcomposer.org", r.x + 16, r.y + 46, r.w - 32,
                   en ? TH_TEXT_DIM : TH_WARNING, TH_FONT_SMALL + 1);
@@ -586,7 +586,7 @@ static void draw_step2(SitesView* v, Rect P) {
     }
     memset(v->php_chip, 0, sizeof(v->php_chip));
     if (tpl_php(v->tpl)) {
-        platform_draw_text_ex(v->win, "PHP VERSION", -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        platform_draw_text_ex(v->win, tr("PHP VERSION"), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
         int cx = x;
         for (int i = -1; i < v->nphp; i++) {
             char l[40];
@@ -600,7 +600,7 @@ static void draw_step2(SitesView* v, Rect P) {
             cx += cw + 8;
         }
         if (!v->nphp)
-            platform_draw_text_ex(v->win, "only one PHP installed", -1, (Point){cx, y + 26}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+            platform_draw_text_ex(v->win, tr("only one PHP installed"), -1, (Point){cx, y + 26}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     }
 }
 
@@ -613,7 +613,7 @@ static void draw_step3(SitesView* v, Rect P) {
         Rect row = { x, y, w, 30 };                        // (WordPress: sempre spuntata, non cliccabile)
         v->db_box = v->tpl == TPL_WORDPRESS ? (Rect){0, 0, 0, 0} : row;
         checkbox(v->win, x + 9, y + 15, v->make_db, in_rect(v->db_box, v->mx, v->my));
-        platform_draw_text_ex(v->win, v->tpl == TPL_WORDPRESS ? "Create its database (WordPress needs one)" : "Create a database for this site", -1, (Point){x + 28, ui_text_y(v->win, row, TH_FONT_UI, FONT_UI_BOLD)},
+        platform_draw_text_ex(v->win, v->tpl == TPL_WORDPRESS ? tr("Create its database (WordPress needs one)") : tr("Create a database for this site"), -1, (Point){x + 28, ui_text_y(v->win, row, TH_FONT_UI, FONT_UI_BOLD)},
                               TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
         y += 38;
         char dbn[64];
@@ -625,8 +625,8 @@ static void draw_step3(SitesView* v, Rect P) {
         else if (v->tpl == TPL_LARAVEL)
             snprintf(t, sizeof(t), tr("Database and user %s with a random password, written to the DB_* lines of Laravel's .env."), dbn);
         else
-            snprintf(t, sizeof(t), "Database and user %s with a random password, written to .env in the site folder "
-                     "(DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD).", dbn);
+            snprintf(t, sizeof(t), tr("Database and user %s with a random password, written to .env in the site folder "
+                     "(DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD)."), dbn);
         y += text_wrap(v->win, t, x + 28, y, w - 28, v->make_db ? TH_TEXT_DIM : TH_TEXT_FAINT, TH_FONT_SMALL + 1) + 6;
         if (v->make_db && !v->mysql_on) {
             snprintf(t, sizeof(t), tr("The MySQL protocol will be turned on (port %d) so PHP can connect."), v->mysql_port > 0 ? v->mysql_port : 3306);
@@ -634,19 +634,19 @@ static void draw_step3(SitesView* v, Rect P) {
             y += 22;
         }
     } else {
-        ui_text_clipped(v->win, v->tpl == TPL_DEVSERVER ? "A dev server keeps its own database settings: nothing to create here."
-                                                        : "A static site has no database.",
+        ui_text_clipped(v->win, v->tpl == TPL_DEVSERVER ? tr("A dev server keeps its own database settings: nothing to create here.")
+                                                        : tr("A static site has no database."),
                         x, y, w, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
         y += 26;
     }
     if (v->tpl == TPL_WORDPRESS || v->tpl == TPL_LARAVEL || v->tpl == TPL_SYMFONY || v->tpl == TPL_DRUPAL) {
-        ui_text_clipped(v->win, v->tpl == TPL_WORDPRESS ? "Downloads WordPress (about 30 MB) from wordpress.org and checks its SHA-1."
-                                                        : "Runs composer create-project: needs internet, takes a few minutes.",
+        ui_text_clipped(v->win, v->tpl == TPL_WORDPRESS ? tr("Downloads WordPress (about 30 MB) from wordpress.org and checks its SHA-1.")
+                                                        : tr("Runs composer create-project: needs internet, takes a few minutes."),
                         x, y, w, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
         y += 22;
     }
     if (tpl_php(v->tpl) && !v->php_on) {
-        ui_text_clipped(v->win, "PHP will be turned on.", x + (db_ok ? 28 : 0), y, w, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
+        ui_text_clipped(v->win, tr("PHP will be turned on."), x + (db_ok ? 28 : 0), y, w, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
         y += 22;
     }
     // riepilogo
@@ -655,7 +655,7 @@ static void draw_step3(SitesView* v, Rect P) {
     y += 14;
     char s1[300], s2[1200];
     snprintf(s1, sizeof(s1), "%s  \xc2\xb7  http://%.63s.localhost:%d/", TPL_TITLE[v->tpl], v->le_name->text, v->port);
-    if (v->tpl == TPL_DEVSERVER) snprintf(s2, sizeof(s2), tr("Forwards to http://127.0.0.1:%s%s%s"), v->le_port->text, v->le_cmd->text[0] ? ", runs " : "", v->le_cmd->text);
+    if (v->tpl == TPL_DEVSERVER) snprintf(s2, sizeof(s2), tr("Forwards to http://127.0.0.1:%s%s%s"), v->le_port->text, v->le_cmd->text[0] ? tr(", runs ") : "", v->le_cmd->text);
     else if (v->tpl == TPL_EXISTING) snprintf(s2, sizeof(s2), tr("Serves %s"), v->le_folder->text);
     else if (v->tpl == TPL_LARAVEL) snprintf(s2, sizeof(s2), tr("Creates %s/%s, serves its public/"), v->le_web->text, v->le_name->text);
     else if (v->tpl == TPL_SYMFONY) snprintf(s2, sizeof(s2), tr("Creates %s/%s, serves its public/"), v->le_web->text, v->le_name->text);
@@ -678,7 +678,7 @@ static void draw_done(SitesView* v, Rect P) {
     int mh = text_wrap(v->win, v->done_msg, P.x + 40, y + 70, P.w - 80, TH_TEXT_DIM, TH_FONT_SMALL + 1);
     int by = y + 80 + mh;
     if (v->done_ok) {
-        int w1 = text_w(v, "Open site", TH_FONT_UI, FONT_UI_BOLD) + 40, w2 = text_w(v, "Open folder", TH_FONT_UI, FONT_UI) + 40;
+        int w1 = text_w(v, tr("Open site"), TH_FONT_UI, FONT_UI_BOLD) + 40, w2 = text_w(v, tr("Open folder"), TH_FONT_UI, FONT_UI) + 40;
         int bx = cx - (w1 + w2 + 10) / 2;
         v->done_open = (Rect){bx, by, w1, 38};
         button(v, v->done_open, "Open site", 1);
@@ -708,7 +708,7 @@ static void draw_wizard(SitesView* v, int W, int H) {
     memset(v->tpl_rect, 0, sizeof(v->tpl_rect));
     if (v->done) {
         draw_done(v, P);
-        int w = text_w(v, "Close", TH_FONT_UI, FONT_UI) + 36;
+        int w = text_w(v, tr("Close"), TH_FONT_UI, FONT_UI) + 36;
         v->done_close = (Rect){P.x + P.w - 24 - w, P.y + P.h - 58, w, 36};
         button(v, v->done_close, "Close", 0);
         if (!v->done_ok) { v->btn_back = (Rect){P.x + 24, P.y + P.h - 58, 90, 36}; button(v, v->btn_back, "Back", 0); }
@@ -1050,7 +1050,7 @@ static void mig_databases(SitesView* v, const MigPlan* p, FILE* report) {
         SqlImportOptions o = { .force = true };
         SqlImportProgress pr = { 0 };
         if (!sql_import_file(dump, &o, &pr) && !pr.errors) snprintf(v->mig_dberr, sizeof(v->mig_dberr), "%.250s", pr.error);
-        else if (pr.errors) snprintf(v->mig_dberr, sizeof(v->mig_dberr), "%lld statements failed, first: %.180s", pr.errors, pr.error);
+        else if (pr.errors) snprintf(v->mig_dberr, sizeof(v->mig_dberr), tr("%lld statements failed, first: %.180s"), pr.errors, pr.error);
         if (report && v->mig_dberr[0]) fprintf(report, "import of %s: %s\n", dump, v->mig_dberr);
     } else if (report) fprintf(report, "databases not copied: %s\n", v->mig_dberr);
     for (int i = 0; i < n; i++) free(names[i]);
@@ -1063,14 +1063,14 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
     if (v->pend == PEND_CREATE) {
         char tok[64];
         if (v->req.make_db) {
-            if (!sv_random_token(tok, 12)) { snprintf(err, en, "cannot get random bytes for the database password"); return false; }
+            if (!sv_random_token(tok, 12)) { snprintf(err, en, tr("cannot get random bytes for the database password")); return false; }
             snprintf(v->p_pw, sizeof(v->p_pw), "%s", tok);
             v->req.db_password = v->p_pw;
         }
         char salts[8 * 64 + 1] = "";
         if (v->req.tpl == TPL_WORDPRESS) {                // chiavi di wp-config.php: 4 x 64 byte casuali in esadecimale
             for (int i = 0; i < 4; i++)
-                if (!sv_random_token(salts + i * 128, 64)) { snprintf(err, en, "cannot get random bytes for the WordPress keys"); return false; }
+                if (!sv_random_token(salts + i * 128, 64)) { snprintf(err, en, tr("cannot get random bytes for the WordPress keys")); return false; }
             v->req.salts = salts;
         }
         ok = site_create(&v->req, &v->res, err, en);
@@ -1132,7 +1132,7 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
             v->have_php = true;
             v->tfound[DT_PHP] = devtools_probe(DT_PHP, NULL, v->tver[DT_PHP], sizeof(v->tver[DT_PHP]));
         }
-    } else snprintf(err, en, "nothing to do");
+    } else snprintf(err, en, tr("nothing to do"));
     return ok;
 }
 
@@ -1143,7 +1143,7 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
         v->done_ok = ok;
         snprintf(v->done_url, sizeof(v->done_url), "http://%s.localhost:%d/", v->p_name, v->port);
         snprintf(v->done_folder, sizeof(v->done_folder), "%s", ok ? v->res.folder : "");
-        if (!ok) snprintf(v->done_msg, sizeof(v->done_msg), "%s", msg && msg[0] ? msg : "unknown error");
+        if (!ok) snprintf(v->done_msg, sizeof(v->done_msg), "%s", msg && msg[0] ? msg : tr("unknown error"));
         else if (v->res.db[0] && v->req.tpl == TPL_WORDPRESS)
             snprintf(v->done_msg, sizeof(v->done_msg), "Database %s created and written to wp-config.php. Open the site to choose the "
                      "title and the administrator: that is the last step of the WordPress installation.", v->res.db);
@@ -1159,7 +1159,7 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
         else if (ok)
             snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped), %d php.ini settings; databases: %.150s (details in %.200s.import.txt)"),
                      v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->mig_dberr, v->ini_path);
-        else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : "The import failed");
+        else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : tr("The import failed"));
         v->status_err = !ok;
     } else if (v->pend == PEND_PROBE || v->pend == PEND_GET_PHP) {
         if (!ok) snprintf(v->tools_msg, sizeof(v->tools_msg), "%.299s", msg && msg[0] ? msg : tr("The download failed"));
@@ -1168,8 +1168,8 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
         else snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("PHP downloaded next to SegVault; it is now in use"));
         v->tools_err = !ok;
     } else {
-        snprintf(v->status, sizeof(v->status), "%s", ok ? (v->pend == PEND_REMOVE ? "Removed from the list (the folder is untouched)" : "PHP version saved")
-                                                         : (msg && msg[0] ? msg : "The change was refused"));
+        snprintf(v->status, sizeof(v->status), "%s", ok ? (v->pend == PEND_REMOVE ? tr("Removed from the list (the folder is untouched)") : tr("PHP version saved"))
+                                                         : (msg && msg[0] ? msg : tr("The change was refused")));
         v->status_err = !ok;
     }
     v->pend = PEND_NONE;

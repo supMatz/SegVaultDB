@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- La GUI è tutta in italiano: griglia, designer delle tabelle, utenti, schema ER, siti, pannello server, cronologia,
+  ricerca, file ed esecuzione SQL (prima solo menu, impostazioni e pannello server). `make test` ora fallisce se un
+  testo visibile non ha la traduzione (P4.15).
+- Il tooltip del pannello Server mostrava `Â·` al posto di `·`.
+
 - Dopo un arresto non pulito (`kill -9`, corrente) le tabelle scritte dall'ultimo checkpoint tengono gli indici su
   disco: il recupero rifà dal log le righe cambiate, la prima ricerca per chiave legge 2 pagine invece di tutta la
   tabella (P1.24).

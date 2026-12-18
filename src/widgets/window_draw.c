@@ -111,12 +111,12 @@ bool fk_follow(AppWindow* app, bool parent, bool run) {
     if (r && r->success) {
         r->sql = strdup(sql);
         show_result(app, r);
-        snprintf(msg, sizeof(msg), parent ? "Row of %.60s referenced by %.60s.%.60s" : "Rows of %.60s that reference %.60s.%.60s",
+        snprintf(msg, sizeof(msg), parent ? tr("Row of %.60s referenced by %.60s.%.60s") : tr("Rows of %.60s that reference %.60s.%.60s"),
                  target, tbl, colname);
-        snprintf(meta, sizeof(meta), "%d row%s", r->num_rows, r->num_rows == 1 ? "" : "s");
+        snprintf(meta, sizeof(meta), tr("%d row%s"), r->num_rows, r->num_rows == 1 ? "" : "s");
         set_status(app, STATUS_OK, msg, meta);
     } else {
-        snprintf(msg, sizeof(msg), tr("Error: %.240s"), r ? r->error : "no response");
+        snprintf(msg, sizeof(msg), tr("Error: %.240s"), r ? r->error : tr("no response"));
         set_status(app, STATUS_ERROR, msg, "");
         if (r) db_result_free(r);
     }
@@ -133,7 +133,7 @@ void on_tree_activate(TreeNode* node, void* ud) {
         case TREE_NODE_DATABASE: {
             char msg[256];
             bool ok = use_database(app, node->label);
-            snprintf(msg, sizeof(msg), ok ? "Using database %s" : "Cannot use database %s", node->label);
+            snprintf(msg, sizeof(msg), ok ? tr("Using database %s") : tr("Cannot use database %s"), node->label);
             set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
             break;
         }
@@ -187,7 +187,7 @@ void set_theme(AppWindow* app, int index, bool announce) {
     refresh_widget_colors(app);
     if (announce) {
         char msg[96];
-        snprintf(msg, sizeof(msg), "Theme: %s", theme_get(index)->name);
+        snprintf(msg, sizeof(msg), tr("Theme: %s"), theme_get(index)->name);
         set_status(app, STATUS_INFO, msg, "Ctrl+Shift+T next theme");
     }
 }
@@ -363,7 +363,7 @@ static void draw_sidebar(AppWindow* app) {
     if (app->side_w <= 0) return;
     Rect hdr = {0, TOP_H, app->side_w - 1, SIDEBAR_HEADER_H};
     platform_fill_rect(win, hdr, TH_SURFACE);
-    platform_draw_text_ex(win, "EXPLORER", -1,
+    platform_draw_text_ex(win, tr("EXPLORER"), -1,
                           (Point){18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)},
                           TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     widget_draw((Widget*)app->btn_refresh, win);
@@ -394,7 +394,7 @@ static void draw_splitter_and_status(AppWindow* app) {
     Rect st = {cx, sy + SPLITTER_H, cw, STATUSBAR_H};
     platform_fill_rect(win, st, TH_SURFACE);
     platform_fill_rect(win, (Rect){cx, st.y + st.h - 1, cw, 1}, TH_BORDER);
-    platform_draw_text_ex(win, "RESULTS", -1, (Point){cx + 18, ui_text_y(win, st, TH_FONT_SMALL, FONT_UI_BOLD)},
+    platform_draw_text_ex(win, tr("RESULTS"), -1, (Point){cx + 18, ui_text_y(win, st, TH_FONT_SMALL, FONT_UI_BOLD)},
                           TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
 
     Color dot = TH_TEXT_FAINT;
@@ -505,7 +505,7 @@ static void draw_result_tabs(AppWindow* app) {
     for (int i = 0; i < app->num_tabs; i++) {
         QueryResult* r = app->tabs[i];
         char label[64];
-        snprintf(label, sizeof(label), "Result %d \xc2\xb7 %d row%s", i + 1, r ? r->num_rows : 0,
+        snprintf(label, sizeof(label), tr("Result %d \xc2\xb7 %d row%s"), i + 1, r ? r->num_rows : 0,
                  r && r->num_rows == 1 ? "" : "s");
         int tw = platform_measure_text_ex(win, label, -1, TH_FONT_SMALL + 1, FONT_UI);
         Rect t = {x, y + 4, tw + 22, RESULT_TABS_H - 8};
@@ -538,11 +538,11 @@ static void draw_footer(AppWindow* app) {
     int sa, se;
     textbox_get_selection_range(tb, &sa, &se);
     char sel[48] = "";
-    if (se > sa) snprintf(sel, sizeof(sel), " (%d selected)", se - sa);
+    if (se > sa) snprintf(sel, sizeof(sel), tr(" (%d selected)"), se - sa);
     char variants[3][160];
-    snprintf(variants[0], sizeof(variants[0]), "Ln %d, Col %d%s    %d lines    UTF-8    SQL",
+    snprintf(variants[0], sizeof(variants[0]), tr("Ln %d, Col %d%s    %d lines    UTF-8    SQL"),
              tb->cursor_line + 1, tb->cursor_col + 1, sel, tb->num_lines);
-    snprintf(variants[1], sizeof(variants[1]), "Ln %d, Col %d%s", tb->cursor_line + 1, tb->cursor_col + 1, sel);
+    snprintf(variants[1], sizeof(variants[1]), tr("Ln %d, Col %d%s"), tb->cursor_line + 1, tb->cursor_col + 1, sel);
     snprintf(variants[2], sizeof(variants[2]), "%d:%d", tb->cursor_line + 1, tb->cursor_col + 1);
     const char* help = W >= 700 ? "F1 Shortcuts" : "F1";
     int hw = platform_measure_text_ex(win, help, -1, fs, FONT_UI_BOLD);
@@ -562,7 +562,7 @@ static void draw_footer(AppWindow* app) {
     int engine_w = 12 + platform_measure_text_ex(win, buf, -1, fs, FONT_UI) + 18;
     int db_w   = 16 + platform_measure_text_ex(win, db, -1, fs, FONT_UI) + 18;
     int file_w = platform_measure_text_ex(win, fname, -1, fs, FONT_UI) + (app->modified ? 14 : 0) + 18;
-    int tx_w   = app->in_transaction ? 12 + platform_measure_text_ex(win, "Transaction open", -1, fs, FONT_UI) : 0;
+    int tx_w   = app->in_transaction ? 12 + platform_measure_text_ex(win, tr("Transaction open"), -1, fs, FONT_UI) : 0;
     bool show_engine = 16 + engine_w + db_w + file_w + tx_w <= limit;
 
     int x = 16;
@@ -585,7 +585,7 @@ static void draw_footer(AppWindow* app) {
     if (app->in_transaction && x + 12 < limit) {
         ui_circle(win, x + 3, cy, 3, TH_WARNING);
         x += 12;
-        ui_text_clipped(win, "Transaction open", x, ty, SV_MAX(0, limit - x), TH_WARNING, fs, FONT_UI);
+        ui_text_clipped(win, tr("Transaction open"), x, ty, SV_MAX(0, limit - x), TH_WARNING, fs, FONT_UI);
     }
 }
 

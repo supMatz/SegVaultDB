@@ -1,5 +1,6 @@
 #include "users_view.h"
 #include "theme.h"
+#include "../app/i18n.h"
 #include "line_edit.h"
 #include "../bridge/db_api.h"
 #include "../../include/common.h"
@@ -185,7 +186,7 @@ bool uv_apply(UsersView* v, char* err, size_t n) {
         case OP_DROP:     ok = db_user_drop(o->user, err, n); break;
         case OP_GRANT:    ok = db_grant(o->user, o->privs, db, tb, o->admin, err, n); break;
         case OP_REVOKE:   ok = db_revoke(o->user, o->privs, db, tb, o->admin, err, n); break;
-        default:          snprintf(err, n, "Nothing to do"); break;
+        default:          snprintf(err, n, tr("Nothing to do")); break;
     }
     memset(o->pw, 0, sizeof(o->pw));               // la password non resta in memoria
     return ok;
@@ -204,7 +205,7 @@ void uv_exec_done(UsersView* v, bool ok, const char* message) {
         load(v, keep[0] ? keep : NULL);
         if (v->mode != MODE_VIEW) set_mode(v, MODE_VIEW);
     } else {
-        snprintf(v->msg, sizeof(v->msg), "%s", message && message[0] ? message : "The change was refused");
+        snprintf(v->msg, sizeof(v->msg), "%s", message && message[0] ? message : tr("The change was refused"));
         v->msg_err = true;
         load(v, keep[0] ? keep : NULL);
     }
@@ -214,6 +215,7 @@ void uv_exec_done(UsersView* v, bool ok, const char* message) {
 
 static void button(UsersView* v, Rect r, const char* label, int kind) {   // 0 = normale, 1 = primario, 2 = pericolo
     PlatformWindow* win = v->win;
+    label = tr(label);
     bool hov = in_rect(r, v->mx, v->my);
     if (kind == 1) platform_fill_rect_rounded(win, r, hov ? TH_ACCENT_HOVER : TH_ACCENT, 6);
     else if (kind == 2) platform_fill_rect_rounded(win, r, hov ? ui_mix(TH_ERROR, TH_TEXT, 0.15f) : TH_ERROR, 6);
@@ -224,7 +226,7 @@ static void button(UsersView* v, Rect r, const char* label, int kind) {   // 0 =
                           kind ? TH_ON_ACCENT : TH_TEXT, TH_FONT_UI, fs);
 }
 
-static int bw(UsersView* v, const char* label) { return platform_measure_text_ex(v->win, label, -1, TH_FONT_UI, FONT_UI_BOLD) + 28; }
+static int bw(UsersView* v, const char* label) { return platform_measure_text_ex(v->win, tr(label), -1, TH_FONT_UI, FONT_UI_BOLD) + 28; }
 
 static void checkbox(PlatformWindow* win, int cx, int cy, bool on, bool enabled, bool hover) {
     Rect b = { cx - 8, cy - 8, 16, 16 };
@@ -234,7 +236,7 @@ static void checkbox(PlatformWindow* win, int cx, int cy, bool on, bool enabled,
 }
 
 static void field(UsersView* v, LineEdit* le, const char* label, int x, int y, int w) {
-    platform_draw_text_ex(v->win, label, -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(v->win, tr(label), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     le->base.bounds = (Rect){ x, y + 18, w, 32 };
     le->base.visible = true;
     widget_draw((Widget*)le, v->win);
@@ -258,8 +260,8 @@ void uv_draw(UsersView* v, int W, int H) {
     Rect P = { (W - pw) / 2, (H - ph) / 2, pw, ph };
     v->panel = P;
     ui_round_box(win, P, TH_SURFACE, TH_BORDER_STRONG, 10);
-    platform_draw_text_ex(win, "Users & permissions", -1, (Point){P.x + 24, P.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);
-    ui_text_clipped(win, "Who can log in to the API server and what each user can do. The desktop app always works as the administrator.",
+    platform_draw_text_ex(win, tr("Users & permissions"), -1, (Point){P.x + 24, P.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);
+    ui_text_clipped(win, tr("Who can log in to the API server and what each user can do. The desktop app always works as the administrator."),
                     P.x + 24, P.y + 44, pw - 80, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
     v->close_btn = (Rect){ P.x + P.w - 44, P.y + 12, 30, 30 };
     if (in_rect(v->close_btn, v->mx, v->my)) platform_fill_rect_rounded(win, v->close_btn, TH_HOVER, 6);
@@ -291,10 +293,10 @@ void uv_draw(UsersView* v, int W, int H) {
                                   TH_WARNING, TH_FONT_SMALL, FONT_UI_BOLD);
     }
     if (!v->nusers)
-        ui_text_clipped(win, "No users yet", L.x + 14, L.y + 14, L.w - 28, TH_TEXT_FAINT, TH_FONT_UI, FONT_UI);
+        ui_text_clipped(win, tr("No users yet"), L.x + 14, L.y + 14, L.w - 28, TH_TEXT_FAINT, TH_FONT_UI, FONT_UI);
     else if (v->nusers > urows) {
         char more[64];
-        snprintf(more, sizeof(more), "%d users \xc2\xb7 scroll", v->nusers);
+        snprintf(more, sizeof(more), tr("%d users \xc2\xb7 scroll"), v->nusers);
         int mw = platform_measure_text_ex(win, more, -1, TH_FONT_SMALL, FONT_UI);
         platform_draw_text_ex(win, more, -1, (Point){L.x + L.w - mw - 10, L.y + L.h - 16}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     }
@@ -307,7 +309,7 @@ void uv_draw(UsersView* v, int W, int H) {
     v->visible_rows = 0;
     const char* u = sel_name(v);
     if (v->mode == MODE_NEW) {
-        platform_draw_text_ex(win, "New user", -1, (Point){x, y}, TH_TEXT, 15, FONT_UI_BOLD);
+        platform_draw_text_ex(win, tr("New user"), -1, (Point){x, y}, TH_TEXT, 15, FONT_UI_BOLD);
         y += 34;
         int fw = SV_MIN(360, w);
         field(v, v->le_name, "USER NAME", x, y, fw); y += 62;
@@ -317,7 +319,7 @@ void uv_draw(UsersView* v, int W, int H) {
         button(v, v->ok_btn, "Create user", 1);
         if (v->nusers) { v->cancel_btn = (Rect){ v->ok_btn.x + v->ok_btn.w + 10, y, 96, 34 }; button(v, v->cancel_btn, "Cancel", 0); }
         y += 50;
-        ui_text_clipped(win, "A new user can do nothing until you give it permissions.", x, y, w, TH_TEXT_FAINT, TH_FONT_SMALL + 1, FONT_UI);
+        ui_text_clipped(win, tr("A new user can do nothing until you give it permissions."), x, y, w, TH_TEXT_FAINT, TH_FONT_SMALL + 1, FONT_UI);
     } else if (u) {
         platform_draw_text_ex(win, u, -1, (Point){x, y + 4}, TH_TEXT, 18, FONT_UI_BOLD);
         int rx = x + w;
@@ -339,7 +341,7 @@ void uv_draw(UsersView* v, int W, int H) {
             Rect box = { x, y, w, 52 };
             ui_round_box(win, box, TH_ERROR_SOFT, TH_ERROR, 8);
             char t[160];
-            snprintf(t, sizeof(t), "Delete %.60s? Apps logging in as this user stop working.", u);
+            snprintf(t, sizeof(t), tr("Delete %.60s? Apps logging in as this user stop working."), u);
             ui_text_clipped(win, t, x + 14, ui_text_y(win, box, TH_FONT_UI, FONT_UI), w - 230, TH_ERROR_TEXT, TH_FONT_UI, FONT_UI);
             v->ok_btn = (Rect){ x + w - 10 - 90, y + 10, 90, 32 };
             v->cancel_btn = (Rect){ v->ok_btn.x - 10 - 90, y + 10, 90, 32 };
@@ -351,8 +353,8 @@ void uv_draw(UsersView* v, int W, int H) {
         v->admin_box = (Rect){ x - 4, y, w + 4, 30 };
         bool ah = in_rect(v->admin_box, v->mx, v->my);
         checkbox(win, x + 8, y + 15, admin, true, ah);
-        platform_draw_text_ex(win, "Administrator", -1, (Point){x + 26, ui_text_y(win, (Rect){0, y, 0, 30}, TH_FONT_UI, FONT_UI_BOLD)}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
-        ui_text_clipped(win, "every privilege on every database, manages users", x + 132, ui_text_y(win, (Rect){0, y, 0, 30}, TH_FONT_SMALL + 1, FONT_UI),
+        platform_draw_text_ex(win, tr("Administrator"), -1, (Point){x + 26, ui_text_y(win, (Rect){0, y, 0, 30}, TH_FONT_UI, FONT_UI_BOLD)}, TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
+        ui_text_clipped(win, tr("every privilege on every database, manages users"), x + 132, ui_text_y(win, (Rect){0, y, 0, 30}, TH_FONT_SMALL + 1, FONT_UI),
                         w - 140, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
         y += 42;
 
@@ -360,7 +362,7 @@ void uv_draw(UsersView* v, int W, int H) {
         int name_w = SV_MAX(140, w - (NPRIV + 1) * 70);
         v->col_w = SV_MIN(70, (w - name_w) / (NPRIV + 1));
         for (int c = 0; c <= NPRIV; c++) v->col_x[c] = x + name_w + c * v->col_w;
-        platform_draw_text_ex(win, "DATABASE", -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        platform_draw_text_ex(win, tr("DATABASE"), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
         for (int c = 0; c <= NPRIV; c++) {
             const char* t = c < NPRIV ? PRIV[c] : "ALL";
             int tw = platform_measure_text_ex(win, t, -1, TH_FONT_SMALL, FONT_UI_BOLD);
@@ -391,7 +393,7 @@ void uv_draw(UsersView* v, int W, int H) {
         platform_reset_clip(win);
         if (v->ndbs > v->visible_rows) {
             char more[64];
-            snprintf(more, sizeof(more), "%d of %d databases \xc2\xb7 scroll", v->visible_rows, v->ndbs);
+            snprintf(more, sizeof(more), tr("%d of %d databases \xc2\xb7 scroll"), v->visible_rows, v->ndbs);
             platform_draw_text_ex(win, more, -1, (Point){x, M.y + M.h - 14}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
         }
         // permessi sulle singole tabelle (dati con GRANT ... ON db.tabella)
@@ -422,7 +424,7 @@ void uv_draw(UsersView* v, int W, int H) {
             }
         }
     } else {
-        ui_text_clipped(win, "Create the first user with + New user.", x, y + 6, w, TH_TEXT_DIM, TH_FONT_UI, FONT_UI);
+        ui_text_clipped(win, tr("Create the first user with + New user."), x, y + 6, w, TH_TEXT_DIM, TH_FONT_UI, FONT_UI);
     }
 
     // ── esito e SQL eseguito ──
@@ -431,7 +433,7 @@ void uv_draw(UsersView* v, int W, int H) {
     if (v->msg[0])
         ui_text_clipped(win, v->msg, P.x + 24, fy, pw - 48, v->msg_err ? TH_ERROR_TEXT : TH_SUCCESS, TH_FONT_UI, FONT_UI);
     else
-        ui_text_clipped(win, "Every change is an SQL statement: CREATE USER, GRANT, REVOKE, ALTER USER, DROP USER.", P.x + 24, fy, pw - 48,
+        ui_text_clipped(win, tr("Every change is an SQL statement: CREATE USER, GRANT, REVOKE, ALTER USER, DROP USER."), P.x + 24, fy, pw - 48,
                         TH_TEXT_FAINT, TH_FONT_SMALL + 1, FONT_UI);
     if (v->last_sql[0]) {
         char one[300];

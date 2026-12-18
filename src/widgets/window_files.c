@@ -2,6 +2,7 @@
 SCOPO: file della finestra: apertura e salvataggio degli script, finestra Sfoglia del sistema, import (CSV, script, dump) ed export dei risultati.
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 #include "../app/gunzip.h"
 
@@ -97,13 +98,13 @@ static void editor_load_text(AppWindow* app, const char* text) {
 bool save_to(AppWindow* app, const char* path) {
     char msg[1200];
     if (!write_text_file(path, textbox_get_text(app->editor))) {
-        snprintf(msg, sizeof(msg), "Cannot save %s: %s", path, strerror(errno));
+        snprintf(msg, sizeof(msg), tr("Cannot save %s: %s"), path, strerror(errno));
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
     if (path != app->file_path) snprintf(app->file_path, sizeof(app->file_path), "%s", path);
     app->modified = false;
-    snprintf(msg, sizeof(msg), "Saved %s", path);
+    snprintf(msg, sizeof(msg), tr("Saved %s"), path);
     set_status(app, STATUS_OK, msg, "");
     return true;
 }
@@ -113,7 +114,7 @@ bool open_from(AppWindow* app, const char* path) {
     bool trunc = false;
     char* text = read_text_file(path, &trunc);
     if (!text) {
-        snprintf(msg, sizeof(msg), "Cannot open %s: %s", path, strerror(errno));
+        snprintf(msg, sizeof(msg), tr("Cannot open %s: %s"), path, strerror(errno));
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
@@ -127,7 +128,7 @@ bool open_from(AppWindow* app, const char* path) {
     editor_load_text(app, text);
     free(text);
     snprintf(app->file_path, sizeof(app->file_path), "%s", path);
-    snprintf(msg, sizeof(msg), "Opened %s", path);
+    snprintf(msg, sizeof(msg), tr("Opened %s"), path);
     set_status(app, STATUS_OK, msg, "Ctrl+Z restores the previous text");
     return true;
 }
@@ -364,9 +365,9 @@ void draw_bar(AppWindow* app) {
         char info[64] = "";
         if (app->bar_input->text[0]) {
             int cur = 0, n = textbox_search_count(app->editor, &cur);
-            if (n == 0)      snprintf(info, sizeof(info), "No results");
-            else if (cur)    snprintf(info, sizeof(info), "%d of %d", cur, n);
-            else             snprintf(info, sizeof(info), "%d found", n);
+            if (n == 0)      snprintf(info, sizeof(info), tr("No results"));
+            else if (cur)    snprintf(info, sizeof(info), tr("%d of %d"), cur, n);
+            else             snprintf(info, sizeof(info), tr("%d found"), n);
         }
         int ix = b[BAR_BTN_WORD].x + BAR_BTN_W + 8;
         Rect ir = {ix, b[BAR_BTN_WORD].y, b[BAR_BTN_PREV].x - ix - 4, b[BAR_BTN_WORD].h};
@@ -459,7 +460,7 @@ bool import_csv(AppWindow* app, const char* path) {
     char* csv = ui_read_file(path, NULL);
     if (!csv) {
         char msg[1200];
-        snprintf(msg, sizeof(msg), "Cannot read %s: %s", path, strerror(errno));
+        snprintf(msg, sizeof(msg), tr("Cannot read %s: %s"), path, strerror(errno));
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
@@ -473,12 +474,12 @@ bool import_csv(AppWindow* app, const char* path) {
     free(csv);
     if (!sql) {
         char msg[400];
-        snprintf(msg, sizeof(msg), "CSV import: %s", info.error);
+        snprintf(msg, sizeof(msg), tr("CSV import: %s"), info.error);
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
     char label[SV_MAX_NAME_LEN + 80];
-    snprintf(label, sizeof(label), "Import of %d rows into %s%s", info.rows, table, exists ? " (existing table)" : "");
+    snprintf(label, sizeof(label), tr("Import of %d rows into %s%s"), info.rows, table, exists ? tr(" (existing table)") : "");
     run_text(app, sql, 0, false, label);
     return true;
 }
@@ -512,12 +513,12 @@ static bool import_streamed(AppWindow* app, const char* path, long long size) {
     char msg[1200];
     const SqlImportProgress* p = &j->p;
     if (j->ok)
-        snprintf(msg, sizeof(msg), "Import of %.200s: %lld statements%s, %lld rows in %.1f s", base_name(path), p->statements,
-                 p->mysql_dump ? " (MySQL dump)" : "", p->rows, p->seconds);
+        snprintf(msg, sizeof(msg), tr("Import of %.200s: %lld statements%s, %lld rows in %.1f s"), base_name(path), p->statements,
+                 p->mysql_dump ? tr(" (MySQL dump)") : "", p->rows, p->seconds);
     else if (p->cancelled)
-        snprintf(msg, sizeof(msg), "Import of %.200s cancelled after %lld statements (%lld MB): the rows imported so far stay",
+        snprintf(msg, sizeof(msg), tr("Import of %.200s cancelled after %lld statements (%lld MB): the rows imported so far stay"),
                  base_name(path), p->statements, p->bytes_done >> 20);
-    else snprintf(msg, sizeof(msg), "Import of %.200s stopped: %.900s", base_name(path), p->error);
+    else snprintf(msg, sizeof(msg), tr("Import of %.200s stopped: %.900s"), base_name(path), p->error);
     set_status(app, j->ok ? STATUS_OK : STATUS_ERROR, msg, "");
     bool ok = j->ok;
     free(j);
@@ -550,7 +551,7 @@ bool run_file(AppWindow* app, const char* path) {
     char* sql = ui_read_file(path, NULL);
     if (!sql) {
         char msg[1200];
-        snprintf(msg, sizeof(msg), "Cannot read %s: %s", path, strerror(errno));
+        snprintf(msg, sizeof(msg), tr("Cannot read %s: %s"), path, strerror(errno));
         set_status(app, STATUS_ERROR, msg, "");
         return false;
     }
@@ -558,17 +559,17 @@ bool run_file(AppWindow* app, const char* path) {
     if (mysql_looks_like_dump(sql)) {           // dump di MySQL / MariaDB / phpMyAdmin: tradotto prima
         MyJob mj = { sql, {0}, NULL };
         ui_call(mysql_job, &mj);                       // traduzione del dump fuori dal thread della UI
-        char* tr = mj.out;
-        if (tr) {
+        char* conv = mj.out;
+        if (conv) {
             free(sql);
-            sql = tr;
-            snprintf(label, sizeof(label), "Import of MySQL dump %.200s", base_name(path));
+            sql = conv;
+            snprintf(label, sizeof(label), tr("Import of MySQL dump %.200s"), base_name(path));
             g_next_run_import = true;
             run_text(app, sql, 0, false, label);
             return true;
         }
     }
-    snprintf(label, sizeof(label), "Run of %s", base_name(path));
+    snprintf(label, sizeof(label), tr("Run of %s"), base_name(path));
     g_next_run_import = true;
     run_text(app, sql, 0, false, label);
     return true;
@@ -610,8 +611,8 @@ bool dump_database(AppWindow* app, const char* path) {
     ui_call(dump_job, j);
     char msg[1300];
     bool ok = j->written;
-    if (ok) snprintf(msg, sizeof(msg), "Dump of %s: %d table%s, %lld rows written to %s", j->dbname, j->tables, j->tables == 1 ? "" : "s", j->rows, path);
-    else snprintf(msg, sizeof(msg), "Dump not written: %.300s", j->err);
+    if (ok) snprintf(msg, sizeof(msg), tr("Dump of %s: %d table%s, %lld rows written to %s"), j->dbname, j->tables, j->tables == 1 ? "" : "s", j->rows, path);
+    else snprintf(msg, sizeof(msg), tr("Dump not written: %.300s"), j->err);
     free(j);
     set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
     return ok;

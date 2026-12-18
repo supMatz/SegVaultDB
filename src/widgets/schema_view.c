@@ -1,6 +1,7 @@
 #include "schema_view.h"
 #include "../app/schema_model.h"
 #include "theme.h"
+#include "../app/i18n.h"
 #include "line_edit.h"
 #include "../app/png_write.h"
 #include "../bridge/db_api.h"
@@ -142,7 +143,7 @@ static int   FS(const SchemaView* v, int base) { int s = (int)lroundf((float)bas
 static int   SL(const SchemaView* v, float len) { return (int)lroundf(len * v->zoom); }
 
 static void set_msg(SchemaView* v, const char* text, bool err) {
-    snprintf(v->msg, sizeof(v->msg), "%s", text ? text : "");
+    snprintf(v->msg, sizeof(v->msg), "%s", text ? tr(text) : "");
     v->msg_err = err;
     v->msg_until = platform_time_ms() + (err ? 9000 : 4000);
 }
@@ -887,6 +888,7 @@ static void draw_rel(SchemaView* v, int k) {
 
 static void draw_button(SchemaView* v, Rect r, const char* label, bool primary, bool active) {
     PlatformWindow* win = v->win;
+    label = tr(label);
     bool hov = in_rect(r, v->mx, v->my);
     Color fill = primary ? (hov ? TH_ACCENT_HOVER : TH_ACCENT) : active ? TH_ACCENT_SOFT : hov ? TH_ELEVATED_HOVER : TH_ELEVATED;
     if (primary) platform_fill_rect_rounded(win, r, fill, 6);
@@ -897,7 +899,7 @@ static void draw_button(SchemaView* v, Rect r, const char* label, bool primary, 
                           primary ? TH_ON_ACCENT : active ? TH_ACCENT_TEXT : TH_TEXT, TH_FONT_UI, fs);
 }
 
-static int btn_w(SchemaView* v, const char* label) { return platform_measure_text_ex(v->win, label, -1, TH_FONT_UI, FONT_UI_BOLD) + 26; }
+static int btn_w(SchemaView* v, const char* label) { return platform_measure_text_ex(v->win, tr(label), -1, TH_FONT_UI, FONT_UI_BOLD) + 26; }
 
 static void draw_bar(SchemaView* v) {
     PlatformWindow* win = v->win;
@@ -955,6 +957,7 @@ static void draw_bar(SchemaView* v) {
 
 static void draw_empty(SchemaView* v, const char* title, const char* sub, const char* button) {
     PlatformWindow* win = v->win;
+    title = tr(title); sub = tr(sub);
     int cx = v->canvas.x + v->canvas.w / 2, cy = v->canvas.y + v->canvas.h / 2 - 40;
     ui_icon_table(win, cx, cy - 30, 34, TH_TEXT_FAINT);
     int w = platform_measure_text_ex(win, title, -1, 16, FONT_UI_BOLD);
@@ -1014,7 +1017,7 @@ static void draw_db_menu(SchemaView* v) {
                               cur ? TH_ACCENT_TEXT : d >= 0 ? TH_TEXT : TH_ACCENT_TEXT, TH_FONT_UI, FONT_UI);
         if (is_new && v->ndbs > v->db_rows) {                 // quanti sono e che si può scorrere
             char more[64];
-            snprintf(more, sizeof(more), "%d-%d of %d \xc2\xb7 scroll", v->db_scroll + 1, v->db_scroll + v->db_rows, v->ndbs);
+            snprintf(more, sizeof(more), tr("%d-%d of %d \xc2\xb7 scroll"), v->db_scroll + 1, v->db_scroll + v->db_rows, v->ndbs);
             int mw = platform_measure_text_ex(win, more, -1, TH_FONT_SMALL, FONT_UI);
             platform_draw_text_ex(win, more, -1, (Point){it.x + it.w - mw - 8, ui_text_y(win, it, TH_FONT_SMALL, FONT_UI)},
                                   TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
@@ -1030,13 +1033,13 @@ static void draw_newdb(SchemaView* v) {
     v->newdb_rect = p;
     platform_fill_rect_rounded(win, (Rect){p.x - 2, p.y + 3, p.w + 4, p.h + 4}, ui_alpha(TH_BG, 170), 10);
     ui_round_box(win, p, TH_SURFACE_2, TH_BORDER_STRONG, 8);
-    platform_draw_text_ex(win, "NEW DATABASE", -1, (Point){p.x + 14, p.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("NEW DATABASE"), -1, (Point){p.x + 14, p.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     v->newdb->base.bounds = (Rect){ p.x + 14, p.y + 34, p.w - 28 - 90, 32 };
     v->newdb->base.visible = true;
     widget_draw((Widget*)v->newdb, win);
     v->newdb_ok = (Rect){ p.x + p.w - 14 - 80, p.y + 34, 80, 32 };
     draw_button(v, v->newdb_ok, "Create", true, false);
-    platform_draw_text_ex(win, "Letters, digits and _  \xc2\xb7  Enter to create", -1, (Point){p.x + 14, p.y + 72},
+    platform_draw_text_ex(win, tr("Letters, digits and _  \xc2\xb7  Enter to create"), -1, (Point){p.x + 14, p.y + 72},
                           TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
 }
 
@@ -1115,18 +1118,18 @@ static void diagram_bounds(SchemaView* v, float* x0, float* y0, float* x1, float
 
 // disegna il diagramma a riquadri grandi quanto l'area visibile, legge i pixel e li ricompone
 static bool export_png(SchemaView* v, const char* path, int scale, char* err, size_t errn, int* ow, int* oh) {
-    if (!v->loaded || v->m.nt == 0) { snprintf(err, errn, "The diagram is empty"); return false; }
-    if (v->canvas.w < 50 || v->canvas.h < 50) { snprintf(err, errn, "The window is too small"); return false; }
+    if (!v->loaded || v->m.nt == 0) { snprintf(err, errn, tr("The diagram is empty")); return false; }
+    if (v->canvas.w < 50 || v->canvas.h < 50) { snprintf(err, errn, tr("The window is too small")); return false; }
     float x0, y0, x1, y1;
     diagram_bounds(v, &x0, &y0, &x1, &y1);
     int W = (int)ceilf((x1 - x0) * (float)scale), H = (int)ceilf((y1 - y0) * (float)scale);
     if (W > 16000 || H > 16000 || (long long)W * H > 60000000LL) {
-        snprintf(err, errn, "The image would be %dx%d pixels: too large%s", W, H, scale > 1 ? ", try 1x" : "");
+        snprintf(err, errn, tr("The image would be %dx%d pixels: too large%s"), W, H, scale > 1 ? tr(", try 1x") : "");
         return false;
     }
     uint32_t* img = malloc(sizeof(uint32_t) * (size_t)W * (size_t)H);
     uint32_t* tile = malloc(sizeof(uint32_t) * (size_t)v->canvas.w * (size_t)v->canvas.h);
-    if (!img || !tile) { free(img); free(tile); snprintf(err, errn, "Out of memory"); return false; }
+    if (!img || !tile) { free(img); free(tile); snprintf(err, errn, tr("Out of memory")); return false; }
     // stato della vista: salvato e ripristinato
     float zoom = v->zoom, px = v->pan_x, py = v->pan_y;
     int st = v->sel_table, sr = v->sel_rel, ht = v->hover_table, hr = v->hover_rel, dr = v->drag;
@@ -1160,10 +1163,10 @@ static bool export_png(SchemaView* v, const char* path, int scale, char* err, si
     if (theme_current() != old_theme) theme_apply(old_theme);
     v->bg = old_bg;
     free(tile);
-    if (!ok) { free(img); snprintf(err, errn, "Cannot read the drawn image"); return false; }
+    if (!ok) { free(img); snprintf(err, errn, tr("Cannot read the drawn image")); return false; }
     ok = png_write_file(path, W, H, img);
     free(img);
-    if (!ok) { snprintf(err, errn, "Cannot write %.200s", path); return false; }
+    if (!ok) { snprintf(err, errn, tr("Cannot write %.200s"), path); return false; }
     *ow = W; *oh = H;
     return true;
 }
@@ -1176,18 +1179,18 @@ static void draw_export(SchemaView* v) {
     v->exp_rect = p;
     platform_fill_rect_rounded(win, (Rect){p.x - 2, p.y + 3, p.w + 4, p.h + 4}, ui_alpha(TH_BG, 170), 10);
     ui_round_box(win, p, TH_SURFACE_2, TH_BORDER_STRONG, 8);
-    platform_draw_text_ex(win, "EXPORT THE DIAGRAM AS A PNG IMAGE", -1, (Point){p.x + 14, p.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("EXPORT THE DIAGRAM AS A PNG IMAGE"), -1, (Point){p.x + 14, p.y + 12}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     v->exp_path->base.bounds = (Rect){ p.x + 14, p.y + 34, p.w - 28, 32 };
     v->exp_path->base.visible = true;
     widget_draw((Widget*)v->exp_path, win);
     int y = p.y + 78;
-    platform_draw_text_ex(win, "Resolution", -1, (Point){p.x + 14, ui_text_y(win, (Rect){0, y, 0, 32}, TH_FONT_UI, FONT_UI)}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
+    platform_draw_text_ex(win, tr("Resolution"), -1, (Point){p.x + 14, ui_text_y(win, (Rect){0, y, 0, 32}, TH_FONT_UI, FONT_UI)}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
     v->exp_s1 = (Rect){ p.x + 100, y, 60, 32 };
     v->exp_s2 = (Rect){ p.x + 164, y, 104, 32 };
     draw_button(v, v->exp_s1, "1\xc3\x97", false, v->exp_scale == 1);
     draw_button(v, v->exp_s2, "2\xc3\x97 sharp", false, v->exp_scale == 2);
     y += 40;
-    platform_draw_text_ex(win, "Background", -1, (Point){p.x + 14, ui_text_y(win, (Rect){0, y, 0, 32}, TH_FONT_UI, FONT_UI)}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
+    platform_draw_text_ex(win, tr("Background"), -1, (Point){p.x + 14, ui_text_y(win, (Rect){0, y, 0, 32}, TH_FONT_UI, FONT_UI)}, TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
     v->exp_l0 = (Rect){ p.x + 100, y, 104, 32 };
     v->exp_l1 = (Rect){ p.x + 208, y, 130, 32 };
     draw_button(v, v->exp_l0, "Like the app", false, !v->exp_light);
@@ -1213,7 +1216,7 @@ static void do_export(SchemaView* v) {
     if (!v->exp_path->text[0]) { set_msg(v, "Write the path of the .png file", true); return; }
     if (export_png(v, v->exp_path->text, v->exp_scale, err, sizeof(err), &w, &h)) {
         char msg[300];
-        snprintf(msg, sizeof(msg), "Diagram saved: %.200s (%dx%d)", v->exp_path->text, w, h);
+        snprintf(msg, sizeof(msg), tr("Diagram saved: %.200s (%dx%d)"), v->exp_path->text, w, h);
         set_msg(v, msg, false);
     } else set_msg(v, err, true);
 }
@@ -1343,16 +1346,16 @@ static void confirm_drop_table(SchemaView* v, int i) {
     v->confirm_target = i;
     int refs = 0;
     for (int k = 0; k < v->m.nr; k++) refs += v->m.r[k].parent == i && v->m.r[k].child != i;
-    snprintf(v->confirm_text[0], sizeof(v->confirm_text[0]), "Drop table %.60s?", v->m.t[i].name);
-    if (refs) snprintf(v->confirm_text[1], sizeof(v->confirm_text[1]), "Its rows are deleted and %d relationship%s pointing to it removed.", refs, refs == 1 ? "" : "s");
-    else snprintf(v->confirm_text[1], sizeof(v->confirm_text[1]), "The table and all its rows are deleted.");
+    snprintf(v->confirm_text[0], sizeof(v->confirm_text[0]), tr("Drop table %.60s?"), v->m.t[i].name);
+    if (refs) snprintf(v->confirm_text[1], sizeof(v->confirm_text[1]), tr("Its rows are deleted and %d relationship%s pointing to it removed."), refs, refs == 1 ? "" : "s");
+    else snprintf(v->confirm_text[1], sizeof(v->confirm_text[1]), tr("The table and all its rows are deleted."));
 }
 
 static void confirm_drop_rel(SchemaView* v, int k) {
     v->confirm = CONF_DROP_REL;
     v->confirm_target = k;
     const SmRel* r = &v->m.r[k];
-    snprintf(v->confirm_text[0], sizeof(v->confirm_text[0]), "Delete relationship %.60s?", r->name);
+    snprintf(v->confirm_text[0], sizeof(v->confirm_text[0]), tr("Delete relationship %.60s?"), r->name);
     // colonne che possono andare via con la relazione
     char cols[120] = "";
     size_t n = 0;
@@ -1361,9 +1364,9 @@ static void confirm_drop_rel(SchemaView* v, int k) {
             n += (size_t)snprintf(cols + n, sizeof(cols) - n, "%s%.40s", n ? ", " : "", r->cols[i]);
     v->conf_cols = false;
     v->conf_cols_text[0] = '\0';
-    if (n) snprintf(v->conf_cols_text, sizeof(v->conf_cols_text), "Also drop the column%s %.100s and its data",
+    if (n) snprintf(v->conf_cols_text, sizeof(v->conf_cols_text), tr("Also drop the column%s %.100s and its data"),
                     strchr(cols, ',') ? "s" : "", cols);
-    snprintf(v->confirm_text[1], sizeof(v->confirm_text[1]), "The foreign key of %.60s is removed.", v->m.t[r->child].name);
+    snprintf(v->confirm_text[1], sizeof(v->confirm_text[1]), tr("The foreign key of %.60s is removed."), v->m.t[r->child].name);
 }
 
 static void open_menu(SchemaView* v, int kind, int target, int x, int y) {
@@ -1445,7 +1448,7 @@ static SchemaViewAction finish_link(SchemaView* v, int target) {
         if (src == target) { v->pending_x = (float)(a->x + a->w + 120); v->pending_y = (float)a->y; }
         v->pending_place = true;
         char what[200];
-        snprintf(what, sizeof(what), "Many-to-many: link table %.60s created", link);
+        snprintf(what, sizeof(what), tr("Many-to-many: link table %.60s created"), link);
         v->sel_table = -1;
         return exec(v, sql, what);
     }
@@ -1453,7 +1456,7 @@ static SchemaViewAction finish_link(SchemaView* v, int target) {
     char* sql = sm_relation_sql(&v->m, src, cname, target, err, sizeof(err));
     if (!sql) { set_msg(v, err, true); return SCV_REDRAW; }
     char what[160];
-    snprintf(what, sizeof(what), "Relationship created: %.60s \xe2\x86\x92 %.60s", v->m.t[src].name, v->m.t[target].name);
+    snprintf(what, sizeof(what), tr("Relationship created: %.60s \xe2\x86\x92 %.60s"), v->m.t[src].name, v->m.t[target].name);
     v->sel_table = -1;
     return exec(v, sql, what);
 }
@@ -1487,7 +1490,7 @@ static SchemaViewAction create_db(SchemaView* v) {
     v->newdb_open = false;
     line_edit_focus(v->newdb, false);
     char what[120];
-    snprintf(what, sizeof(what), "Database %.60s created: add its first table", name);
+    snprintf(what, sizeof(what), tr("Database %.60s created: add its first table"), name);
     return exec(v, sql, what);
 }
 
@@ -1536,12 +1539,12 @@ SchemaViewAction schema_view_event(SchemaView* v, sEvent* evt) {
             v->confirm = CONF_NONE;
             char what[120];
             if (kind == CONF_DROP_TABLE && t < v->m.nt) {
-                snprintf(what, sizeof(what), "Table %.60s dropped", v->m.t[t].name);
+                snprintf(what, sizeof(what), tr("Table %.60s dropped"), v->m.t[t].name);
                 v->sel_table = -1;
                 return exec(v, sm_drop_table_sql(&v->m, t), what);
             }
             if (kind == CONF_DROP_REL && t < v->m.nr) {
-                snprintf(what, sizeof(what), "Relationship %.60s deleted", v->m.r[t].name);
+                snprintf(what, sizeof(what), tr("Relationship %.60s deleted"), v->m.r[t].name);
                 v->sel_rel = -1;
                 return exec(v, sm_drop_relation_sql(&v->m, t, v->conf_cols), what);
             }

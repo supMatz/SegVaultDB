@@ -2,6 +2,7 @@
 SCOPO: griglia dei risultati: cella selezionata, modifica dei dati, visualizzatore di cella, filtro delle righe.
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 
 // ── griglia: cella selezionata, visualizzatore di cella, menu contestuale ──
@@ -47,7 +48,7 @@ void copy_and_report(AppWindow* app, const char* text, const char* what) {
     if (!text) return;
     platform_set_clipboard(app->win, text);
     char msg[128];
-    snprintf(msg, sizeof(msg), "Copied %s to the clipboard", what);
+    snprintf(msg, sizeof(msg), tr("Copied %s to the clipboard"), what);
     set_status(app, STATUS_OK, msg, "");
 }
 
@@ -264,9 +265,9 @@ static bool edit_commit(AppWindow* app, int move) {
             QueryResult* res = gedit_exec(app, sql);
             bool ok = res && res->success;
             char msg[400];
-            if (!ok) snprintf(msg, sizeof(msg), "%.390s", res ? res->error : "No response from the engine");
-            else if (res->rows_affected == 0) snprintf(msg, sizeof(msg), "No row changed: the row is no longer in the table (refresh with F5)");
-            else snprintf(msg, sizeof(msg), "Row updated");
+            if (!ok) snprintf(msg, sizeof(msg), "%.390s", res ? res->error : tr("No response from the engine"));
+            else if (res->rows_affected == 0) snprintf(msg, sizeof(msg), tr("No row changed: the row is no longer in the table (refresh with F5)"));
+            else snprintf(msg, sizeof(msg), tr("Row updated"));
             if (ok && res->rows_affected > 0 && have_keys) gedit_refetch(app, src, t, (const char* const*)keys);
             for (int k = 0; have_keys && k < app->gedit.t[t].nkey; k++) free(keys[k]);
             set_status(app, ok && res->rows_affected > 0 ? STATUS_OK : STATUS_ERROR, msg, sql);
@@ -413,7 +414,7 @@ void row_delete(AppWindow* app) {
         app->del_src = src;
         app->del_until = now + 3000;
         char msg[160];
-        snprintf(msg, sizeof(msg), "Press Delete again to delete this row from '%.60s'", app->gedit.t[app->gedit.row_table].name);
+        snprintf(msg, sizeof(msg), tr("Press Delete again to delete this row from '%.60s'"), app->gedit.t[app->gedit.row_table].name);
         set_status(app, STATUS_INFO, msg, "");
         return;
     }
@@ -581,7 +582,7 @@ void draw_cell_view(AppWindow* app) {
             type = NAMES[cell->type];
     }
     char pos[96];
-    snprintf(pos, sizeof(pos), "Row %d of %d  \xc2\xb7  Column %d of %d", tv->selected_row + 1, table_view_row_count(tv),
+    snprintf(pos, sizeof(pos), tr("Row %d of %d  \xc2\xb7  Column %d of %d"), tv->selected_row + 1, table_view_row_count(tv),
              c + 1, res->num_cols);
     int pos_w = platform_measure_text_ex(win, pos, -1, TH_FONT_SMALL + 1, FONT_UI);
     Rect hr = {r.x + 20, r.y + 14, r.w - 40, 26};
@@ -629,11 +630,11 @@ void draw_cell_view(AppWindow* app) {
     // piede: statistiche e pulsanti
     Rect fr = {r.x + 20, r.y + r.h - 46, r.w - 40, 30};
     char info[128];
-    if (cell->is_null) snprintf(info, sizeof(info), "NULL value  \xc2\xb7  arrows move  \xc2\xb7  Esc closes");
+    if (cell->is_null) snprintf(info, sizeof(info), tr("NULL value  \xc2\xb7  arrows move  \xc2\xb7  Esc closes"));
     else {
         int chars = 0;
         for (const char* s = cell->value; *s; s++) if (((unsigned char)*s & 0xC0) != 0x80) chars++;
-        snprintf(info, sizeof(info), "%d character%s  \xc2\xb7  %d line%s  \xc2\xb7  arrows move  \xc2\xb7  Esc closes",
+        snprintf(info, sizeof(info), tr("%d character%s  \xc2\xb7  %d line%s  \xc2\xb7  arrows move  \xc2\xb7  Esc closes"),
                  chars, chars == 1 ? "" : "s", app->cell_lines, app->cell_lines == 1 ? "" : "s");
     }
     app->cell_btn_close = (Rect){fr.x + fr.w - 76, fr.y, 76, fr.h};

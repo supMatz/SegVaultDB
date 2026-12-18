@@ -2,6 +2,7 @@
 SCOPO: pannelli della finestra: impostazioni, About, SQL supportato, scorciatoie (F1).
        Diviso da window.c (CR-M6); tipi e funzioni comuni in window_int.h.
 */
+#include "../app/i18n.h"
 #include "window_int.h"
 
 // ── Settings ─────────────────────────────────────────────────────
@@ -319,7 +320,7 @@ void draw_info(AppWindow* app) {
     platform_fill_rect_rounded(win, (Rect){r.x - 2, r.y + 4, r.w + 4, r.h + 4}, ui_alpha(TH_BG, 200), 12);
     ui_round_box(win, r, TH_SURFACE_2, TH_BORDER_STRONG, 10);
     platform_set_clip(win, r);
-    platform_draw_text_ex(win, app->info_page == 1 ? "About SegVault" : "Supported SQL", -1,
+    platform_draw_text_ex(win, app->info_page == 1 ? tr("About SegVault") : tr("Supported SQL"), -1,
                           (Point){r.x + 24, r.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);
     const char* close = "Esc to close \xc2\xb7 wheel to scroll";
     int cw = platform_measure_text_ex(win, close, -1, TH_FONT_SMALL + 1, FONT_UI);

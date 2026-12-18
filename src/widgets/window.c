@@ -151,7 +151,7 @@ static void select_result_tab(AppWindow* app, int i) {
     table_view_set_result(app->results, app->last_result);
     gedit_refresh(app);
     QueryResult* r = app->last_result;
-    if (r) snprintf(app->status_meta, sizeof(app->status_meta), "%d rows  \xc2\xb7  %d cols  \xc2\xb7  %.1f ms",
+    if (r) snprintf(app->status_meta, sizeof(app->status_meta), tr("%d rows  \xc2\xb7  %d cols  \xc2\xb7  %.1f ms"),
                     r->num_rows, r->num_cols, r->exec_time_ms);
 }
 
@@ -358,7 +358,7 @@ static void on_tree_select(TreeNode* node, void* ud) {
             char name[128], msg[200];
             snprintf(name, sizeof(name), "%s", db);
             bool ok = use_database(app, name);
-            snprintf(msg, sizeof(msg), ok ? "Using database %s" : "Cannot use database %s", name);
+            snprintf(msg, sizeof(msg), ok ? tr("Using database %s") : tr("Cannot use database %s"), name);
             set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
         }
     }
@@ -430,8 +430,8 @@ static void ui_wait_draw(AppWindow* app, int win_w, int win_h, uint64_t since, b
     platform_draw_text_ex(win, tr("Another session may hold a lock \xc2\xb7 Esc cancels"), -1,
                           (Point){box.x + 18, box.y + 36}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
     ui_round_box(win, cb, cancelling ? TH_ELEVATED_PRESS : TH_ELEVATED_HOVER, TH_BORDER_STRONG, 6);
-    int tw = platform_measure_text_ex(win, "Cancel", -1, fs, FONT_UI);
-    platform_draw_text_ex(win, "Cancel", -1, (Point){cb.x + (cb.w - tw) / 2, ui_text_y(win, cb, fs, FONT_UI)},
+    int tw = platform_measure_text_ex(win, tr("Cancel"), -1, fs, FONT_UI);
+    platform_draw_text_ex(win, tr("Cancel"), -1, (Point){cb.x + (cb.w - tw) / 2, ui_text_y(win, cb, fs, FONT_UI)},
                           TH_TEXT, fs, FONT_UI);
     platform_present(win);
 }
@@ -564,11 +564,11 @@ void preview_table(AppWindow* app, const char* db, const char* table) {
     if (r && r->success) {
         show_result(app, r);
         snprintf(msg, sizeof(msg), tr("Preview of %.120s"), table);
-        snprintf(meta, sizeof(meta), "%d rows  \xc2\xb7  %d columns  \xc2\xb7  %.1f ms",
+        snprintf(meta, sizeof(meta), tr("%d rows  \xc2\xb7  %d columns  \xc2\xb7  %.1f ms"),
                  r->num_rows, r->num_cols, r->exec_time_ms);
         set_status(app, STATUS_OK, msg, meta);
     } else {
-        snprintf(msg, sizeof(msg), tr("Error: %.240s"), r ? r->error : "no response");
+        snprintf(msg, sizeof(msg), tr("Error: %.240s"), r ? r->error : tr("no response"));
         table_view_set_message(app->results, TABLE_MSG_ERROR, "Preview failed", r ? r->error : "");
         set_status(app, STATUS_ERROR, msg, "");
         if (r) db_result_free(r);
@@ -1161,7 +1161,7 @@ static void copy_results_as(AppWindow* app, ExportFormat f) {
     ExportOptions o = export_options(app->export_table[0] ? app->export_table : "my_table");
     char* t = export_result(app->results, f, &o);
     char what[64];
-    snprintf(what, sizeof(what), "%d rows as %s", table_view_row_count(app->results), export_format_name(f));
+    snprintf(what, sizeof(what), tr("%d rows as %s"), table_view_row_count(app->results), export_format_name(f));
     copy_and_report(app, t, what);
     free(t);
 }
@@ -1205,14 +1205,14 @@ static int exec_statements(const char* sql, int* total, char* err, size_t errn) 
     int done = 0;
     *total = 1;
     err[0] = '\0';
-    if (!copy) { snprintf(err, errn, "Out of memory"); return 0; }
+    if (!copy) { snprintf(err, errn, tr("Out of memory")); return 0; }
     for (const char* p = copy; (p = strstr(p, ";\n")); p += 2) (*total)++;
     for (char* p = copy; p; ) {
         char* e = strstr(p, ";\n");
         if (e) *e = '\0';
         QueryResult* r = ui_exec(p);
         bool ok = r && r->success;
-        if (!ok) snprintf(err, errn, "%.380s", r ? r->error : "no response");
+        if (!ok) snprintf(err, errn, "%.380s", r ? r->error : tr("no response"));
         db_result_free(r);
         if (!ok) break;
         done++;
@@ -1343,8 +1343,8 @@ static void confirm_table_action(AppWindow* app, const char* db, const char* tab
     if (!use_database(app, db)) return;
     long long n = count_rows(table);
     char rows[64];
-    if (n >= 0) snprintf(rows, sizeof(rows), "%lld row%s", n, n == 1 ? "" : "s");
-    else snprintf(rows, sizeof(rows), "rows");
+    if (n >= 0) snprintf(rows, sizeof(rows), tr("%lld row%s"), n, n == 1 ? "" : "s");
+    else snprintf(rows, sizeof(rows), tr("rows"));
     char* sql = NULL;
     if (drop) {
         // le chiavi esterne delle altre tabelle verso questa vanno tolte prima
@@ -1356,12 +1356,12 @@ static void confirm_table_action(AppWindow* app, const char* db, const char* tab
             if (i >= 0) sql = sm_drop_table_sql(&m, i);
             sm_free(&m);
         }
-        snprintf(app->conf_title, sizeof(app->conf_title), "Drop table %.60s?", table);
-        if (refs) snprintf(app->conf_text, sizeof(app->conf_text), "The table and its %s are deleted; %d foreign key%s pointing to it removed.",
+        snprintf(app->conf_title, sizeof(app->conf_title), tr("Drop table %.60s?"), table);
+        if (refs) snprintf(app->conf_text, sizeof(app->conf_text), tr("The table and its %s are deleted; %d foreign key%s pointing to it removed."),
                            rows, refs, refs == 1 ? "" : "s");
-        else snprintf(app->conf_text, sizeof(app->conf_text), "The table and its %s are deleted.", rows);
-        snprintf(app->conf_btn, sizeof(app->conf_btn), "Drop table");
-        snprintf(app->conf_done, sizeof(app->conf_done), "Table %.60s dropped", table);
+        else snprintf(app->conf_text, sizeof(app->conf_text), tr("The table and its %s are deleted."), rows);
+        snprintf(app->conf_btn, sizeof(app->conf_btn), tr("Drop table"));
+        snprintf(app->conf_done, sizeof(app->conf_done), tr("Table %.60s dropped"), table);
     } else {
         char q[SQL_IDENT_MAX];
         sql = sql_ident(q, sizeof(q), table) ? malloc(SQL_IDENT_MAX + 32) : NULL;
@@ -1379,7 +1379,7 @@ static void confirm_drop_db(AppWindow* app, const char* db) {
     int n = t ? t->count : 0;
     if (t) db_namelist_free(t);
     snprintf(app->conf_title, sizeof(app->conf_title), tr("Drop database %.60s?"), db);
-    snprintf(app->conf_text, sizeof(app->conf_text), "Its %d table%s and all their data are deleted. This cannot be undone.", n, n == 1 ? "" : "s");
+    snprintf(app->conf_text, sizeof(app->conf_text), tr("Its %d table%s and all their data are deleted. This cannot be undone."), n, n == 1 ? "" : "s");
     snprintf(app->conf_btn, sizeof(app->conf_btn), "%s", tr("Drop database"));
     snprintf(app->conf_done, sizeof(app->conf_done), tr("Database %.60s dropped"), db);
     confirm_open(app, db, NULL, true);                          // db_drop_database: nessun SQL composto qui
@@ -1436,8 +1436,8 @@ void draw_confirm(AppWindow* app) {
     app->conf_cancel = (Rect){ app->conf_ok.x - 10 - 90, app->conf_ok.y, 90, 34 };
     bool hc = rect_has(app->conf_cancel, app->mouse_x, app->mouse_y), ho = rect_has(app->conf_ok, app->mouse_x, app->mouse_y);
     ui_round_box(win, app->conf_cancel, hc ? TH_ELEVATED_HOVER : TH_ELEVATED, TH_BORDER, 6);
-    int cw = platform_measure_text_ex(win, "Cancel", -1, TH_FONT_UI, FONT_UI);
-    platform_draw_text_ex(win, "Cancel", -1, (Point){app->conf_cancel.x + (90 - cw) / 2, ui_text_y(win, app->conf_cancel, TH_FONT_UI, FONT_UI)},
+    int cw = platform_measure_text_ex(win, tr("Cancel"), -1, TH_FONT_UI, FONT_UI);
+    platform_draw_text_ex(win, tr("Cancel"), -1, (Point){app->conf_cancel.x + (90 - cw) / 2, ui_text_y(win, app->conf_cancel, TH_FONT_UI, FONT_UI)},
                           TH_TEXT, TH_FONT_UI, FONT_UI);
     platform_fill_rect_rounded(win, app->conf_ok, ho ? ui_mix(TH_ERROR, TH_TEXT, 0.15f) : TH_ERROR, 6);
     platform_draw_text_ex(win, app->conf_btn, -1, (Point){app->conf_ok.x + 15, ui_text_y(win, app->conf_ok, TH_FONT_UI, FONT_UI_BOLD)},
@@ -1484,7 +1484,7 @@ static void designer_apply(AppWindow* app) {
         if (e) *e = '\0';
         QueryResult* r = ui_exec(p);
         bool ok = r && r->success;
-        if (!ok) snprintf(err, sizeof(err), "%.380s", r ? r->error : "no response");
+        if (!ok) snprintf(err, sizeof(err), "%.380s", r ? r->error : tr("no response"));
         db_result_free(r);
         if (!ok) break;
         done++;
@@ -1497,8 +1497,8 @@ static void designer_apply(AppWindow* app) {
         else if (strcmp(orig, name)) schema_view_table_renamed(app->schema, orig, name);
         td_close(app->td);
         char msg[160], meta[64];
-        snprintf(msg, sizeof(msg), is_new ? "Table %.60s created" : "Structure of %.60s updated", name);
-        snprintf(meta, sizeof(meta), "%d statement%s", total, total == 1 ? "" : "s");
+        snprintf(msg, sizeof(msg), is_new ? tr("Table %.60s created") : tr("Structure of %.60s updated"), name);
+        snprintf(meta, sizeof(meta), tr("%d statement%s"), total, total == 1 ? "" : "s");
         set_status(app, STATUS_OK, msg, meta);
         return;
     }
@@ -1579,7 +1579,7 @@ static bool ctx_run_grid_editor(AppWindow* app, int a, TableView* tv) {
                 if (c < row->num_cells) sb_add(&b, cell_text(&row->cells[c]));
             }
             char what[64];
-            snprintf(what, sizeof(what), "%d value%s", nr, nr == 1 ? "" : "s");
+            snprintf(what, sizeof(what), tr("%d value%s"), nr, nr == 1 ? "" : "s");
             copy_and_report(app, b.p ? b.p : "", what);
             free(b.p);
             break;
@@ -1733,7 +1733,7 @@ static bool ctx_run_query_file_tree(AppWindow* app, int a, TableView* tv) {
             if (d) {
                 char msg[160];
                 bool ok = use_database(app, d);
-                snprintf(msg, sizeof(msg), ok ? "Using database %.100s" : "Cannot use database %.100s", d);
+                snprintf(msg, sizeof(msg), ok ? tr("Using database %.100s") : tr("Cannot use database %.100s"), d);
                 set_status(app, ok ? STATUS_OK : STATUS_ERROR, msg, "");
             }
             break;
@@ -1769,7 +1769,7 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
             show_result(app, r);
             char msg[160], meta[64];
             snprintf(msg, sizeof(msg), tr("Overview of %.60s: rows, keys, relationships and space of every table"), d);
-            snprintf(meta, sizeof(meta), "%d tables", r && r->num_rows ? r->num_rows - 1 : 0);
+            snprintf(meta, sizeof(meta), tr("%d tables"), r && r->num_rows ? r->num_rows - 1 : 0);
             set_status(app, STATUS_OK, msg, meta);
             break;
         }

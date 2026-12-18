@@ -1,6 +1,7 @@
 #include "table_designer.h"
 #include "../app/table_design.h"
 #include "theme.h"
+#include "../app/i18n.h"
 #include "line_edit.h"
 #include "../../include/common.h"
 #include <stdio.h>
@@ -143,6 +144,7 @@ static void focus_le(TableDesigner* td, LineEdit* le) {
 // ── disegno ─────────────────────────────────────────────────────
 
 static void button(PlatformWindow* win, Rect r, const char* label, bool primary, bool hover, bool enabled) {
+    label = tr(label);
     Color fill = !enabled ? TH_SURFACE_2 : primary ? (hover ? TH_ACCENT_HOVER : TH_ACCENT) : (hover ? TH_ELEVATED_HOVER : TH_ELEVATED);
     if (primary && enabled) platform_fill_rect_rounded(win, r, fill, 6);
     else ui_round_box(win, r, fill, TH_BORDER, 6);
@@ -187,8 +189,8 @@ void td_draw(TableDesigner* td, int W, int H) {
 
     // intestazione
     char title[2 * SV_MAX_NAME_LEN + 40];
-    if (td->is_new) snprintf(title, sizeof(title), "New table in %s", td->db);
-    else snprintf(title, sizeof(title), "Structure of %s.%s", td->db, td->orig.name);
+    if (td->is_new) snprintf(title, sizeof(title), tr("New table in %s"), td->db);
+    else snprintf(title, sizeof(title), tr("Structure of %s.%s"), td->db, td->orig.name);
     platform_draw_text_ex(win, title, -1, (Point){P.x + 24, P.y + 18}, TH_TEXT, 16, FONT_UI_BOLD);
     td->close_btn = (Rect){ P.x + P.w - 44, P.y + 12, 30, 30 };
     if (in_rect(td->close_btn, td->mx, td->my)) platform_fill_rect_rounded(win, td->close_btn, TH_HOVER, 6);
@@ -196,7 +198,7 @@ void td_draw(TableDesigner* td, int W, int H) {
 
     // nome
     int x0 = P.x + 24, y = P.y + TD_HEAD_H + 6;
-    platform_draw_text_ex(win, "TABLE NAME", -1, (Point){x0, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, tr("TABLE NAME"), -1, (Point){x0, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     td->name_le->base.bounds = (Rect){ x0, y + 18, SV_MIN(320, pw - 48), 30 };
     td->name_le->base.visible = true;
     widget_draw((Widget*)td->name_le, win);
@@ -234,12 +236,12 @@ void td_draw(TableDesigner* td, int W, int H) {
         nm->base.bounds = (Rect){ td->fx[F_NAME], ry + 2, wfix[F_NAME], 28 };
         nm->base.visible = true;
         widget_draw((Widget*)nm, win);
-        Rect tr = { td->fx[F_TYPE], ry + 2, wfix[F_TYPE], 28 };
-        bool th = in_rect(tr, td->mx, td->my);
-        ui_round_box(win, tr, th ? TH_ELEVATED_HOVER : TH_EDITOR_BG, td->type_menu == i ? TH_ACCENT : TH_BORDER, 6);
-        platform_draw_text_ex(win, types[c->type], -1, (Point){tr.x + 10, ui_text_y(win, tr, TH_FONT_SMALL + 1, FONT_MONO)},
+        Rect tyr = { td->fx[F_TYPE], ry + 2, wfix[F_TYPE], 28 };
+        bool th = in_rect(tyr, td->mx, td->my);
+        ui_round_box(win, tyr, th ? TH_ELEVATED_HOVER : TH_EDITOR_BG, td->type_menu == i ? TH_ACCENT : TH_BORDER, 6);
+        platform_draw_text_ex(win, types[c->type], -1, (Point){tyr.x + 10, ui_text_y(win, tyr, TH_FONT_SMALL + 1, FONT_MONO)},
                               TH_SYN_TYPE, TH_FONT_SMALL + 1, FONT_MONO);
-        ui_icon_chevron(win, tr.x + tr.w - 14, tr.y + 14, 8, CHEVRON_DOWN, TH_TEXT_DIM);
+        ui_icon_chevron(win, tyr.x + tyr.w - 14, tyr.y + 14, 8, CHEVRON_DOWN, TH_TEXT_DIM);
         if (design_type_sized(c->type)) {
             sz->base.bounds = (Rect){ td->fx[F_SIZE], ry + 2, wfix[F_SIZE], 28 };
             sz->base.visible = true;
@@ -249,7 +251,7 @@ void td_draw(TableDesigner* td, int W, int H) {
             df->base.bounds = (Rect){ td->fx[F_DEF], ry + 2, wfix[F_DEF], 28 };
             df->base.visible = true;
             widget_draw((Widget*)df, win);
-        } else platform_draw_text_ex(win, "generated", -1, (Point){td->fx[F_DEF] + 8, ui_text_y(win, tr, TH_FONT_SMALL, FONT_UI)},
+        } else platform_draw_text_ex(win, tr("generated"), -1, (Point){td->fx[F_DEF] + 8, ui_text_y(win, tyr, TH_FONT_SMALL, FONT_UI)},
                                      TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
         bool vals[NCHECK] = { c->pk, c->notnull || c->pk, c->unique || c->pk, c->index || c->pk, c->autoinc };
         for (int k = 0; k < NCHECK; k++) {
@@ -277,7 +279,7 @@ void td_draw(TableDesigner* td, int W, int H) {
 
     // SQL generato (o il motivo per cui non si può)
     Rect sr = { x0, list_bottom + 10, inner, 130 };
-    platform_draw_text_ex(win, td->is_new ? "SQL" : "SQL TO APPLY", -1, (Point){sr.x, sr.y - 2}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    platform_draw_text_ex(win, td->is_new ? "SQL" : tr("SQL TO APPLY"), -1, (Point){sr.x, sr.y - 2}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     sr.y += 16; sr.h -= 16;
     ui_round_box(win, sr, TH_EDITOR_BG, TH_BORDER, 6);
     if (td->msg[0]) {
@@ -292,7 +294,7 @@ void td_draw(TableDesigner* td, int W, int H) {
     int apw = platform_measure_text_ex(win, ap, -1, TH_FONT_UI, FONT_UI_BOLD) + 32;
     td->apply_btn = (Rect){ P.x + P.w - 24 - apw, by, apw, 34 };
     td->cancel_btn = (Rect){ td->apply_btn.x - 10 - 96, by, 96, 34 };
-    td->editor_btn = (Rect){ x0, by, platform_measure_text_ex(win, "Open in editor", -1, TH_FONT_UI, FONT_UI) + 28, 34 };
+    td->editor_btn = (Rect){ x0, by, platform_measure_text_ex(win, tr("Open in editor"), -1, TH_FONT_UI, FONT_UI) + 28, 34 };
     button(win, td->apply_btn, ap, true, in_rect(td->apply_btn, td->mx, td->my), td->sql != NULL);
     button(win, td->cancel_btn, "Cancel", false, in_rect(td->cancel_btn, td->mx, td->my), true);
     button(win, td->editor_btn, "Open in editor", false, in_rect(td->editor_btn, td->mx, td->my), td->sql != NULL);

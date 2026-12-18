@@ -1,3 +1,4 @@
+#include "../app/i18n.h"
 #include "chart_view.h"
 #include "theme.h"
 #include <math.h>
@@ -32,13 +33,13 @@ bool chart_model_build(const QueryResult* r, const int* rows, int nrows, ChartMo
     bool keep_line = m->line, keep_auto = m->line_auto;
     memset(m, 0, sizeof(*m));
     m->label_col = -1;
-    if (!r || r->num_cols <= 0 || nrows <= 0) { snprintf(why, wn, "No rows to chart"); return false; }
+    if (!r || r->num_cols <= 0 || nrows <= 0) { snprintf(why, wn, tr("No rows to chart")); return false; }
     int nums[64], nn = 0;
     for (int c = 0; c < r->num_cols && nn < 64; c++) {
         if (chart_numeric_col(r, rows, nrows, c)) nums[nn++] = c;
         else if (m->label_col < 0) m->label_col = c;
     }
-    if (!nn) { snprintf(why, wn, "No numeric column to chart (charts need at least one column of numbers)"); return false; }
+    if (!nn) { snprintf(why, wn, tr("No numeric column to chart (charts need at least one column of numbers)")); return false; }
     int first = 0;
     if (m->label_col < 0 && nn >= 2) { m->label_col = nums[0]; first = 1; }   // tutte numeriche: la prima fa da etichetta
     for (int k = first; k < nn && m->nseries < CHART_MAX_SERIES; k++) m->series[m->nseries++] = nums[k];

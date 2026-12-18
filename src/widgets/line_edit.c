@@ -2,6 +2,7 @@
 
 #include "line_edit.h"
 #include "theme.h"
+#include "../app/i18n.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -243,7 +244,7 @@ static void line_edit_draw(Widget* self, PlatformWindow* win) {
         platform_fill_rect(win, (Rect){tx + xa, b.y + 5, xe - xa, b.h - 10}, TH_EDITOR_SELECT);
     }
     if (le->len == 0 && le->placeholder)
-        platform_draw_text_ex(win, le->placeholder, -1, (Point){b.x + LE_PAD, ty}, TH_TEXT_FAINT, LE_FONT, FONT_UI);
+        platform_draw_text_ex(win, tr(le->placeholder), -1, (Point){b.x + LE_PAD, ty}, TH_TEXT_FAINT, LE_FONT, FONT_UI);
     else
         platform_draw_text_ex(win, txt, le->len, (Point){tx, ty}, TH_TEXT, LE_FONT, FONT_UI);
 
