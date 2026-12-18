@@ -52,12 +52,32 @@ bool db_user_drop(const char* user, char* err, size_t n) {
     ADMIN_CALL(auth_user_drop(g_session_user, user, false, err, n));
 }
 
+// DB_PRIV_* sono i 7 permessi storici: ognuno vale il suo gruppo di permessi fini (auth_legacy_groups), DB_PRIV_ALL
+// vale tutto. Il grant aggiunge anche EXECUTE, SHOW VIEW, LOCK TABLES e REFERENCES (come una riga vecchia del file
+// utenti); il revoke li toglie quando non resta nessuno dei 7 gruppi
+static unsigned fine_privs(unsigned privs) {
+    return (privs & DB_PRIV_ALL) == DB_PRIV_ALL ? AUTH_ALL : auth_legacy_groups(privs);
+}
+
+static bool grant_fine(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n) {
+    unsigned p = fine_privs(privs);
+    if (p) p |= AUTH_EXECUTE | AUTH_SHOW_VIEW | AUTH_LOCK_TABLES | AUTH_REFERENCES;
+    return auth_grant(g_session_user, true, p, db, table, admin, user, err, n);
+}
+
+static bool revoke_fine(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n) {
+    if (!auth_grant(g_session_user, false, fine_privs(privs), db, table, admin, user, err, n)) return false;
+    if (auth_legacy_view(auth_grant_on(user, db, table))) return true;
+    return auth_grant(g_session_user, false, AUTH_EXECUTE | AUTH_SHOW_VIEW | AUTH_LOCK_TABLES | AUTH_REFERENCES | AUTH_EVENT,
+                      db, table, false, user, err, n);
+}
+
 bool db_grant(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n) {
     char scratch[300];
-    ADMIN_CALL(auth_grant(g_session_user, true, privs, db ? db : "*", table ? table : "*", admin, user, err, n));
+    ADMIN_CALL(grant_fine(user, privs, db ? db : "*", table ? table : "*", admin, err, n));
 }
 
 bool db_revoke(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n) {
     char scratch[300];
-    ADMIN_CALL(auth_grant(g_session_user, false, privs, db ? db : "*", table ? table : "*", admin, user, err, n));
+    ADMIN_CALL(revoke_fine(user, privs, db ? db : "*", table ? table : "*", admin, err, n));
 }

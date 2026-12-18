@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- **Le 18 parole di privilegio di MySQL** (P4.29, terza parte): `GRANT EXECUTE`, `CREATE ROUTINE`, `ALTER ROUTINE`,
+  `CREATE VIEW`, `SHOW VIEW`, `TRIGGER`, `INDEX`, `REFERENCES`, `EVENT`, `LOCK TABLES`, `CREATE TEMPORARY TABLES` e
+  `GRANT OPTION` nella lista. Ogni comando chiede la sua parola, come in MySQL (`CALL` vuole `EXECUTE`, un trigger
+  vuole `TRIGGER`). I grant già salvati continuano a valere: chi aveva `CREATE` può ancora creare viste e procedure.
 - **Blocco account, password scaduta e REQUIRE SSL** (P4.29, prima parte): `ALTER USER … ACCOUNT LOCK|UNLOCK`,
   `PASSWORD EXPIRE`, `REQUIRE SSL|NONE` (anche in `CREATE USER`), `ALTER USER CURRENT_USER()`, `SET PASSWORD` e `RENAME USER`
   (tutto o niente: se una coppia non va, nessun nome cambia).

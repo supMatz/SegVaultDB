@@ -24,7 +24,25 @@ SCOPO: utenti e permessi del motore (come gli account di MySQL).
 #define AUTH_CREATE 0x10u
 #define AUTH_DROP   0x20u
 #define AUTH_ALTER  0x40u
-#define AUTH_ALL    0x7Fu
+#define AUTH_EXECUTE        0x80u
+#define AUTH_ALTER_ROUTINE  0x100u
+#define AUTH_CREATE_ROUTINE 0x200u
+#define AUTH_CREATE_VIEW    0x400u
+#define AUTH_SHOW_VIEW      0x800u
+#define AUTH_TRIGGER        0x1000u
+#define AUTH_INDEX          0x2000u
+#define AUTH_REFERENCES     0x4000u
+#define AUTH_EVENT          0x8000u
+#define AUTH_LOCK_TABLES    0x10000u
+#define AUTH_CREATE_TMP     0x20000u
+#define AUTH_NPRIVS 18
+#define AUTH_ALL    0x3FFFFu
+// I sette permessi storici (fino a 1.10) e quello che ciascuno concede oggi: chi aveva CREATE poteva creare viste e
+// procedure, chi aveva ALTER indici e trigger. Le righe vecchie del file utenti e le colonne della GUI usano questi gruppi
+#define AUTH_LEGACY_ALL 0x7Fu
+unsigned auth_expand_legacy(unsigned old);   // una riga vecchia del file utenti: i permessi che concedeva
+unsigned auth_legacy_groups(unsigned old);   // le colonne della GUI: CREATE = CREATE, CREATE ROUTINE, CREATE VIEW, EVENT, ...
+unsigned auth_legacy_view(unsigned p);       // al contrario: le colonne il cui gruppo è tutto concesso
 
 struct ASTNode;
 

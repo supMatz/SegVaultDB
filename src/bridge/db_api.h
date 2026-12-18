@@ -384,7 +384,8 @@ bool db_engine_stats(DbEngineStats* out);
 
 // ── utenti e permessi (auth.c) ──
 // SQL: CREATE USER u IDENTIFIED BY 'pw' | ALTER USER ... | DROP USER u |
-//      GRANT ALL | SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER ON *.* | db.* | db.t | t TO u [WITH GRANT OPTION] |
+//      GRANT ALL | SELECT, INSERT, ..., CREATE VIEW, EXECUTE, TRIGGER, ... (le 18 parole di MySQL) ON *.* | db.* | db.t | t
+//      TO u [WITH GRANT OPTION] |
 //      REVOKE ... FROM u | SHOW USERS | SHOW GRANTS [FOR u]
 #define DB_PRIV_SELECT 0x01u
 #define DB_PRIV_INSERT 0x02u
@@ -474,7 +475,8 @@ bool        db_user_drop(const char* user, char* err, size_t n);
 bool        db_grant(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
 bool        db_revoke(const char* user, unsigned privs, const char* db, const char* table, bool admin, char* err, size_t n);
 int         db_list_users(DbUserInfo* out, int max);
-unsigned    db_user_grant(const char* user, const char* db, const char* table);   // permessi dati proprio lì
+unsigned    db_user_grant(const char* user, const char* db, const char* table);   // DB_PRIV_* dati proprio lì (gruppi interi)
+const char* db_priv_name(int i);   // i-esimo permesso di db_user_table_grants (bit 1u << i), NULL oltre l'ultimo
 int         db_user_table_grants(const char* user, char (*db)[SV_MAX_NAME_LEN], char (*table)[SV_MAX_NAME_LEN], unsigned* privs, int max);
 
 // tutte le chiavi esterne delle tabelle di un database (NULL se il database non esiste o è vuoto)

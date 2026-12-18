@@ -852,7 +852,7 @@ static void is_priv_rows(ExecCtx* x, ISB* b, int ti) {
     if (pk) {
         bool all = !x->user || !x->user[0] || auth_is_admin(x->user);
         if (pk == 1 && (!x->user || !x->user[0]))
-            for (int k = 0; k < 7 && b->ok; k++) {
+            for (int k = 0; k < AUTH_NPRIVS && b->ok; k++) {
                 isb_row(b); isb_s(b, "'root'@'localhost'"); isb_s(b, "def"); isb_s(b, auth_priv_name(1u << k)); isb_s(b, "YES"); isb_end(b);
             }
         for (int u = 0; u < auth_user_count() && b->ok; u++) {
@@ -868,7 +868,7 @@ static void is_priv_rows(ExecCtx* x, ISB* b, int ti) {
                 if (!auth_grant_at(un, g, gdb, gtb, &pv)) continue;
                 int kind = !strcmp(gdb, "*") ? 1 : !strcmp(gtb, "*") ? 2 : 3;
                 if (kind != pk) continue;
-                for (int k = 0; k < 7 && b->ok; k++) {
+                for (int k = 0; k < AUTH_NPRIVS && b->ok; k++) {
                     if (!(pv & (1u << k))) continue;
                     isb_row(b); isb_s(b, grantee); isb_s(b, "def");
                     if (pk >= 2) isb_s(b, gdb);
