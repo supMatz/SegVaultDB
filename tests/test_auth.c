@@ -137,10 +137,10 @@ int main(void) {
 
     // ── P4.1: eventi. Servono CREATE / DROP; il corpo gira coi permessi di chi l'ha creato, non di root ──
     db_set_user("anna");
-    CHECK(denied("CREATE EVENT e_anna ON SCHEDULE EVERY 1 HOUR DO SELECT 1"), "event needs CREATE: %s", g_err);
+    CHECK(denied("CREATE EVENT e_anna ON SCHEDULE EVERY 1 HOUR DO SELECT 1"), "event needs EVENT: %s", g_err);
     CHECK(denied("SET GLOBAL event_scheduler = OFF"), "only admins switch the scheduler: %s", g_err);
     db_set_user(NULL);
-    CHECK(ok("SET GLOBAL event_scheduler = OFF") && ok("GRANT CREATE ON shop.* TO bob"), "grant create: %s", g_err);
+    CHECK(ok("SET GLOBAL event_scheduler = OFF") && ok("GRANT EVENT ON shop.* TO bob"), "grant event: %s", g_err);
     db_set_user("bob");
     CHECK(ok("CHECKSUM TABLE prodotto") && denied("CHECKSUM TABLE segreto"), "checksum checks SELECT per table: %s", g_err);
     CHECK(ok("CREATE DEFINER = `root`@`localhost` EVENT e_bob ON SCHEDULE EVERY 1 HOUR STARTS '2030-01-01 00:00:00' "
@@ -154,7 +154,18 @@ int main(void) {
         CHECK(db_events_run((long long)mktime(&tm)) == 0, "bob's event body is denied");
     }
     CHECK(rows("SELECT * FROM segreto WHERE id = 99") == 0, "event did not write with root's rights");
-    CHECK(ok("DROP EVENT e_bob") && ok("REVOKE CREATE ON shop.* FROM bob") && ok("SET GLOBAL event_scheduler = ON"), "cleanup: %s", g_err);
+    CHECK(ok("DROP EVENT e_bob"), "drop e_bob: %s", g_err);
+    db_set_user("bob");
+    CHECK(ok("CREATE EVENT e_ok ON SCHEDULE AT '2030-01-01 00:00:00' ON COMPLETION PRESERVE DO SELECT COUNT(*) FROM prodotto"),
+          "bob's readable event: %s", g_err);
+    db_set_user(NULL);
+    {
+        struct tm tm;
+        memset(&tm, 0, sizeof(tm));
+        tm.tm_year = 130; tm.tm_mon = 0; tm.tm_mday = 1; tm.tm_hour = 1; tm.tm_isdst = -1;
+        CHECK(db_events_run((long long)mktime(&tm)) == 1, "an event body is not a CALL: it needs no EXECUTE");
+    }
+    CHECK(ok("DROP EVENT e_ok") && ok("REVOKE EVENT ON shop.* FROM bob") && ok("SET GLOBAL event_scheduler = ON"), "cleanup: %s", g_err);
 
     // ── bob: solo SELECT su shop.prodotto: le tabelle nascoste anche in subquery, join, CTE, UNION ──
     db_set_user("bob");
@@ -177,6 +188,10 @@ int main(void) {
           rows("SELECT * FROM information_schema.tables WHERE table_name = 'prodotto'") == 1, "information_schema lists only allowed tables");
     CHECK(has_row("SHOW TABLES", "prodotto") && !has_row("SHOW TABLES", "segreto"), "SHOW TABLES lists only allowed tables");
     // procedure: ogni istruzione con i permessi di chi chiama; nomi db.tabella controllati su quel database
+    CHECK(denied("CALL leggi()"), "CALL needs EXECUTE: %s", g_err);
+    db_set_user(NULL);
+    CHECK(ok("GRANT EXECUTE ON shop.* TO bob"), "grant execute: %s", g_err);
+    db_set_user("bob");
     CHECK(rows("CALL leggi()") == 1, "bob calls a reading procedure: %s", g_err);
     CHECK(denied("CALL azzera()") && rows("SELECT * FROM prodotto WHERE prezzo = 0") == 0, "procedure cannot update for bob");
     CHECK(denied("CALL spia()"), "procedure cannot read a hidden table");
@@ -197,7 +212,7 @@ int main(void) {
     ok("CREATE VIEW v_seg AS SELECT * FROM segreto");
     ok("CREATE VIEW v_seg2 AS SELECT * FROM v_seg");
     CHECK(ok("CREATE USER eve IDENTIFIED BY 'eve-pass'") && ok("GRANT SELECT, INSERT, UPDATE, DELETE, ALTER ON shop.mine TO eve") &&
-          ok("GRANT SELECT, INSERT, UPDATE, DELETE ON shop.mine2 TO eve") && ok("GRANT CREATE ON shop.* TO eve"), "eve: %s", g_err);
+          ok("GRANT SELECT, INSERT, UPDATE, DELETE ON shop.mine2 TO eve") && ok("GRANT CREATE ON shop.* TO eve") && ok("GRANT TRIGGER ON shop.mine TO eve"), "eve: %s", g_err);
     db_set_user("eve");
     ok("USE shop");
     CHECK(rows("SELECT * FROM mine") == 2, "eve reads mine: %s", g_err);
@@ -452,6 +467,57 @@ int main(void) {
         CHECK(ok("SELECT 1") && denied("RENAME USER anna2 TO anna"), "rename: admin only, grants followed: %s", g_err);
         db_set_user(NULL);
         CHECK(ok("RENAME USER anna2 TO anna"), "rename back: %s", g_err);
+    }
+    // P4.29: le parole di privilegio di MySQL; un file utenti della 1.10 concede quello che concedeva
+    {
+        CHECK(ok("USE shop") && ok("CREATE USER pw IDENTIFIED BY 'pw-pass'") && ok("CREATE TABLE pt (id INT PRIMARY KEY)") &&
+              ok("GRANT SELECT, CREATE VIEW, SHOW VIEW ON shop.* TO pw"), "multi-word grant: %s", g_err);
+        CHECK(has_row("SHOW GRANTS FOR pw", "CREATE VIEW, SHOW VIEW"), "SHOW GRANTS names: %s", g_err);
+        CHECK(!ok("GRANT FLY ON shop.* TO pw") && strstr(g_err, "CREATE TEMPORARY TABLES"), "unknown word: %s", g_err);
+        db_set_user("pw");
+        ok("USE shop");
+        CHECK(ok("CREATE VIEW pv AS SELECT * FROM pt") && ok("SHOW CREATE VIEW pv"), "CREATE VIEW, SHOW VIEW: %s", g_err);
+        CHECK(denied("CREATE TABLE px (a INT)") && denied("CREATE TEMPORARY TABLE tx (a INT)") && denied("CREATE INDEX ix ON pt (id)"),
+              "CREATE VIEW is not CREATE: %s", g_err);
+        CHECK(denied("CALL leggi()") && denied("LOCK TABLES pt READ"), "no EXECUTE, no LOCK TABLES: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("GRANT INDEX, EXECUTE, LOCK TABLES, CREATE TEMPORARY TABLES ON shop.* TO pw") &&
+              ok("GRANT ALTER ON shop.pt TO pw"), "more words: %s", g_err);
+        db_set_user("pw");
+        CHECK(ok("CREATE INDEX ix ON pt (id)") && ok("CALL leggi()") && ok("LOCK TABLES pt READ") && ok("UNLOCK TABLES") &&
+              ok("CREATE TEMPORARY TABLE tx (a INT)") && denied("CREATE TABLE px (a INT)"), "granted words: %s", g_err);
+        CHECK(denied("ALTER TABLE pt ADD CONSTRAINT fk_pt FOREIGN KEY (id) REFERENCES prodotto (id)"), "FOREIGN KEY needs REFERENCES: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("GRANT REFERENCES ON shop.prodotto TO pw"), "references: %s", g_err);
+        db_set_user("pw");
+        CHECK(ok("ALTER TABLE pt ADD CONSTRAINT fk_pt FOREIGN KEY (id) REFERENCES prodotto (id)"), "REFERENCES granted: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("CREATE USER pa IDENTIFIED BY 'pa-pass'") && ok("GRANT SELECT, GRANT OPTION ON *.* TO pa") &&
+              has_row("SHOW GRANTS FOR pa", "WITH GRANT OPTION") && ok("DROP USER pa"), "GRANT OPTION in the list: %s", g_err);
+        db_shutdown();
+        FILE* af = fopen("sv_auth_test/users.dat", "r");   // una riga della 1.10: CREATE su hr.*
+        char ab[16384] = "";
+        size_t an = af ? fread(ab, 1, sizeof(ab) - 40, af) : 0;
+        ab[an] = '\0';
+        if (af) fclose(af);
+        char* end = strstr(ab, "end ");
+        if (end) {
+            char tail[64];
+            snprintf(tail, sizeof(tail), "%s", end);
+            snprintf(end, sizeof(ab) - (size_t)(end - ab), "grantx pw hr * 16\n%s", tail);
+        }
+        af = fopen("sv_auth_test/users.dat", "w");
+        if (af) { fputs(ab, af); fclose(af); }
+        CHECK(db_init("sv_auth_test"), "reopen with a 1.10 grant line");
+        CHECK(has_row("SHOW GRANTS FOR pw", "`hr`.*") && has_row("SHOW GRANTS FOR pw", "CREATE VIEW") &&
+              has_row("SHOW GRANTS FOR pw", "LOCK TABLES"), "old CREATE expands, new words survive a restart: %s", g_err);
+        db_set_user("pw");
+        CHECK(ok("USE hr") && ok("CREATE PROCEDURE hp() SELECT 1") && ok("CALL hp()") && denied("DROP PROCEDURE hp"),
+              "old CREATE allows CREATE ROUTINE, not ALTER ROUTINE: %s", g_err);
+        CHECK(ok("USE shop") && ok("LOCK TABLES pt READ") && ok("UNLOCK TABLES"), "LOCK TABLES after restart: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("USE hr") && ok("DROP PROCEDURE hp") && ok("USE shop") && ok("DROP VIEW pv") && ok("DROP TABLE pt") && ok("DROP USER pw"),
+              "cleanup: %s", g_err);
     }
 
     db_shutdown();

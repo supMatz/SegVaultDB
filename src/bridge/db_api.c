@@ -2494,10 +2494,12 @@ int db_list_users(DbUserInfo* out, int max) {
 
 unsigned db_user_grant(const char* user, const char* db, const char* table) {
     db_lock();
-    unsigned p = auth_grant_on(user, db, table);
+    unsigned p = auth_legacy_view(auth_grant_on(user, db, table));
     db_unlock();
     return p;
 }
+
+const char* db_priv_name(int i) { return i >= 0 && i < AUTH_NPRIVS ? auth_priv_name(1u << i) : NULL; }
 
 int db_user_table_grants(const char* user, char (*db)[SV_MAX_NAME_LEN], char (*table)[SV_MAX_NAME_LEN], unsigned* privs, int max) {
     DB_LOCK_SAFE();

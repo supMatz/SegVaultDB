@@ -295,7 +295,7 @@ static bool save_users(void) {
             char db[3 * SV_MAX_NAME_LEN], tb[3 * SV_MAX_NAME_LEN];
             name_encode(u->g[k].db, db, sizeof(db));
             name_encode(u->g[k].table, tb, sizeof(tb));
-            fprintf(f, "grantx %s %s %s %u\n", u->name, db, tb, u->g[k].privs);
+            fprintf(f, "privs %s %s %s %u\n", u->name, db, tb, u->g[k].privs);   // non "grant…": vedi il caricamento
         }
     }
     // ultima riga: il numero di utenti. Un file troncato si riconosce (senza utenti tutti sarebbero root)
@@ -355,16 +355,19 @@ bool auth_init(const char* data_dir) {
             if (nf >= 5 && strlen(d) == 40) snprintf(u->native, sizeof(u->native), "%.40s", d);
             if (nf == 6) u->flags = fl & UF_ALL;
             u->admin = adm != 0;
-        } else if (!strncmp(line, "grant", 5)) {
-            // "grantx": nomi codificati; "grant" (fino alla 1.5): nomi così come sono, accettati solo se la riga
-            // ha esattamente quattro campi (un nome con spazi la allungherebbe: riga scartata, mai reinterpretata)
-            bool enc = !strncmp(line, "grantx ", 7);
+        } else if (!strncmp(line, "grant", 5) || !strncmp(line, "privs ", 6)) {
+            // "privs" (dalla 1.11): nomi codificati, tutti i 18 permessi. Non comincia per "grant": un binario vecchio
+            // la salta invece di leggerla male, e perde quei permessi (il lato sicuro).
+            // "grantx" (fino alla 1.10): nomi codificati, i 7 permessi storici; "grant" (fino alla 1.5): nomi così
+            // come sono, accettati solo se la riga ha esattamente quattro campi (un nome con spazi la allungherebbe:
+            // riga scartata, mai reinterpretata). Le due righe vecchie si espandono con auth_expand_legacy
+            bool now = line[0] == 'p', enc = now || !strncmp(line, "grantx ", 7);
             char gb[3 * SV_MAX_NAME_LEN], gc[3 * SV_MAX_NAME_LEN];
             int used = 0;
-            if (sscanf(line + (enc ? 7 : 6), "%63s %578s %578s %u%n", a, gb, gc, &pr, &used) != 4) continue;
-            const char* rest = line + (enc ? 7 : 6) + used;
+            if (sscanf(line + (enc && !now ? 7 : 6), "%63s %578s %578s %u%n", a, gb, gc, &pr, &used) != 4) continue;
+            const char* rest = line + (enc && !now ? 7 : 6) + used;
             while (*rest == ' ' || *rest == '\r' || *rest == '\n') rest++;
-            bool ok = !*rest && (pr & ~AUTH_ALL) == 0;
+            bool ok = !*rest && (pr & ~(now ? AUTH_ALL : AUTH_LEGACY_ALL)) == 0;
             if (ok && enc) ok = name_decode(gb, SV_MAX_NAME_LEN) && name_decode(gc, SV_MAX_NAME_LEN);
             else if (ok) ok = strlen(gb) < SV_MAX_NAME_LEN && strlen(gc) < SV_MAX_NAME_LEN;
             if (!ok) {
@@ -379,7 +382,7 @@ bool auth_init(const char* data_dir) {
             u->g = ng;
             sv_strlcpy(ng[u->ng].db, SV_MAX_NAME_LEN, b);
             sv_strlcpy(ng[u->ng].table, SV_MAX_NAME_LEN, c);
-            ng[u->ng].privs = pr & AUTH_ALL;
+            ng[u->ng].privs = now ? pr : auth_expand_legacy(pr);
             u->ng++;
         }
         (void)d;
@@ -547,10 +550,44 @@ static bool any_in_db(const char* user, const char* db) {
 
 bool auth_can_see_db(const char* user, const char* db) { return any_in_db(user, db); }
 
-static const char* const PRIV_NAMES[7] = { "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER" };
+// il permesso bit su qualcosa del database db, anche su una sola tabella (EXECUTE, LOCK TABLES: non riguardano una tabella)
+static bool bit_in_db(const char* user, const char* db, unsigned bit) {
+    User* u = user && user[0] ? find_user(user) : NULL;
+    if (!user || !user[0] || (u && u->admin)) return true;
+    for (int k = 0; u && k < u->ng; k++)
+        if ((u->g[k].privs & bit) && (!strcmp(u->g[k].db, "*") || !strcasecmp(u->g[k].db, db))) return true;
+    return false;
+}
+
+static const char* const PRIV_NAMES[AUTH_NPRIVS] = {
+    "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "EXECUTE", "ALTER ROUTINE", "CREATE ROUTINE",
+    "CREATE VIEW", "SHOW VIEW", "TRIGGER", "INDEX", "REFERENCES", "EVENT", "LOCK TABLES", "CREATE TEMPORARY TABLES"
+};
+
+unsigned auth_legacy_groups(unsigned old) {
+    unsigned p = old & AUTH_LEGACY_ALL;
+    if (p & AUTH_CREATE) p |= AUTH_CREATE_ROUTINE | AUTH_CREATE_VIEW | AUTH_EVENT | AUTH_CREATE_TMP;
+    if (p & AUTH_DROP) p |= AUTH_ALTER_ROUTINE;
+    if (p & AUTH_ALTER) p |= AUTH_INDEX | AUTH_TRIGGER;
+    return p;
+}
+
+unsigned auth_legacy_view(unsigned p) {
+    unsigned v = 0;
+    for (int i = 0; i < 7; i++) if ((p & auth_legacy_groups(1u << i)) == auth_legacy_groups(1u << i)) v |= 1u << i;
+    return v;
+}
+
+unsigned auth_expand_legacy(unsigned old) {
+    unsigned p = auth_legacy_groups(old);
+    if ((old & AUTH_LEGACY_ALL) == AUTH_LEGACY_ALL) return AUTH_ALL;
+    if (p) p |= AUTH_EXECUTE | AUTH_SHOW_VIEW | AUTH_LOCK_TABLES | AUTH_REFERENCES;   // prima bastava un permesso qualsiasi
+    if (old & AUTH_DROP) p |= AUTH_EVENT;                                            // e DROP EVENT voleva DROP
+    return p;
+}
 
 const char* auth_priv_name(unsigned bit) {
-    for (int i = 0; i < 7; i++) if (bit == (1u << i)) return PRIV_NAMES[i];
+    for (int i = 0; i < AUTH_NPRIVS; i++) if (bit == (1u << i)) return PRIV_NAMES[i];
     return "?";
 }
 
@@ -558,7 +595,7 @@ static void privs_text(unsigned p, char* out, size_t n) {
     if ((p & AUTH_ALL) == AUTH_ALL) { snprintf(out, n, "ALL PRIVILEGES"); return; }
     size_t l = 0;
     out[0] = '\0';
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < AUTH_NPRIVS; i++)
         if (p & (1u << i)) l += (size_t)snprintf(out + l, l < n ? n - l : 0, "%s%s", l ? ", " : "", PRIV_NAMES[i]);
     if (!l) snprintf(out, n, "USAGE");
 }
@@ -621,14 +658,33 @@ static bool valid_user_name(const char* s) {
     return true;
 }
 
-// lista di permessi: ALL [PRIVILEGES] | SELECT, INSERT, ...
-static bool priv_list(Cur* c, unsigned* out) {
+// legge le parole di w ("CREATE TEMPORARY TABLES") una per token; se non combaciano tutte non consuma niente
+static bool words(Cur* c, const char* w) {
+    int start = c->i;
+    while (*w) {
+        char one[16];
+        size_t n = strcspn(w, " ");
+        snprintf(one, sizeof(one), "%.*s", (int)n, w);
+        if (!word(c, one)) { c->i = start; return false; }
+        w += n + (w[n] == ' ');
+    }
+    return true;
+}
+
+// lista di permessi: ALL [PRIVILEGES] | SELECT, CREATE VIEW, ..., GRANT OPTION. Vince il nome più lungo che combacia
+// ("CREATE VIEW" prima di "CREATE"); GRANT OPTION non è un bit: accende *option
+static bool priv_list(Cur* c, unsigned* out, bool* option) {
     *out = 0;
     if (word(c, "ALL")) { word(c, "PRIVILEGES"); *out = AUTH_ALL; return true; }
     do {
-        bool found = false;
-        for (int i = 0; i < 7 && !found; i++) if (word(c, PRIV_NAMES[i])) { *out |= 1u << i; found = true; }
-        if (!found) return false;
+        int best = -1, best_end = c->i, start = c->i;
+        for (int i = 0; i < AUTH_NPRIVS; i++) {
+            if (words(c, PRIV_NAMES[i]) && c->i > best_end) { best = i; best_end = c->i; }
+            c->i = start;
+        }
+        if (best >= 0) { *out |= 1u << best; c->i = best_end; }
+        else if (words(c, "GRANT OPTION")) *option = true;
+        else return false;
     } while (tk(c) && tk(c)->type == TOK_COMMA && (c->i++, true));
     return true;
 }
@@ -679,7 +735,7 @@ static void set_grant(User* u, const char* db, const char* table, unsigned add, 
 }
 
 static void grant_rows(QueryResult* r, const User* u) {
-    char line[2 * SV_MAX_NAME_LEN + 260], p[120];
+    char line[2 * SV_MAX_NAME_LEN + 400], p[256];
     if (u->admin) {
         snprintf(line, sizeof(line), "GRANT ALL PRIVILEGES ON *.* TO %s WITH GRANT OPTION", u->name);
         const char* v[1] = { line };
@@ -779,7 +835,7 @@ bool auth_grant(const char* session_user, bool grant, unsigned privs, const char
         return deny(err, errn, "Expected ON *.*, ON db.*, ON db.table or ON table");
     if (strlen(db) >= SV_MAX_NAME_LEN || strlen(table) >= SV_MAX_NAME_LEN) return deny(err, errn, "Database or table name too long");
     if (privs & ~AUTH_ALL) return deny(err, errn, "Unknown privilege");
-    if (!privs && !option) return deny(err, errn, "Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER");
+    if (!privs && !option) return deny(err, errn, "Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION");
     if (!name || !name[0]) return deny(err, errn, grant ? "Expected TO user" : "Expected FROM user");
     User* us = find_user(name);
     if (!us) { snprintf(err, errn, "User '%.63s' does not exist: CREATE USER first", name); return false; }
@@ -891,6 +947,16 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     bool admin = root || auth_is_admin(session_user);
     bool expired = !root && expired_user(session_user);
     char u[SV_MAX_NAME_LEN], pw[256], db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN];
+
+    // LOCK TABLES non fa niente (il motore isola già le transazioni), ma MySQL lo concede solo con LOCK TABLES
+    if (word(&c, "LOCK") && (word(&c, "TABLES") || word(&c, "TABLE")) && !admin
+        && (expired || !bit_in_db(session_user, cur_db ? cur_db : "", AUTH_LOCK_TABLES))) {
+        char m[200];
+        snprintf(m, sizeof(m), "Access denied for user '%.63s': LOCK TABLES on %.63s.*", session_user, cur_db ? cur_db : "");
+        *out = res_err("%s", expired ? EXPIRED_MSG : m);   // shortcut: guarda solo il database corrente, non le tabelle elencate
+        return true;
+    }
+    c.i = 0;
 
     // SHOW USERS | SHOW GRANTS [FOR utente]
     if (word(&c, "SHOW")) {
@@ -1004,7 +1070,7 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     unsigned privs = 0;
     bool option_only = false;
     if (revoke && word(&c, "GRANT")) { if (!word(&c, "OPTION")) { *out = res_err("Expected GRANT OPTION%s", ""); return true; } option_only = true; }
-    else if (!priv_list(&c, &privs)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER%s", ""); return true; }
+    else if (!priv_list(&c, &privs, &option_only)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION%s", ""); return true; }
     if (!word(&c, "ON") || !target(&c, cur_db, db, table)) { *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", ""); return true; }
     if (!word(&c, grant ? "TO" : "FROM") || !name(&c, u, sizeof(u))) { *out = res_err(grant ? "Expected TO user%s" : "Expected FROM user%s", ""); return true; }
     bool with_option = false;
@@ -1098,6 +1164,10 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
             }
             break;
         case NODE_SHOW: case NODE_DESCRIBE:
+            if (stmt->type == NODE_SHOW && !strcmp(stmt->select_stmt.table_name, "CREATE VIEW")) {
+                need(&k, AUTH_SHOW_VIEW, stmt->select_stmt.table_alias);
+                break;
+            }
             if (cur_db && cur_db[0] && !any_in_db(user, cur_db)) {
                 snprintf(err, errn, "Access denied for user '%.63s' to database '%s'", user, cur_db);
                 k.ok = false;
@@ -1113,30 +1183,40 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
             if (!(auth_privs(user, d, "*") & AUTH_DROP)) { snprintf(err, errn, "Access denied for user '%.63s': DROP on %s.*", user, d); k.ok = false; }
             break;
         }
-        case NODE_CREATE_TABLE: need(&k, AUTH_CREATE, stmt->create_table.table_name); break;
-        case NODE_CREATE_VIEW:  need(&k, AUTH_CREATE, stmt->create_view.view_name); break;
+        case NODE_CREATE_TABLE:
+            need(&k, stmt->create_table.temporary ? AUTH_CREATE_TMP : AUTH_CREATE, stmt->create_table.table_name);
+            for (int i = 0; i < stmt->create_table.num_cons; i++)
+                if (stmt->create_table.cons[i].kind == CONS_FOREIGN) need(&k, AUTH_REFERENCES, stmt->create_table.cons[i].ref_table);
+            break;
+        case NODE_CREATE_VIEW:  need(&k, AUTH_CREATE_VIEW, stmt->create_view.view_name); break;
         case NODE_DROP_TABLE:   // DROP TABLE a, b, c: il permesso serve su ognuna (prima solo sulla prima)
             need(&k, AUTH_DROP, stmt->drop_table.table_name);
             for (int i = 0; i < stmt->drop_table.nmore; i++) need(&k, AUTH_DROP, stmt->drop_table.more[i]);
             break;
         case NODE_DROP_VIEW:    need(&k, AUTH_DROP, stmt->drop_view.view_name); break;
         case NODE_TRUNCATE:     need(&k, AUTH_DROP, stmt->delete_stmt.table_name); break;
-        case NODE_ALTER_TABLE:  need(&k, AUTH_ALTER, stmt->alter_table.table_name); break;
-        case NODE_CREATE_INDEX: need(&k, AUTH_ALTER, stmt->create_index.table_name); break;
-        case NODE_DROP_INDEX:   need(&k, AUTH_ALTER, stmt->drop_index.table_name); break;
-        case NODE_CREATE_TRIGGER: need(&k, AUTH_ALTER, stmt->create_trigger.table_name); break;
-        case NODE_DROP_TRIGGER: need(&k, AUTH_ALTER, "*"); break;
-        case NODE_CREATE_PROCEDURE: need(&k, AUTH_CREATE, "*"); break;
+        case NODE_ALTER_TABLE:
+            need(&k, AUTH_ALTER, stmt->alter_table.table_name);
+            for (const ASTNode* a = stmt; a; a = a->chain)
+                if (a->type == NODE_ALTER_TABLE && a->alter_table.has_add && a->alter_table.add->kind == CONS_FOREIGN)
+                    need(&k, AUTH_REFERENCES, a->alter_table.add->ref_table);
+            break;
+        case NODE_CREATE_INDEX: need(&k, AUTH_INDEX, stmt->create_index.table_name); break;
+        case NODE_DROP_INDEX:   need(&k, AUTH_INDEX, stmt->drop_index.table_name); break;
+        case NODE_CREATE_TRIGGER: need(&k, AUTH_TRIGGER, stmt->create_trigger.table_name); break;
+        case NODE_DROP_TRIGGER: need(&k, AUTH_TRIGGER, "*"); break;
+        case NODE_CREATE_PROCEDURE: need(&k, AUTH_CREATE_ROUTINE, "*"); break;
         case NODE_TABLE_MAINT:
             for (int i = 0; i < stmt->maint.ntables; i++)
                 need(&k, strcmp(stmt->maint.op, "CHECK") && strcmp(stmt->maint.op, "ANALYZE") && strcmp(stmt->maint.op, "CHECKSUM")
                          ? AUTH_ALTER : AUTH_SELECT, stmt->maint.tables[i]);
             break;
-        case NODE_DROP_PROCEDURE: need(&k, AUTH_DROP, "*"); break;
-        case NODE_EVENT: need(&k, stmt->event.op == 2 ? AUTH_DROP : AUTH_CREATE, "*"); break;   // P4.1
+        case NODE_DROP_PROCEDURE: need(&k, AUTH_ALTER_ROUTINE, "*"); break;
+        case NODE_EVENT: need(&k, AUTH_EVENT, "*"); break;   // P4.1
         case NODE_CALL:          // le istruzioni della procedura si controllano una per una (auth_hook)
-            if (!cur_db || !cur_db[0] || !any_in_db(user, cur_db)) {
-                snprintf(err, errn, "Access denied for user '%.63s' to database '%s'", user, cur_db ? cur_db : "");
+            if (stmt->call.name[0] == '\x1e') break;   // corpo di un evento (pianificatore): conta EVENT, non EXECUTE
+            if (!cur_db || !cur_db[0] || !bit_in_db(user, cur_db, AUTH_EXECUTE)) {
+                snprintf(err, errn, "Access denied for user '%.63s': EXECUTE on %s.*", user, cur_db ? cur_db : "");
                 k.ok = false;
             }
             break;
