@@ -1326,6 +1326,220 @@ static TxInfo* tx_find(TxInfo* t, int n, uint64_t tx) {
 // tiene, per ogni transazione non ancora conclusa, gli LSN dei suoi record (lista liberata al COMMIT /
 // ABORT); la seconda rifà i record uno alla volta; la terza rilegge su richiesta quelli da annullare.
 
+// ── (P1.24) alberi su disco ritrovati: chi possiede le pagine e quali righe sono cambiate dopo il segno ──
+
+typedef struct { uint64_t* k; uint64_t* v; size_t cap, n; } U64Map;   // chiave 0 = libera
+
+static uint64_t* map_find(const U64Map* m, uint64_t key) {
+    if (!m->cap) return NULL;
+    for (size_t i = (key * 0x9E3779B97F4A7C15ull) & (m->cap - 1);; i = (i + 1) & (m->cap - 1)) {
+        if (m->k[i] == key) return &m->v[i];
+        if (!m->k[i]) return NULL;
+    }
+}
+static bool map_put(U64Map* m, uint64_t key, uint64_t v) {
+    uint64_t* f = map_find(m, key);
+    if (f) { *f = v; return true; }
+    if ((m->n + 1) * 2 > m->cap) {
+        size_t nc = m->cap ? m->cap * 2 : 256;
+        U64Map g = { sv_try_calloc(nc, 8), sv_try_calloc(nc, 8), nc, 0 };
+        if (!g.k || !g.v) { free(g.k); free(g.v); return false; }
+        for (size_t i = 0; i < m->cap; i++) if (m->k[i]) map_put(&g, m->k[i], m->v[i]);
+        free(m->k); free(m->v);
+        *m = g;
+    }
+    size_t i = (key * 0x9E3779B97F4A7C15ull) & (m->cap - 1);
+    while (m->k[i]) i = (i + 1) & (m->cap - 1);
+    m->k[i] = key;
+    m->v[i] = v;
+    m->n++;
+    return true;
+}
+static void map_free(U64Map* m) { free(m->k); free(m->v); memset(m, 0, sizeof(*m)); }
+
+typedef struct { uint32_t root; bool dead; WalTouched* t; int n, cap; int nt; uint32_t tr[SV_MAX_TREES]; } Cand;
+static struct {
+    Catalog* base;                 // catalogo del file com'era al checkpoint (letto al primo segno)
+    bool off;                      // niente da fare (catalogo illeggibile, memoria)
+    Cand* c; int nc, capc;
+    U64Map pages;                  // pagina -> candidata + 1
+    U64Map rids;                   // (pagina << 16 | slot) -> (candidata << 32) | indice in t
+    size_t bytes;
+} g_tk;
+static WalTrees g_trees_out;
+#define TK_MAX_BYTES (64u << 20)
+
+static void cand_kill(Cand* c) {
+    for (int i = 0; i < c->n; i++) free(c->t[i].old);
+    free(c->t);
+    c->t = NULL;
+    c->n = c->cap = 0;
+    c->dead = true;
+}
+static void tk_reset(void) {
+    for (int i = 0; i < g_tk.nc; i++) cand_kill(&g_tk.c[i]);
+    free(g_tk.c);
+    map_free(&g_tk.pages);
+    map_free(&g_tk.rids);
+    catalog_free(g_tk.base);
+    memset(&g_tk, 0, sizeof(g_tk));
+}
+static void tk_off(void) { tk_reset(); g_tk.off = true; }
+
+static TableSchema* base_table(uint32_t root, const char** dbname) {
+    for (int d = 0; g_tk.base && d < g_tk.base->num_databases; d++)
+        for (int t = 0; t < g_tk.base->databases[d].num_tables; t++) {
+            TableSchema* ts = g_tk.base->databases[d].tables[t];
+            if (ts->root_page_id == root && ts->ntrees > 0) { if (dbname) *dbname = g_tk.base->databases[d].name; return ts; }
+        }
+    return NULL;
+}
+static int cand_by_root(uint32_t root) {
+    for (int i = 0; i < g_tk.nc; i++) if (g_tk.c[i].root == root) return i;
+    return -1;
+}
+static int page_owner(uint32_t page) {
+    uint64_t* v = map_find(&g_tk.pages, page);
+    return v ? (int)*v - 1 : -1;
+}
+// la pagina passa alla candidata ci (-1: a un'altra tabella): chi l'aveva prima non può più fidarsi dei suoi rid
+static void page_own(uint32_t page, int ci) {
+    if (!page) return;
+    int o = page_owner(page);
+    if (o == ci) return;
+    if (o >= 0) cand_kill(&g_tk.c[o]);
+    if (ci >= 0 && !map_put(&g_tk.pages, page, (uint64_t)ci + 1)) tk_off();
+}
+// la prima volta che si vede il rid: la riga del checkpoint (old, olen; NULL = nessuna) presa in copia
+static void touch(int ci, uint32_t page, uint16_t slot, const uint8_t* old, uint32_t olen) {
+    Cand* c = &g_tk.c[ci];
+    uint64_t key = ((uint64_t)page << 16) | slot;
+    uint64_t* v = map_find(&g_tk.rids, key);
+    if (v && (int)(*v >> 32) == ci) return;
+    if (c->n == c->cap) {
+        int nc = c->cap ? c->cap * 2 : 64;
+        WalTouched* nt = sv_try_realloc(c->t, sizeof(WalTouched) * (size_t)nc);
+        if (!nt) { cand_kill(c); return; }
+        c->t = nt;
+        c->cap = nc;
+    }
+    uint8_t* cp = NULL;
+    if (old) {
+        if (g_tk.bytes + olen > TK_MAX_BYTES || !(cp = sv_try_malloc(olen ? olen : 1))) { cand_kill(c); return; }
+        memcpy(cp, old, olen);
+        g_tk.bytes += olen;
+    }
+    c->t[c->n] = (WalTouched){ page, slot, olen, cp };
+    if (!map_put(&g_tk.rids, key, ((uint64_t)ci << 32) | (uint32_t)c->n)) { free(cp); cand_kill(c); return; }
+    c->n++;
+}
+static bool touched(int ci, uint32_t page, uint16_t slot) {
+    uint64_t* v = map_find(&g_tk.rids, ((uint64_t)page << 16) | slot);
+    return v && (int)(*v >> 32) == ci;
+}
+
+static void track(const Rec* e, const char* cat_path) {
+    if (g_tk.off) return;
+    if (e->type == LOG_OWNER && e->page == 0) {
+        if (e->dlen < 4) return;
+        uint32_t root = get_u32(e->data);
+        if (!g_tk.base && !(g_tk.base = catalog_load(cat_path))) { tk_off(); return; }
+        if (cand_by_root(root) >= 0 || !base_table(root, NULL)) return;
+        if (g_tk.nc == g_tk.capc) {
+            int nc = g_tk.capc ? g_tk.capc * 2 : 16;
+            Cand* n = sv_try_realloc(g_tk.c, sizeof(Cand) * (size_t)nc);
+            if (!n) { tk_off(); return; }
+            g_tk.c = n;
+            g_tk.capc = nc;
+        }
+        Cand* c = &g_tk.c[g_tk.nc];
+        *c = (Cand){ root, false, NULL, 0, 0, 0, { 0 } };
+        c->nt = (int)(e->dlen / 4) - 1;                        // radici degli alberi al momento del segno
+        if (c->nt > SV_MAX_TREES) c->nt = SV_MAX_TREES;
+        for (int k = 0; k < c->nt; k++) c->tr[k] = get_u32(e->data + 4 + 4 * k);
+        page_own(root, g_tk.nc++);
+        return;
+    }
+    if (!g_tk.nc) return;
+    if (e->type == LOG_OWNER) {
+        if (e->dlen >= 4) page_own(e->page, cand_by_root(get_u32(e->data)));
+        return;
+    }
+    if (e->type == LOG_LINK) {
+        int r = cand_by_root(e->page);
+        if (r >= 0) cand_kill(&g_tk.c[r]);                      // tabella ricreata sulla stessa radice
+        int ci = e->dlen >= 8 ? cand_by_root(get_u32(e->data + 4)) : -1;
+        page_own(e->page, ci);
+        if (ci >= 0 && e->dlen >= 4) page_own(get_u32(e->data), ci);
+        return;
+    }
+    int ci = e->page ? page_owner(e->page) : -1;
+    if (ci < 0 || g_tk.c[ci].dead) return;
+    Cand* c = &g_tk.c[ci];
+    bool has_old = e->old && e->olen > 0;
+    switch (e->type) {
+        case LOG_INSERT: touch(ci, e->page, e->slot, NULL, 0); break;
+        case LOG_DELETE:
+        case LOG_UPDATE:
+            if (!has_old && !touched(ci, e->page, e->slot)) { cand_kill(c); break; }
+            touch(ci, e->page, e->slot, e->old, e->olen);
+            break;
+        case LOG_UPDATE_MOVE: {
+            uint32_t np;
+            uint16_t ns;
+            if (!move_target(e->data, e->dlen, &np, &ns) || page_owner(np) != ci) { cand_kill(c); break; }
+            if (!has_old && !touched(ci, e->page, e->slot)) { cand_kill(c); break; }
+            touch(ci, e->page, e->slot, e->old, e->olen);
+            if (!c->dead) touch(ci, np, ns, NULL, 0);
+            break;
+        }
+        case LOG_CLR:                                            // annulla un record già visto (altrimenti: non si sa)
+            if (!touched(ci, e->page, e->slot)) cand_kill(c);
+            break;
+        default: break;
+    }
+}
+
+// fine del recupero: restano le candidate la cui tabella, nel catalogo finale, è ancora la stessa e senza alberi
+static void tk_finish(Catalog* cat) {
+    int nf = 0;
+    WalTreeFix* fix = g_tk.nc ? sv_try_calloc((size_t)g_tk.nc, sizeof(WalTreeFix)) : NULL;
+    for (int i = 0; fix && i < g_tk.nc; i++) {
+        Cand* c = &g_tk.c[i];
+        const char* dbn = NULL;
+        TableSchema* b = c->dead ? NULL : base_table(c->root, &dbn);
+        TableSchema* f = b ? catalog_get_table(cat ? cat : g_tk.base, dbn, b->name) : NULL;
+        bool same = f && f->root_page_id == b->root_page_id && f->ntrees == 0 && f->num_columns == b->num_columns
+                    && b->ntrees == c->nt;                       // alberi su disco più nuovi del segno: ricostruire
+        for (int k = 0; same && k < c->nt; k++) same = b->tree_root[k] == c->tr[k];
+        for (int k = 0; same && k < b->num_columns; k++)
+            same = f->columns[k].type == b->columns[k].type && strcmp(f->columns[k].name, b->columns[k].name) == 0;
+        if (!same) continue;
+        sv_strlcpy(fix[nf].db, sizeof(fix[nf].db), dbn);
+        fix[nf].base = b;
+        fix[nf].t = c->t;                                        // passa al risultato
+        fix[nf].n = c->n;
+        c->t = NULL;
+        c->n = c->cap = 0;
+        nf++;
+    }
+    if (nf) g_trees_out = (WalTrees){ g_tk.base, fix, nf };
+    else free(fix);
+    if (nf) g_tk.base = NULL;                                    // passa al risultato
+    tk_reset();
+}
+
+const WalTrees* wal_recovery_trees(void) { return g_trees_out.n ? &g_trees_out : NULL; }
+void wal_recovery_trees_free(void) {
+    for (int i = 0; i < g_trees_out.n; i++) {
+        for (int k = 0; k < g_trees_out.fix[i].n; k++) free(g_trees_out.fix[i].t[k].old);
+        free(g_trees_out.fix[i].t);
+    }
+    free(g_trees_out.fix);
+    catalog_free(g_trees_out.base);
+    memset(&g_trees_out, 0, sizeof(g_trees_out));
+}
+
 int wal_recovery(const char* log_path, const char* db_path, const char* cat_path, char* err, size_t errn) {
     err[0] = '\0';
     Catalog* cat = NULL;                 // catalogo del file con i record LOG_CATALOG rifatti (se ce ne sono)
@@ -1344,6 +1558,9 @@ int wal_recovery(const char* log_path, const char* db_path, const char* cat_path
     int64_t nrec = 0;
     g_redo_lsn = lf.ver == 2;
     g_recovered_end = 0;
+    wal_recovery_trees_free();
+    tk_reset();
+    g_tk.off = !cat_path || lf.ver != 2;                         // (P1.24) solo con il catalogo e il log v2
 
     // ── 1. ogni record (CRC): stato delle transazioni, record delle aperte, pagina più alta ──
     int64_t pos = lf.start, log_end = lf.start;
@@ -1445,6 +1662,7 @@ int wal_recovery(const char* log_path, const char* db_path, const char* cat_path
         int64_t nx = 0;
         int r = lf_read_pos(&lf, p2, &e, true, &nx);
         if (r <= 0) { rc = SV_ERR; snprintf(err, errn, "cannot read the transaction log (byte %lld)", (long long)p2); break; }
+        track(&e, cat_path);
         if (is_page_rec(e.type) || e.type == LOG_CLR || e.type == LOG_LINK || e.type == LOG_PAGE_IMAGE) {
             int rr = replay_entry(db_fd, &e);
             if (rr != SV_OK) { rc = rr; snprintf(err, errn, "cannot replay the transaction log (page %u)", e.page); }
@@ -1505,6 +1723,7 @@ int wal_recovery(const char* log_path, const char* db_path, const char* cat_path
     if (db_fd >= 0) sv_close(db_fd);
     // ... e il catalogo con le modifiche dello schema che c'erano solo nel log
     if (rc == SV_OK && cat && catalog_save(cat, cat_path) != SV_OK) { rc = SV_IO_ERROR; snprintf(err, errn, "cannot write the recovered catalog"); }
+    if (rc == SV_OK) tk_finish(cat); else tk_reset();
     catalog_free(cat);
     if (rc != SV_OK) return rc;
     archive_log(log_path);                             // (con i CLR del recupero)

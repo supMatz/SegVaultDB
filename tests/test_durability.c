@@ -1769,6 +1769,103 @@ int main(void) {
             #undef SAME
             #undef TC
         }
+        // P1.24: kill -9 a metà di un carico misto su tabelle con gli alberi. Il recupero ricorda le righe toccate dopo
+        // l'ultimo checkpoint: alla riapertura gli alberi restano in uso (pigri) con le sole righe toccate riapplicate,
+        // e la prima ricerca legge poche pagine (prima: alberi buttati, lettura di tutta la tabella)
+        {
+            #define TK BASE "_kill"
+            #define TK2 BASE "_kill2"
+            #define SAMEK(t, w) (num("SELECT COUNT(*) FROM " t " WHERE " w) == num("SELECT COUNT(*) FROM " t "_scan WHERE " w))
+            sh("rm -rf " TK " " TK2 " && cp -r " TB " " TK);
+            pid_t kp = fork();
+            if (kp == 0) {
+                if (!db_init(TK)) _exit(2);
+                ok("USE d");
+                if (!ok("INSERT INTO big (id, email, pad) VALUES (60001, 'k1@example.com', 'p')") ||
+                    !ok("UPDATE big SET email = 'k2@example.com' WHERE id = 1500") || !ok("DELETE FROM big WHERE id = 1501") ||
+                    !ok("UPDATE big SET pad = REPEAT('m', 300) WHERE id = 2500") ||           // riga più lunga: può cambiare pagina
+                    !ok("UPDATE dupt SET st = 'gone' WHERE id = 9") || !ok("DELETE FROM dupt WHERE id = 10")) _exit(4);
+                ok("BEGIN");                                                              // annullata: niente deve restare
+                ok("INSERT INTO big (id, email, pad) VALUES (60002, 'k3@example.com', 'p')");
+                ok("DELETE FROM big WHERE id = 1503");
+                ok("UPDATE big SET email = 'k4@example.com' WHERE id = 1504");
+                ok("ROLLBACK");
+                // tabella con gli alberi buttata e rifatta con lo stesso nome: gli alberi vecchi non valgono più
+                if (!ok("DROP TABLE ai") || !ok("CREATE TABLE ai (id INT PRIMARY KEY AUTO_INCREMENT, v INT)") ||
+                    !ok("INSERT INTO ai (v) VALUES (7)")) _exit(4);
+                ok("BEGIN");                                                              // in corso al kill
+                ok("INSERT INTO big (id, email, pad) VALUES (60003, 'k5@example.com', 'p')");
+                ok("DELETE FROM big WHERE id = 1505");
+                _exit(0);
+            }
+            int kst;
+            waitpid(kp, &kst, 0);
+            CHECK(WIFEXITED(kst) && WEXITSTATUS(kst) == 0, "mixed writes before kill -9 (status %d)", WIFEXITED(kst) ? WEXITSTATUS(kst) : -1);
+            sh("cp -r " TK " " TK2);
+            CHECK(db_init(TK), "restart after kill -9 over on-disk indexes: %s", db_init_error());
+            ok("USE d");
+            long long k0 = stat_num("buffer_misses");
+            CHECK(num("SELECT id FROM big WHERE id = 15000") == 15000, "primary-key lookup after kill -9");
+            long long k1 = stat_num("buffer_misses");
+            printf("on-disk index: first lookup after kill -9 in a mixed load read %lld pages\n", k1 - k0);
+            CHECK(k1 - k0 <= 4, "first lookup after kill -9 read %lld pages (at most 4)", k1 - k0);
+            #define KILL_CHECKS(what) do { \
+                ok("CREATE OR REPLACE VIEW big_scan AS SELECT id, CONCAT(email, '') AS email FROM big"); \
+                ok("CREATE OR REPLACE VIEW dupt_scan AS SELECT id + 0 AS id, CONCAT(st, '') AS st FROM dupt"); \
+                CHECK(num("SELECT id FROM big WHERE id = 60001") == 60001 && num("SELECT id FROM big WHERE email = 'k1@example.com'") == 60001 && \
+                      num("SELECT id FROM big WHERE email = 'k2@example.com'") == 1500 && num("SELECT COUNT(*) FROM big WHERE email = 'User1500@Example.com'") == 0 && \
+                      num("SELECT COUNT(*) FROM big WHERE id = 1501") == 0 && num("SELECT LENGTH(pad) FROM big WHERE id = 2500") == 300 && \
+                      num("SELECT id FROM big WHERE email = 'User2500@Example.com'") == 2500, "%s: committed writes through the indexes", what); \
+                CHECK(num("SELECT COUNT(*) FROM big WHERE id IN (60002, 60003)") == 0 && num("SELECT id FROM big WHERE id = 1503") == 1503 && \
+                      num("SELECT id FROM big WHERE email = 'User1504@Example.com'") == 1504 && num("SELECT COUNT(*) FROM big WHERE email IN ('k3@example.com', 'k4@example.com', 'k5@example.com')") == 0 && \
+                      num("SELECT id FROM big WHERE id = 1505") == 1505, "%s: rolled-back and unfinished writes absent", what); \
+                CHECK(SAMEK("big", "id BETWEEN 1490 AND 1510") && SAMEK("big", "email = 'k2@example.com'") && SAMEK("big", "id = 2500") && \
+                      SAMEK("dupt", "st = 'gone'") && SAMEK("dupt", "id = 10") && SAMEK("dupt", "st = 'draft'") && \
+                      num("SELECT COUNT(*) FROM big") == num("SELECT COUNT(*) FROM big_scan"), "%s: indexes agree with a full read", what); \
+                CHECK(num("SELECT COUNT(*) FROM ai") == 1 && num("SELECT id FROM ai WHERE v = 7") == 1, "%s: table dropped and created again", what); \
+            } while (0)
+            KILL_CHECKS("after kill -9");
+            CHECK(ok("INSERT INTO big (id, email, pad) VALUES (60004, 'k6@example.com', 'p')") &&
+                  err_has("INSERT INTO big (id, email, pad) VALUES (60005, 'k2@example.com', 'p')", "uplicate"), "writes after the recovery keep uniqueness");
+            db_shutdown();
+            CHECK(db_init(TK), "reopen after the recovered trees are merged");
+            ok("USE d");
+            CHECK(num("SELECT id FROM big WHERE email = 'k6@example.com'") == 60004 && stat_num("in_memory_indexes") == 0, "trees merged at shutdown");
+            KILL_CHECKS("after the merge");
+            db_shutdown();
+            // caduta di corrente a ogni scrittura del recupero stesso: il recupero dopo ha lo stesso risultato
+            int points = 0, rdone = 0, bad = 0;
+            for (int k = 1; k < 400 && !rdone && bad < 3; k++) {
+                sh("rm -rf " TK " && cp -r " TK2 " " TK);
+                remove(POWER_JOURNAL);
+                pid_t pp = fork();
+                if (pp == 0) {
+                    g_power = true;
+                    g_power_at = k;
+                    bool up = db_init(TK);
+                    g_power = false;
+                    _exit(up ? 3 : 5);
+                }
+                int ps;
+                waitpid(pp, &ps, 0);
+                if (WIFEXITED(ps) && WEXITSTATUS(ps) == 3) rdone = 1;
+                power_restore();
+                if (!db_init(TK)) { CHECK(false, "restart after a power cut in the recovery at write %d: %s", k, db_init_error()); bad++; continue; }
+                ok("USE d");
+                int f0 = g_fail;
+                KILL_CHECKS("power cut in the recovery");
+                if (g_fail != f0) { printf("  (at write %d)\n", k); bad++; }
+                db_shutdown();
+                points++;
+            }
+            CHECK(rdone, "the recovery eventually completes without a power cut");
+            printf("on-disk index: power cut in the recovery after kill -9, %d points checked\n", points);
+            sh("rm -rf " TK " " TK2);
+            #undef KILL_CHECKS
+            #undef SAMEK
+            #undef TK2
+            #undef TK
+        }
         // P1.15: coda della catena dal catalogo. Dopo un riavvio la prima scrittura parte dall'ultima pagina nota; la
         // mappa dello spazio libero si completa un po' alla volta, poi lo spazio dei DELETE torna utilizzabile
         {

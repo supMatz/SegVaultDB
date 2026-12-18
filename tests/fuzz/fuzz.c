@@ -641,6 +641,7 @@ static void run_wal(void) {
     FILE* real = stderr;
     if (g_wal_quiet) stderr = g_wal_quiet;
     wal_recovery("fuzz-wal/x.wal", "fuzz-wal/x.db", "fuzz-wal/x.cat", err, sizeof(err));
+    wal_recovery_trees_free();
     stderr = real;
     setrlimit(RLIMIT_FSIZE, &old);
     remove("fuzz-wal/x.wal");

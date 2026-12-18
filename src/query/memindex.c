@@ -1,6 +1,7 @@
 // Indici in memoria (valore -> righe), indici pigri sugli alberi su disco, diario degli indici per ROLLBACK, alberi scritti ai checkpoint
 // Separato da executor.c (CR-M6); tipi e funzioni condivisi in exec_int.h
 #include "exec_int.h"
+#include <stdatomic.h>
 
 // ═════════════════════════════════════════════════════════════════
 //  Indici in memoria
@@ -946,28 +947,104 @@ static bool mi_exists(const char* db, const char* table, const char* col);
 // (base = l'albero, in memoria solo le chiavi cambiate). Senza, la prima scrittura dopo un riavvio faceva costruire
 // ogni altro indice della tabella leggendola tutta (P1.15: 1 678 pagine per 3 scritture e 5 ricerche su 20 000
 // righe). Le pagine dell'albero restano finché un indice le usa (executor_trees_garbage)
-static void trees_adopt(ExecCtx* ctx, TableSchema* ts) {
-    Database* db = catalog_current_db(ctx->catalog);
-    if (!db) return;
+static void trees_adopt_in(ExecCtx* ctx, const char* db, TableSchema* ts) {
     for (int i = 0; i < ts->ntrees; i++) {
         int col = ts->tree_col[i];
         if (col < 0 || col >= ts->num_columns || tree_for(ts, col) < 0) continue;
-        if (mi_exists(db->name, ts->name, ts->columns[col].name)) continue;
-        (void)mi_get_cols(ctx, db->name, ts, &col, 1);          // pigro: nessuna lettura della tabella
+        if (mi_exists(db, ts->name, ts->columns[col].name)) continue;
+        (void)mi_get_cols(ctx, db, ts, &col, 1);                // pigro: nessuna lettura della tabella
+    }
+}
+static void trees_adopt(ExecCtx* ctx, TableSchema* ts) {
+    Database* db = catalog_current_db(ctx->catalog);
+    if (db) trees_adopt_in(ctx, db->name, ts);
+}
+
+// (P1.24) dopo il recupero: gli alberi di base (quelli del checkpoint) tornano indici pigri della tabella ts, poi
+// le righe toccate da allora: via la versione del checkpoint (old), dentro quella di adesso. Le radici vanno tra
+// quelle abbandonate, che restano finché un indice le usa (come alla prima scrittura dopo un riavvio)
+void executor_trees_readopt(ExecCtx* ctx, const char* db, TableSchema* ts, const TableSchema* base,
+                            const WalTouched* t, int n) {
+    ts->ntrees = base->ntrees;
+    memcpy(ts->tree_col, base->tree_col, sizeof(ts->tree_col));
+    memcpy(ts->tree_type, base->tree_type, sizeof(ts->tree_type));
+    memcpy(ts->tree_ci, base->tree_ci, sizeof(ts->tree_ci));
+    memcpy(ts->tree_root, base->tree_root, sizeof(ts->tree_root));
+    memcpy(ts->tree_tabroot, base->tree_tabroot, sizeof(ts->tree_tabroot));
+    memcpy(ts->tree_max, base->tree_max, sizeof(ts->tree_max));
+    memcpy(ts->tree_hasmax, base->tree_hasmax, sizeof(ts->tree_hasmax));
+    g_trees_live++;
+    trees_adopt_in(ctx, db, ts);
+    trees_drop(ts);
+    HeapFile* hf = heap_open_read(ctx->bp, ts->root_page_id, ts->num_pages);
+    if (!hf) { mi_invalidate_table(db, ts->name); return; }
+    for (int i = 0; i < n; i++) {
+        RID rid = { t[i].page, t[i].slot };
+        if (t[i].old) {
+            Tuple* o = tuple_deserialize(t[i].old, t[i].olen, ts);
+            if (!o) { mi_invalidate_table(db, ts->name); break; }
+            mi_on_delete(db, ts, o, rid);
+            tuple_free(o);
+        }
+        Tuple* now = heap_get(hf, rid, ts);
+        if (now) { mi_on_insert(db, ts, now, rid); tuple_free(now); }
+    }
+    free(hf);
+}
+
+// P1.24: dopo un arresto anomalo il recupero rimette gli alberi di una tabella invece di perderli. Il primo cambiamento
+// di una tabella con alberi scrive un segno (LOG_OWNER, pagina 0, dati = radice della tabella); prima di ogni riga su
+// una pagina di una tabella segnata, se la pagina non ha ancora un LSN dopo il segno, un annuncio (LOG_OWNER, pagina,
+// radice): così il recupero sa quali righe sono cambiate da quando gli alberi sono stati scritti (wal_recovery_trees)
+#define OWN_MAX 256
+static struct { uint32_t root; int64_t lsn; } g_own[OWN_MAX];
+static atomic_int g_nown;       // cresce solo col motore in esclusiva; le corsie leggono (acquire)
+
+// dati del segno: [radice][radici degli alberi lasciati]: il recupero li confronta col catalogo su disco, che può
+// essere più nuovo del segno (corrente saltata tra il salvataggio del catalogo e l'accorciamento del log)
+static void owner_mark(ExecCtx* ctx, uint32_t root, const uint32_t* tr, int nt) {
+    int n = atomic_load_explicit(&g_nown, memory_order_relaxed);
+    if (!ctx->wal || !root || n >= OWN_MAX) return;        // pieno: la tabella riparte senza alberi, come prima
+    for (int i = 0; i < n; i++) if (g_own[i].root == root) return;
+    uint32_t d[1 + SV_MAX_TREES] = { root };
+    memcpy(d + 1, tr, sizeof(uint32_t) * (size_t)nt);
+    int64_t lsn;
+    if (wal_write_at(ctx->wal, LOG_OWNER, 0, 0, (SVRID){ 0, 0 }, (const uint8_t*)d, (uint32_t)(4 * (1 + nt)), NULL, 0, &lsn) != SV_OK) return;
+    g_own[n].root = root;
+    g_own[n].lsn = lsn;
+    atomic_store_explicit(&g_nown, n + 1, memory_order_release);
+}
+
+void owner_announce(ExecCtx* ctx, uint32_t root, uint32_t page) {
+    int n = atomic_load_explicit(&g_nown, memory_order_acquire);
+    for (int i = 0; i < n; i++) {
+        if (g_own[i].root != root) continue;
+        if (bp_page_lsn(ctx->bp, page) < g_own[i].lsn)
+            (void)wal_write(ctx->wal, LOG_OWNER, 0, page, (SVRID){ page, 0 }, (const uint8_t*)&root, 4, NULL, 0);
+        return;
     }
 }
 
+// checkpoint: gli alberi appena scritti valgono da qui, i segni di prima no
+void executor_owner_reset(void) { atomic_store_explicit(&g_nown, 0, memory_order_release); }
+
 void trees_on_write(ExecCtx* ctx, TableSchema* ts) {
     bool any = false;
-    if (ts->ntrees) { trees_adopt(ctx, ts); trees_drop(ts); any = true; }
+    uint32_t tr[SV_MAX_TREES];
+    int nt = 0;
+    if (ts->ntrees) { nt = ts->ntrees; memcpy(tr, ts->tree_root, sizeof(uint32_t) * (size_t)nt); trees_adopt(ctx, ts); trees_drop(ts); any = true; }
     // (corsia: la tabella del catalogo non ha alberi, verificato sotto il lock; nessuno li crea mentre scorre)
     if (!g_lane && g_trees_live > 0 && (g_tw_ts != ts || g_tw_gen != g_stmt_gen)) {      // ts copia di lavoro: quella del catalogo
         g_tw_ts = ts;
         g_tw_gen = g_stmt_gen;
         Database* db = catalog_current_db(ctx->catalog);
         TableSchema* c = db ? catalog_get_table(ctx->catalog, db->name, ts->name) : NULL;
-        if (c && c != ts && c->ntrees) { trees_adopt(ctx, c); trees_drop(c); any = true; }
+        if (c && c != ts && c->ntrees) {
+            if (!nt) { nt = c->ntrees; memcpy(tr, c->tree_root, sizeof(uint32_t) * (size_t)nt); }
+            trees_adopt(ctx, c); trees_drop(c); any = true;
+        }
     }
+    if (any) owner_mark(ctx, ts->root_page_id, tr, nt);
     if (any && g_tree_hook) g_tree_hook();
 }
 

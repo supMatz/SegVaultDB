@@ -727,6 +727,16 @@ void bp_note_lsn(BufferPool* bp, uint32_t page_id, int64_t lsn) {
     sv_rw_wrunlock(&pt->latch);
 }
 
+int64_t bp_page_lsn(BufferPool* bp, uint32_t page_id) {
+    if (!bp || !page_id) return 0;
+    BpPart* pt = part_of(bp, page_id);
+    sv_rw_rd(&pt->latch);
+    int idx = part_find(pt, page_id);
+    int64_t lsn = idx >= 0 && pt->frames[idx].page ? (int64_t)pt->frames[idx].page->lsn : 0;
+    sv_rw_rdunlock(&pt->latch);
+    return lsn;
+}
+
 void bp_checkpoint_done(BufferPool* bp) {
     if (!bp) return;
     for (int k = 0; k < bp->nparts; k++) {

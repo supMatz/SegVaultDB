@@ -30,7 +30,7 @@
 #define CLR_REVIVE      2
 #define CLR_REPLACE     3     // (log v2) lo slot vivo riprende la riga data (annullamento di un UPDATE sul posto)
 // pagina nuova di una tabella collegata alla catena: page_id = pagina nuova, data = [pagina
-// precedente: 4 byte] (0 = prima pagina). Le pagine nuove non sono su disco finché non c'è un
+// precedente: 4 byte][radice: 4 byte, P1.24] (0 = prima pagina). Le pagine nuove non sono su disco finché non c'è un
 // checkpoint: dopo una caduta di corrente il recupero le ricrea e le ricollega
 #define LOG_LINK       11
 // immagine intera di una pagina (data = i 4096 byte), scritta e resa durevole prima di scrivere la pagina nel
@@ -44,6 +44,13 @@
 // (P4.4) istante (data = int64, microsecondi UTC), tx = 0: dopo un LOG_CATALOG, per il ripristino a un istante.
 // Anche LOG_COMMIT porta il suo istante nei data (8 byte; vuoto nei log vecchi). Il recupero li ignora
 #define LOG_TIME       14
+// (P1.24) proprietà delle pagine per gli alberi su disco, tx = 0. Due forme:
+//   page = 0:      segno: data = [radice della tabella: 4 byte]; da qui gli alberi della tabella nel catalogo su disco
+//                  non descrivono più le righe (scritto prima del LOG_CATALOG che li toglie)
+//   page = pagina: annuncio: data = [radice: 4 byte]; la pagina è della tabella (prima del primo record di riga
+//                  sulla pagina dopo il segno). Il recupero ne ricava le righe toccate e gli alberi restano buoni
+// Anche LOG_LINK porta la radice dopo la pagina precedente (data = [prev: 4][radice: 4]; 4 byte nei log vecchi)
+#define LOG_OWNER      15
 
 typedef struct {
     uint32_t page_id;
@@ -113,6 +120,14 @@ void wal_note_synced(WAL* wal, int64_t fpos);
 // porta il file dei dati su disco e solo allora elimina il log. SV_OK, oppure un errore (il log resta:
 // nessun dato perso, il prossimo avvio riprova); il motivo in err
 int  wal_recovery(const char* log_path, const char* db_path, const char* cat_path, char* err, size_t errn);
+// (P1.24) alberi su disco ancora buoni dopo il recupero: per ogni tabella segnata (LOG_OWNER) le righe toccate dopo
+// il segno, con la riga che c'era al checkpoint (old NULL = nessuna). L'apertura rimette gli alberi di base (catalogo
+// del file prima dei LOG_CATALOG) come indici pigri e li corregge con quelle righe. NULL = nessuna
+typedef struct { uint32_t page; uint16_t slot; uint32_t olen; uint8_t* old; } WalTouched;
+typedef struct { char db[SV_MAX_NAME_LEN]; const TableSchema* base; WalTouched* t; int n; } WalTreeFix;
+typedef struct { Catalog* base; WalTreeFix* fix; int n; } WalTrees;
+const WalTrees* wal_recovery_trees(void);
+void wal_recovery_trees_free(void);
 // annulla le voci della transazione (dall'offset 'from' del log: ROLLBACK TO; 0 = tutte). Ogni passo
 // è registrato come CLR in wal (con fsync) prima di scrivere le pagine, che poi vanno su disco (fsync):
 // al ritorno con SV_OK l'annullamento è definitivo. Il log va scritto (wal_flush) prima di chiamarla.

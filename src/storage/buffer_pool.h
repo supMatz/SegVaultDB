@@ -82,7 +82,7 @@ typedef struct {
     bool      (*before_write)(void* ctx, Page* const* pages, int n);
     void*     before_write_ctx;
     // pagina nuova di una tabella collegata dopo prev (0 = prima pagina): il WAL la registra (LOG_LINK)
-    void      (*on_link)(void* ctx, uint32_t prev, uint32_t page);
+    void      (*on_link)(void* ctx, uint32_t prev, uint32_t page, uint32_t root);   // root: della tabella (P1.24)
     void*     on_link_ctx;
     // una scrittura o un fsync del file dei dati non è riuscito: le pagine non scritte restano in
     // memoria (mai scartate), il motore smette di accettare modifiche
@@ -137,6 +137,8 @@ int  bp_free_list(BufferPool* bp, uint32_t* out, int max);
 
 // la pagina (se è nella cache) è stata cambiata dal record del log lsn: il suo LSN sale (doppia scrittura e redo)
 void bp_note_lsn(BufferPool* bp, uint32_t page_id, int64_t lsn);
+// LSN della pagina nella cache (0 = non c'è)
+int64_t bp_page_lsn(BufferPool* bp, uint32_t page_id);
 // checkpoint riuscito (tutte le pagine su disco): da qui ogni pagina ha un contenuto da proteggere con l'immagine
 void bp_checkpoint_done(BufferPool* bp);
 

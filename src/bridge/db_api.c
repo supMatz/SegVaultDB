@@ -271,9 +271,10 @@ static bool wal_before_page_write(void* w, Page* const* pages, int n) {
     for (int i = 0; i < n; i++) if (wal_log_page_image((WAL*)w, pages[i]) != SV_OK) return false;
     return wal_flush((WAL*)w) == SV_OK;
 }
-static void wal_on_link(void* w, uint32_t prev, uint32_t page) {
+static void wal_on_link(void* w, uint32_t prev, uint32_t page, uint32_t root) {
     int64_t lsn;
-    if (wal_write_at((WAL*)w, LOG_LINK, 0, page, (SVRID){ page, 0 }, (const uint8_t*)&prev, 4, NULL, 0, &lsn) != SV_OK) return;
+    uint32_t d[2] = { prev, root };
+    if (wal_write_at((WAL*)w, LOG_LINK, 0, page, (SVRID){ page, 0 }, (const uint8_t*)d, 8, NULL, 0, &lsn) != SV_OK) return;
     bp_note_lsn(g_db.bp, page, lsn);
     if (prev) bp_note_lsn(g_db.bp, prev, lsn);
 }
@@ -423,6 +424,7 @@ bool db_init_impl(const char* data_directory) {
         if (g_db.wal) { wal_destroy(g_db.wal); g_db.wal = NULL; }
         free(engine_state_default()->txm); engine_state_default()->txm = NULL;
         catalog_free(engine_state_default()->catalog); engine_state_default()->catalog = NULL;
+        wal_recovery_trees_free();
         sv_close(g_db.db_fd);
         return false;
     }
@@ -445,6 +447,14 @@ bool db_init_impl(const char* data_directory) {
         snprintf(sp, sizeof(sp), "%s" SV_PATH_SEP "segvault.stats", data_directory);
         stats_load(sp);
     }
+    const WalTrees* wt = wal_recovery_trees();          // P1.24: gli alberi su disco ancora buoni dopo il recupero
+    for (int i = 0; wt && i < wt->n; i++) {
+        TableSchema* ts = catalog_get_table(g_db.exec_ctx.catalog, wt->fix[i].db, wt->fix[i].base->name);
+        if (ts && ts->root_page_id == wt->fix[i].base->root_page_id && !ts->ntrees)
+            executor_trees_readopt(&g_db.exec_ctx, wt->fix[i].db, ts, wt->fix[i].base, wt->fix[i].t, wt->fix[i].n);
+    }
+    wal_recovery_trees_free();
+    executor_trees_count(g_db.exec_ctx.catalog);
 
     g_db.initialized = true;
     if (!auth_init(data_directory)) {          // utenti illeggibili: mai "nessun utente" (= tutti root)
@@ -548,6 +558,7 @@ bool do_checkpoint(void) {
     if (wal_flush(g_db.wal) != SV_OK || bp_flush_all(g_db.bp) != SV_OK) return false;
     if (cat_save() != SV_OK) return false;
     catalog_mark_logged(engine_state_default()->catalog);
+    executor_owner_reset();               // P1.24: il catalogo salvato non ha più alberi da ritrovare nel log
     trees_free_garbage();                 // il catalogo salvato non nomina più gli alberi abbandonati
     bp_checkpoint_done(g_db.bp);          // prima di accorciare il log: da qui le pagine vecchie vogliono l'immagine
     uint64_t act[SV_MAX_TRANSACTIONS];

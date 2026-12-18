@@ -505,7 +505,7 @@ static QueryResult* exec_create_table_impl(ExecCtx* ctx, ASTNode* n) {
 // recupero la ricrea vuota anche se non era mai arrivata su disco (P1.11: il DDL non scrive più tutte le pagine)
 int new_root_page(ExecCtx* ctx, uint32_t* pid) {
     if (bp_new_page(ctx->bp, pid) != SV_OK) return SV_FULL;
-    if (ctx->bp->on_link) ctx->bp->on_link(ctx->bp->on_link_ctx, 0, *pid);
+    if (ctx->bp->on_link) ctx->bp->on_link(ctx->bp->on_link_ctx, 0, *pid, *pid);
     bp_unpin(ctx->bp, *pid, true);
     return SV_OK;
 }
@@ -1209,6 +1209,7 @@ void wal_log_ser(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, const T
                         uint8_t* ser, size_t serl) {
     trees_on_write(ctx, ts);                       // gli alberi su disco della tabella non valgono più (P1.6)
     if (!ctx->wal) { free(ser); return; }
+    owner_announce(ctx, ts->root_page_id, rid.page_id);
     row_notify(ctx, type, newt, oldt, ts);
     size_t nl = serl, ol = 0;
     uint8_t* ns = ser ? ser : newt ? tuple_serialize((Tuple*)newt, ts, &nl) : NULL;
@@ -1227,6 +1228,8 @@ static void wal_log(ExecCtx* ctx, uint8_t type, RID rid, const Tuple* newt, cons
 static void wal_log_move(ExecCtx* ctx, RID old_rid, RID new_rid, const Tuple* newt, const Tuple* oldt, TableSchema* ts) {
     trees_on_write(ctx, ts);
     if (!ctx->wal) return;
+    owner_announce(ctx, ts->root_page_id, old_rid.page_id);
+    owner_announce(ctx, ts->root_page_id, new_rid.page_id);
     row_notify(ctx, LOG_UPDATE_MOVE, newt, oldt, ts);
     size_t nl = 0, ol = 0;
     uint8_t* ns = tuple_serialize((Tuple*)newt, ts, &nl);

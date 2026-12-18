@@ -182,6 +182,9 @@ int  executor_trees_garbage(uint32_t** roots);
 int  executor_trees_garbage_pages(uint32_t** pages);   // pagine lasciate dagli aggiornamenti copy-on-write (P1.15)
 void executor_trees_drop_all(Catalog* c);
 void executor_trees_count(Catalog* c);
+void executor_owner_reset(void);   // P1.24: al checkpoint, dopo il salvataggio del catalogo
+void executor_trees_readopt(ExecCtx* ctx, const char* db, TableSchema* ts, const TableSchema* base,
+                            const WalTouched* t, int n);   // P1.24: alberi ritrovati dal recupero
 int  executor_lazy_roots(uint32_t** roots);     // basi su disco degli indici pigri in memoria (P1.15)
 
 // VACUUM FULL: riscrive le righe della tabella in pagine nuove; NULL = fatto (radice e pagine in out_*)

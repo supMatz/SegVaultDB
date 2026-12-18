@@ -776,6 +776,7 @@ int tree_for(const TableSchema* ts, int col);
 void tree_mark_bad(uint32_t root);
 int tree_probe(ExecCtx* x, const char* db, TableSchema* ts, int col, const char* key, RID** r, int* n);
 void trees_on_write(ExecCtx* ctx, TableSchema* ts);
+void owner_announce(ExecCtx* ctx, uint32_t root, uint32_t page);   // P1.24, prima di una riga nel log
 bool tuple_key(const TableSchema* ts, const Tuple* t, const int* cols, int ncols, char* buf, size_t n);
 
 bool infoschema_open(ExecCtx* x, Source* s, const char* table, char* err, size_t errn);

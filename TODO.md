@@ -6,7 +6,7 @@
 P1.23 non ancora in commit). Voci nuove: **P0: 0 · P1: 1 · P2: 0 · P3: 4 · P4: 7** (P1.25; P3.17–P3.20;
 P4.25–P4.31). Punti "Review 2026-12-12" aggiunti a P1.23, P4.5, P4.6. Matrice e piano in tre release in testa a P4.
 2026-12-17: P3.17 chiusa (`db_session_rw.c`), `make check-sizes` di nuovo verde; P1.23 spuntata; stessa tabella: le corsie prendono IX + una striscia di mutex, `writers_4` 147 k op/s = 7,7× SQLite, 1,13× un writer.
-2026-12-18: P1.25 chiusa, `writers_4` 300 k op/s = 2,2× un writer, 15× SQLite.
+2026-12-18: P1.25 chiusa, `writers_4` 300 k op/s = 2,2× un writer, 15× SQLite. P1.24 chiusa: gli alberi su disco sopravvivono a `kill -9`.
 
 **1.11.0** (18 dicembre): note in `docs/release-notes-v1.11.0.md` (P4.26, P4.28, P4.29, P4.30, P4.31 chiuse; P3.19).
 **1.10.0** (17 dicembre): note in `docs/release-notes-v1.10.0.md` (P1.14, P1.15, P1.23, P4.4 chiuse; P3.17).
@@ -71,8 +71,8 @@ parallelo, C alla fine.
 - [x] **P1.15** alberi degli indici aggiornati dalle scritture (2026-12-12: il checkpoint fonde l'overlay nell'albero
       copy-on-write, 17 pagine scritte invece di ricostruire; intervalli, `ORDER BY … LIMIT` e `MIN` / `MAX` usano
       l'albero anche dopo le scritture, anche su testi e date)
-- [ ] **P1.24** dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono: la prima
-      query le legge per intero (nuova, resto di P1.15)
+- [x] **P1.24** dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint restano: il recupero
+      rifà l'overlay dal log, la prima ricerca dopo `kill -9` legge 2 pagine (2026-12-18)
 - [x] **P1.14** esecuzione in streaming anche per join, ordinamenti e raggruppamenti grandi (join verso aggregati e
       LIMIT, `ORDER BY … LIMIT` senza indice fatti il 2026-12-05; `ORDER BY` senza LIMIT a ordinamento esterno il 2026-12-11,
       finestre e lettura condivisa del buffer pool il 2026-12-12; resta aperto solo il join su disco a partizioni)
@@ -385,7 +385,7 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     **Resta fuori, in P1.24:** dopo un arresto non pulito le tabelle scritte dall'ultimo checkpoint ripartono senza
     alberi (risultati giusti, prima query con una lettura completa).
 
-- [ ] **P1.24 `[ENGINE]` Dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono** — `[code]` · **Size:** `L` · **Deps:** `P1.15`
+- [x] **P1.24 `[ENGINE]` Dopo un arresto non pulito gli alberi delle tabelle scritte dall'ultimo checkpoint si perdono** — `[code]` · **Size:** `L` · **Deps:** `P1.15`
   - **Dove:** `src/bridge/db_api.c` (`on_trees_dropped`: il delta del catalogo scritto alla prima scrittura toglie gli
     alberi della tabella), `src/tx/wal.c` (recupero), `src/query/memindex.c` (overlay).
   - **Perché:** al recupero si riapplica quel delta, quindi la tabella torna senza alberi e la prima query la legge per
@@ -396,6 +396,15 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
     DELETE / UPDATE). Le immagini "prima" ci sono già per togliere le chiavi vecchie.
   - **Fatto quando:** dopo `kill -9` a metà di un carico misto, la prima ricerca per chiave su una tabella scritta legge
     ≤ 4 pagine; caduta di corrente a ogni scrittura del recupero.
+  - **Fatto (2026-12-18):** la prima scrittura dopo un checkpoint su una tabella con alberi scrive un segno
+    (`LOG_OWNER` pagina 0: radice della tabella + radici degli alberi) e, per ogni pagina toccata la prima volta, un
+    annuncio (`LOG_OWNER` pagina); `LOG_LINK` porta anche la radice. Al recupero `wal.c` (`track` / `tk_finish`)
+    raccoglie le righe toccate per tabella e tiene la tabella solo se il catalogo su disco ha ancora gli stessi alberi
+    del segno (corrente saltata tra salvataggio del catalogo e accorciamento del log: si ricostruisce, come prima);
+    `executor_trees_readopt` (`memindex.c`) riparte dagli alberi e riapplica le righe (immagine "prima" → via, riga
+    attuale → dentro). Test in `tests/test_durability.c`: carico misto con rollback, DROP/CREATE e transazione aperta,
+    `kill -9`, prima ricerca 2 pagine; stesso confronto con la lettura completa dopo un altro checkpoint e a ogni
+    caduta di corrente del recupero (16 punti). `make test` verde, 1253/1253 durability.
 
 - [x] **P1.14 `[PERF]` The executor materialises every row it reads; results are fully built before they are sent**
   - **2026-12-05, join in pipeline:** ogni combinazione passa subito al passo dopo e alla fine a un "pozzo" (`JoinSink`

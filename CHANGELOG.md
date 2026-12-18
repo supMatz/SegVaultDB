@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Dopo un arresto non pulito (`kill -9`, corrente) le tabelle scritte dall'ultimo checkpoint tengono gli indici su
+  disco: il recupero rifà dal log le righe cambiate, la prima ricerca per chiave legge 2 pagine invece di tutta la
+  tabella (P1.24).
 - Più scrittori sulla stessa tabella (UPDATE di una riga in autocommit) scalano: 4 connessioni fanno 300 k op/s,
   2,2× una sola (prima 1,13×). Il ritardo del commit di gruppo contava anche le corsie in fila sulla tabella e così
   ognuna aspettava sempre tutto il ritardo (P1.25).

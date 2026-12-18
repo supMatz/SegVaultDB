@@ -292,7 +292,9 @@ bool db_restore_at_impl(const char* dir, const char* when, char* err, size_t err
     if (ok && sv_replace_file(pitr, log_p) != 0) { ok = false; snprintf(err, errn, "cannot put the rebuilt transaction log in place"); }
     if (ok) {
         char rerr[400] = "";
-        if (wal_recovery(log_p, db_p, cat_p, rerr, sizeof(rerr)) != SV_OK) {
+        int rrc = wal_recovery(log_p, db_p, cat_p, rerr, sizeof(rerr));
+        wal_recovery_trees_free();                        // alberi già tolti dal catalogo: nulla da riprendere
+        if (rrc != SV_OK) {
             ok = false;
             snprintf(err, errn, "recovery of the rebuilt log failed: %.300s", rerr[0] ? rerr : "I/O error");
         }

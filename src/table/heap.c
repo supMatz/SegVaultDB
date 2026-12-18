@@ -430,7 +430,8 @@ int heap_insert_keep(HeapFile* hf, Tuple* t, TableSchema* schema, RID* out_rid, 
     page_set_next(p, 0);
     // nel log prima dei collegamenti: se la pagina o il puntatore non arrivano su disco (caduta di
     // corrente prima di un checkpoint), il recupero li ricrea (LOG_LINK)
-    if (hf->bp->on_link) hf->bp->on_link(hf->bp->on_link_ctx, hf->root_page_id ? hf->last_page_id : 0, new_pid);
+    if (hf->bp->on_link) hf->bp->on_link(hf->bp->on_link_ctx, hf->root_page_id ? hf->last_page_id : 0, new_pid,
+                                         hf->root_page_id ? hf->root_page_id : new_pid);
 
     // la pagina nuova e il collegamento restano nella cache come le altre: il record LOG_LINK (scritto sopra)
     // li fa ricreare dal recupero se non arrivano su disco (prima: due scritture di pagina in più ogni volta)
