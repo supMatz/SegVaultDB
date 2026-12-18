@@ -1851,7 +1851,7 @@ static bool pst_create(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
                 expect(ps, TOK_RPAREN);
                 break;
             }
-            if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
+            parse_index_opts(ps, &n->create_index.invisible);
             if (ncols > 0) copy_text(ps, n->create_index.col_name, sizeof(n->create_index.col_name), cols[0]);
             if (ncols > 0 && ps->result->success) {
                 n->create_index.cols = sv_calloc((size_t)ncols, sizeof(*n->create_index.cols));

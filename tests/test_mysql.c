@@ -729,6 +729,37 @@ int main(void) {
         t(q, "2");
     }
 
+    // P4.26: più opzioni di tabella, indici INVISIBLE, RENAME INDEX, ALTER INDEX, ADD INDEX su più colonne
+    t("CREATE TABLE vis (id INT PRIMARY KEY, a INT, b INT, KEY kb (b) INVISIBLE)", "OK:0");
+    t("ALTER TABLE vis ENGINE=InnoDB ROW_FORMAT=DYNAMIC", "OK:0");
+    t("ALTER TABLE vis ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci", "OK:0");
+    t("INSERT INTO vis VALUES (1,1,1),(2,2,2),(3,3,3)", "OK:3");
+    t("ALTER TABLE vis ADD INDEX ab (a, b) INVISIBLE", "OK:0");
+    t("SELECT INDEX_NAME, SEQ_IN_INDEX, IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis' ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+      "PRIMARY|1|YES;ab|1|NO;ab|2|NO;kb|1|NO");
+    t("EXPLAIN SELECT * FROM vis WHERE a = 2", "1|Table scan|vis (about 3 rows)|3;2|Filter|WHERE a = 2 (on vis, before the joins)|1;3|Projection|id, a, b|1");
+    t("ALTER TABLE vis ALTER INDEX ab VISIBLE", "OK:0");
+    t("EXPLAIN SELECT * FROM vis WHERE a = 2", "1|Index lookup|vis using vis.a (in-memory index)|1;2|Filter|WHERE a = 2 (on vis, before the joins)|1;3|Projection|id, a, b|1");
+    t("ALTER TABLE vis ALTER INDEX ab INVISIBLE", "OK:0");
+    t("EXPLAIN SELECT * FROM vis WHERE a = 2", "1|Table scan|vis (about 3 rows)|3;2|Filter|WHERE a = 2 (on vis, before the joins)|1;3|Projection|id, a, b|1");
+    t("SELECT id FROM vis WHERE a = 2", "2");
+    t("ALTER TABLE vis ALTER INDEX ab VISIBLE", "OK:0");
+    t("ALTER TABLE vis RENAME INDEX ab TO ab2", "OK:0");
+    t("ALTER TABLE vis RENAME KEY ab2 TO kb", "ERR:already exists");
+    t("ALTER TABLE vis RENAME INDEX nope TO x", "ERR:Index not found");
+    t("ALTER TABLE vis ALTER INDEX PRIMARY INVISIBLE", "ERR:cannot be invisible");
+    t("ALTER TABLE vis ALTER INDEX kb HIDDEN", "ERR:Expected VISIBLE or INVISIBLE");
+    t("SHOW CREATE TABLE vis", "vis|CREATE TABLE `vis` (\n  `id` int NOT NULL,\n  `a` int,\n  `b` int,\n  PRIMARY KEY (`id`),\n"
+      "  KEY `kb` (`b`) /*!80000 INVISIBLE */,\n  KEY `ab2` (`a`, `b`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    // la visibilità resta dopo il riavvio (catalogo v10) e SHOW CREATE TABLE si rilegge uguale
+    db_shutdown();
+    if (!db_init(dir)) { printf("re-init failed\n"); return 1; }
+    t("USE wp", "OK:0");
+    t("SELECT INDEX_NAME, IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis' AND SEQ_IN_INDEX=1 ORDER BY INDEX_NAME",
+      "PRIMARY|YES;ab2|YES;kb|NO");
+    t("CREATE TABLE vis2 (id INT, b INT, KEY kb (b) /*!80000 INVISIBLE */)", "OK:0");
+    t("SELECT IS_VISIBLE FROM information_schema.STATISTICS WHERE TABLE_NAME='vis2'", "NO");
+
     db_shutdown();
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

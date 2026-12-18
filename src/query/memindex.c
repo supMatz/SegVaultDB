@@ -525,7 +525,7 @@ static bool mi_range_locked(MemIndex* ix, bool numeric, const EvalVal* lo, const
 bool col_is_indexed(const TableSchema* ts, int ci) {
     if (ts->columns[ci].primary_key || ts->columns[ci].auto_increment || ts->columns[ci].unique) return true;
     for (int i = 0; i < ts->num_indexes; i++)          // (SPATIAL: R-tree a parte, spatial_index.c)
-        if (ts->indexes[i].fulltext != 2 && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return true;
+        if (ts->indexes[i].fulltext != 2 && !ts->indexes[i].invisible && !strcasecmp(ts->indexes[i].col_name, ts->columns[ci].name)) return true;
     for (int i = 0; i < ts->num_constraints; i++) {
         const Constraint* c = &ts->constraints[i];
         // (le chiavi esterne hanno un indice solo per i controlli di integrità, come in PostgreSQL:

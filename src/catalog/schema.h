@@ -64,7 +64,8 @@ typedef struct {
     uint32_t root_page_id;     // Prima pagina del B+Tree di questo indice
     // ── dal formato v5: tutte le colonne (col_name è la prima, quella usata per cercare) ──
     uint8_t  ncols;            // 0 = solo col_name (cataloghi precedenti)
-    uint8_t  fulltext;         // FULLTEXT KEY
+    uint8_t  fulltext;         // FULLTEXT KEY (1), SPATIAL (2)
+    bool     invisible;        // INVISIBLE: il planner non lo usa, i vincoli sì (su disco: bit 0x80 di fulltext, v10)
     char     cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];   // (P3.12: 16 come MySQL; nei cataloghi v5-v7 erano 8)
 } Index;
 

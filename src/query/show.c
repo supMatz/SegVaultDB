@@ -55,6 +55,7 @@ static void tb_indexes(TBuf* b, const TableSchema* t, const char* ind) {
         int nc = ix->ncols > 0 ? ix->ncols : 1;
         for (int k = 0; k < nc; k++) tb_add(b, "%s`%s`", k ? ", " : "", ix->ncols > 0 ? ix->cols[k] : ix->col_name);
         svsb_putc(b, ')');
+        if (ix->invisible) tb_add(b, " /*!80000 INVISIBLE */");
     }
 }
 

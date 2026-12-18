@@ -153,13 +153,18 @@ static ConstraintDef* new_cons(ParserState* ps, ASTNode* n) {
     return c;
 }
 
-// USING BTREE | HASH e altre opzioni d'indice di MySQL (KEY_BLOCK_SIZE = n, COMMENT 'x', VISIBLE)
-static void skip_index_using(ParserState* ps) {
+// USING BTREE | HASH e altre opzioni d'indice di MySQL (KEY_BLOCK_SIZE = n, COMMENT 'x', [IN]VISIBLE);
+// invisible NULL: [IN]VISIBLE accettato e ignorato (vincoli PRIMARY KEY / UNIQUE)
+void parse_index_opts(ParserState* ps, bool* invisible) {
     for (;;) {
         if (ident_is(ps, "USING")) { consume(ps); consume(ps); continue; }
         if (ident_is(ps, "KEY_BLOCK_SIZE")) { consume(ps); match(ps, TOK_EQ); consume(ps); continue; }
         if (ident_is(ps, "COMMENT") && next_is(ps, 1, TOK_STRING)) { consume(ps); consume(ps); continue; }
-        if (ident_is(ps, "VISIBLE") || ident_is(ps, "INVISIBLE")) { consume(ps); continue; }
+        if (ident_is(ps, "VISIBLE") || ident_is(ps, "INVISIBLE")) {
+            if (invisible) *invisible = ident_is(ps, "INVISIBLE");
+            consume(ps);
+            continue;
+        }
         return;
     }
 }
@@ -170,9 +175,9 @@ static bool parse_table_constraint(ParserState* ps, ConstraintDef* c) {
         consume(ps);
         expect(ps, TOK_KEY);
         c->kind = CONS_PRIMARY;
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
         c->ncols = parse_name_list(ps, c->cols, SV_MAX_KEY_COLS);
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
     } else if (ident_is(ps, "UNIQUE")) {
         consume(ps);
         if (peek(ps).type == TOK_KEY || peek(ps).type == TOK_INDEX) consume(ps);
@@ -181,9 +186,9 @@ static bool parse_table_constraint(ParserState* ps, ConstraintDef* c) {
             if (!c->name[0]) copy_text(ps, c->name, sizeof(c->name), nm.text);
         }
         c->kind = CONS_UNIQUE;
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
         c->ncols = parse_name_list(ps, c->cols, SV_MAX_KEY_COLS);
-        skip_index_using(ps);
+        parse_index_opts(ps, NULL);
     } else if (ident_is(ps, "FOREIGN")) {
         consume(ps);
         expect(ps, TOK_KEY);
@@ -579,9 +584,9 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
                 return;
             }
             if (peek(ps).type == TOK_IDENTIFIER && !ident_is(ps, "USING")) { Token nm = consume(ps); copy_text(ps, k->name, sizeof(k->name), nm.text); }
-            skip_index_using(ps);
+            parse_index_opts(ps, &k->invisible);
             k->ncols = parse_name_list(ps, k->cols, SV_MAX_KEY_COLS);
-            skip_index_using(ps);
+            parse_index_opts(ps, &k->invisible);
             k->fulltext = fulltext ? 1 : spatial ? 2 : 0;    // SPATIAL: R-tree in memoria (spatial_index.c)
             if (!ps->result->success) return;
             continue;
@@ -1192,7 +1197,22 @@ static bool parse_alter_table_option(ParserState* ps, ASTNode* n) {
 }
 
 void parse_alter_op(ParserState* ps, ASTNode* n) {
-            if (parse_alter_table_option(ps, n)) return;
+            if (parse_alter_table_option(ps, n)) {        // ENGINE=InnoDB ROW_FORMAT=DYNAMIC ...: più opzioni senza virgola
+                while (ps->result->success && parse_alter_table_option(ps, n)) ;
+                return;
+            }
+            // ALTER {INDEX | KEY} nome {VISIBLE | INVISIBLE}
+            if (peek(ps).type == TOK_ALTER && (next_is(ps, 1, TOK_INDEX) || next_is(ps, 1, TOK_KEY))) {
+                consume(ps);
+                consume(ps);
+                Token in = consume(ps);
+                if (in.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the index name", in); return; }
+                if (!ident_is(ps, "VISIBLE") && !ident_is(ps, "INVISIBLE")) { parse_fail(ps, "Expected VISIBLE or INVISIBLE", peek(ps)); return; }
+                n->alter_table.index_vis = ident_is(ps, "INVISIBLE") ? 2 : 1;
+                consume(ps);
+                copy_text(ps, n->alter_table.index_from, sizeof(n->alter_table.index_from), in.text);
+                return;
+            }
             // ALTER TABLE t DISABLE / ENABLE KEYS (ogni tabella di un dump di mysqldump): in MySQL vale solo per MyISAM,
             // InnoDB lo ignora; qui nessun effetto (gli indici si aggiornano a ogni riga)
             if ((ident_is(ps, "DISABLE") || ident_is(ps, "ENABLE")) && peek2_ident(ps, "KEYS")) {
@@ -1238,6 +1258,15 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                 if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new column name after TO", b); return; }
                 copy_text(ps, n->alter_table.rename_from, sizeof(n->alter_table.rename_from), a.text);
                 copy_text(ps, n->alter_table.rename_to, sizeof(n->alter_table.rename_to), b.text);
+            } else if (ps->tokens->tokens[ps->pos - 1].type == TOK_RENAME && (peek(ps).type == TOK_INDEX || peek(ps).type == TOK_KEY)) {
+                consume(ps);                                                   // RENAME {INDEX | KEY} a TO b
+                Token a = consume(ps);
+                if (a.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the index name", a); return; }
+                if (!expect(ps, TOK_TO)) return;
+                Token b = consume(ps);
+                if (b.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the new index name after TO", b); return; }
+                copy_text(ps, n->alter_table.index_from, sizeof(n->alter_table.index_from), a.text);
+                copy_text(ps, n->alter_table.index_to, sizeof(n->alter_table.index_to), b.text);
             } else if (ps->tokens->tokens[ps->pos - 1].type == TOK_RENAME) {
                 expect(ps, TOK_TO);
                 Token nn = consume(ps);
@@ -1253,22 +1282,25 @@ void parse_alter_op(ParserState* ps, ASTNode* n) {
                     else consume(ps);
                     char iname[SV_MAX_NAME_LEN] = "";
                     if (peek(ps).type == TOK_IDENTIFIER) copy_text(ps, iname, sizeof(iname), consume(ps).text);
-                    if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' and the index columns", peek(ps)); return; }
-                    Token c0 = consume(ps);
-                    if (c0.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name in the index", c0); return; }
-                    while (peek(ps).type != TOK_RPAREN && peek(ps).type != TOK_EOF) consume(ps);    // altre colonne, prefissi, ASC / DESC
-                    match(ps, TOK_RPAREN);
-                    if (ident_is(ps, "USING")) { consume(ps); consume(ps); }
+                    parse_index_opts(ps, NULL);                                    // USING BTREE prima delle colonne
+                    char cols[SV_MAX_KEY_COLS][SV_MAX_NAME_LEN];
+                    int ncols = parse_name_list(ps, cols, SV_MAX_KEY_COLS);       // tutte le colonne (prima solo la prima)
+                    if (!ps->result->success) return;
                     ASTNode* ix = sv_calloc(1, sizeof(ASTNode));
                     if (!ix) { parse_fail(ps, "Out of memory", peek(ps)); return; }
                     ix->type = NODE_CREATE_INDEX;
-                    if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, c0.text);
+                    n->chain = ix;                                                 // liberato con n anche se le opzioni falliscono
+                    n->alter_table.noop = true;
+                    parse_index_opts(ps, &ix->create_index.invisible);
+                    if (!iname[0]) snprintf(iname, sizeof(iname), "%.24s_%.24s_index", n->alter_table.table_name, cols[0]);
                     sv_strlcpy(ix->create_index.index_name, sizeof(ix->create_index.index_name), iname);
                     sv_strlcpy(ix->create_index.table_name, sizeof(ix->create_index.table_name), n->alter_table.table_name);
-                    copy_text(ps, ix->create_index.col_name, sizeof(ix->create_index.col_name), c0.text);
+                    sv_strlcpy(ix->create_index.col_name, sizeof(ix->create_index.col_name), cols[0]);
+                    ix->create_index.cols = sv_calloc((size_t)ncols, sizeof(*ix->create_index.cols));
+                    if (!ix->create_index.cols) { parse_fail(ps, "Out of memory", peek(ps)); return; }
+                    for (int k = 0; k < ncols; k++) sv_strlcpy(ix->create_index.cols[k], sizeof(ix->create_index.cols[k]), cols[k]);
+                    ix->create_index.ncols = ncols;
                     ix->create_index.fulltext = kind;
-                    n->alter_table.noop = true;
-                    n->chain = ix;
                     return;
                 }
                 if (ident_is(ps, "COLUMN") || (peek(ps).type == TOK_IDENTIFIER && !ident_is(ps, "CONSTRAINT") &&

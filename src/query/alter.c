@@ -562,6 +562,37 @@ static const char* alter_table_collation(ExecCtx* ctx, Database* db, TableSchema
     return fail;
 }
 
+// RENAME {INDEX | KEY} a TO b, ALTER INDEX a {VISIBLE | INVISIBLE} (P4.26)
+static QueryResult* alter_index(Database* db, TableSchema* ts, ASTNode* n) {
+    const char* from = n->alter_table.index_from;
+    const char* to = n->alter_table.index_to;
+    Index* ix = NULL;
+    Constraint* uc = NULL;
+    for (int i = 0; i < ts->num_indexes && !ix; i++) if (!strcasecmp(ts->indexes[i].name, from)) ix = &ts->indexes[i];
+    for (int k = 0; k < ts->num_constraints && !ix && !uc; k++)
+        if ((ts->constraints[k].kind == CONS_UNIQUE || ts->constraints[k].kind == CONS_PRIMARY) && !strcasecmp(ts->constraints[k].name, from))
+            uc = &ts->constraints[k];
+    if (!ix && !uc && !strcasecmp(from, "PRIMARY") && n->alter_table.index_vis) return result_error_msg("A PRIMARY KEY cannot be invisible");
+    if (!ix && !uc) return result_error_msg("Index not found");
+    if (n->alter_table.index_vis) {
+        // shortcut: UNIQUE e PRIMARY KEY restano sempre visibili (MySQL nasconde anche UNIQUE), finché serve a qualcuno
+        if (!ix) return result_error_msg("A PRIMARY KEY or UNIQUE index cannot be invisible");
+        ix->invisible = n->alter_table.index_vis == 2;
+    } else {
+        if (!sv_name_ok(to)) return bad_name_error("index");
+        if (uc && uc->kind == CONS_PRIMARY) return result_error_msg("The PRIMARY KEY cannot be renamed");
+        for (int i = 0; i < ts->num_indexes; i++)
+            if (&ts->indexes[i] != ix && !strcasecmp(ts->indexes[i].name, to)) return result_error_msg("An index with the new name already exists");
+        for (int k = 0; k < ts->num_constraints; k++)
+            if (&ts->constraints[k] != uc && ts->constraints[k].name[0] && !strcasecmp(ts->constraints[k].name, to))
+                return result_error_msg("An index with the new name already exists");
+        if (ix) sv_strlcpy(ix->name, sizeof(ix->name), to);
+        else sv_strlcpy(uc->name, sizeof(uc->name), to);
+    }
+    mi_invalidate_table(db->name, ts->name);           // anche gli indici spaziali: il planner li rilegge
+    return result_ok_msg(0);
+}
+
 QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
     Database* db = catalog_current_db(ctx->catalog);
     if (!db) return result_error_msg("No database selected");
@@ -570,6 +601,7 @@ QueryResult* exec_alter_table(ExecCtx* ctx, ASTNode* n) {
     if (n->alter_table.add_column || n->alter_table.drop_column[0] || n->alter_table.rename_from[0])
         return alter_column(ctx, db, ts, n);
     if (n->alter_table.alter_kind) return alter_column_attr(ctx, db, ts, n);
+    if (n->alter_table.index_from[0]) return alter_index(db, ts, n);
     if (n->alter_table.table_opts) {                     // COMMENT / AUTO_INCREMENT / COLLATE (le altre senza effetto)
         if (n->alter_table.opt_collation[0]) {
             char msg[300];
