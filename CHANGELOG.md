@@ -1,6 +1,14 @@
 # Changelog
 
 ## Non rilasciato
+
+## 1.10.0 — 2026-12-18
+
+Release notes: [docs/release-notes-v1.10.0.md](docs/release-notes-v1.10.0.md). Corsie di scrittura (4 scrittori su
+tabelle diverse 3,2× uno), letture parallele che scalano, indici su disco aggiornati dal checkpoint, binlog e replica
+MySQL, ripristino a un istante, `ORDER BY` / funzioni finestra / JOIN a memoria costante. Formati su disco invariati:
+una cartella della 1.9.x si apre così com'è.
+
 - **Dump con tabelle partizionate** (P4.25): `CREATE TABLE … PARTITION BY HASH|KEY|RANGE|LIST …`, anche dentro
   `/*!50100 … */` come lo scrive mysqldump, ora si importa. Le righe stanno in un'unica tabella e `SHOW WARNINGS` riporta
   l'avviso 1478 "Partitioning is ignored". `ALTER TABLE … ADD|DROP PARTITION` resta un errore.
@@ -15,13 +23,6 @@
   anche `src/query`, `src/server` e `src/index`, e il job `analyze` ora blocca la CI; i falsi positivi verificati sono
   elencati in `.cppcheck-suppressions` con il motivo. Il workflow di release esegue `make check-sizes test-asan
   test-tsan` prima di costruire gli asset.
-
-## 1.10.0 — 2026-12-17
-
-Release notes: [docs/release-notes-v1.10.0.md](docs/release-notes-v1.10.0.md). Corsie di scrittura (4 scrittori su
-tabelle diverse 3,2× uno), letture parallele che scalano, indici su disco aggiornati dal checkpoint, binlog e replica
-MySQL, ripristino a un istante, `ORDER BY` / funzioni finestra / JOIN a memoria costante. Formati su disco invariati:
-una cartella della 1.9.x si apre così com'è.
 
 - **`db_api.c` diviso** (P3.17): le vie di lettura delle sessioni, le corsie di scrittura e le prepared in lettura
   passano in `src/bridge/db_session_rw.c`; `db_api.c` scende da 3 203 a 2 767 righe e `make check-sizes` (passo
