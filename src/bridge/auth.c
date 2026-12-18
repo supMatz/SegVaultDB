@@ -255,10 +255,13 @@ static bool random_salt(char out[33]) {
 // ── archivio degli utenti ───────────────────────────────────────
 
 typedef struct { char db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN]; unsigned privs; } Grant;   // P3.12: nomi fino a 64 caratteri UTF-8
+// P4.29: permessi su singole colonne (GRANT SELECT (a, b) ON db.t): lista a parte, le grant su tabella non cambiano
+typedef struct { char db[SV_MAX_NAME_LEN], table[SV_MAX_NAME_LEN], col[SV_MAX_NAME_LEN]; unsigned privs; } ColGrant;
+#define AUTH_COL_PRIVS (AUTH_SELECT | AUTH_INSERT | AUTH_UPDATE | AUTH_REFERENCES)
 // native: SHA1(SHA1(password)) in esadecimale, per il login col protocollo MySQL (mysql_native_password)
 // sha2: SHA256(SHA256(password)) per l'accesso veloce di caching_sha2_password, SOLO in memoria (come MySQL:
 // si riempie a ogni verifica riuscita della password in chiaro e si svuota al riavvio)
-typedef struct { char name[64], salt[33], hash[AUTH_HASH_MAX], native[41]; bool admin; Grant* g; int ng;
+typedef struct { char name[64], salt[33], hash[AUTH_HASH_MAX], native[41]; bool admin; Grant* g; int ng; ColGrant* cg; int ncg;
                  uint8_t sha2[32]; bool has_sha2; unsigned flags;
                  // P4.29: MAX_QUERIES_PER_HOUR, MAX_UPDATES_PER_HOUR, MAX_CONNECTIONS_PER_HOUR, MAX_USER_CONNECTIONS
                  // (0 = nessun limite). I contatori sono solo in memoria, come in MySQL, e atomici: le letture
@@ -276,6 +279,26 @@ static char  g_path[600];
 static User* find_user(const char* name) {
     for (int i = 0; name && i < g_nusers; i++) if (!strcasecmp(g_users[i].name, name)) return &g_users[i];
     return NULL;
+}
+
+// add/remove sui permessi di db.table.col; la voce senza permessi sparisce. false = memoria esaurita
+static bool set_col_grant(User* u, const char* db, const char* table, const char* col, unsigned add, unsigned remove) {
+    for (int k = 0; k < u->ncg; k++) {
+        ColGrant* g = &u->cg[k];
+        if (strcasecmp(g->db, db) || strcasecmp(g->table, table) || strcasecmp(g->col, col)) continue;
+        g->privs = (g->privs | add) & ~remove;
+        if (!g->privs) u->cg[k] = u->cg[--u->ncg];
+        return true;
+    }
+    if (!add) return true;
+    ColGrant* n = sv_realloc(u->cg, sizeof(ColGrant) * (size_t)(u->ncg + 1));
+    if (!n) return false;
+    u->cg = n;
+    sv_strlcpy(n[u->ncg].db, SV_MAX_NAME_LEN, db);
+    sv_strlcpy(n[u->ncg].table, SV_MAX_NAME_LEN, table);
+    sv_strlcpy(n[u->ncg].col, SV_MAX_NAME_LEN, col);
+    n[u->ncg++].privs = add;
+    return true;
 }
 
 static unsigned long g_users_version;
@@ -302,6 +325,13 @@ static bool save_users(void) {
             name_encode(u->g[k].db, db, sizeof(db));
             name_encode(u->g[k].table, tb, sizeof(tb));
             fprintf(f, "privs %s %s %s %u\n", u->name, db, tb, u->g[k].privs);   // non "grant…": vedi il caricamento
+        }
+        for (int k = 0; k < u->ncg; k++) {         // riga nuova: i binari vecchi la saltano (perdono solo quei permessi)
+            char db[3 * SV_MAX_NAME_LEN], tb[3 * SV_MAX_NAME_LEN], cl[3 * SV_MAX_NAME_LEN];
+            name_encode(u->cg[k].db, db, sizeof(db));
+            name_encode(u->cg[k].table, tb, sizeof(tb));
+            name_encode(u->cg[k].col, cl, sizeof(cl));
+            fprintf(f, "colpriv %s %s %s %s %u\n", u->name, db, tb, cl, u->cg[k].privs);
         }
     }
     // ultima riga: il numero di utenti. Un file troncato si riconosce (senza utenti tutti sarebbero root)
@@ -342,7 +372,7 @@ bool auth_init(const char* data_dir) {
         f = fopen(g_path, "r" SV_FE);
         if (!f) return true;
     }
-    char line[512];
+    char line[2048];
     int end_count = -1;
     bool after_end = false;
     while (fgets(line, sizeof(line), f)) {
@@ -391,6 +421,12 @@ bool auth_init(const char* data_dir) {
             sv_strlcpy(ng[u->ng].table, SV_MAX_NAME_LEN, c);
             ng[u->ng].privs = now ? pr : auth_expand_legacy(pr);
             u->ng++;
+        } else if (!strncmp(line, "colpriv ", 8)) {
+            char gb[3 * SV_MAX_NAME_LEN], gc[3 * SV_MAX_NAME_LEN], gd[3 * SV_MAX_NAME_LEN];
+            User* u = sscanf(line + 8, "%63s %578s %578s %578s %u", a, gb, gc, gd, &pr) == 5 ? find_user(a) : NULL;
+            if (!u || !pr || (pr & ~AUTH_COL_PRIVS) || !name_decode(gb, SV_MAX_NAME_LEN) || !name_decode(gc, SV_MAX_NAME_LEN)
+                || !name_decode(gd, SV_MAX_NAME_LEN) || !set_col_grant(u, gb, gc, gd, pr, 0))
+                fprintf(stderr, "[SegVault] users file: ignoring an unreadable column permission line for '%.63s'\n", a);
         }
         (void)d;
     }
@@ -406,7 +442,7 @@ bool auth_init(const char* data_dir) {
 }
 
 void auth_shutdown(void) {
-    for (int i = 0; i < g_nusers; i++) free(g_users[i].g);
+    for (int i = 0; i < g_nusers; i++) { free(g_users[i].g); free(g_users[i].cg); }
     free(g_users);
     g_users = NULL;
     g_nusers = 0;
@@ -561,6 +597,18 @@ unsigned auth_privs(const char* user, const char* db, const char* table) {
     return p;
 }
 
+// permessi sulle colonne (solo quelli dati per colonna: chi chiama guarda prima la tabella)
+unsigned auth_col_privs(const char* user, const char* db, const char* table, const char* col) {
+    User* u = user && user[0] ? find_user(user) : NULL;
+    unsigned p = 0;
+    for (int k = 0; u && k < u->ncg; k++) {
+        const ColGrant* g = &u->cg[k];
+        if (!strcasecmp(g->db, db) && !strcasecmp(g->table, table) && (!col || !strcasecmp(g->col, col))) p |= g->privs;
+    }
+    return p;
+}
+unsigned auth_col_any(const char* user, const char* db, const char* table) { return auth_col_privs(user, db, table, NULL); }
+
 unsigned auth_grant_on(const char* user, const char* db, const char* table) {
     User* u = find_user(user);
     for (int k = 0; u && k < u->ng; k++)
@@ -589,6 +637,7 @@ static bool any_in_db(const char* user, const char* db) {
     if (u->admin) return true;
     for (int k = 0; k < u->ng; k++)
         if (u->g[k].privs && (!strcmp(u->g[k].db, "*") || !strcasecmp(u->g[k].db, db))) return true;
+    for (int k = 0; k < u->ncg; k++) if (!strcasecmp(u->cg[k].db, db)) return true;
     return false;
 }
 
@@ -726,8 +775,24 @@ static bool words(Cur* c, const char* w) {
 
 // lista di permessi: ALL [PRIVILEGES] | SELECT, CREATE VIEW, ..., GRANT OPTION. Vince il nome più lungo che combacia
 // ("CREATE VIEW" prima di "CREATE"); GRANT OPTION non è un bit: accende *option
-static bool priv_list(Cur* c, unsigned* out, bool* option) {
+// P4.29: SELECT (a, b), INSERT (c), UPDATE (...), REFERENCES (...) vanno in cols/ncols (MAX_COLSPEC al più)
+typedef struct { unsigned priv; char col[SV_MAX_NAME_LEN]; } ColSpec;
+enum { MAX_COLSPEC = 64 };
+static bool col_list(Cur* c, unsigned bit, ColSpec* cols, int* ncols) {
+    if (!(bit & AUTH_COL_PRIVS)) return false;
+    c->i++;
+    do {
+        if (*ncols == MAX_COLSPEC || !name(c, cols[*ncols].col, SV_MAX_NAME_LEN)) return false;
+        cols[(*ncols)++].priv = bit;
+    } while (tk(c) && tk(c)->type == TOK_COMMA && (c->i++, true));
+    if (!tk(c) || tk(c)->type != TOK_RPAREN) return false;
+    c->i++;
+    return true;
+}
+
+static bool priv_list(Cur* c, unsigned* out, bool* option, ColSpec* cols, int* ncols) {
     *out = 0;
+    *ncols = 0;
     if (word(c, "ALL")) { word(c, "PRIVILEGES"); *out = AUTH_ALL; return true; }
     do {
         int best = -1, best_end = c->i, start = c->i;
@@ -735,7 +800,11 @@ static bool priv_list(Cur* c, unsigned* out, bool* option) {
             if (words(c, PRIV_NAMES[i]) && c->i > best_end) { best = i; best_end = c->i; }
             c->i = start;
         }
-        if (best >= 0) { *out |= 1u << best; c->i = best_end; }
+        if (best >= 0) {
+            c->i = best_end;
+            if (tk(c) && tk(c)->type == TOK_LPAREN) { if (!col_list(c, 1u << best, cols, ncols)) return false; }
+            else *out |= 1u << best;
+        }
         else if (words(c, "GRANT OPTION")) *option = true;
         else return false;
     } while (tk(c) && tk(c)->type == TOK_COMMA && (c->i++, true));
@@ -787,6 +856,37 @@ static void set_grant(User* u, const char* db, const char* table, unsigned add, 
     u->ng++;
 }
 
+// GRANT SELECT (`a`, `b`), INSERT (`a`) ON `db`.`t` TO u: una riga per tabella, come MySQL
+static void col_grant_rows(QueryResult* r, const User* u) {
+    for (int k = 0; k < u->ncg; k++) {
+        const ColGrant* g = &u->cg[k];
+        bool seen = false;
+        for (int j = 0; j < k && !seen; j++) seen = !strcasecmp(u->cg[j].db, g->db) && !strcasecmp(u->cg[j].table, g->table);
+        if (seen) continue;
+        char line[4096];
+        size_t l = 0, n = sizeof(line);
+#define PUT(...) (l += (size_t)snprintf(line + (l < n ? l : n - 1), l < n ? n - l : 1, __VA_ARGS__))
+        PUT("GRANT");
+        int groups = 0;
+        for (int b = 0; b < AUTH_NPRIVS; b++) {
+            if (!((1u << b) & AUTH_COL_PRIVS)) continue;
+            int cols = 0;
+            for (int j = k; j < u->ncg; j++) {
+                const ColGrant* h = &u->cg[j];
+                if (!(h->privs & (1u << b)) || strcasecmp(h->db, g->db) || strcasecmp(h->table, g->table)) continue;
+                if (!cols++) PUT("%s %s (", groups++ ? "," : "", PRIV_NAMES[b]);
+                else PUT(", ");
+                PUT("`%s`", h->col);
+            }
+            if (cols) PUT(")");
+        }
+        PUT(" ON `%s`.`%s` TO %s", g->db, g->table, u->name);
+#undef PUT
+        const char* v[1] = { line };
+        res_row(r, v);
+    }
+}
+
 static void grant_rows(QueryResult* r, const User* u) {
     char line[2 * SV_MAX_NAME_LEN + 400], p[256];
     if (u->admin) {
@@ -807,7 +907,8 @@ static void grant_rows(QueryResult* r, const User* u) {
         const char* v[1] = { line };
         res_row(r, v);
     }
-    if (!u->admin && !u->ng) {
+    col_grant_rows(r, u);
+    if (!u->admin && !u->ng && !u->ncg) {
         snprintf(line, sizeof(line), "GRANT USAGE ON *.* TO %s", u->name);
         const char* v[1] = { line };
         res_row(r, v);
@@ -881,7 +982,18 @@ bool auth_user_drop(const char* session_user, const char* name, bool if_exists, 
     if (!us) { if (if_exists) return true; snprintf(err, errn, "User '%.63s' does not exist", name); return false; }
     if (session_user && !strcasecmp(session_user, name)) return deny(err, errn, "You cannot drop your own user");
     free(us->g);
+    free(us->cg);
     *us = g_users[--g_nusers];
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
+// GRANT / REVOKE priv (colonne) ON db.table: il chiamante ha già controllato che session_user sia amministratore
+static bool col_grant(bool grant, const char* db, const char* table, const ColSpec* cols, int n, const char* name, char* err, size_t errn) {
+    if (!strcmp(db, "*") || !strcmp(table, "*") || is_routine_grant(table)) return deny(err, errn, "Column privileges need ON db.table");
+    User* us = find_user(name);
+    if (!us) { snprintf(err, errn, "User '%.63s' does not exist: CREATE USER first", name); return false; }
+    for (int i = 0; i < n; i++)
+        if (!set_col_grant(us, db, table, cols[i].col, grant ? cols[i].priv : 0, grant ? 0 : cols[i].priv)) return deny(err, errn, "Out of memory");
     return save_users() || deny(err, errn, "Cannot write the users file");
 }
 
@@ -905,6 +1017,8 @@ bool auth_grant(const char* session_user, bool grant, unsigned privs, const char
         us->admin = grant;
     }
     if (privs) set_grant(us, db, table, grant ? privs : 0, grant ? 0 : privs);
+    for (int k = us->ncg - 1; !grant && k >= 0; k--)   // REVOKE sulla tabella toglie anche quei permessi dalle colonne (MySQL)
+        if (!strcasecmp(us->cg[k].db, db) && !strcasecmp(us->cg[k].table, table)) set_col_grant(us, db, table, us->cg[k].col, 0, privs);
     return save_users() || deny(err, errn, "Cannot write the users file");
 }
 
@@ -1143,8 +1257,10 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     if (!admin) { *out = res_err("Access denied: only administrators can grant or revoke%s", ""); return true; }
     unsigned privs = 0;
     bool option_only = false;
+    ColSpec cols[MAX_COLSPEC];
+    int ncols = 0;
     if (revoke && word(&c, "GRANT")) { if (!word(&c, "OPTION")) { *out = res_err("Expected GRANT OPTION%s", ""); return true; } option_only = true; }
-    else if (!priv_list(&c, &privs, &option_only)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION%s", ""); return true; }
+    else if (!priv_list(&c, &privs, &option_only, cols, &ncols)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION; columns as SELECT (a, b)%s", ""); return true; }
     if (!word(&c, "ON")) { *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", ""); return true; }
     char tag = word(&c, "PROCEDURE") ? AUTH_PROC_TAG : word(&c, "FUNCTION") ? AUTH_FUNC_TAG : (word(&c, "TABLE"), 0);
     if (!target(&c, cur_db, db, table) || (unsigned char)table[0] < ' ') {   // un nome quotato non finge una routine
@@ -1165,8 +1281,12 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     }
     if (!at_end(&c)) { *out = res_err("Unexpected text at the end of the statement%s", ""); return true; }
     char err[300];
-    *out = auth_grant(session_user, grant, privs, db, table, with_option || option_only, u, err, sizeof(err))
-         ? res_new(0, NULL) : res_err("%s", err);
+    bool ok = true;
+    if (ncols) ok = !tag && col_grant(grant, db, table, cols, ncols, u, err, sizeof(err));
+    if (ncols && tag) snprintf(err, sizeof(err), "Column privileges need ON db.table");
+    if (ok && (privs || with_option || option_only || !ncols))
+        ok = auth_grant(session_user, grant, privs, db, table, with_option || option_only, u, err, sizeof(err));
+    *out = ok ? res_new(0, NULL) : res_err("%s", err);
     return true;
 }
 

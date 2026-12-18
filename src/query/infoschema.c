@@ -154,7 +154,24 @@ bool executor_priv_ok(const ExecCtx* x, const char* db, const char* table, unsig
 
 // qualche permesso sulla tabella (DESCRIBE, SHOW CREATE, information_schema la mostrano)
 bool priv_any(const ExecCtx* x, const char* db, const char* table) {
-    return !x || !x->user || !x->user[0] || x->priv_off > 0 || auth_privs(x->user, db, table) != 0;
+    return !x || !x->user || !x->user[0] || x->priv_off > 0 || auth_privs(x->user, db, table) != 0 || auth_col_any(x->user, db, table) != 0;
+}
+
+// P4.29: priv sulla tabella, o su ognuna delle colonne names (n = 0: tutte quelle visibili) con GRANT priv (col, ...)
+bool executor_cols_ok(const ExecCtx* x, const char* db, const TableSchema* ts, unsigned priv, const char* const* names, int n,
+                      char* err, size_t errn) {
+    if (executor_priv_ok(x, db, ts->name, priv, err, errn)) return true;
+    if (!(auth_col_any(x->user, db, ts->name) & priv)) return false;      // nemmeno una colonna: resta l'errore della tabella
+    for (int c = 0; c < (n ? n : ts->num_columns); c++) {
+        const char* col = n ? names[c] : ts->columns[c].name;
+        if (!n && (ts->columns[c].flags & COLF_HIDDEN)) continue;
+        if (!(auth_col_privs(x->user, db, ts->name, col) & priv)) {
+            snprintf(err, errn, "Access denied for user '%.63s': %s on column '%.63s' of %.63s.%.63s", x->user, auth_priv_name(priv), col, db ? db : "", ts->name);
+            return false;
+        }
+    }
+    err[0] = 0;
+    return true;
 }
 
 // tabelle di information_schema: nome e colonne (nome:tipo, s = testo, i = intero); l'indice è ti in infoschema_open

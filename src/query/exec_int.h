@@ -407,6 +407,7 @@ typedef struct {
     // riferimenti alle colonne nella query (P1.14), contati dal binder (255 = molti, non si scende più): la scansione
     // copia nell'arena solo i testi delle colonne che servono dopo i filtri di lettura
     uint8_t      needc[SV_MAX_COLUMNS];
+    const char*  chkdb;                    // P4.29: database (del catalogo) se SELECT è dato solo su colonne; NULL = tabella intera
     // lettura a blocchi (P1.14, risultati in streaming): la scansione resta aperta fra un blocco e l'altro
     HeapScan*    bscan;
     HeapFile*    bhf;
@@ -730,6 +731,8 @@ QueryResult* exec_show(ExecCtx* ctx, ASTNode* n);
 bool is_text_col(const Column* c);
 bool like_match_esc(const char* s, const char* p, char esc);
 bool priv_any(const ExecCtx* x, const char* db, const char* table);
+bool executor_cols_ok(const ExecCtx* x, const char* db, const TableSchema* ts, unsigned priv, const char* const* names, int n,
+                      char* err, size_t errn);
 QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bool analyze);
 int table_keys(const TableSchema* ts, KeyDef* out, int max);
 QueryResult* text_result(int ncols, const char* const* names);

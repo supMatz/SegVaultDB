@@ -126,7 +126,8 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
         return result_error_msg("Table not found");
     }
     char msg[300];
-    if (!executor_priv_ok(ctx, db->name, ts->name, AUTH_INSERT, msg, sizeof(msg))) return result_error_msg(msg);
+    if (!executor_cols_ok(ctx, db->name, ts, AUTH_INSERT, (const char* const*)n->insert_stmt.columns, n->insert_stmt.num_cols, msg, sizeof(msg)))
+        return result_error_msg(msg);
     int nc = ts->num_columns;
 
     // colonne indicate
@@ -451,7 +452,11 @@ static QueryResult* exec_update_cols(ExecCtx* ctx, ASTNode* n, int* set_ci) {
         return result_error_msg("Table not found");
     }
     char msg[300];
-    if (!executor_priv_ok(ctx, db->name, ts->name, AUTH_UPDATE, msg, sizeof(msg))) return result_error_msg(msg);
+    for (int k = 0; k < n->update_stmt.num_sets; k++) {
+        const char* sc = n->update_stmt.set_cols[k];
+        if (!executor_cols_ok(ctx, db->name, ts, AUTH_UPDATE, &sc, 1, msg, sizeof(msg))) return result_error_msg(msg);
+    }
+    if (!n->update_stmt.num_sets && !executor_priv_ok(ctx, db->name, ts->name, AUTH_UPDATE, msg, sizeof(msg))) return result_error_msg(msg);
     for (int k = 0; k < n->update_stmt.num_sets; k++) {
         set_ci[k] = catalog_get_col_index(ts, n->update_stmt.set_cols[k]);
         if (set_ci[k] < 0) return unknown_column_error(n->update_stmt.set_cols[k], "SET");
@@ -979,10 +984,13 @@ QueryResult* exec_insert_mysql(ExecCtx* ctx, ASTNode* n) {
     if (!ts) return exec_insert(ctx, n);                         // il messaggio giusto lo dà exec_insert
     {   // REPLACE cancella le righe in conflitto, ON DUPLICATE KEY UPDATE le aggiorna
         char pm[300];
-        if (!executor_priv_ok(ctx, db->name, ts->name, AUTH_INSERT, pm, sizeof(pm)) ||
-            (n->insert_stmt.mode == INS_REPLACE && !executor_priv_ok(ctx, db->name, ts->name, AUTH_DELETE, pm, sizeof(pm))) ||
-            (n->insert_stmt.num_dup > 0 && !executor_priv_ok(ctx, db->name, ts->name, AUTH_UPDATE, pm, sizeof(pm))))
+        if (!executor_cols_ok(ctx, db->name, ts, AUTH_INSERT, (const char* const*)n->insert_stmt.columns, n->insert_stmt.num_cols, pm, sizeof(pm)) ||
+            (n->insert_stmt.mode == INS_REPLACE && !executor_priv_ok(ctx, db->name, ts->name, AUTH_DELETE, pm, sizeof(pm))))
             return result_error_msg(pm);
+        for (int k = 0; k < n->insert_stmt.num_dup; k++) {
+            const char* dc = n->insert_stmt.dup_cols[k];
+            if (!executor_cols_ok(ctx, db->name, ts, AUTH_UPDATE, &dc, 1, pm, sizeof(pm))) return result_error_msg(pm);
+        }
     }
     char tsname[SV_MAX_NAME_LEN];
     sv_strlcpy(tsname, sizeof(tsname), ts->name);

@@ -114,6 +114,9 @@ int      auth_user_count(void);
 const char* auth_user_name(int i);
 // permessi dati esattamente su db.table (senza ereditare da *.* o db.*)
 unsigned auth_grant_on(const char* user, const char* db, const char* table);
+// P4.29: permessi dati sulle colonne di db.table (col = NULL: di una colonna qualsiasi); non include la tabella
+unsigned auth_col_privs(const char* user, const char* db, const char* table, const char* col);
+unsigned auth_col_any(const char* user, const char* db, const char* table);
 int      auth_grant_count(const char* user);
 bool     auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs);   // db/table SV_MAX_NAME_LEN byte; false sulle routine
 

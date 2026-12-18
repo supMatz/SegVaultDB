@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- **Login MySQL di nuovo immediato durante le letture lunghe**: il controllo dei limiti di connessione, di
+  `REQUIRE SSL` e del plugin nativo prendeva il lock esclusivo del motore, e un login aspettava la fine delle
+  SELECT in corso (CI rossa su ada9ef8). Ora usa il lock in lettura.
+- **Permessi per colonna** (P4.29): `GRANT SELECT (a, b), INSERT (a), UPDATE (a) ON db.t TO u`. Un utente con
+  SELECT solo su alcune colonne può leggere quelle (anche `COUNT(*)`), ma `SELECT *` o un `WHERE` su un'altra colonna
+  vengono negati; `INSERT` e `UPDATE` valgono per le colonne elencate. `SHOW GRANTS` mostra le colonne, `REVOKE` le toglie.
 - **Limiti di risorse per utente** (P4.29): `CREATE USER` e `ALTER USER` accettano `WITH MAX_QUERIES_PER_HOUR`,
   `MAX_UPDATES_PER_HOUR`, `MAX_CONNECTIONS_PER_HOUR`, `MAX_USER_CONNECTIONS n` (0 = nessun limite). Oltre il limite
   lo statement o il login MySQL viene rifiutato con l'errore 1226 o 1203, come in MySQL. Prima queste opzioni erano rifiutate.

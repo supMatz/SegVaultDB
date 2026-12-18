@@ -486,7 +486,11 @@ static bool source_open(ExecCtx* x, Database* db, Source* s, const char* table, 
     if (!db) { snprintf(err, errn, "No database selected"); return false; }
     s->ts = catalog_get_table(x->catalog, db->name, table);
     if (s->ts) {
-        if (!executor_priv_ok(x, db->name, s->ts->name, AUTH_SELECT, err, errn)) { s->ts = NULL; return false; }
+        if (!executor_priv_ok(x, db->name, s->ts->name, AUTH_SELECT, err, errn)) {
+            if (!(auth_col_any(x->user, db->name, s->ts->name) & AUTH_SELECT)) { s->ts = NULL; return false; }
+            s->chkdb = db->name;            // SELECT solo su alcune colonne: si controllano quelle usate a piano pronto
+            err[0] = 0;
+        }
         return true;
     }
 
@@ -1138,6 +1142,19 @@ static void join_reorder_apply(ExecCtx* x, ASTNode* n, JoSrc* S, int ns, int nj,
 // lettura è a metà)
 static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx* outer, const CteScope* ctes,
                                      char* err, size_t errn, bool arm);
+// P4.29: le sorgenti con SELECT solo su alcune colonne leggono soltanto quelle (needc è contato dal binder, subquery comprese)
+static bool plan_cols_ok(const ExecCtx* x, const SelectPlan* p, char* err, size_t errn) {
+    for (int k = 0; k < p->nsrc; k++) {
+        const Source* s = &p->src[k];
+        if (!s->chkdb || !s->ts) continue;
+        for (int c = 0; c < s->ts->num_columns; c++) {
+            if (!s->needc[c] || (s->ts->columns[c].flags & COLF_HIDDEN)) continue;
+            const char* nm = s->ts->columns[c].name;
+            if (!executor_cols_ok(x, s->chkdb, s->ts, AUTH_SELECT, &nm, 1, err, errn)) return false;
+        }
+    }
+    return true;
+}
 static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* outer, const CteScope* ctes,
                                    char* err, size_t errn, bool arm) {
     bool my = depth == 0 || t_mat_yield || (arm && t_prep_yield);
@@ -1146,6 +1163,7 @@ static SelectPlan* plan_prepare_ex(ExecCtx* x, ASTNode* n, int depth, BindCtx* o
     t_prep_yield = my;
     SelectPlan* p = plan_prepare_core(x, n, depth, outer, ctes, err, errn, arm);
     t_prep_yield = prev;
+    if (p && !plan_cols_ok(x, p, err, errn)) { plan_free(p); return NULL; }
     if (p) p->may_yield = my;
     return p;
 }

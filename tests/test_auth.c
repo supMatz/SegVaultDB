@@ -582,6 +582,37 @@ int main(void) {
         CHECK(ok("USE shop") && ok("DROP TABLE lqt") && ok("DROP USER lq"), "limits cleanup: %s", g_err);
     }
 
+    // Permessi per colonna: GRANT SELECT (a), INSERT (a), UPDATE (a) ON db.t
+    {
+        db_set_user(NULL);
+        CHECK(ok("USE shop") && ok("CREATE TABLE ct (a INT, b INT)") && ok("INSERT INTO ct VALUES (1, 2)") &&
+              ok("CREATE USER cu IDENTIFIED BY 'cu-pass1'") &&
+              ok("GRANT SELECT (a), INSERT (a), UPDATE (a) ON shop.ct TO cu"), "column grant: %s", g_err);
+        CHECK(!ok("GRANT SELECT (a) ON *.* TO cu") && !ok("GRANT SELECT (a) ON shop.* TO cu") &&
+              !ok("GRANT DELETE (a) ON shop.ct TO cu") && !ok("GRANT SELECT (a) ON PROCEDURE shop.p TO cu"),
+              "bad column grants refused");
+        CHECK(has_row("SHOW GRANTS FOR cu", "SELECT (`a`)") && has_row("SHOW GRANTS FOR cu", "ON `shop`.`ct`"),
+              "SHOW GRANTS column row: %s", g_err);
+        db_set_user("cu");
+        CHECK(ok("USE shop") && rows("SELECT a FROM ct") == 1 && rows("SELECT COUNT(*) FROM ct") == 1 &&
+              rows("SELECT a FROM ct WHERE a > 0 ORDER BY a") == 1, "SELECT on the granted column: %s", g_err);
+        CHECK(denied("SELECT b FROM ct") && denied("SELECT * FROM ct") && denied("SELECT a FROM ct WHERE b = 2") &&
+              denied("SELECT (SELECT MAX(b) FROM ct)"), "other columns denied: %s", g_err);
+        CHECK(ok("INSERT INTO ct (a) VALUES (5)") && denied("INSERT INTO ct (a, b) VALUES (6, 6)") &&
+              denied("INSERT INTO ct VALUES (7, 7)"), "INSERT on the granted column only: %s", g_err);
+        CHECK(ok("UPDATE ct SET a = 9 WHERE a = 5") && denied("UPDATE ct SET b = 1"), "UPDATE on the granted column: %s", g_err);
+        CHECK(denied("DELETE FROM ct") && denied("SELECT id FROM prodotto"), "no other privileges: %s", g_err);
+        db_set_user(NULL);
+        db_shutdown();
+        CHECK(db_init("sv_auth_test") && has_row("SHOW GRANTS FOR cu", "SELECT (`a`)"), "column grants survive a restart: %s", g_err);
+        CHECK(ok("REVOKE INSERT (a) ON shop.ct FROM cu") && ok("REVOKE UPDATE ON shop.ct FROM cu"), "revoke columns: %s", g_err);
+        db_set_user("cu");
+        CHECK(ok("USE shop") && denied("INSERT INTO ct (a) VALUES (8)") && denied("UPDATE ct SET a = 1") &&
+              rows("SELECT a FROM ct") == 2, "revoked column privileges: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("USE shop") && ok("DROP TABLE ct") && ok("DROP USER cu"), "column cleanup: %s", g_err);
+    }
+
     db_shutdown();
     if (system("rm -rf sv_auth_test")) {}
     if (g_fail) { printf("auth tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
