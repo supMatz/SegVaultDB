@@ -242,6 +242,8 @@ bool db_cancel_requested(void);
 // liberazione mem
 void db_result_free(QueryResult* r); // statement singolo / query singola
 void db_result_free_multi(QueryResult** results, int count); // statement multiplo / query multipla
+// codice d'errore MySQL e SQLSTATE dal messaggio di un QueryResult (protocollo MySQL e GET DIAGNOSTICS)
+unsigned sv_errcode(const char* m, const char** state);
 
 // ── EXPLAIN ──
 ExplainResult* db_explain(const char* sql);
