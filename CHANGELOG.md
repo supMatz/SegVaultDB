@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Sei target di fuzz in più** (P3.19): `mycmd`, `resp`, `fcgi`, `wal`, `binlog` e `vhosts`. La matrice notturna
+  ora ne ha 20, ognuno per 600 s sotto ASan + UBSan.
+
 - **DDL delle migrazioni** (P4.26, prima parte): `ALTER TABLE … RENAME INDEX|KEY a TO b`,
   `ALTER TABLE … ALTER INDEX x VISIBLE|INVISIBLE`, `INVISIBLE` dopo le colonne di `KEY`, `ADD INDEX` e `CREATE INDEX`, e
   più opzioni di tabella senza virgola (`ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4`). Il planner ignora

@@ -1415,11 +1415,12 @@ esterne, trigger. Tutte le voci sotto sono **riprodotte** con una sonda.
   - **Done when:** a push to a non-`main` branch starts the workflow; a deliberately failing `tests/compat/run.sh` turns the run red; `rg -c "continue-on-error" .github/workflows/ci.yml` prints at most 1.
   - **Done 2026-12-17:** `push: branches: ['**']` plus a `concurrency` group per branch (`github.head_ref || github.ref_name`, so the push and the pull request of one branch share it); `continue-on-error` removed from `compat`, `windows-native` and `macos` (the last 12 runs had no failure on either, only two cancellations); only `analyze` stays informational until P3.20.
 
-- [ ] **P3.19 `[SECURITY]` Six network- or file-facing parsers have no fuzz target** — `[code]` · **Size:** `M` · **Deps:** `none`
+- [x] **P3.19 `[SECURITY]` Six network- or file-facing parsers have no fuzz target** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `tests/fuzz/fuzz.c:692-705` (14 targets: `sql json login page catalog exec http h2 smtp htaccess regex sqljson csv diff`), `.github/workflows/fuzz.yml:24` (same list, 600 s each, nightly). Not reached by any target: the MySQL command phase after login (`src/server/mysql_server.c`: `COM_STMT_PREPARE` / `COM_STMT_EXECUTE` binary parameters, `COM_BINLOG_DUMP`), the Redis protocol reader (`src/server/resp.c`), FastCGI records coming back from `php-cgi` (`src/server/fastcgi.c`), WAL recovery of a damaged log (`src/tx/wal.c:1329` `wal_recovery`, `:962-1042` `replay_*`), binary-log event reading for `mysqlbinlog` / point-in-time recovery (`src/tx/binlog.c`), and the Apache vhost reader of the migration wizard (`src/app/migrate.c:190` `parse_vhosts`).
   - **Why:** these are the paths added since 1.5.0 (P4.4, P4.9, P4.10, P4.13) and each reads bytes written by another program. The MySQL port and the Redis port accept connections from any local process; a damaged `segvault.wal` is read at every start, before anything else. The existing targets found real defects (CR-B and P3.9 items), so the absence of a target is a real gap, not a formality.
   - **Do:** six `run_*` functions in `tests/fuzz/fuzz.c` on the existing table: `mycmd` (a logged-in session fed one command packet), `resp`, `fcgi` (the record reader with a memory transport, like `h2_send` at `:263`), `wal` (mutate a valid 3-transaction log, run `wal_recovery` on a copy), `binlog` (mutate a valid event file, run the reader), `vhosts`. Add the names to the matrix in `fuzz.yml`. Rejected: libFuzzer / AFL++ harnesses (the house fuzzer is deterministic by seed, needs no clang and already uploads `fuzz-crash.bin`).
   - **Done when:** `make fuzz FUZZ_TARGET=<each new name> FUZZ_SECS=600` ends clean under ASan + UBSan; the nightly matrix lists 20 targets; every crash found on the way has a regression case in the matching `tests/test_*.c`.
+  - **Done 2026-12-18:** six new targets in `tests/fuzz/fuzz.c` — `mycmd`, `resp`, `fcgi`, `wal`, `binlog`, `vhosts` — and the nightly matrix in `fuzz.yml` lists all 20. Each new target ran 600 s under ASan + UBSan with no sanitizer error.
 
 - [x] **P3.20 `[OPS]` ThreadSanitizer and static analysis skip the code where the threads are** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** `Makefile:290-302` (`test-tsan` builds six suites: parallel, php, sessions, server, web, redis), `.github/workflows/ci.yml:136` (cppcheck `--enable=warning,portability` on `src/storage src/table src/tx src/bridge src/catalog` only), `.github/workflows/release.yml:37` (`make -j all && make test` is the only gate before the release assets are built).
@@ -1484,7 +1485,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | **Security — network exposure** | ✓ 127.0.0.1 only; LAN needs a token; DNS rebinding and Origin checks | ✗ n/d | ✗ n/d | ✗ n/d |
 | Security — DB login by default | ✓ root password on new data dirs (P4.21) | ✗ empty root, security console | ✗ n/d | ✗ empty root password |
 | Security — signed binaries / SBOM | ✗ (P4.18) | ✗ n/d | ✗ SHA1 sums | ✓ code-signed since 8.0 |
-| Security — fuzzing and sanitizers in CI | Partial: 14 fuzz targets; 6 parsers have none (P3.19); TSan skips the threaded code (P3.20) | n/a | n/a | n/a |
+| Security — fuzzing and sanitizers in CI | Partial: 20 fuzz targets; TSan skips the threaded code (P3.20) | n/a | n/a | n/a |
 | **Ops — crash / power-loss safety** | ✓ WAL, page CRC, double write, fault injection | ✓ InnoDB | ✓ InnoDB | ✓ InnoDB |
 | Ops — CI gate | Yes: every branch is built and every job but `analyze` can fail the run (P3.17, P3.18 closed 2026-12-17) | n/a | n/a | n/a |
 | Ops — platforms | Partial: Windows and Linux; macOS only in a CI job that cannot fail (P4.17) | ✓ Windows, Linux, macOS | Partial: Windows | Partial: Windows |
@@ -1500,7 +1501,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P3.18** makes CI run on feature branches, and makes the Windows and compat jobs able to fail the run.~~ Done 2026-12-17.
 - ~~**P3.20** runs TSan and static analysis on the write lanes.~~ Done 2026-12-18.
 - **P1.25** fixes writers on the same table.
-- **P3.19** adds fuzz targets for the six parsers.
+- ~~**P3.19** adds fuzz targets for the six parsers.~~ Done 2026-12-18.
 - **P4.6** gets its review fixes: every import error is printed, and the `-d` trap is closed.
 
 *Why this order:* no release can go out while CI is red (rule: release only on green checks), and P3.17 is red at HEAD. The write lanes are new concurrent code, so TSan must cover them (P3.20) before P1.25 adds more locking. Fuzzing runs on parsers the v1.10 items will change.
