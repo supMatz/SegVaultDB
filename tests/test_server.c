@@ -2174,6 +2174,10 @@ int main(void) {
             char one[64];
             snprintf(one, sizeof(one), "%.63s", out);
             CHECK(strncmp(one, "ERR", 3) != 0, "heavy read alone: %s", one);
+            double tl0 = now_ms();                           // login a riposo: la base del confronto (sotto TSan costa di più)
+            My m0;
+            if (my_connect(&m0, mp, "root", "tok4", "t", e, sizeof(e))) { my_query(&m0, "SELECT 1", out, sizeof(out)); close(m0.fd); }
+            tl0 = now_ms() - tl0;
             enum { NPAR = 4 };
             My pm[NPAR];
             CcArg pa[NPAR];
@@ -2192,7 +2196,7 @@ int main(void) {
             double tl = now_ms() - tq;
             CHECK(lg && !strcmp(out, "1"), "login + SELECT 1 during the reads: %s %s", e, out);
             bool slow_box = t1 < 30;                         // query troppo breve per misurare qualcosa
-            CHECK(slow_box || tl < t1 * 0.8, "login + SELECT 1 do not wait for the reads (%.0f ms, one read %.0f ms)", tl, t1);
+            CHECK(slow_box || tl < tl0 + t1 * 0.5, "login + SELECT 1 do not wait for the reads (%.0f ms, idle %.0f ms, one read %.0f ms)", tl, tl0, t1);
             if (lg) close(ml.fd);
             for (int i = 0; i < npm; i++) pthread_join(pt[i], NULL);
             tp = now_ms() - tp;

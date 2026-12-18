@@ -2356,14 +2356,16 @@ int db_login_sha2(const char* user, const uint8_t nonce[20], const uint8_t* resp
     return r;
 }
 
-bool db_user_requires_ssl(const char* user) { DB_LOCK_SAFE(); bool r = user && auth_requires_ssl(user); db_unlock(); return r; }
-bool db_user_conn_open(const char* user, char* err, size_t errn) { DB_LOCK_SAFE(); bool r = !user || !user[0] || auth_conn_open(user, err, errn); db_unlock(); return r; }
-void db_user_conn_close(const char* user) { if (!user || !user[0]) return; DB_LOCK_SAFE(); auth_conn_close(user); db_unlock(); }
+// solo letture della lista utenti (i contatori dei limiti sono atomici): il lock in lettura basta e il login non
+// aspetta più la fine delle SELECT lunghe in corso
+bool db_user_requires_ssl(const char* user) { bool t = db_rd_lock(); bool r = user && auth_requires_ssl(user); db_rd_unlock(t); return r; }
+bool db_user_conn_open(const char* user, char* err, size_t errn) { bool t = db_rd_lock(); bool r = !user || !user[0] || auth_conn_open(user, err, errn); db_rd_unlock(t); return r; }
+void db_user_conn_close(const char* user) { if (!user || !user[0]) return; bool t = db_rd_lock(); auth_conn_close(user); db_rd_unlock(t); }
 
 bool db_user_has_native(const char* user) {
-    DB_LOCK_SAFE();
+    bool t = db_rd_lock();
     bool r = user && auth_has_native(user);
-    db_unlock();
+    db_rd_unlock(t);
     return r;
 }
 
