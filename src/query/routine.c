@@ -919,6 +919,12 @@ void rt_eval_function(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     RoutineSchema* rt = find_routine(db, e->func, true);
     char msg[300];
     if (!rt) { ctx_error(c, "Function '%s' not found", e->func); ev_null(out); return; }
+    if (ctx->user && ctx->user[0] && ctx->priv_off <= 0 && !auth_routine_ok(ctx->user, db->name, rt->name, true, AUTH_EXECUTE)) {
+        snprintf(msg, sizeof(msg), "Access denied for user '%.63s': EXECUTE on %.64s.%.64s", ctx->user, db->name, rt->name);
+        ctx_error(c, "%.250s", msg);
+        ev_null(out);
+        return;
+    }
     TokenList* tk = NULL;
     RoutineDef* d = routine_parse(rt, &tk, msg, sizeof(msg));
     if (!d) { ctx_error(c, "%.250s", msg); ev_null(out); return; }

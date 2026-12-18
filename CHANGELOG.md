@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **`GRANT EXECUTE | ALTER ROUTINE ON PROCEDURE | FUNCTION db.nome`** (P4.29): un utente può eseguire o cancellare
+  una sola routine senza avere i permessi su tutto il database. Vale anche per le funzioni chiamate in una `SELECT`.
+  `SHOW GRANTS` mostra le righe `ON PROCEDURE`; `REVOKE` le toglie.
 - **Correzione: routine con nome qualificato.** `DROP PROCEDURE hr.p` lanciato da `shop` cancellava `shop.p`, perché il
   `hr.` veniva scartato; anche `CREATE PROCEDURE hr.p` creava in `shop`. Ora `CREATE`/`DROP PROCEDURE|FUNCTION db.p` e
   `CALL db.p` girano nel database indicato, con i permessi di quel database.
