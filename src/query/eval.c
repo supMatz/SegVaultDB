@@ -1064,7 +1064,8 @@ static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, in
     const size_t flen = strlen(f);
     // ELT, FIELD, GREATEST, LEAST, ISNULL, CHAR, CONCAT-like: i NULL hanno regole proprie
     bool null_ok = FIS("FIELD") || FIS("ELT") || FIS("ISNULL") || FIS("CHAR") || FIS("VALUES") ||
-                   FIS("ANY_VALUE") || FIS("LAST_INSERT_ID") || FIS("QUOTE") || FIS("CAST");
+                   FIS("ANY_VALUE") || FIS("LAST_INSERT_ID") || FIS("QUOTE") || FIS("CAST") ||
+                   FIS("NAME_CONST") || FIS("COERCIBILITY") || FIS("BENCHMARK");
     for (int i = 0; i < na; i++) {
         eval_expr(e->args[i], c, &a[i]);
         if (a[i].null && !null_ok) { ev_null(out); return true; }

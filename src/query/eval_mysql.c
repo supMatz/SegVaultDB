@@ -737,6 +737,459 @@ static bool my_time_to_sec(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int
     return true;
 }
 
+
+// --- P4.30: UUID/INET6, AES, PERIOD_*, FORMAT_*, PASSWORD, JSON_VALUE/JSON_OVERLAPS, RANDOM_BYTES, BENCHMARK ---
+
+// ── P4.30: UUID, IPv6, formati, password, AES, JSON_VALUE / JSON_OVERLAPS, RANDOM_BYTES, BENCHMARK ──
+
+static int hexd(int ch) {
+    return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+}
+
+// UUID in testo: 32 cifre, 8-4-4-4-12, o {8-4-4-4-12} (come MySQL)
+static bool uuid_parse(const char* s, uint8_t b[16]) {
+    size_t l = strlen(s);
+    bool brace = l == 38 && s[0] == '{' && s[37] == '}';
+    if (brace) { s++; l = 36; }
+    if (l != 32 && l != 36) return false;
+    int n = 0;
+    for (size_t i = 0; i < l; i++) {
+        if (l == 36 && (i == 8 || i == 13 || i == 18 || i == 23)) { if (s[i] != '-') return false; continue; }
+        int h = hexd((unsigned char)s[i]);
+        if (h < 0) return false;
+        if (n & 1) b[n / 2] = (uint8_t)(b[n / 2] << 4 | h); else b[n / 2] = (uint8_t)h;
+        n++;
+    }
+    return n == 32;
+}
+
+static bool ip4_parse(const char* s, uint8_t o[4]) {
+    for (int k = 0; k < 4; k++) {
+        int v = 0, d = 0;
+        while (isdigit((unsigned char)*s) && d < 4) { v = v * 10 + (*s++ - '0'); d++; }
+        if (!d || d > 3 || v > 255) return false;
+        o[k] = (uint8_t)v;
+        if (k < 3 && *s++ != '.') return false;
+    }
+    return *s == '\0';
+}
+
+static bool ip6_parse(const char* s, uint8_t o[16]) {
+    uint8_t w[16];
+    int n = 0, gap = -1;
+    if (s[0] == ':') { if (s[1] != ':') return false; s += 2; gap = 0; if (!*s) goto done; }
+    for (;;) {
+        const char* q = s;
+        int v = 0, d = 0;
+        while (hexd((unsigned char)*q) >= 0 && d < 5) { v = v * 16 + hexd((unsigned char)*q++); d++; }
+        if (*q == '.') {                                           // coda IPv4
+            if (n > 12 || !ip4_parse(s, w + n)) return false;
+            n += 4;
+            break;
+        }
+        if (!d || d > 4 || n > 14) return false;
+        w[n++] = (uint8_t)(v >> 8); w[n++] = (uint8_t)v;
+        s = q;
+        if (!*s) break;
+        if (*s++ != ':') return false;
+        if (*s == ':') { if (gap >= 0) return false; gap = n; s++; if (!*s) break; }
+    }
+done:
+    if (gap < 0) { if (n != 16) return false; memcpy(o, w, 16); return true; }
+    if (n > 14) return false;
+    memset(o, 0, 16);
+    memcpy(o, w, (size_t)gap);
+    memcpy(o + 16 - (n - gap), w + gap, (size_t)(n - gap));
+    return true;
+}
+
+// byte veri di un argomento (binesc.h) in buf; -1 se più di cap
+static long bin_arg(const EvalVal* v, uint8_t* buf, size_t cap) {
+    const char* s = ev_s(v);
+    size_t l = strlen(s);
+    if (l > cap) return -1;
+    return (long)sv_bin_decode(s, l, (char*)buf);
+}
+
+static void bin_result(EvalCtx* c, EvalVal* out, const uint8_t* p, size_t n) {
+    TextBuf tb = {0};
+    for (size_t i = 0; i < n; i++) { char e2[2] = {0}; tb_put(&tb, e2, sv_bin_put(p[i], e2)); }
+    if (!n) { ev_set_text(c, out, "", 0); return; }
+    tb_result(c, out, &tb);
+}
+
+static bool my_uuid_to_bin(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint8_t b[16], r[16];
+    if (!uuid_parse(S(0), b)) { ctx_error(c, "Incorrect string value: '%.64s' for function uuid_to_bin", S(0)); ev_null(out); return true; }
+    if (na > 1 && I(1)) {                                          // swap: time-high e time-mid davanti (indici ordinati)
+        memcpy(r, b + 6, 2); memcpy(r + 2, b + 4, 2); memcpy(r + 4, b, 4); memcpy(r + 8, b + 8, 8);
+        memcpy(b, r, 16);
+    }
+    bin_result(c, out, b, 16);
+    return true;
+}
+
+static bool my_bin_to_uuid(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint8_t b[64], r[16];
+    if (bin_arg(&a[0], b, sizeof b) != 16) { ctx_error(c, "Incorrect string value: '%.64s' for function bin_to_uuid", S(0)); ev_null(out); return true; }
+    if (na > 1 && I(1)) {
+        memcpy(r, b + 4, 4); memcpy(r + 4, b + 2, 2); memcpy(r + 6, b, 2); memcpy(r + 8, b + 8, 8);
+        memcpy(b, r, 16);
+    }
+    char t[40];
+    snprintf(t, sizeof t, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    ev_set_text(c, out, t, 36);
+    return true;
+}
+
+static bool my_is_uuid(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint8_t b[16];
+    ev_int(out, uuid_parse(S(0), b));
+    return true;
+}
+
+static bool my_inet6_aton(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint8_t o[16];
+    if (ip4_parse(S(0), o)) bin_result(c, out, o, 4);
+    else if (ip6_parse(S(0), o)) bin_result(c, out, o, 16);
+    else ev_null(out);
+    return true;
+}
+
+static bool my_inet6_ntoa(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint8_t b[64];
+    char t[64];
+    long n = a[0].is_num ? -1 : bin_arg(&a[0], b, sizeof b);
+    if (n == 4) { snprintf(t, sizeof t, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]); ev_set_text(c, out, t, strlen(t)); return true; }
+    if (n != 16) { ev_null(out); return true; }
+    unsigned w[8];
+    for (int i = 0; i < 8; i++) w[i] = (unsigned)b[2 * i] << 8 | b[2 * i + 1];
+    int gs = -1, gl = 0;                                           // serie di zeri più lunga (la prima a parità)
+    for (int i = 0; i < 8;) {
+        if (w[i]) { i++; continue; }
+        int j = i;
+        while (j < 8 && !w[j]) j++;
+        if (j - i > gl) { gs = i; gl = j - i; }
+        i = j;
+    }
+    size_t k = 0;
+    if (gs == 0 && (gl == 6 || (gl == 5 && w[5] == 0xffff))) {     // IPv4 compatibile / mappato
+        k = (size_t)snprintf(t, sizeof t, gl == 6 ? "::%u.%u.%u.%u" : "::ffff:%u.%u.%u.%u", b[12], b[13], b[14], b[15]);
+        ev_set_text(c, out, t, k);
+        return true;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (i == gs) { if (i == 0) t[k++] = ':'; t[k++] = ':'; i += gl - 1; continue; }
+        k += (size_t)snprintf(t + k, sizeof t - k, "%x", w[i]);
+        if (i < 7) t[k++] = ':';
+    }
+    t[k] = '\0';
+    ev_set_text(c, out, t, k);
+    return true;
+}
+
+static bool my_is_ip(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint8_t o[16];
+    ev_int(out, e->func[6] == '4' ? ip4_parse(S(0), o) : ip6_parse(S(0), o));   // IS_IPV4 / IS_IPV6
+    return true;
+}
+
+// AES-128 (FIPS-197), solo cifratura e decifratura di un blocco: AES_ENCRYPT / AES_DECRYPT in modo aes-128-ecb (il
+// predefinito di MySQL, block_encryption_mode). shortcut: niente CBC/IV né chiavi 192/256, aggiungerli se un client li chiede
+static const uint8_t AES_SB[256] = {
+    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16 };
+
+static uint8_t aes_xt(uint8_t x) { return (uint8_t)(x << 1 ^ (x >> 7) * 0x1b); }
+static uint8_t aes_mul(uint8_t x, uint8_t y) {
+    uint8_t r = 0;
+    for (; y; y >>= 1, x = aes_xt(x)) if (y & 1) r ^= x;
+    return r;
+}
+
+static void aes_expand(const uint8_t key[16], uint8_t rk[176]) {
+    memcpy(rk, key, 16);
+    uint8_t rcon = 1;
+    for (int i = 16; i < 176; i += 4) {
+        uint8_t t[4] = { rk[i - 4], rk[i - 3], rk[i - 2], rk[i - 1] };
+        if (i % 16 == 0) {
+            uint8_t u = t[0];
+            t[0] = (uint8_t)(AES_SB[t[1]] ^ rcon); t[1] = AES_SB[t[2]]; t[2] = AES_SB[t[3]]; t[3] = AES_SB[u];
+            rcon = aes_xt(rcon);
+        }
+        for (int k = 0; k < 4; k++) rk[i + k] = rk[i - 16 + k] ^ t[k];
+    }
+}
+
+// inv: S-box inversa (solo in decifratura), calcolata dal chiamante per non avere stato globale da inizializzare
+static void aes_block(const uint8_t rk[176], uint8_t s[16], const uint8_t* inv) {
+    bool dec = inv != NULL;
+    for (int r = 0; r <= 10; r++) {
+        int rr = dec ? 10 - r : r;
+        if (dec && r > 0) {                                        // inversa: InvShiftRows, InvSubBytes, chiave, InvMixColumns
+            uint8_t t[16];
+            for (int i = 0; i < 16; i++) t[(i + 4 * (i % 4)) % 16] = s[i];
+            for (int i = 0; i < 16; i++) s[i] = inv[t[i]];
+        } else if (!dec && r > 0) {                                // SubBytes, ShiftRows, MixColumns (non all'ultimo giro)
+            uint8_t t[16];
+            for (int i = 0; i < 16; i++) t[i] = AES_SB[s[(i + 4 * (i % 4)) % 16]];
+            memcpy(s, t, 16);
+            if (r < 10) for (int col = 0; col < 16; col += 4) {
+                uint8_t a0 = s[col], a1 = s[col + 1], a2 = s[col + 2], a3 = s[col + 3], x = a0 ^ a1 ^ a2 ^ a3;
+                s[col] ^= x ^ aes_xt(a0 ^ a1); s[col + 1] ^= x ^ aes_xt(a1 ^ a2);
+                s[col + 2] ^= x ^ aes_xt(a2 ^ a3); s[col + 3] ^= x ^ aes_xt(a3 ^ a0);
+            }
+        }
+        for (int i = 0; i < 16; i++) s[i] ^= rk[16 * rr + i];
+        if (dec && r > 0 && r < 10) for (int col = 0; col < 16; col += 4) {
+            uint8_t a0 = s[col], a1 = s[col + 1], a2 = s[col + 2], a3 = s[col + 3];
+            s[col]     = aes_mul(a0, 14) ^ aes_mul(a1, 11) ^ aes_mul(a2, 13) ^ aes_mul(a3, 9);
+            s[col + 1] = aes_mul(a0, 9) ^ aes_mul(a1, 14) ^ aes_mul(a2, 11) ^ aes_mul(a3, 13);
+            s[col + 2] = aes_mul(a0, 13) ^ aes_mul(a1, 9) ^ aes_mul(a2, 14) ^ aes_mul(a3, 11);
+            s[col + 3] = aes_mul(a0, 11) ^ aes_mul(a1, 13) ^ aes_mul(a2, 9) ^ aes_mul(a3, 14);
+        }
+    }
+}
+
+// AES_ENCRYPT(s, chiave) / AES_DECRYPT(s, chiave): chiave piegata su 16 byte (XOR, come MySQL), riempimento PKCS#7;
+// un riempimento sbagliato in decifratura dà NULL
+static bool my_aes(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    bool dec = e->func[4] == 'D';
+    const char* s0 = S(0);
+    const char* k0 = S(1);
+    size_t l0 = strlen(s0), kl0 = strlen(k0);
+    uint8_t* buf = sv_malloc(l0 + 16);
+    uint8_t* key = sv_malloc(kl0 + 1);
+    if (!buf || !key) { free(buf); free(key); ev_null(out); return true; }
+    size_t n = sv_bin_decode(s0, l0, (char*)buf), kl = sv_bin_decode(k0, kl0, (char*)key);
+    uint8_t rkey[16] = {0}, rk[176];
+    for (size_t i = 0; i < kl; i++) rkey[i % 16] ^= key[i];
+    free(key);
+    aes_expand(rkey, rk);
+    if (!dec) { uint8_t p = (uint8_t)(16 - n % 16); memset(buf + n, p, p); n += p; }
+    else if (!n || n % 16) { free(buf); ev_null(out); return true; }
+    uint8_t inv[256];
+    for (int i = 0; i < 256; i++) inv[AES_SB[i]] = (uint8_t)i;
+    for (size_t i = 0; i < n; i += 16) aes_block(rk, buf + i, dec ? inv : NULL);
+    if (dec) {
+        uint8_t p = buf[n - 1];
+        bool ok = p >= 1 && p <= 16;
+        for (size_t i = 0; ok && i < p; i++) ok = buf[n - 1 - i] == p;
+        if (!ok) { free(buf); ev_null(out); return true; }
+        n -= p;
+    }
+    bin_result(c, out, buf, n);
+    free(buf);
+    return true;
+}
+
+static bool my_bit_count(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    uint64_t v = (uint64_t)(a[0].is_unsigned || N(0) > 9.2e18 ? (uint64_t)N(0) : (uint64_t)I(0));
+    int n = 0;
+    for (; v; v &= v - 1) n++;
+    ev_int(out, n);
+    return true;
+}
+
+// PERIOD_ADD(P, N) / PERIOD_DIFF(P1, P2): periodi YYMM o YYYYMM (YY < 70 = 20YY)
+static long long period_months(long long p) {
+    long long y = p / 100, m = p % 100;
+    if (y < 70) y += 2000; else if (y < 100) y += 1900;
+    return y * 12 + m - 1;
+}
+
+static bool my_period(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    if (e->func[7] == 'D') { ev_int(out, period_months(I(0)) - period_months(I(1))); return true; }
+    if (!I(0)) { ev_int(out, 0); return true; }
+    long long m = period_months(I(0)) + I(1);
+    ev_int(out, m / 12 * 100 + m % 12 + 1);
+    return true;
+}
+
+static bool my_format_bytes(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    static const char* const U[] = { "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
+    double v = N(0), x = fabs(v);
+    char t[64];
+    int u = -1;
+    while (x >= 1024 && u < 5) { x /= 1024; v /= 1024; u++; }
+    if (u < 0) snprintf(t, sizeof t, "%.0f bytes", v); else snprintf(t, sizeof t, "%.2f %s", v, U[u]);
+    ev_set_text(c, out, t, strlen(t));
+    return true;
+}
+
+static bool my_format_pico_time(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    static const struct { double div; const char* u; } T[] = {
+        { 1e3, "ns" }, { 1e6, "us" }, { 1e9, "ms" }, { 1e12, "s" }, { 6e13, "min" }, { 3.6e15, "h" }, { 8.64e16, "d" } };
+    double v = N(0);
+    char t[64];
+    int u = -1;
+    for (int i = 0; i < 7; i++) if (fabs(v) >= T[i].div) u = i;
+    if (u < 0) snprintf(t, sizeof t, "%.0f ps", v); else snprintf(t, sizeof t, "%.2f %s", v / T[u].div, T[u].u);
+    ev_set_text(c, out, t, strlen(t));
+    return true;
+}
+
+// GET_FORMAT(DATE|TIME|DATETIME|TIMESTAMP, 'USA'|'JIS'|'ISO'|'EUR'|'INTERNAL'): il parser passa il tipo come testo
+static bool my_get_format(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    static const char* const R[3][5] = {   // USA, JIS, ISO, EUR, INTERNAL
+        { "%m.%d.%Y", "%Y-%m-%d", "%Y-%m-%d", "%d.%m.%Y", "%Y%m%d" },
+        { "%Y-%m-%d %H.%i.%s", "%Y-%m-%d %H:%i:%s", "%Y-%m-%d %H:%i:%s", "%Y-%m-%d %H.%i.%s", "%Y%m%d%H%i%s" },
+        { "%h:%i:%s %p", "%H:%i:%s", "%H:%i:%s", "%H.%i.%s", "%H%i%s" } };
+    static const char* const W[] = { "USA", "JIS", "ISO", "EUR", "INTERNAL" };
+    const char* t = S(0);
+    int r = !strcasecmp(t, "DATE") ? 0 : !strcasecmp(t, "DATETIME") || !strcasecmp(t, "TIMESTAMP") ? 1 : !strcasecmp(t, "TIME") ? 2 : -1;
+    for (int w = 0; r >= 0 && w < 5; w++)
+        if (!strcasecmp(S(1), W[w])) { ev_set_text(c, out, R[r][w], strlen(R[r][w])); return true; }
+    ev_null(out);
+    return true;
+}
+
+static bool my_name_const(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    if (a[1].null) ev_null(out); else ev_copy(out, &a[1]);
+    return true;
+}
+
+// COERCIBILITY: 2 colonna, 4 letterale testo, 5 numero, 6 NULL (i valori di MySQL)
+static bool my_coercibility(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    int t = e->args[0]->type;
+    ev_int(out, t == EXPR_NULL ? 6 : t == EXPR_INT || t == EXPR_FLOAT ? 5 : t == EXPR_COLUMN ? 2 : 4);
+    return true;
+}
+
+// VALIDATE_PASSWORD_STRENGTH: 0 / 25 / 50 / 100 come il componente validate_password (senza dizionario)
+static bool my_pw_strength(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    const char* s = S(0);
+    size_t l = strlen(s);
+    int dg = 0, lo = 0, up = 0, sp = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++)
+        if (isdigit(*p)) dg = 1; else if (islower(*p)) lo = 1; else if (isupper(*p)) up = 1; else sp = 1;
+    ev_int(out, l < 4 ? 0 : l < 8 ? 25 : dg && lo && up && sp ? 100 : 50);
+    return true;
+}
+
+// PASSWORD(s): hash mysql_native_password, '*' + SHA1(SHA1(s)) in esadecimale maiuscolo; deprecata come in MySQL 5.7
+static bool my_password(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    static const char H[] = "0123456789ABCDEF";
+    const char* s = S(0);
+    executor_warning(1681, "%s", "'PASSWORD' is deprecated and will be removed in a future release.");
+    if (!*s) { ev_set_text(c, out, "", 0); return true; }
+    uint8_t h1[20], h2[20];
+    auth_sha1(s, strlen(s), h1);
+    auth_sha1(h1, 20, h2);
+    char t[42];
+    t[0] = '*';
+    for (int i = 0; i < 20; i++) { t[1 + 2 * i] = H[h2[i] >> 4]; t[2 + 2 * i] = H[h2[i] & 15]; }
+    ev_set_text(c, out, t, 41);
+    return true;
+}
+
+// shortcut: secure_file_priv non si configura, LOAD_FILE è sempre disabilitata (NULL); aggiungere l'impostazione se chiesta
+static bool my_load_file(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    ev_null(out);
+    return true;
+}
+
+// JSON_VALUE(doc, path): lo scalare al percorso, senza virgolette; NULL se assente, oggetto/array o null (NULL ON EMPTY/ERROR)
+static bool my_json_value(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    (void)na;
+    if (!sj_valid(S(0))) { ctx_error(c, "Invalid JSON text in argument 1 to function %s", e->func); ev_null(out); return true; }
+    const char* v; size_t vl;
+    if (!sj_extract(S(0), S(1), &v, &vl)) { ev_null(out); return true; }
+    const char* t = sj_type(v, vl);
+    if (!strcmp(t, "OBJECT") || !strcmp(t, "ARRAY") || !strcmp(t, "NULL")) { ev_null(out); return true; }
+    if (strcmp(t, "STRING")) { ev_set_text(c, out, v, vl); return true; }
+    char* u = sj_unquote(v, vl);
+    if (!u) { ev_null(out); return true; }
+    ev_set_text(c, out, u, strlen(u));
+    free(u);
+    return true;
+}
+
+
+// JSON_OVERLAPS: due oggetti hanno una coppia chiave/valore in comune; altrimenti un elemento comune (un non-array vale come [x])
+static bool my_json_overlaps(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    (void)na;
+    for (int k = 0; k < 2; k++)
+        if (!sj_valid(S(k))) { ctx_error(c, k ? "Invalid JSON text in argument 2 to function %s" : "Invalid JSON text in argument 1 to function %s", e->func); ev_null(out); return true; }
+    const char* d[2] = { S(0), S(1) };
+    const char* t0 = sj_type(d[0], strlen(d[0]));
+    const char* t1 = sj_type(d[1], strlen(d[1]));
+    bool hit = false;
+    if (!strcmp(t0, "OBJECT") && !strcmp(t1, "OBJECT")) {
+        char* keys = sj_keys(d[0], strlen(d[0]));            // ["a", "b"]
+        int nk = keys ? sj_length(keys, strlen(keys)) : 0;
+        for (int i = 0; i < nk && !hit; i++) {
+            char ip[32]; snprintf(ip, sizeof(ip), "$[%d]", i);
+            const char* kv; size_t kl;
+            if (!sj_extract(keys, ip, &kv, &kl)) continue;
+            size_t pl = kl + 3;
+            char* path = sv_malloc(pl);
+            if (!path) break;
+            snprintf(path, pl, "$.%.*s", (int)kl, kv);       // la chiave è già tra virgolette
+            const char *v0, *v1; size_t l0, l1;
+            if (sj_extract(d[0], path, &v0, &l0) && sj_extract(d[1], path, &v1, &l1)) {
+                char* n0 = sj_normalize(v0, l0); char* n1 = sj_normalize(v1, l1);
+                hit = n0 && n1 && !strcmp(n0, n1);
+                free(n0); free(n1);
+            }
+            free(path);
+        }
+        free(keys);
+        ev_int(out, hit);
+        return true;
+    }
+    // shortcut: confronto O(n·m) degli elementi normalizzati, va bene per array piccoli; con array grandi un insieme di hash
+    bool arr0 = !strcmp(t0, "ARRAY"), arr1 = !strcmp(t1, "ARRAY");
+    int n0 = arr0 ? sj_length(d[0], strlen(d[0])) : 1;
+    int n1 = arr1 ? sj_length(d[1], strlen(d[1])) : 1;
+    for (int i = 0; i < n0 && !hit; i++) {
+        const char* v0 = d[0]; size_t l0 = strlen(d[0]);
+        char ip[32];
+        if (arr0) { snprintf(ip, sizeof(ip), "$[%d]", i); if (!sj_extract(d[0], ip, &v0, &l0)) continue; }
+        char* x = sj_normalize(v0, l0);
+        for (int j = 0; x && j < n1 && !hit; j++) {
+            const char* v1 = d[1]; size_t l1 = strlen(d[1]);
+            if (arr1) { snprintf(ip, sizeof(ip), "$[%d]", j); if (!sj_extract(d[1], ip, &v1, &l1)) continue; }
+            char* y = sj_normalize(v1, l1);
+            hit = y && !strcmp(x, y);
+            free(y);
+        }
+        free(x);
+    }
+    ev_int(out, hit);
+    return true;
+}
+
+static bool my_random_bytes(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    (void)e; (void)na;
+    long long n = I(0);
+    if (n < 1 || n > 1024) { ctx_error(c, "%s", "length value is out of range in 'random_bytes'"); ev_null(out); return true; }
+    uint8_t buf[1024];
+    if (!auth_random_bytes(buf, (size_t)n)) { ctx_error(c, "%s", "random_bytes: no entropy source"); ev_null(out); return true; }
+    bin_result(c, out, buf, (size_t)n);
+    return true;
+}
+
+// BENCHMARK(count, expr): valuta expr count volte (la prima l'ha già fatta eval_mysql_vals) e restituisce 0
+static bool my_benchmark(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, int na) {
+    (void)na;
+    if (a[0].null || I(0) < 0) { ev_null(out); return true; }
+    for (long long i = 1; i < I(0); i++) {
+        if (sv_cancel_now()) { ctx_error(c, "%s", "Query execution was interrupted"); ev_null(out); return true; }
+        EvalVal t;
+        eval_expr(e->args[1], c, &t);
+    }
+    ev_int(out, 0);
+    return true;
+}
+
 const MyFuncDef g_my_funcs[] = {
     { "LOCATE", my_locate },
     { "INSTR", my_locate },
@@ -913,5 +1366,29 @@ const MyFuncDef g_my_funcs[] = {
     { "ST_LENGTH", geo_measure },
     { "AREA", geo_measure },
     { "GLENGTH", geo_measure },
+    { "UUID_TO_BIN", my_uuid_to_bin },
+    { "BIN_TO_UUID", my_bin_to_uuid },
+    { "IS_UUID", my_is_uuid },
+    { "INET6_ATON", my_inet6_aton },
+    { "INET6_NTOA", my_inet6_ntoa },
+    { "IS_IPV4", my_is_ip },
+    { "IS_IPV6", my_is_ip },
+    { "AES_ENCRYPT", my_aes },
+    { "AES_DECRYPT", my_aes },
+    { "BIT_COUNT", my_bit_count },
+    { "PERIOD_ADD", my_period },
+    { "PERIOD_DIFF", my_period },
+    { "FORMAT_BYTES", my_format_bytes },
+    { "FORMAT_PICO_TIME", my_format_pico_time },
+    { "GET_FORMAT", my_get_format },
+    { "NAME_CONST", my_name_const },
+    { "COERCIBILITY", my_coercibility },
+    { "VALIDATE_PASSWORD_STRENGTH", my_pw_strength },
+    { "PASSWORD", my_password },
+    { "LOAD_FILE", my_load_file },
+    { "JSON_VALUE", my_json_value },
+    { "JSON_OVERLAPS", my_json_overlaps },
+    { "RANDOM_BYTES", my_random_bytes },
+    { "BENCHMARK", my_benchmark },
 };
 const int g_my_nfuncs = (int)(sizeof(g_my_funcs) / sizeof(g_my_funcs[0]));
