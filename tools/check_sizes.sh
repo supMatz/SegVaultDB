@@ -1,6 +1,6 @@
 #!/bin/sh
 # CR-M6: nessun file sorgente di src/ oltre MAX righe (predefinito 3 000) e nessuna funzione oltre FMAX righe
-# (predefinito 300). Un file o una funzione così sono il segno che vanno divisi per responsabilità (vedi TODO.md, CR-M6);
+# (predefinito 300). Un file o una funzione così sono il segno che vanno divisi per responsabilità (vedi TODO.md, Regole);
 # il controllo gira nella CI (make check-sizes). Si contano anche le funzioni oltre 150 righe (l'obiettivo di CR-M6),
 # solo come numero.
 #
