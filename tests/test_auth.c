@@ -352,7 +352,7 @@ int main(void) {
         ub[un] = '\0';
         if (uf) fclose(uf);
         char* an = strstr(ub, "user anna ");
-        CHECK(an && strstr(an, " $p2$100000$") && strstr(an, " - 0\n") == strchr(an, '\n') - 4, "anna: PBKDF2 hash, no native: %.120s", an ? an : "");
+        CHECK(an && strstr(an, " $p2$100000$") && strstr(an, " - 0 0 0 0 0\n") == strchr(an, '\n') - 12, "anna: PBKDF2 hash, no native: %.120s", an ? an : "");
         // un hash del formato vecchio (SHA-256 ripetuto 20 000 volte): il login riesce e l'hash si rifà
         char salt[33];
         if (an && sscanf(an, "user anna %32s", salt) == 1) {
@@ -432,8 +432,7 @@ int main(void) {
         CHECK(!ok("ALTER USER lia") && strstr(g_err, "Expected"), "ALTER USER with nothing to change");
         CHECK(!ok("ALTER USER lia PASSWORD EXPIRE INTERVAL 90 DAY") && strstr(g_err, "INTERVAL"), "INTERVAL refused: %s", g_err);
         CHECK(!ok("ALTER USER lia REQUIRE X509") && strstr(g_err, "REQUIRE SSL"), "X509 refused");
-        CHECK(!ok("ALTER USER lia WITH MAX_QUERIES_PER_HOUR 10") && strstr(g_err, "Resource limits"), "limits refused");
-        CHECK(!ok("ALTER USER lia COMMENT 'x'") && strstr(g_err, "not supported"), "COMMENT refused");
+                CHECK(!ok("ALTER USER lia COMMENT 'x'") && strstr(g_err, "not supported"), "COMMENT refused");
         CHECK(ok("ALTER USER lia REQUIRE SSL PASSWORD EXPIRE NEVER") && db_user_requires_ssl("lia") &&
               ok("ALTER USER lia REQUIRE NONE") && !db_user_requires_ssl("lia"), "REQUIRE SSL / NONE: %s", g_err);
         CHECK(ok("ALTER USER lia PASSWORD EXPIRE") && db_login("lia", "lia-pass"), "expired: login still works: %s", g_err);
@@ -547,6 +546,40 @@ int main(void) {
         CHECK(ok("DROP FUNCTION hr.hf") && ok("DROP USER rx"), "routine cleanup: %s", g_err);
         CHECK(ok("USE shop") && ok("DROP PROCEDURE hp") && ok("DROP PROCEDURE hr.hq") && ok("DROP VIEW pv") && ok("DROP TABLE pt") && ok("DROP USER pw"),
               "cleanup: %s", g_err);
+    }
+
+    // Limiti di risorse (WITH MAX_...): contatori orari e connessioni simultanee
+    {
+        db_set_user(NULL);
+        CHECK(ok("USE shop") && ok("CREATE TABLE lqt (id INT)") &&
+              ok("CREATE USER lq IDENTIFIED BY 'lq-pass1' WITH MAX_QUERIES_PER_HOUR 3") &&
+              ok("GRANT SELECT, INSERT ON shop.* TO lq"), "limited user: %s", g_err);
+        db_set_user("lq");
+        CHECK(ok("SELECT * FROM lqt") && ok("SELECT * FROM lqt") && ok("SELECT 1"), "three queries pass: %s", g_err);
+        CHECK(!ok("SELECT 1") && strstr(g_err, "max_questions"), "fourth refused: %s", g_err);
+        CHECK(!ok("ALTER USER lq WITH MAX_QUERIES_PER_HOUR 0"), "non-admin cannot change limits");
+        db_set_user(NULL);
+        CHECK(ok("ALTER USER lq WITH MAX_QUERIES_PER_HOUR 0 MAX_UPDATES_PER_HOUR 1"), "alter limits: %s", g_err);
+        db_set_user("lq");
+        CHECK(ok("SELECT 1") && ok("INSERT INTO lqt VALUES (1)"), "first update: %s", g_err);
+        CHECK(!ok("INSERT INTO lqt VALUES (2)") && strstr(g_err, "max_updates") && ok("SELECT 1"),
+              "second update refused, reads still allowed: %s", g_err);
+        db_set_user(NULL);
+        CHECK(!ok("ALTER USER lq WITH") && !ok("ALTER USER lq WITH MAX_USER_CONNECTIONS 'x'") &&
+              !ok("ALTER USER lq WITH MAX_USER_CONNECTIONS -1"), "bad WITH clauses refused");
+        char why[256];
+        CHECK(ok("ALTER USER lq WITH MAX_UPDATES_PER_HOUR 0 MAX_USER_CONNECTIONS 1") &&
+              db_user_conn_open("lq", why, sizeof(why)), "first connection: %s", g_err);
+        CHECK(!db_user_conn_open("lq", why, sizeof(why)) && strstr(why, "max_user_connections"), "second refused: %s", why);
+        db_user_conn_close("lq");
+        CHECK(db_user_conn_open("lq", why, sizeof(why)), "reopen after close: %s", why);
+        db_user_conn_close("lq");
+        CHECK(db_user_conn_open("", why, sizeof(why)), "root has no limits");
+        db_shutdown();
+        CHECK(db_init("sv_auth_test") && db_user_conn_open("lq", why, sizeof(why)) &&
+              !db_user_conn_open("lq", why, sizeof(why)), "limits survive a restart");
+        db_user_conn_close("lq");
+        CHECK(ok("USE shop") && ok("DROP TABLE lqt") && ok("DROP USER lq"), "limits cleanup: %s", g_err);
     }
 
     db_shutdown();

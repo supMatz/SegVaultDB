@@ -111,6 +111,10 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         // shop.prodotto JOIN uni.esame: gli stessi permessi su ogni database nominato
         for (int i = 0; i < stmt->nqual_dbs; i++)
             if (!auth_check(g_session_user, stmt, stmt->qual_dbs[i], err, sizeof(err))) return result_error(err);
+        // MAX_QUERIES / MAX_UPDATES_PER_HOUR (P4.29): una volta per statement di primo livello
+        if (g_lock_depth == TOP_DEPTH && !auth_count_stmt(g_session_user, stmt->type != NODE_SELECT && stmt->type != NODE_SHOW &&
+                                                          stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN, err, sizeof(err)))
+            return result_error(err);
     }
     // SELECT GET_LOCK('nome', secondi): l'attesa qui, fuori dal motore come per i lock delle tabelle (AUD-8); la SELECT
     // restituisce poi il risultato deciso (1 preso, 0 scaduto). Dentro una query più grande GET_LOCK non aspetta

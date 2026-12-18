@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- **Limiti di risorse per utente** (P4.29): `CREATE USER` e `ALTER USER` accettano `WITH MAX_QUERIES_PER_HOUR`,
+  `MAX_UPDATES_PER_HOUR`, `MAX_CONNECTIONS_PER_HOUR`, `MAX_USER_CONNECTIONS n` (0 = nessun limite). Oltre il limite
+  lo statement o il login MySQL viene rifiutato con l'errore 1226 o 1203, come in MySQL. Prima queste opzioni erano rifiutate.
 - **`GRANT EXECUTE | ALTER ROUTINE ON PROCEDURE | FUNCTION db.nome`** (P4.29): un utente può eseguire o cancellare
   una sola routine senza avere i permessi su tutto il database. Vale anche per le funzioni chiamate in una `SELECT`.
   `SHOW GRANTS` mostra le righe `ON PROCEDURE`; `REVOKE` le toglie.

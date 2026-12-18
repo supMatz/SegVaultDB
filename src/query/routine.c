@@ -110,6 +110,8 @@ bool rt_set_var(TrigScope* sc, const char* name, const EvalVal* v) {
 unsigned sv_errcode(const char* m, const char** state) {
     *state = "HY000";
     if (strstr(m, "You must reset your password")) { *state = "HY000"; return 1820; }
+    if (strstr(m, "has exceeded the '")) { *state = "42000"; return 1226; }
+    if (strstr(m, "'max_user_connections' active")) { *state = "42000"; return 1203; }
     if (strstr(m, "Access denied")) { *state = "42000"; return 1142; }
     if (strstr(m, "Deadlock found")) { *state = "40001"; return 1213; }
     if (strstr(m, "Lock wait timeout")) { *state = "HY000"; return 1205; }
