@@ -493,6 +493,12 @@ static void route(SvServer* s, Request* rq, Response* rs) {
                 free(ep_sql);
                 return;
             }
+            if (!rq->https && db_user_requires_ssl(rq->user)) {   // REQUIRE SSL (P4.29)
+                json_error(rs, 403, "user '%s' must connect over HTTPS (REQUIRE SSL)", rq->user);
+                rq->user[0] = '\0';
+                free(ep_sql);
+                return;
+            }
         } else if (!bearer && (s->token || s->cfg.require_login || rq->site[0] || other_user)) {
             // sull'indirizzo di un sito l'API chiede sempre una credenziale, anche senza --token / --users (CR-A2):
             // la modalità aperta vale solo per l'indirizzo del server (localhost), non per le pagine dei siti

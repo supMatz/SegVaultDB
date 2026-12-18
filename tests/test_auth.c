@@ -337,7 +337,7 @@ int main(void) {
         ub[un] = '\0';
         if (uf) fclose(uf);
         char* an = strstr(ub, "user anna ");
-        CHECK(an && strstr(an, " $p2$100000$") && strstr(an, " -\n") == strchr(an, '\n') - 2, "anna: PBKDF2 hash, no native: %.120s", an ? an : "");
+        CHECK(an && strstr(an, " $p2$100000$") && strstr(an, " - 0\n") == strchr(an, '\n') - 4, "anna: PBKDF2 hash, no native: %.120s", an ? an : "");
         // un hash del formato vecchio (SHA-256 ripetuto 20 000 volte): il login riesce e l'hash si rifà
         char salt[33];
         if (an && sscanf(an, "user anna %32s", salt) == 1) {
@@ -407,6 +407,37 @@ int main(void) {
         CHECK(ok("CREATE DATABASE via_api") && db_drop_database("via_api", e, sizeof(e)) && !db_use("via_api", NULL, 0), "db_drop_database: %s", e);
         CHECK(!db_drop_database("via_api", e, sizeof(e)), "drop of a missing database fails");
         CHECK(db_user_drop("tina", e, sizeof(e)) && !db_login("tina", "nuova-tina") && !db_user_drop("tina", e, sizeof(e)), "db_user_drop: %s", e);
+    }
+
+    // P4.29: ACCOUNT LOCK, PASSWORD EXPIRE, REQUIRE SSL, ALTER USER del proprio utente, SET PASSWORD
+    {
+        db_set_user(NULL);
+        CHECK(ok("CREATE USER lia IDENTIFIED BY 'lia-pass' ACCOUNT LOCK") && !db_login("lia", "lia-pass"), "created locked: %s", g_err);
+        CHECK(ok("ALTER USER lia ACCOUNT UNLOCK") && db_login("lia", "lia-pass"), "unlock: %s", g_err);
+        CHECK(!ok("ALTER USER lia") && strstr(g_err, "Expected"), "ALTER USER with nothing to change");
+        CHECK(!ok("ALTER USER lia PASSWORD EXPIRE INTERVAL 90 DAY") && strstr(g_err, "INTERVAL"), "INTERVAL refused: %s", g_err);
+        CHECK(!ok("ALTER USER lia REQUIRE X509") && strstr(g_err, "REQUIRE SSL"), "X509 refused");
+        CHECK(!ok("ALTER USER lia WITH MAX_QUERIES_PER_HOUR 10") && strstr(g_err, "Resource limits"), "limits refused");
+        CHECK(!ok("ALTER USER lia COMMENT 'x'") && strstr(g_err, "not supported"), "COMMENT refused");
+        CHECK(ok("ALTER USER lia REQUIRE SSL PASSWORD EXPIRE NEVER") && db_user_requires_ssl("lia") &&
+              ok("ALTER USER lia REQUIRE NONE") && !db_user_requires_ssl("lia"), "REQUIRE SSL / NONE: %s", g_err);
+        CHECK(ok("ALTER USER lia PASSWORD EXPIRE") && db_login("lia", "lia-pass"), "expired: login still works: %s", g_err);
+        db_set_user("lia");
+        CHECK(!ok("SELECT 1") && strstr(g_err, "You must reset your password"), "expired: statements refused: %s", g_err);
+        CHECK(ok("SET NAMES utf8mb4"), "expired: SET allowed: %s", g_err);
+        CHECK(!ok("SHOW GRANTS") && strstr(g_err, "reset your password"), "expired: SHOW GRANTS refused");
+        CHECK(!ok("ALTER USER lia ACCOUNT UNLOCK") && strstr(g_err, "reset your password"), "expired: only a new password");
+        CHECK(ok("ALTER USER USER() IDENTIFIED BY 'lia-nuova'") && ok("SELECT 1"), "own new password clears the expiry: %s", g_err);
+        CHECK(ok("SET PASSWORD = 'lia-terza'") && db_login("lia", "lia-terza"), "SET PASSWORD for oneself: %s", g_err);
+        CHECK(denied("ALTER USER anna IDENTIFIED BY 'xxxx'") && denied("SET PASSWORD FOR anna = 'xxxx'") &&
+              denied("ALTER USER lia ACCOUNT UNLOCK"), "non-admin: only their own password: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("SET PASSWORD FOR lia = 'lia-quarta'") && db_login("lia", "lia-quarta") &&
+              !ok("SET PASSWORD FOR lia 'x'") && strstr(g_err, "Expected"), "SET PASSWORD FOR: %s", g_err);
+        CHECK(ok("ALTER USER lia ACCOUNT LOCK REQUIRE SSL"), "lock + ssl: %s", g_err);
+        db_shutdown();
+        CHECK(db_init("sv_auth_test") && !db_login("lia", "lia-quarta") && db_user_requires_ssl("lia"), "flags survive a restart");
+        CHECK(ok("ALTER USER lia ACCOUNT UNLOCK") && db_login("lia", "lia-quarta"), "unlock after restart: %s", g_err);
     }
 
     db_shutdown();

@@ -109,6 +109,7 @@ bool rt_set_var(TrigScope* sc, const char* name, const EvalVal* v) {
 // codice d'errore MySQL dal messaggio (i driver ne usano alcuni: 1062 duplicato, 1146 tabella, ...)
 unsigned sv_errcode(const char* m, const char** state) {
     *state = "HY000";
+    if (strstr(m, "You must reset your password")) { *state = "HY000"; return 1820; }
     if (strstr(m, "Access denied")) { *state = "42000"; return 1142; }
     if (strstr(m, "Deadlock found")) { *state = "40001"; return 1213; }
     if (strstr(m, "Lock wait timeout")) { *state = "HY000"; return 1205; }

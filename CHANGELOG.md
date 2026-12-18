@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- **Blocco account, password scaduta e REQUIRE SSL** (P4.29, prima parte): `ALTER USER … ACCOUNT LOCK|UNLOCK`,
+  `PASSWORD EXPIRE`, `REQUIRE SSL|NONE` (anche in `CREATE USER`), `ALTER USER CURRENT_USER()` e `SET PASSWORD`.
+  Un account bloccato non entra; con la password scaduta ogni comando dà l'errore 1820 finché non la si cambia;
+  con `REQUIRE SSL` il login senza TLS (MySQL) o senza HTTPS (API) è rifiutato. Le clausole non supportate
+  (`REQUIRE X509`, `WITH MAX_…`) danno errore invece di essere ignorate.
 - **Transazioni, SQL dinamico e GET DIAGNOSTICS nelle procedure** (P4.28): `START TRANSACTION`, `COMMIT`,
   `ROLLBACK`, `SAVEPOINT` e `RELEASE SAVEPOINT` dentro le procedure (rifiutati in funzioni e trigger con l'errore
   1422), `PREPARE`/`EXECUTE`/`DEALLOCATE PREPARE`, e `GET DIAGNOSTICS` con `MESSAGE_TEXT`, `MYSQL_ERRNO` e
