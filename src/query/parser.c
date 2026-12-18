@@ -691,7 +691,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
     // FROM fonte [[AS] alias] { , fonte [[AS] alias]
     //   | [INNER | CROSS | LEFT [OUTER] | RIGHT [OUTER]] JOIN fonte [[AS] alias] [ON condizione] }
     // fonte := tabella | vista | '(' SELECT ... ')'
-    if (peek(ps).type == TOK_LPAREN && (query_starts(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
+    if (peek(ps).type == TOK_LPAREN && (query_starts_p(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
         n->select_stmt.from_sub = parse_derived(ps, n->select_stmt.table_name, sizeof(n->select_stmt.table_name));
         memcpy(n->select_stmt.table_alias, n->select_stmt.table_name, sizeof(n->select_stmt.table_alias));
     } else if (tf_here(ps)) {                              // FROM JSON_TABLE(...) / GENERATE_SERIES(...)
@@ -752,7 +752,7 @@ static void parse_from_clause(ParserState* ps, ASTNode* n) {
             memcpy(j->alias, j->table_name, sizeof(j->alias));
             j->lateral = true;
             if (!ps->result->success) break;
-        } else if (peek(ps).type == TOK_LPAREN && (query_starts(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
+        } else if (peek(ps).type == TOK_LPAREN && (query_starts_p(ps, 1) || next_is(ps, 1, TOK_VALUES))) {
             j->sub = parse_derived(ps, j->table_name, sizeof(j->table_name));
             memcpy(j->alias, j->table_name, sizeof(j->alias));
             if (!ps->result->success) break;
@@ -1250,6 +1250,30 @@ static void parse_order_limit(ParserState* ps, ASTNode* n) {
     }
 }
 
+// primario := core | '(' query ')'   (P4.27). Le parentesi che racchiudono un solo SELECT senza ORDER BY / LIMIT / WITH
+// spariscono; altrimenti la query tra parentesi diventa SELECT * FROM (query) subquery, così il suo ORDER BY / LIMIT
+// resta suo e non si confonde con quello dell'intera UNION
+static ASTNode* parse_query_primary(ParserState* ps) {
+    if (peek(ps).type != TOK_LPAREN) return parse_select_core(ps);
+    if (++ps->depth > MAX_EXPR_DEPTH) { parse_fail(ps, "Query is too complex", peek(ps)); ps->depth--; return NULL; }
+    consume(ps);
+    ASTNode* q = parse_query(ps);
+    ps->depth--;
+    if (!q || !ps->result->success) return q;
+    if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the query", peek(ps)); return q; }
+    const struct ASTNode* s = q;
+    if (!s->select_stmt.set_next && !s->select_stmt.num_order && !s->select_stmt.has_limit && !s->select_stmt.num_ctes &&
+        !s->select_stmt.num_into && !s->select_stmt.calc_found) return q;
+    ASTNode* w = sv_calloc(1, sizeof(ASTNode));
+    ASTExpr* star = w ? new_expr(EXPR_STAR) : NULL;
+    if (!star || !ast_select_push(w, star)) { ast_expr_free(star); free(w); free_node(q); parse_fail(ps, "Out of memory", peek(ps)); return NULL; }
+    w->type = NODE_SELECT;
+    w->select_stmt.from_sub = q;
+    copy_text(ps, w->select_stmt.table_name, sizeof(w->select_stmt.table_name), "subquery");
+    memcpy(w->select_stmt.table_alias, w->select_stmt.table_name, sizeof(w->select_stmt.table_alias));
+    return w;
+}
+
 // query := [WITH nome AS (query) {, ...}] core { (UNION [ALL] | INTERSECT | EXCEPT) core }
 //          [ORDER BY ...] [LIMIT ...]
 ASTNode* parse_query(ParserState* ps) {
@@ -1295,7 +1319,7 @@ ASTNode* parse_query(ParserState* ps) {
         }
     }
 
-    ASTNode* head = parse_select_core(ps);
+    ASTNode* head = parse_query_primary(ps);
     if (!head) { for (int i = 0; i < nctes; i++) { free_node(ctes[i].node); free(ctes[i].cols); } free(ctes); return NULL; }
     head->select_stmt.ctes = ctes;
     head->select_stmt.num_ctes = nctes;
@@ -1314,8 +1338,7 @@ ASTNode* parse_query(ParserState* ps) {
         if (all && op != SETOP_UNION) { parse_fail(ps, "Only UNION supports ALL", peek(ps)); break; }
         tail->select_stmt.set_op = op;
         tail->select_stmt.set_all = all;
-        if (peek(ps).type == TOK_LPAREN) { parse_fail(ps, "Write the SELECT of a UNION / INTERSECT / EXCEPT without parentheses", peek(ps)); break; }
-        ASTNode* arm = parse_select_core(ps);
+        ASTNode* arm = parse_query_primary(ps);
         tail->select_stmt.set_next = arm;
         if (!arm) break;
         tail = arm;
@@ -1449,7 +1472,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
     Token tn = table_tok(ps);
     if (tn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a table name after INSERT INTO", tn); return; }
     copy_text(ps, n->insert_stmt.table_name, sizeof(n->insert_stmt.table_name), tn.text);
-    if (match(ps, TOK_LPAREN) && !match(ps, TOK_RPAREN)) {      // MySQL: "()" = nessuna colonna (tutti i default)
+    if (!query_starts_p(ps, 0) && match(ps, TOK_LPAREN) && !match(ps, TOK_RPAREN)) {      // MySQL: "()" = nessuna colonna (tutti i default)
         do {
             Token c = consume(ps);
             if (c.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected a column name", c); return; }
@@ -1465,7 +1488,7 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
         n->insert_stmt.num_values = 0;
         return;
     }
-    if (query_starts(ps, 0)) {                                    // INSERT INTO t SELECT ...
+    if (query_starts_p(ps, 0)) {                                  // INSERT INTO t [(]SELECT ...
         n->insert_stmt.select = parse_query(ps);
         parse_on_duplicate(ps, n);
         return;
@@ -2493,7 +2516,7 @@ static void parse_returning(ParserState* ps, ASTNode* n) {
 // default di parse_statement (CR-M6): true = *ret è il risultato; false = come il break dello switch
 static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
     do {
-        if (query_starts(ps, 0)) { free(n); { *ret = parse_query(ps); return true; } }   // WITH ...
+        if (query_starts_p(ps, 0)) { free(n); { *ret = parse_query(ps); return true; } }   // WITH ...
         if (ident_is(ps, "CHECKPOINT")) { consume(ps); n->type = NODE_CHECKPOINT; break; }
         if (ident_is(ps, "VACUUM")) {
             consume(ps);
@@ -2653,7 +2676,7 @@ ASTNode* parse_statement(ParserState* ps) {
                 }
             }
             if (!ps->result->success) break;
-            if (!query_starts(ps, 0)) { parse_fail(ps, "EXPLAIN works with SELECT statements", peek(ps)); break; }
+            if (!query_starts_p(ps, 0)) { parse_fail(ps, "EXPLAIN works with SELECT statements", peek(ps)); break; }
             n->explain.stmt = parse_query(ps);
             break;
         }

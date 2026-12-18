@@ -31,10 +31,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libx11-dev libxft-dev libxrender-dev libfontconfig1-dev \
-            mingw-w64 libarchive-tools
+            mingw-w64 libarchive-tools php-cgi
 
       - name: Build and test
         run: make -j"$(nproc)" all && make test
+
+      - name: Sanitizers and size limits (P3.20: no assets from a commit that fails them)
+        run: make check-sizes test-asan test-tsan
 
       - name: Package (dist/)
         run: make -j"$(nproc)" dist

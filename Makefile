@@ -288,7 +288,7 @@ TEST_PAR_SRCS = tests/test_parallel.c $(ENGINE_SRCS)
 test_parallel: $(TEST_PAR_SRCS) libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_parallel $(filter-out $(ENGINE_SRCS),$(TEST_PAR_SRCS)) libsegvault.a -lm -pthread
 
-test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRCS)
+test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRCS) $(TEST_DUR_SRCS) $(TEST_BLR_SRCS) $(TEST_H2_SRCS)
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_parallel_tsan $(TEST_PAR_SRCS) -lm -pthread
 	./test_parallel_tsan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_php_tsan $(TEST_PHP_SRCS) -lm -pthread -ldl
@@ -301,6 +301,14 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 	./test_web_tsan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_redis_tsan $(TEST_REDIS_SRCS) -lm -pthread -ldl
 	./test_redis_tsan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_mysql_tsan tests/test_mysql.c $(ENGINE_SRCS) -lm -pthread
+	./test_mysql_tsan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_h2_tsan $(TEST_H2_SRCS) -lm -pthread
+	./test_h2_tsan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -DSV_FAULT_INJECTION -I. $(BASE_INCLUDES) -o test_durability_tsan $(TEST_DUR_SRCS) -lm -pthread
+	./test_durability_tsan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=thread -I. $(BASE_INCLUDES) -o test_binlog_rows_tsan $(TEST_BLR_SRCS) -lm -pthread
+	./test_binlog_rows_tsan
 
 # P4.23: le suite del server con la guardia di rete (tests/netguard.c): nessun traffico fuori dal loopback
 test-offline: test_server test_web test_mail test_redis test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
@@ -535,7 +543,7 @@ build-win/%.o: %.c
 
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
-	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_schema_view test_db_tools test_db_tools_asan test_sites test_devtools test_migrate test_i18n test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_binlog_rows test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_win.exe test_platform fuzz_sv libnetguard.so
+	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_schema_view test_db_tools test_db_tools_asan test_sites test_devtools test_migrate test_i18n test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_binlog_rows test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_mysql_tsan test_h2_tsan test_durability_tsan test_binlog_rows_tsan test_win.exe test_platform fuzz_sv libnetguard.so
 	$(RM) -r obj build-win build-server build-dist dist
 
 -include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d)

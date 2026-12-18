@@ -201,6 +201,13 @@ bool query_starts(ParserState* ps, int ahead) {
     return t->type == TOK_SELECT || (t->type == TOK_IDENTIFIER && strcasecmp(t->text, "WITH") == 0);
 }
 
+// come query_starts, ma salta le '(' davanti: "(SELECT ...) UNION ..." (P4.27). Solo dove un'espressione non può stare
+bool query_starts_p(ParserState* ps, int ahead) {
+    int i = ps->pos + ahead;
+    while (i < ps->tokens->count && ps->tokens->tokens[i].type == TOK_LPAREN) i++;
+    return query_starts(ps, i - ps->pos);
+}
+
 // '(' query ')' -> espressione subquery del tipo indicato (il '(' non è ancora consumato)
 static ASTExpr* parse_subquery(ParserState* ps, int kind, OpType op, ASTExpr* left) {
     if (!match(ps, TOK_LPAREN)) { parse_fail(ps, "Expected '(' before the subquery", peek(ps)); ast_expr_free(left); return NULL; }

@@ -1262,6 +1262,21 @@ int main(void) {
     t("SELECT 1 UNION SELECT 2 INTERSECT SELECT 3", "1");                 // INTERSECT lega più di UNION
     t("SELECT 2 UNION SELECT 1 UNION SELECT 2 ORDER BY 1 DESC LIMIT 1", "2");
     t("SELECT 1 UNION SELECT 1, 2", "ERR:same number of columns");
+    // P4.27: query tra parentesi, con ORDER BY / LIMIT propri di ogni ramo
+    t("(SELECT 1)", "1");
+    t("((SELECT 2) ORDER BY 1)", "2");
+    t("(SELECT matricola FROM esame ORDER BY voto DESC, matricola LIMIT 1) UNION ALL (SELECT matricola FROM esame ORDER BY voto, matricola LIMIT 1) "
+      "ORDER BY 1 DESC", "2;1");
+    t("SELECT 3 UNION (SELECT 4) ORDER BY 1 DESC LIMIT 1", "4");
+    t("(SELECT 1 UNION SELECT 2) INTERSECT (SELECT 2)", "2");
+    t("SELECT COUNT(*) FROM ((SELECT matricola FROM esame LIMIT 2) UNION ALL (SELECT matricola FROM studente LIMIT 3)) AS u", "5");
+    t("WITH w(n) AS ((SELECT 7) UNION (SELECT 8)) SELECT SUM(n) FROM w", "15");
+    t("(SELECT 1", "ERR:Expected ')'");
+    t("CREATE TABLE p427 AS (SELECT 1 AS x) UNION ALL (SELECT 2)", "OK:2");
+    t("INSERT INTO p427 (SELECT 3) UNION (SELECT 4)", "OK:2");
+    t("INSERT INTO p427 (x) (SELECT 5)", "OK:1");
+    t("SELECT SUM(x) FROM p427", "15");
+    t("DROP TABLE p427", "OK:0");
     t("SELECT nome FROM studente UNION SELECT titolo FROM corso ORDER BY voto", "ERR:must name a result column");
     // funzioni finestra
     t("SELECT corso, matricola, ROW_NUMBER() OVER (PARTITION BY corso ORDER BY voto DESC) AS pos FROM esame ORDER BY corso, pos",

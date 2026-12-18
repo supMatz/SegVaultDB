@@ -539,9 +539,9 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
         copy_text(ps, n->create_table.like_table, sizeof(n->create_table.like_table), src.text);
         return;
     }
-    if (peek(ps).type == TOK_AS || query_starts(ps, 0)) {        // CREATE TABLE t [AS] SELECT ...: colonne e righe del risultato
+    if (peek(ps).type == TOK_AS || query_starts_p(ps, 0)) {        // CREATE TABLE t [AS] SELECT ...: colonne e righe del risultato
         match(ps, TOK_AS);
-        if (!query_starts(ps, 0)) { parse_fail(ps, "Expected SELECT after AS", peek(ps)); return; }
+        if (!query_starts_p(ps, 0)) { parse_fail(ps, "Expected SELECT after AS", peek(ps)); return; }
         n->create_table.as_select = parse_query(ps);
         return;
     }
@@ -599,7 +599,20 @@ void parse_create_table(ParserState* ps, ASTNode* n) {
         char opt[40];
         copy_text(ps, opt, sizeof(opt), o.text);
         if (!strcasecmp(opt, "CHARACTER") && (ident_is(ps, "SET") || peek(ps).type == TOK_SET)) { consume(ps); snprintf(opt, sizeof(opt), "CHARSET"); }
-        if (!strcasecmp(opt, "PARTITION")) { parse_fail(ps, "PARTITION BY is not supported", o); return; }
+        if (!strcasecmp(opt, "PARTITION")) {
+            // P4.25: PARTITION BY ... [PARTITIONS n] [SUBPARTITION ...] [(PARTITION ..., ...)] chiude l'istruzione
+            // (mysqldump lo scrive in /*!50100 ... */): righe in un solo heap, avviso a CREATE TABLE
+            if (!ident_is(ps, "BY") && peek(ps).type != TOK_BY) { parse_fail(ps, "Expected BY after PARTITION", peek(ps)); return; }
+            int depth = 0;
+            while (peek(ps).type != TOK_EOF && (depth > 0 || peek(ps).type != TOK_SEMICOLON)) {
+                Token k = consume(ps);
+                if (k.type == TOK_LPAREN) depth++;
+                else if (k.type == TOK_RPAREN && --depth < 0) { parse_fail(ps, "Unbalanced ')' in PARTITION BY", k); return; }
+            }
+            if (depth) { parse_fail(ps, "Expected ')' in PARTITION BY", peek(ps)); return; }
+            n->create_table.partitioned = true;
+            return;
+        }
         match(ps, TOK_EQ);
         Token v = consume(ps);
         if (v.type == TOK_EOF || v.type == TOK_SEMICOLON) { parse_fail(ps, "Expected a value for the table option", v); return; }
@@ -636,7 +649,7 @@ void parse_view_def(ParserState* ps, ASTNode* n) {
         cols_to = ps->pos;
     }
     if (!expect(ps, TOK_AS)) return;
-    if (!query_starts(ps, 0)) { parse_fail(ps, "A view must be defined by a SELECT", peek(ps)); return; }
+    if (!query_starts_p(ps, 0)) { parse_fail(ps, "A view must be defined by a SELECT", peek(ps)); return; }
     int start = ps->pos;
     ASTNode* probe = parse_query(ps);                    // la definizione deve essere una SELECT valida
     free_node(probe);

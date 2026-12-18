@@ -1347,7 +1347,7 @@ int main(void) {
         }
         double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
         CHECK(made == 2000, "2 000 tables in one database (%d created)", made);
-#ifndef __SANITIZE_ADDRESS__
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
         CHECK(ms < 5000, "1 000 CREATE TABLE in %.0f ms", ms);   // (sotto ASan i tempi non valgono; 5 s: i runner condivisi della CI sono lenti)
 #endif
         printf("1000 CREATE TABLE: %.0f ms\n", ms);
@@ -1366,8 +1366,8 @@ int main(void) {
             ok("USE big");
             bool good = num("SELECT COUNT(*) FROM t1999") == 0 && num("SELECT COUNT(*) FROM wide WHERE c299 = 'last'") == 1;
             printf("engine start with 2 001 tables: +%ld KB resident\n", after - before);
-#ifdef __SANITIZE_ADDRESS__
-            _exit(!good ? 5 : 0);                             // sotto ASan la memoria non è confrontabile
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+            _exit(!good ? 5 : 0);                             // sotto ASan/TSan la memoria non è confrontabile
 #else
             _exit(!good ? 5 : after - before >= 20 * 1024 ? 6 : 0);
 #endif
@@ -2045,8 +2045,8 @@ int main(void) {
             peak_kb[mode] = v[1];
         }
         printf("SELECT of a 64 MB table: peak memory +%ld MB streamed, +%ld MB materialised\n", peak_kb[0] >> 10, peak_kb[1] >> 10);
-#if defined(__SANITIZE_ADDRESS__)
-        // ASan: la quarantena trattiene la memoria liberata e gonfia ogni misura (in CI +158 MB streaming, +300 MB
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+        // ASan/TSan: quarantena e shadow memory (in TSan +39 MB streaming) trattengono la memoria liberata e gonfiano ogni misura (in CI +158 MB streaming, +300 MB
         // materializzata): la RSS misura l'allocatore, non il motore. Resta solo il confronto
         CHECK(peak_kb[0] >= 0 && peak_kb[0] < peak_kb[1], "streaming uses less memory than materialising (+%ld KB vs +%ld KB)", peak_kb[0], peak_kb[1]);
         CHECK(peak_kb[2] >= 0, "COUNT(*) with a filter (+%ld KB)", peak_kb[2]);

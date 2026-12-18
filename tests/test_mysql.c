@@ -80,6 +80,17 @@ int main(void) {
       ") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci AUTO_INCREMENT=100", "OK:0");
     t("CREATE TABLE IF NOT EXISTS `t2` (`id` INT NOT NULL, `v` TINYINT(1) DEFAULT 1, PRIMARY KEY (`id`)) ENGINE=MyISAM DEFAULT CHARSET=latin1", "OK:0");
     t("CREATE TABLE bad (id INT, PARTITION BY HASH(id))", "ERR:");
+    // P4.25: i dump con tabelle partizionate si importano; le righe stanno in un solo heap, con un avviso
+    t("CREATE TABLE pp (id INT PRIMARY KEY) /*!50100 PARTITION BY HASH (id) PARTITIONS 4 */", "OK:0");
+    t("SHOW WARNINGS", "Warning|1478|Partitioning is ignored: table 'pp' is stored unpartitioned");
+    t("CREATE TABLE pr (y INT) PARTITION BY RANGE (y) (PARTITION p0 VALUES LESS THAN (2025), PARTITION p1 VALUES LESS THAN MAXVALUE);", "OK:0");
+    t("CREATE TABLE pl (c CHAR(2)) PARTITION BY LIST COLUMNS (c) SUBPARTITION BY KEY (c) (PARTITION a VALUES IN ('it', 'fr'))", "OK:0");
+    t("INSERT INTO pr VALUES (2024), (2030)", "OK:2");
+    t("SELECT COUNT(*) FROM pr", "2");
+    t("CREATE TABLE pe (id INT) PARTITION HASH (id)", "ERR:Expected BY");
+    t("CREATE TABLE pe (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (1)", "ERR:Expected ')'");
+    t("ALTER TABLE pr DROP PARTITION p0", "ERR:");
+    t("DROP TABLE pp, pr, pl", "OK:0");
     t("INSERT INTO wp_posts (post_content, post_title, post_name) VALUES ('c', 't', 'n1')", "OK:1");
     t("SELECT ID, post_password, post_date, post_status, kind, menu_order FROM wp_posts", "100||0000-00-00 00:00:00|publish|a|0");
     t("SELECT created IS NOT NULL FROM wp_posts", "1");

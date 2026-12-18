@@ -130,13 +130,12 @@ jobs:
 
   analyze:
     runs-on: ubuntu-latest
-    continue-on-error: true          # informativo: non blocca le pull request
-    steps:
+    steps:                           # P3.20: bloccante; i falsi positivi verificati stanno in .cppcheck-suppressions
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install cppcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
       - name: cppcheck (engine and server)
-        run: cppcheck --enable=warning,portability --inline-suppr --quiet -Iinclude -Isrc src/storage src/table src/tx src/bridge src/catalog src/server
+        run: cppcheck --enable=warning,portability --inline-suppr --suppressions-list=.cppcheck-suppressions --error-exitcode=1 --quiet -Iinclude -Isrc src/storage src/table src/tx src/bridge src/catalog src/server src/query src/index
 
   dist:
     # P3.16: gli stessi pacchetti della release (release.yml), sullo stesso sistema: ubuntu-24.04 ha una MinGW e un GCC

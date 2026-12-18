@@ -1,6 +1,20 @@
 # Changelog
 
 ## Non rilasciato
+- **Dump con tabelle partizionate** (P4.25): `CREATE TABLE … PARTITION BY HASH|KEY|RANGE|LIST …`, anche dentro
+  `/*!50100 … */` come lo scrive mysqldump, ora si importa. Le righe stanno in un'unica tabella e `SHOW WARNINGS` riporta
+  l'avviso 1478 "Partitioning is ignored". `ALTER TABLE … ADD|DROP PARTITION` resta un errore.
+
+- **Query tra parentesi** (P4.27): `(SELECT …)`, `((SELECT …))` e `(SELECT … ORDER BY … LIMIT n) UNION (SELECT …)`
+  sono accettate come in MySQL. Valgono come istruzione, come ramo di UNION / INTERSECT / EXCEPT, in `INSERT … SELECT`,
+  `CREATE TABLE … AS`, `CREATE VIEW`, `EXPLAIN`, nei WITH e nelle tabelle derivate. L'`ORDER BY` / `LIMIT` di un ramo
+  tra parentesi vale solo per quel ramo; quello scritto dopo l'ultimo ramo vale per il risultato intero (stile di
+  `->union()` in Laravel).
+- **ThreadSanitizer e analisi statica dove girano i thread** (P3.20): `make test-tsan` passa da 6 a 10 suite (si
+  aggiungono MySQL wire, HTTP/2, durabilità con iniezione di guasti, binlog), senza segnalazioni. cppcheck legge
+  anche `src/query`, `src/server` e `src/index`, e il job `analyze` ora blocca la CI; i falsi positivi verificati sono
+  elencati in `.cppcheck-suppressions` con il motivo. Il workflow di release esegue `make check-sizes test-asan
+  test-tsan` prima di costruire gli asset.
 
 ## 1.10.0 — 2026-12-17
 
