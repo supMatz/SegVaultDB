@@ -5,6 +5,7 @@
 - Eseguibili più leggeri (circa 0,9 MB in meno nel pacchetto): i font incorporati perdono le tabelle OpenType
   (GSUB, GPOS, GDEF) che Xft e GDI non usano, con gli stessi glifi e le stesse larghezze, e le opzioni del server
   non sono più scritte nell'eseguibile (195 KB).
+  Su Linux il linker scarta anche le funzioni mai chiamate (altri 84 KB).
 - Posta per sito (P4.14): il nome utente di SMTP AUTH (`MAIL_USERNAME` di Laravel / Symfony) sceglie la casella, e
   `mail()` di PHP finisce nella casella del sito che l'ha chiamata. La pagina della posta ha il menu dei siti, l'API il
   campo `site` e il filtro `?site=`. Il pannello Server della GUI mostra gli ultimi 5 messaggi: un clic apre quello.
