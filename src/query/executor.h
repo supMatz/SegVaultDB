@@ -14,7 +14,7 @@
 struct BindCtx;
 struct EvalCtx;
 
-typedef struct {
+typedef struct ExecCtx {
     Catalog*    catalog;
     BufferPool* bp;
     WAL*        wal;
@@ -27,6 +27,9 @@ typedef struct {
     int         trig_depth;       // trigger annidati (un trigger che ne attiva altri)
     // permessi delle istruzioni di una procedura (utente che la chiama); NULL = tutto permesso
     bool      (*auth_hook)(const ASTNode* stmt, char* err, size_t errn);
+    // START TRANSACTION / COMMIT / ROLLBACK / SAVEPOINT in una procedura: le transazioni della sessione (P4.28)
+    QueryResult* (*tx_hook)(const ASTNode* stmt);
+    QueryResult* (*dyn_hook)(struct ExecCtx* ctx, const char* text);   // PREPARE / EXECUTE / DEALLOCATE in una procedura
     // routine in esecuzione (variabili locali, cursori, handler): NULL fuori dalle routine
     void*       routine;
     bool        rt_notfound;      // l'ultima SELECT ... INTO non ha trovato righe (condizione NOT FOUND)
@@ -96,6 +99,8 @@ void        executor_drop_db_sequences(const char* db);
 QueryResult* executor_set_session_vars(ExecCtx* ctx, ASTNode* stmt);
 
 QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt);
+// codice d'errore MySQL e SQLSTATE dal messaggio (protocollo e GET DIAGNOSTICS)
+unsigned sv_errcode(const char* m, const char** state);
 
 // scarta gli indici in memoria (da chiamare dopo ROLLBACK o modifiche alle pagine fuori dall'executor)
 void executor_invalidate_indexes(void);

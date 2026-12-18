@@ -230,20 +230,30 @@ QueryResult* exec_atomic(ASTNode* stmt) {
                         (dml && stmt->returning) ||          // RETURNING si calcola dopo la scrittura: se fallisce, niente righe
                         stmt->type == NODE_MERGE;            // MERGE: più statement interni
     if (stmt->type != NODE_CALL && !mysql_insert && (!dml || !db || db->num_triggers == 0)) return executor_run(&g_db.exec_ctx, stmt);
+    // g_call_wrap: una procedura con COMMIT / ROLLBACK / START TRANSACTION toglie a CALL la sua atomicità (routine_tx)
+    int outer_wrap = g_call_wrap, outer_before = g_call_sp_before;
     if (!g_db.exec_ctx.tx_id) {
         if (!db_begin()) return executor_run(&g_db.exec_ctx, stmt);
+        g_call_wrap = 1;
         QueryResult* r = executor_run(&g_db.exec_ctx, stmt);
-        if (r && r->success) db_commit(); else db_rollback();
+        if (g_call_wrap) { if (r && r->success) db_commit(); else db_rollback(); }
+        g_call_wrap = outer_wrap;
         return r;
     }
     int before = g_num_savepoints;
     bool sp = db_savepoint("__sv_statement");
     if (!sp) return result_error("Too many savepoints in this transaction (max 64): COMMIT or ROLLBACK first");
+    g_call_wrap = 2; g_call_sp_before = before;
     QueryResult* r = executor_run(&g_db.exec_ctx, stmt);
-    if (sp && (!r || !r->success)) db_rollback_to("__sv_statement");
-    if (sp) g_num_savepoints = before;          // il savepoint interno non resta visibile
+    if (g_call_wrap) {
+        if (!r || !r->success) db_rollback_to("__sv_statement");
+        g_num_savepoints = before;              // il savepoint interno non resta visibile
+    }
+    g_call_wrap = outer_wrap; g_call_sp_before = outer_before;
     return r;
 }
+
+_Thread_local int g_call_wrap, g_call_sp_before;
 
 // database di uno statement con nomi qualificati (shop.prodotto): indice, o -1 con un messaggio
 

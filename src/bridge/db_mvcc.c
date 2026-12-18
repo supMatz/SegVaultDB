@@ -47,6 +47,45 @@ static QueryResult* exec_restore(const ASTNode* stmt) {
     return ok ? result_ok(0) : result_error(err[0] ? err : "Restore failed");
 }
 
+bool is_tx_control(const ASTNode* st) {
+    return st->type == NODE_BEGIN || st->type == NODE_COMMIT || st->type == NODE_ROLLBACK || st->type == NODE_SAVEPOINT ||
+           st->type == NODE_ROLLBACK_TO;
+}
+
+// BEGIN, COMMIT, ROLLBACK [TO], SAVEPOINT [AND CHAIN]: al primo livello e dalle procedure (routine_tx)
+static QueryResult* tx_control(const ASTNode* stmt) {
+    QueryResult* result;
+    if (stmt->type == NODE_BEGIN)
+        result = db_begin() ? result_ok(0) : result_error("Failed to begin transaction");
+    else if (stmt->type == NODE_COMMIT)       // senza transazione aperta è un OK, come in MySQL (i dump finiscono spesso con COMMIT)
+        result = !g_db.exec_ctx.tx_id || db_commit() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
+    else if (stmt->type == NODE_ROLLBACK && stmt->rollback_to.name[0] == 0)
+        result = !g_db.exec_ctx.tx_id || db_rollback() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to rollback");
+    else if (stmt->type == NODE_SAVEPOINT)
+        result = db_savepoint(stmt->savepoint.name) ? result_ok(0) : result_error("Failed to set savepoint");
+    else
+        result = db_rollback_to(stmt->rollback_to.name) ? result_ok(0) : result_error(io_failed() ? io_failed_msg() : "Failed to rollback to savepoint");
+    if ((stmt->type == NODE_COMMIT || stmt->type == NODE_ROLLBACK) && stmt->tx_chain && result && result->success &&
+        !db_begin()) {                                    // AND CHAIN: la transazione successiva parte subito
+        db_result_free(result);
+        result = result_error("Failed to begin the chained transaction");
+    }
+    return result;
+}
+
+// P4.28: START TRANSACTION / COMMIT / ROLLBACK / SAVEPOINT dentro una procedura. CALL è atomica (exec_atomic: una
+// transazione sua o un savepoint in quella aperta); la prima istruzione di transazione la fa finire come in MySQL:
+// quanto fatto prima resta (commit della transazione di CALL; START TRANSACTION fa anche il commit implicito di quella
+// dell'utente) e da lì le istruzioni vanno da sole, senza l'annullamento di CALL alla fine
+QueryResult* routine_tx(const ASTNode* stmt) {
+    if (g_call_wrap == 1 && g_db.exec_ctx.tx_id && !db_commit()) return result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
+    if (g_call_wrap == 2) g_num_savepoints = g_call_sp_before;     // il savepoint di CALL non c'è più per l'utente
+    g_call_wrap = 0;
+    if (stmt->type == NODE_BEGIN && g_db.exec_ctx.tx_id && !db_commit())
+        return result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
+    return tx_control(stmt);
+}
+
 QueryResult* exec_one_in(ASTNode* stmt) {
     QueryResult* result = NULL;
     int64_t log0 = g_db.wal && wal_archive_dir() ? wal_size(g_db.wal) : -1;   // (P4.4) vedi sotto
@@ -57,6 +96,8 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         return result_error(io_failed_msg());
     }
     g_db.exec_ctx.auth_hook = g_session_user[0] ? proc_auth : NULL;
+    g_db.exec_ctx.tx_hook = routine_tx;
+    g_db.exec_ctx.dyn_hook = routine_dyn;
     // P4.1: un evento gira coi permessi di chi lo crea (DEFINER = ... del testo ignorato: darlo a un altro utente
     // sarebbe un modo di prendersi i suoi permessi)
     if (stmt->type == NODE_EVENT && stmt->event.op == 0) sv_strlcpy(stmt->event.definer, sizeof(stmt->event.definer), g_session_user);
@@ -161,13 +202,8 @@ QueryResult* exec_one_in(ASTNode* stmt) {
             else g_iso_global = stmt->set_iso;               // come MySQL: non cambia la sessione corrente
             if (why[0]) { db_result_free(result); result = result_error(why); }
         }
-    } else if (stmt->type == NODE_BEGIN) {
-        result = db_begin() ? result_ok(0) : result_error("Failed to begin transaction");
-    } else if (stmt->type == NODE_COMMIT) {
-        // senza transazione aperta è un OK, come in MySQL (i dump finiscono spesso con COMMIT)
-        result = !g_db.exec_ctx.tx_id || db_commit() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to commit");
-    } else if (stmt->type == NODE_ROLLBACK && stmt->rollback_to.name[0] == 0) {
-        result = !g_db.exec_ctx.tx_id || db_rollback() ? result_ok(0) : result_error(g_tx_err[0] ? g_tx_err : "Failed to rollback");
+    } else if (is_tx_control(stmt)) {
+        result = tx_control(stmt);
     } else if (stmt->type == NODE_TABLE_MAINT) {
         result = exec_table_maint(stmt);
     } else if (stmt->type == NODE_BACKUP) {
@@ -187,10 +223,6 @@ QueryResult* exec_one_in(ASTNode* stmt) {
     } else if (stmt->type == NODE_CHECKPOINT) {
         trees_write();                                    // indici su disco (P1.6)
         result = do_checkpoint() ? result_ok(0) : result_error("Checkpoint failed");   // anche con transazioni aperte (P1.1)
-    } else if (stmt->type == NODE_SAVEPOINT) {
-        result = db_savepoint(stmt->savepoint.name) ? result_ok(0) : result_error("Failed to set savepoint");
-    } else if (stmt->type == NODE_ROLLBACK_TO) {
-        result = db_rollback_to(stmt->rollback_to.name) ? result_ok(0) : result_error(io_failed() ? io_failed_msg() : "Failed to rollback to savepoint");
     } else if (stmt->type == NODE_SELECT) {
         // sola lettura: interrompibile a metà
         atomic_store(&g_read_running, 1);
@@ -220,11 +252,6 @@ QueryResult* exec_one_in(ASTNode* stmt) {
             result = result_error("Deadlock found when trying to get lock; try restarting transaction");
         }
         g_uq.on = false;
-    }
-    if ((stmt->type == NODE_COMMIT || stmt->type == NODE_ROLLBACK) && stmt->tx_chain && result && result->success &&
-        !db_begin()) {                                    // AND CHAIN: la transazione successiva parte subito
-        db_result_free(result);
-        result = result_error("Failed to begin the chained transaction");
     }
     if (stmt->discard && result && result->success) { db_result_free(result); result = result_ok(0); }   // DO expr
     // DDL (o procedure, che possono contenerne) dentro una transazione: il suo ROLLBACK invalida tutta la cache

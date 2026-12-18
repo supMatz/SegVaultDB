@@ -7,6 +7,7 @@ SCOPO: il server del protocollo MySQL (login, comandi, prepared statement, curso
 #endif
 #include "server_int.h"
 #include "../tx/binlog.h"
+#include "../query/executor.h"
 
 // ── protocollo MySQL ────────────────────────────────────────────
 // Una connessione MySQL è una sessione del motore (database e transazione propri), con l'utente
@@ -109,23 +110,6 @@ static bool my_sink_rows(void* ud, const QueryResult* r) {
     return !m->o->oom && mw_spill(m->o, (size_t)4 << 20);
 }
 
-// codice d'errore MySQL dal messaggio (i driver ne usano alcuni: 1062 duplicato, 1146 tabella, ...)
-static unsigned my_errcode(const char* m, const char** state) {
-    *state = "HY000";
-    if (strstr(m, "Access denied")) { *state = "42000"; return 1142; }
-    if (strstr(m, "Deadlock found")) { *state = "40001"; return 1213; }
-    if (strstr(m, "Lock wait timeout")) { *state = "HY000"; return 1205; }
-    if (strstr(m, "NOWAIT is set")) { *state = "HY000"; return 3572; }   // (ER_LOCK_NOWAIT)
-    if (strstr(m, "Duplicate") || strstr(m, "duplicate") || strstr(m, "UNIQUE")) { *state = "23000"; return 1062; }
-    if (strstr(m, "FOREIGN KEY") || strstr(m, "foreign key")) { *state = "23000"; return 1452; }
-    if (strstr(m, "cannot be NULL") || strstr(m, "NOT NULL")) { *state = "23000"; return 1048; }
-    if (strstr(m, "Unknown column")) { *state = "42S22"; return 1054; }
-    if (strstr(m, "Unknown database") || strstr(m, "Database not found") || strstr(m, "database not found")) { *state = "42000"; return 1049; }
-    if ((strstr(m, "Table") || strstr(m, "table")) && strstr(m, "not found")) { *state = "42S02"; return 1146; }
-    if (strstr(m, "already exists")) { *state = "42S01"; return 1050; }
-    if (strstr(m, "Expected") || strstr(m, "Unexpected") || strstr(m, "syntax")) { *state = "42000"; return 1064; }
-    return 1105;
-}
 
 // USE `db` per un nome mandato dal client (handshake, COM_CHANGE_USER, COM_INIT_DB): intero o niente. Con
 // "%.63s" un nome più lungo veniva troncato e la sessione finiva in un altro database; un backtick nel nome
@@ -143,7 +127,7 @@ static QueryResult* my_use_db(const char* name) {
 
 static void my_error(MwOut* o, const char* msg) {
     const char* st;
-    unsigned code = my_errcode(msg, &st);
+    unsigned code = sv_errcode(msg, &st);
     mw_err(o, code, st, msg);
 }
 
@@ -339,6 +323,7 @@ int my_login(SvServer* s, Conn* c, InBuf* in, MwOut* o, const MwLogin* lg, const
         static const uint8_t fast_ok = 0x03;
         mw_auth_more(o, &fast_ok, 1);
     }
+    // REQUIRE SSL (P4.29): il socket Unix non basta, come in MySQL; lo stesso "access denied" di una password sbagliata
     if (r == 1 && !open && !root_tok) snprintf(user, un, "%s", lg->user);
     return r;
 }

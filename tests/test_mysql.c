@@ -785,6 +785,41 @@ int main(void) {
     t("INSERT INTO fx VALUES (4,1,'q')", "OK:1");
     t("SELECT id FROM fx WHERE a + 1 = 2", "4");
 
+    // P4.28: transazioni, SQL dinamico e GET DIAGNOSTICS nelle procedure
+    t("CREATE TABLE acc (id INT PRIMARY KEY, bal INT)", "OK:0");
+    t("INSERT INTO acc VALUES (1,100),(2,100)", "OK:2");
+    t("CREATE PROCEDURE tr(IN amt INT) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; "
+      "START TRANSACTION; UPDATE acc SET bal = bal - amt WHERE id = 1; UPDATE acc SET bal = bal + amt WHERE id = 2; "
+      "IF amt > 100 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'too much'; END IF; COMMIT; END", "OK:0");
+    t("CALL tr(10)", "OK:2");
+    t("CALL tr(500)", "ERR:too much");
+    t("SELECT bal FROM acc ORDER BY id", "90;110");
+    t("CREATE PROCEDURE half() BEGIN INSERT INTO acc VALUES (3,0); COMMIT; INSERT INTO acc VALUES (1,0); END", "OK:0");
+    t("CALL half()", "ERR:Duplicate");
+    t("SELECT COUNT(*) FROM acc", "3");                       // il COMMIT a metà resta
+    t("CREATE PROCEDURE rb() BEGIN DELETE FROM acc WHERE id = 3; ROLLBACK; END", "OK:0");
+    t("CALL rb()", "OK:1");
+    t("SELECT COUNT(*) FROM acc", "2");                       // in autocommit la ROLLBACK non annulla il DELETE
+    t("CREATE FUNCTION fc() RETURNS INT BEGIN COMMIT; RETURN 1; END", "OK:0");
+    t("SELECT fc()", "ERR:Explicit or implicit commit is not allowed");
+    t("CREATE PROCEDURE bw() BEGIN BEGIN WORK; END", "ERR:Use START TRANSACTION inside a routine");
+    t("CREATE PROCEDURE dy(IN v INT) BEGIN SET @q = 'INSERT INTO acc VALUES (?, ?)'; SET @a = v; PREPARE s FROM @q; "
+      "EXECUTE s USING @a, @a; DEALLOCATE PREPARE s; END", "OK:0");
+    t("CALL dy(7)", "OK:1");
+    t("SELECT bal FROM acc WHERE id = 7", "7");
+    t("CREATE PROCEDURE dd() BEGIN PREPARE s FROM 'DROP TABLE acc'; EXECUTE s; END", "OK:0");
+    t("CALL dd()", "ERR:Only SELECT, INSERT, UPDATE, DELETE, CALL and transaction statements can be prepared");
+    t("CREATE FUNCTION fd() RETURNS INT BEGIN PREPARE s FROM 'SELECT 1'; RETURN 1; END", "OK:0");
+    t("SELECT fd()", "ERR:Dynamic SQL is not allowed in stored function");
+    t("CREATE PROCEDURE gd() BEGIN DECLARE m TEXT; DECLARE e INT; DECLARE s CHAR(5); DECLARE n INT DEFAULT 0; "
+      "DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN GET DIAGNOSTICS n = NUMBER; "
+      "GET STACKED DIAGNOSTICS CONDITION 1 m = MESSAGE_TEXT, e = MYSQL_ERRNO, s = RETURNED_SQLSTATE; END; "
+      "INSERT INTO acc VALUES (1,1); SELECT n, e, s, m; END", "OK:0");
+    t("CALL gd()", "1|1062|23000|Duplicate entry '1' for primary key 'id'");
+    t("CREATE PROCEDURE gn() BEGIN GET DIAGNOSTICS CONDITION 1 @m = MESSAGE_TEXT; END", "OK:0");
+    t("CALL gn()", "ERR:Invalid condition number");
+    t("CREATE PROCEDURE gb() BEGIN GET DIAGNOSTICS @a = MESSAGE_TEXT; END", "ERR:Expected NUMBER or ROW_COUNT");
+
     db_shutdown();
     char cmd[64];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

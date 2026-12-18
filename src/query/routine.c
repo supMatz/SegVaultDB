@@ -106,6 +106,24 @@ bool rt_set_var(TrigScope* sc, const char* name, const EvalVal* v) {
 }
 
 
+// codice d'errore MySQL dal messaggio (i driver ne usano alcuni: 1062 duplicato, 1146 tabella, ...)
+unsigned sv_errcode(const char* m, const char** state) {
+    *state = "HY000";
+    if (strstr(m, "Access denied")) { *state = "42000"; return 1142; }
+    if (strstr(m, "Deadlock found")) { *state = "40001"; return 1213; }
+    if (strstr(m, "Lock wait timeout")) { *state = "HY000"; return 1205; }
+    if (strstr(m, "NOWAIT is set")) { *state = "HY000"; return 3572; }   // (ER_LOCK_NOWAIT)
+    if (strstr(m, "Duplicate") || strstr(m, "duplicate") || strstr(m, "UNIQUE")) { *state = "23000"; return 1062; }
+    if (strstr(m, "FOREIGN KEY") || strstr(m, "foreign key")) { *state = "23000"; return 1452; }
+    if (strstr(m, "cannot be NULL") || strstr(m, "NOT NULL")) { *state = "23000"; return 1048; }
+    if (strstr(m, "Unknown column")) { *state = "42S22"; return 1054; }
+    if (strstr(m, "Unknown database") || strstr(m, "Database not found") || strstr(m, "database not found")) { *state = "42000"; return 1049; }
+    if ((strstr(m, "Table") || strstr(m, "table")) && strstr(m, "not found")) { *state = "42S02"; return 1146; }
+    if (strstr(m, "already exists")) { *state = "42S01"; return 1050; }
+    if (strstr(m, "Expected") || strstr(m, "Unexpected") || strstr(m, "syntax")) { *state = "42000"; return 1064; }
+    return 1105;
+}
+
 // destinazione di SET / INTO / FETCH: @x, variabile locale, NEW.colonna
 static const char* rt_assign(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, Tuple* newt, const char* name, const EvalVal* v,
                              char* msg, size_t mn) {
@@ -204,8 +222,60 @@ static int rt_find_handler(TrigScope* sc, const char* err) {
     return -1;
 }
 
+
+// GET DIAGNOSTICS: l'area dei messaggi è l'errore che l'handler sta trattando (una sola condizione)
+static const char* rt_diag(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, Tuple* newt, TrigStmt* t, char* msg, size_t mn) {
+    const char* err = sc->last_err;
+    if (t->cond) {
+        EvalVal n;
+        eval_expr(t->cond, &sc->e, &n);
+        if (sc->e.err[0]) { snprintf(msg, mn, "%.250s", sc->e.err); return msg; }
+        if (!err[0] || n.null || ev_as_num(&n) != 1) { sv_strlcpy(msg, mn, "Invalid condition number"); return msg; }
+    }
+    for (int k = 0; k < t->nnames; k++) {
+        const char* it = t->conds[k];
+        const char* state;
+        unsigned code = sv_errcode(err, &state);
+        if (strstr(err, RT_NOT_FOUND)) { code = 1329; state = "02000"; }
+        EvalVal v;
+        if (!strcmp(it, "NUMBER")) ev_int(&v, err[0] ? 1 : 0);
+        else if (!strcmp(it, "ROW_COUNT")) ev_int(&v, sc->affected);   // shortcut: righe toccate dalla routine finora, non solo dall'ultima istruzione
+        else if (!strcmp(it, "MESSAGE_TEXT")) ev_text(&v, err, strlen(err));
+        else if (!strcmp(it, "MYSQL_ERRNO")) ev_int(&v, code);
+        else ev_text(&v, state, strlen(state));
+        const char* f = rt_assign(ctx, sc, ts, newt, t->names[k], &v, msg, mn);
+        if (f) return f;
+    }
+    return NULL;
+}
+
 static const char* trig_run(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStmt** v, int n, Tuple* newt,
                             char* msg, size_t mn);
+
+// esito di un'istruzione SQL del corpo: errore, ultima SELECT come risultato di CALL, righe toccate
+static const char* rt_result(ExecCtx* ctx, TrigScope* sc, QueryResult* r, bool is_select, char* msg, size_t mn) {
+    if (!r || !r->success) {
+        snprintf(msg, mn, "%.280s", r ? r->error : "statement failed");
+        db_result_free(r);
+        return msg;
+    }
+    if (sc->is_function && r->num_cols > 0) {
+        db_result_free(r);
+        snprintf(msg, mn, "Not allowed to return a result set from a function (use SELECT ... INTO)");
+        return msg;
+    }
+    if (sc->proc) {
+        if (!is_select) sc->affected += r->rows_affected;
+        if (r->num_cols > 0) {                       // il risultato di CALL è l'ultima SELECT
+            if (sc->last) db_result_free(sc->last);
+            sc->last = r;
+            r = NULL;
+        }
+    }
+    db_result_free(r);
+    if (ctx->rt_notfound) { ctx->rt_notfound = false; sv_strlcpy(msg, mn, RT_NOT_FOUND); return msg; }
+    return NULL;
+}
 
 // un'istruzione
 static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStmt* t, Tuple* newt, char* msg, size_t mn) {
@@ -235,30 +305,25 @@ static const char* rt_exec(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigStm
             }
             if (sc->proc && ctx->auth_hook && !ctx->auth_hook(t->sql, msg, mn)) { if (switched) catalog_set_thread_db(prev_db); return msg; }
             ctx->rt_notfound = false;
-            QueryResult* r = executor_run(ctx, t->sql);
+            int ty = t->sql->type;
+            bool tx = ty == NODE_BEGIN || ty == NODE_COMMIT || ty == NODE_ROLLBACK || ty == NODE_SAVEPOINT || ty == NODE_ROLLBACK_TO;
+            if (tx && (sc->is_function || !sc->proc)) {
+                if (switched) catalog_set_thread_db(prev_db);
+                sv_strlcpy(msg, mn, "Explicit or implicit commit is not allowed in stored function or trigger.");
+                return msg;
+            }
+            QueryResult* r = tx && ctx->tx_hook ? ctx->tx_hook(t->sql) : executor_run(ctx, t->sql);
             if (switched) catalog_set_thread_db(prev_db);
-            if (!r || !r->success) {
-                snprintf(msg, mn, "%.280s", r ? r->error : "statement failed");
-                db_result_free(r);
-                return msg;
-            }
-            if (sc->is_function && r->num_cols > 0) {
-                db_result_free(r);
-                snprintf(msg, mn, "Not allowed to return a result set from a function (use SELECT ... INTO)");
-                return msg;
-            }
-            if (sc->proc) {
-                if (t->sql->type != NODE_SELECT) sc->affected += r->rows_affected;
-                if (r->num_cols > 0) {                       // il risultato di CALL è l'ultima SELECT
-                    if (sc->last) db_result_free(sc->last);
-                    sc->last = r;
-                    r = NULL;
-                }
-            }
-            db_result_free(r);
-            if (ctx->rt_notfound) { ctx->rt_notfound = false; sv_strlcpy(msg, mn, RT_NOT_FOUND); return msg; }
-            return NULL;
+            return rt_result(ctx, sc, r, t->sql->type == NODE_SELECT, msg, mn);
         }
+        case TS_DYN: {
+            if (sc->is_function || !sc->proc) { sv_strlcpy(msg, mn, "Dynamic SQL is not allowed in stored function or trigger"); return msg; }
+            if (!ctx->dyn_hook) { sv_strlcpy(msg, mn, "Dynamic SQL is not available here"); return msg; }
+            ctx->rt_notfound = false;
+            QueryResult* r = ctx->dyn_hook(ctx, t->expr->str_val);
+            return rt_result(ctx, sc, r, r && r->num_cols > 0, msg, mn);
+        }
+        case TS_DIAG: return rt_diag(ctx, sc, ts, newt, t, msg, mn);
         case TS_SET: {
             int ci = catalog_get_col_index(ts, t->col);
             if (ci < 0 || !newt) { snprintf(msg, mn, "Cannot set NEW.%.64s here", t->col); return msg; }
