@@ -853,6 +853,35 @@ static bool acct_options(Cur* c, AcctOpts* o, char* err, size_t errn) {
     return true;
 }
 
+// RENAME USER a TO b [, c TO d ...]: tutto o niente (si controllano tutte le coppie prima di cambiare un nome)
+static bool rename_users(Cur* c, const char* session_user, char* err, size_t errn) {
+    enum { MAXR = 32 };
+    char from[MAXR][SV_MAX_NAME_LEN], to[MAXR][SV_MAX_NAME_LEN];
+    int n = 0;
+    do {
+        if (n == MAXR) return deny(err, errn, "Too many users in one RENAME USER (up to 32)");
+        if (!name(c, from[n], sizeof(from[n])) || !word(c, "TO") || !name(c, to[n], sizeof(to[n])))
+            return deny(err, errn, "Expected RENAME USER old TO new [, old2 TO new2 ...]");
+        if (!valid_user_name(to[n]) || strlen(to[n]) >= sizeof(g_users[0].name)) return deny(err, errn, "Expected a user name (letters, digits, _ . -)");
+        n++;
+    } while (tk(c) && tk(c)->type == TOK_COMMA && ++c->i);
+    if (!at_end(c)) return deny(err, errn, "Unexpected text after RENAME USER");
+    for (int i = 0; i < n; i++) {   // ogni coppia vede i nomi come saranno dopo le precedenti (come MySQL)
+        bool have = false, taken = false;
+        for (int k = 0; k < g_nusers; k++) {
+            const char* cur = g_users[k].name;
+            for (int j = 0; j < i; j++) if (!strcasecmp(cur, from[j])) cur = to[j];
+            have  |= !strcasecmp(cur, from[i]);
+            taken |= !strcasecmp(cur, to[i]);
+        }
+        if (!have) { snprintf(err, errn, "User '%.63s' does not exist", from[i]); return false; }
+        if (taken && strcasecmp(from[i], to[i])) { snprintf(err, errn, "User '%.63s' already exists", to[i]); return false; }
+        if (session_user && !strcasecmp(session_user, from[i])) return deny(err, errn, "You cannot rename your own user");
+    }
+    for (int i = 0; i < n; i++) sv_strlcpy(find_user(from[i])->name, sizeof(g_users[0].name), to[i]);
+    return save_users() || deny(err, errn, "Cannot write the users file");
+}
+
 bool auth_statement(const void* tokens, const char* session_user, const char* cur_db, void** out) {
     const TokenList* tl = tokens;
     Cur c = { tl, 0 };
@@ -932,6 +961,15 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
                   user_apply(session_user, u, is_create, if_not_exists, &o, err, sizeof(err));
         memset(pw, 0, sizeof(pw));
         *out = ok ? res_new(0, NULL) : res_err("%s", err);
+        return true;
+    }
+
+    c.i = 0;
+    if (word(&c, "RENAME") && word(&c, "USER")) {
+        char err[300];
+        if (!admin) *out = res_err("Access denied: only administrators can manage users%s", "");
+        else if (expired) *out = res_err("%s", EXPIRED_MSG);
+        else *out = rename_users(&c, session_user, err, sizeof(err)) ? res_new(0, NULL) : res_err("%s", err);
         return true;
     }
 

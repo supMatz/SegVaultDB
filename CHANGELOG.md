@@ -3,7 +3,8 @@
 ## Non rilasciato
 
 - **Blocco account, password scaduta e REQUIRE SSL** (P4.29, prima parte): `ALTER USER … ACCOUNT LOCK|UNLOCK`,
-  `PASSWORD EXPIRE`, `REQUIRE SSL|NONE` (anche in `CREATE USER`), `ALTER USER CURRENT_USER()` e `SET PASSWORD`.
+  `PASSWORD EXPIRE`, `REQUIRE SSL|NONE` (anche in `CREATE USER`), `ALTER USER CURRENT_USER()`, `SET PASSWORD` e `RENAME USER`
+  (tutto o niente: se una coppia non va, nessun nome cambia).
   Un account bloccato non entra; con la password scaduta ogni comando dà l'errore 1820 finché non la si cambia;
   con `REQUIRE SSL` il login senza TLS (MySQL) o senza HTTPS (API) è rifiutato. Le clausole non supportate
   (`REQUIRE X509`, `WITH MAX_…`) danno errore invece di essere ignorate.
