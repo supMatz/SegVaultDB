@@ -8,7 +8,8 @@ its own licence:
 * Fira Sans (Regular, SemiBold) and JetBrains Mono (Regular, Bold) fonts, in
   assets/fonts/ and embedded in the executables (src/platform/fonts_embed.c).
   SIL Open Font License 1.1: assets/fonts/OFL-FiraSans.txt and
-  assets/fonts/OFL-JetBrainsMono.txt.
+  assets/fonts/OFL-JetBrainsMono.txt. Modified only by removing the OpenType layout
+  tables (GSUB, GPOS, GDEF) and the glyph names, which the renderers do not use.
 
 * OpenSSL (libssl / libcrypto), NOT bundled: when present on the system it is
   loaded at run time for HTTPS (src/server/tls.c). Apache License 2.0,

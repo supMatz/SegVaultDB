@@ -645,9 +645,10 @@ static void print_banner(MainOpts* o) {
 int main(int argc, char** argv) {
     // "segvault-server --sendmail PORTA [-f mittente] [-t] [-i]": il sendmail_path di PHP (vedi mail.h)
     if (argc >= 3 && !strcmp(argv[1], "--sendmail")) return mail_sendmail_main(atoi(argv[2]), argc - 3, argv + 3);
-    static MainOpts mo = { .cfg = { .bind_addr = "127.0.0.1", .port = 8484, .timeout_ms = 30000, .dir_listing = true, .http2 = true },
-                           .data_dir = "./data" };
+    static MainOpts mo;   // in .bss: un inizializzatore la metterebbe tutta (195 KB) dentro l'eseguibile
     MainOpts* o = &mo;
+    o->cfg.bind_addr = "127.0.0.1"; o->cfg.port = 8484; o->cfg.timeout_ms = 30000;
+    o->cfg.dir_listing = true; o->cfg.http2 = true; o->data_dir = "./data";
     int rc;
     if ((rc = parse_args(o, argc, argv)) >= 0) return rc;
     if ((rc = check_args(o)) >= 0) return rc;

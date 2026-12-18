@@ -11,6 +11,8 @@
     __asm__(SV_RODATA ".global " #sym "\n.balign 16\n" #sym ":\n.incbin \"" file "\"\n" \
             ".global " #sym "_end\n" #sym "_end:\n.byte 0\n.text\n");
 
+// I .ttf sono senza GSUB/GPOS/GDEF (Xft e GDI non fanno shaping): metà del peso, stessi glifi e avanzamenti.
+// Rifarli: pyftsubset F.ttf --unicodes='*' --layout-features='' --drop-tables+=GSUB,GPOS,GDEF --no-glyph-names --name-IDs='*'
 SV_INCBIN(sv_font_ui, "assets/fonts/FiraSans-Regular.ttf")
 SV_INCBIN(sv_font_ui_bold, "assets/fonts/FiraSans-SemiBold.ttf")
 SV_INCBIN(sv_font_mono, "assets/fonts/JetBrainsMono-Regular.ttf")
