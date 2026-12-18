@@ -4,7 +4,7 @@ SegVault is a complete **local development environment** with its own relational
 C11 with no dependencies: a web server with PHP, one site per folder on `NAME.localhost`, HTTPS + HTTP/2 with a
 local CA, a reverse proxy for Vite / Next.js / Django, a mail catcher, the **MySQL network protocol** with
 concurrent transactions and committed-version reads, an HTTP/JSON API, a SQL editor and visual tools — in one
-1.8 MB package for **Windows** and **Linux**. It is meant as an alternative to XAMPP, UniServerZ and Laragon,
+3 MB package for **Windows** and **Linux**. It is meant as an alternative to XAMPP, UniServerZ and Laragon,
 and as a lab for database courses (plans, indexes, buffer pool, log, transactions, triggers).
 
 The main documentation is the Italian [README.md](README.md); this page is a summary.

@@ -3,7 +3,7 @@
 > Un **ambiente di sviluppo locale completo** e un DBMS relazionale scritti a mano in C, senza
 > dipendenze: server web con PHP, siti `progetto.localhost`, HTTPS + HTTP/2, reverse proxy per
 > Vite / Next.js / Django, cattura delle email, protocollo MySQL con transazioni concorrenti e MVCC,
-> editor SQL e strumenti visuali, in un pacchetto da **1,8 MB** per **Windows** e **Linux**.
+> editor SQL e strumenti visuali, in un pacchetto da **3 MB** per **Windows** e **Linux**.
 > L'alternativa a XAMPP, UniServerZ e Laragon, più veloce e senza niente da installare.
 
 ---
@@ -120,7 +120,7 @@ viene rifiutata, perché la corromperebbe.
 
 ## Ambiente di sviluppo locale (meglio di XAMPP e Laragon)
 
-Un solo programma da 1,8 MB al posto di Apache + PHP + MySQL + phpMyAdmin + Mailpit + mkcert:
+Un solo programma da 3 MB al posto di Apache + PHP + MySQL + phpMyAdmin + Mailpit + mkcert:
 
 ```bash
 segvault-server --static www --php auto --mysql-port 3306 --mail-port 1025 --https-port 8443 data
@@ -138,7 +138,7 @@ mentre il server gira.
 
 | | **SegVault** | XAMPP | UniServerZ | Laragon |
 |---|---|---|---|---|
-| Dimensione | **1,8 MB** (PHP a parte) | ~150 MB | ~100 MB | ~150 MB |
+| Dimensione | **3 MB** (PHP a parte) | ~150 MB | ~100 MB | ~150 MB |
 | Installazione | nessuna (un eseguibile) | installer | zip | installer |
 | Sistemi | Windows, Linux | Windows, Linux, macOS | Windows | Windows |
 | Siti per cartella su `*.localhost` (senza file hosts) | ✅ | ❌ | ❌ | ✅ (`.test`, modifica hosts) |
