@@ -93,6 +93,12 @@ bool     auth_only_admins(const char* db, const char* table, unsigned privs);
 // tabella degli endpoint salvati dell'API HTTP (vedi server.c)
 #define AUTH_ENDPOINTS_TABLE "api_endpoints"
 unsigned auth_privs(const char* user, const char* db, const char* table);   // permessi effettivi
+// GRANT ... ON PROCEDURE|FUNCTION db.r: una grant con il nome della routine preceduto da questo byte (i nomi delle
+// tabelle non lo hanno mai), così salvataggio, revoca e auth_privs restano quelli delle tabelle
+#define AUTH_PROC_TAG '\x02'
+#define AUTH_FUNC_TAG '\x03'
+// priv (EXECUTE o ALTER ROUTINE) sulla routine: grant sulla routine o sul database (per EXECUTE anche su una sua tabella)
+bool auth_routine_ok(const char* user, const char* db, const char* name, bool is_function, unsigned priv);
 void auth_sha1(const void* data, size_t n, uint8_t out[20]);
 bool auth_random_bytes(uint8_t* out, size_t n);   // byte del sistema (urandom / rand_s); false se non disponibili
 // login col protocollo MySQL (mysql_native_password): 1 = giusto, 0 = sbagliato,
@@ -104,7 +110,7 @@ const char* auth_user_name(int i);
 // permessi dati esattamente su db.table (senza ereditare da *.* o db.*)
 unsigned auth_grant_on(const char* user, const char* db, const char* table);
 int      auth_grant_count(const char* user);
-bool     auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs);   // db/table SV_MAX_NAME_LEN byte
+bool     auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs);   // db/table SV_MAX_NAME_LEN byte; false sulle routine
 
 void auth_sha256(const void* data, size_t n, uint8_t out[32]);
 const char* auth_priv_name(unsigned bit);

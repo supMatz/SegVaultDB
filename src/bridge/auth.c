@@ -528,9 +528,11 @@ unsigned auth_grant_on(const char* user, const char* db, const char* table) {
 
 int auth_grant_count(const char* user) { User* u = find_user(user); return u ? u->ng : 0; }
 
+static bool is_routine_grant(const char* t) { return t[0] == AUTH_PROC_TAG || t[0] == AUTH_FUNC_TAG; }
+
 bool auth_grant_at(const char* user, int i, char* db, char* table, unsigned* privs) {
     User* u = find_user(user);
-    if (!u || i < 0 || i >= u->ng) return false;
+    if (!u || i < 0 || i >= u->ng || is_routine_grant(u->g[i].table)) return false;
     sv_strlcpy(db, SV_MAX_NAME_LEN, u->g[i].db);
     sv_strlcpy(table, SV_MAX_NAME_LEN, u->g[i].table);
     *privs = u->g[i].privs;
@@ -550,13 +552,22 @@ static bool any_in_db(const char* user, const char* db) {
 
 bool auth_can_see_db(const char* user, const char* db) { return any_in_db(user, db); }
 
-// il permesso bit su qualcosa del database db, anche su una sola tabella (EXECUTE, LOCK TABLES: non riguardano una tabella)
+// il permesso bit su qualcosa del database db, anche su una sola tabella (EXECUTE, LOCK TABLES: non riguardano una
+// tabella); le grant su una routine valgono solo per quella
 static bool bit_in_db(const char* user, const char* db, unsigned bit) {
     User* u = user && user[0] ? find_user(user) : NULL;
     if (!user || !user[0] || (u && u->admin)) return true;
     for (int k = 0; u && k < u->ng; k++)
-        if ((u->g[k].privs & bit) && (!strcmp(u->g[k].db, "*") || !strcasecmp(u->g[k].db, db))) return true;
+        if ((u->g[k].privs & bit) && !is_routine_grant(u->g[k].table) && (!strcmp(u->g[k].db, "*") || !strcasecmp(u->g[k].db, db)))
+            return true;
     return false;
+}
+
+bool auth_routine_ok(const char* user, const char* db, const char* name, bool is_function, unsigned priv) {
+    char key[SV_MAX_NAME_LEN];
+    snprintf(key, sizeof(key), "%c%s", is_function ? AUTH_FUNC_TAG : AUTH_PROC_TAG, name ? name : "");
+    if (auth_privs(user, db, key) & priv) return true;
+    return priv == AUTH_EXECUTE && db && db[0] && bit_in_db(user, db, priv);   // EXECUTE su una tabella: righe vecchie
 }
 
 static const char* const PRIV_NAMES[AUTH_NPRIVS] = {
@@ -747,8 +758,10 @@ static void grant_rows(QueryResult* r, const User* u) {
         // un nome come "x.* TO bob; DROP DATABASE y; --" come SQL
         char qd[SV_MAX_NAME_LEN + 3], qt[SV_MAX_NAME_LEN + 3];
         if (strcmp(u->g[k].db, "*")) snprintf(qd, sizeof(qd), "`%s`", u->g[k].db); else snprintf(qd, sizeof(qd), "*");
-        if (strcmp(u->g[k].table, "*")) snprintf(qt, sizeof(qt), "`%s`", u->g[k].table); else snprintf(qt, sizeof(qt), "*");
-        snprintf(line, sizeof(line), "GRANT %s ON %s.%s TO %s", p, qd, qt, u->name);
+        const char* t = u->g[k].table, *kind = t[0] == AUTH_PROC_TAG ? "PROCEDURE " : t[0] == AUTH_FUNC_TAG ? "FUNCTION " : "";
+        if (kind[0]) t++;
+        if (strcmp(t, "*")) snprintf(qt, sizeof(qt), "`%s`", t); else snprintf(qt, sizeof(qt), "*");
+        snprintf(line, sizeof(line), "GRANT %s ON %s%s.%s TO %s", p, kind, qd, qt, u->name);
         const char* v[1] = { line };
         res_row(r, v);
     }
@@ -835,6 +848,8 @@ bool auth_grant(const char* session_user, bool grant, unsigned privs, const char
         return deny(err, errn, "Expected ON *.*, ON db.*, ON db.table or ON table");
     if (strlen(db) >= SV_MAX_NAME_LEN || strlen(table) >= SV_MAX_NAME_LEN) return deny(err, errn, "Database or table name too long");
     if (privs & ~AUTH_ALL) return deny(err, errn, "Unknown privilege");
+    if (is_routine_grant(table) && (!strcmp(db, "*") || !table[1] || (privs & ~(AUTH_EXECUTE | AUTH_ALTER_ROUTINE)) || option))
+        return deny(err, errn, "ON PROCEDURE / FUNCTION takes db.name and only EXECUTE, ALTER ROUTINE");
     if (!privs && !option) return deny(err, errn, "Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION");
     if (!name || !name[0]) return deny(err, errn, grant ? "Expected TO user" : "Expected FROM user");
     User* us = find_user(name);
@@ -1071,7 +1086,18 @@ bool auth_statement(const void* tokens, const char* session_user, const char* cu
     bool option_only = false;
     if (revoke && word(&c, "GRANT")) { if (!word(&c, "OPTION")) { *out = res_err("Expected GRANT OPTION%s", ""); return true; } option_only = true; }
     else if (!priv_list(&c, &privs, &option_only)) { *out = res_err("Expected privileges: ALL or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, EXECUTE, ALTER ROUTINE, CREATE ROUTINE, CREATE VIEW, SHOW VIEW, TRIGGER, INDEX, REFERENCES, EVENT, LOCK TABLES, CREATE TEMPORARY TABLES, GRANT OPTION%s", ""); return true; }
-    if (!word(&c, "ON") || !target(&c, cur_db, db, table)) { *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", ""); return true; }
+    if (!word(&c, "ON")) { *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", ""); return true; }
+    char tag = word(&c, "PROCEDURE") ? AUTH_PROC_TAG : word(&c, "FUNCTION") ? AUTH_FUNC_TAG : (word(&c, "TABLE"), 0);
+    if (!target(&c, cur_db, db, table) || (unsigned char)table[0] < ' ') {   // un nome quotato non finge una routine
+        *out = res_err("Expected ON *.*, ON db.*, ON db.table or ON table%s", "");
+        return true;
+    }
+    if (tag) {                                         // ALL su una routine: quello che le si può dare
+        if (privs == AUTH_ALL) privs = AUTH_EXECUTE | AUTH_ALTER_ROUTINE;
+        if (!strcmp(table, "*") || strlen(table) + 2 > SV_MAX_NAME_LEN) { *out = res_err("Expected ON PROCEDURE db.name or ON FUNCTION db.name%s", ""); return true; }
+        memmove(table + 1, table, strlen(table) + 1);
+        table[0] = tag;
+    }
     if (!word(&c, grant ? "TO" : "FROM") || !name(&c, u, sizeof(u))) { *out = res_err(grant ? "Expected TO user%s" : "Expected FROM user%s", ""); return true; }
     bool with_option = false;
     if (grant && word(&c, "WITH")) {
@@ -1211,12 +1237,17 @@ bool auth_check(const char* user, const ASTNode* stmt, const char* cur_db, char*
                 need(&k, strcmp(stmt->maint.op, "CHECK") && strcmp(stmt->maint.op, "ANALYZE") && strcmp(stmt->maint.op, "CHECKSUM")
                          ? AUTH_ALTER : AUTH_SELECT, stmt->maint.tables[i]);
             break;
-        case NODE_DROP_PROCEDURE: need(&k, AUTH_ALTER_ROUTINE, "*"); break;
+        case NODE_DROP_PROCEDURE:
+            if (cur_db && cur_db[0] && !auth_routine_ok(user, cur_db, stmt->drop_trigger.name, stmt->drop_trigger.is_function, AUTH_ALTER_ROUTINE)) {
+                snprintf(err, errn, "Access denied for user '%.63s': ALTER ROUTINE on %s.%s", user, cur_db, stmt->drop_trigger.name);
+                k.ok = false;
+            } else if (!cur_db || !cur_db[0]) need(&k, AUTH_ALTER_ROUTINE, "*");   // nessun database: l'errore di need
+            break;
         case NODE_EVENT: need(&k, AUTH_EVENT, "*"); break;   // P4.1
         case NODE_CALL:          // le istruzioni della procedura si controllano una per una (auth_hook)
             if (stmt->call.name[0] == '\x1e') break;   // corpo di un evento (pianificatore): conta EVENT, non EXECUTE
-            if (!cur_db || !cur_db[0] || !bit_in_db(user, cur_db, AUTH_EXECUTE)) {
-                snprintf(err, errn, "Access denied for user '%.63s': EXECUTE on %s.*", user, cur_db ? cur_db : "");
+            if (!cur_db || !cur_db[0] || !auth_routine_ok(user, cur_db, stmt->call.name, false, AUTH_EXECUTE)) {
+                snprintf(err, errn, "Access denied for user '%.63s': EXECUTE on %s.%s", user, cur_db ? cur_db : "", stmt->call.name);
                 k.ok = false;
             }
             break;

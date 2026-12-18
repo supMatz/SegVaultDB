@@ -521,6 +521,30 @@ int main(void) {
               "DROP PROCEDURE hr.hp leaves shop.hp: %s", g_err);
         CHECK(ok("CREATE PROCEDURE hr.hq() SELECT 3") && ok("CALL hr.hq()") && !ok("CALL hq()") && ok("USE hr") && ok("CALL hq()"),
               "CREATE / CALL with a qualified name work in that database: %s", g_err);
+        // GRANT ... ON PROCEDURE | FUNCTION db.nome: vale per quella routine sola
+        CHECK(ok("CREATE USER rx IDENTIFIED BY 'rx-pass'") && ok("CREATE PROCEDURE hr.hr2() SELECT 4") &&
+              ok("CREATE FUNCTION hr.hf() RETURNS INT RETURN 7") && ok("GRANT SELECT ON shop.prodotto TO rx") &&
+              ok("GRANT EXECUTE ON PROCEDURE hr.hq TO rx") && ok("GRANT ALTER ROUTINE ON PROCEDURE hr.hr2 TO rx"),
+              "routine grants: %s", g_err);
+        CHECK(!ok("GRANT SELECT ON PROCEDURE hr.hq TO rx") && !ok("GRANT EXECUTE ON PROCEDURE hr.* TO rx") &&
+              !ok("GRANT EXECUTE ON shop.`\x02leggi` TO rx"), "bad routine grants refused");
+        CHECK(has_row("SHOW GRANTS FOR rx", "GRANT EXECUTE ON PROCEDURE `hr`.`hq` TO") &&
+              has_row("SHOW GRANTS FOR rx", "ON PROCEDURE `hr`.`hr2`"), "SHOW GRANTS routine rows: %s", g_err);
+        db_set_user("rx");
+        CHECK(ok("USE shop") && ok("CALL hr.hq()") && denied("CALL hr.hr2()") && denied("CALL leggi()"),
+              "EXECUTE on one procedure only: %s", g_err);
+        CHECK(denied("DROP PROCEDURE hr.hq"), "EXECUTE is not ALTER ROUTINE: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("GRANT EXECUTE ON FUNCTION hr.hf TO rx") && ok("GRANT SELECT ON hr.* TO rx"), "function grant: %s", g_err);
+        db_set_user("rx");
+        CHECK(ok("USE hr") && rows("SELECT hf()") == 1 && ok("DROP PROCEDURE hr2") && denied("DROP PROCEDURE hq"),
+              "EXECUTE on a function, ALTER ROUTINE allows DROP: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("REVOKE EXECUTE ON FUNCTION hr.hf FROM rx"), "revoke: %s", g_err);
+        db_set_user("rx");
+        CHECK(denied("SELECT hf()"), "revoked function: %s", g_err);
+        db_set_user(NULL);
+        CHECK(ok("DROP FUNCTION hr.hf") && ok("DROP USER rx"), "routine cleanup: %s", g_err);
         CHECK(ok("USE shop") && ok("DROP PROCEDURE hp") && ok("DROP PROCEDURE hr.hq") && ok("DROP VIEW pv") && ok("DROP TABLE pt") && ok("DROP USER pw"),
               "cleanup: %s", g_err);
     }
