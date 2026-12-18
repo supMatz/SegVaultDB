@@ -14,6 +14,12 @@ com'è. Come sempre, fate un backup prima di aggiornare.
 
 ## Novità
 
+- **Dump di MySQL con tabelle partizionate (P4.25).** `PARTITION BY HASH|KEY|RANGE|LIST`, anche dentro
+  `/*!50100 … */`, si importa: le righe stanno in un'unica tabella e `SHOW WARNINGS` riporta l'avviso 1478.
+- **Query tra parentesi (P4.27).** `(SELECT …)` e `(SELECT … ORDER BY … LIMIT n) UNION (SELECT …)` come in MySQL,
+  anche in `INSERT … SELECT`, `CREATE VIEW`, WITH e tabelle derivate (lo stile di `->union()` in Laravel).
+- **ThreadSanitizer su 10 suite e cppcheck bloccante (P3.20).** La release costruisce gli asset solo dopo ASan, TSan e
+  i limiti di dimensione.
 - **Corsie di scrittura (P1.23).**
   - Un UPDATE in autocommit su una tabella senza chiavi esterne, trigger, colonne generate o alberi su disco non
     blocca più tutto il motore: gira accanto agli UPDATE delle altre connessioni sulle altre tabelle.
