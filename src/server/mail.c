@@ -78,6 +78,7 @@ typedef struct {
     char      from[256];
     char      to[512];                   // destinatari della busta, separati da ", "
     char      subject[512];
+    char      site[64];                  // casella del sito (X-SegVault-Site, P4.14); "" = nessuna
 } MailEnt;
 
 struct MailStore {
@@ -88,6 +89,8 @@ struct MailStore {
     long     next_id;
     MailNotify notify;
     void*    notify_ud;
+    MailSiteOf site_of;                  // cartella dello script PHP -> sito (mail_set_site_of)
+    void*    site_ud;
     atomic_long seq;                     // cresce a ogni messaggio salvato o cancellato (flusso di eventi, P4.14)
     int       max_keep;                  // limiti della conservazione (mail_set_limits)
     long long max_bytes;
@@ -104,6 +107,17 @@ enum { RELAY_OFF, RELAY_STARTTLS, RELAY_TLS, RELAY_PLAIN };
 long mail_seq(MailStore* m) { return atomic_load(&m->seq); }
 
 void mail_set_notify(MailStore* m, MailNotify fn, void* ud) { m->notify = fn; m->notify_ud = ud; }
+void mail_set_site_of(MailStore* m, MailSiteOf fn, void* ud) { m->site_of = fn; m->site_ud = ud; }
+
+// nome di una casella: lettere, cifre, . _ - (in minuscolo, al massimo 63); "" se non ne resta nulla
+static void site_clean(char* out, size_t cap, const char* in, size_t n) {
+    size_t j = 0;
+    for (size_t i = 0; i < n && j + 1 < cap; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (isalnum(c) || c == '.' || c == '_' || c == '-') out[j++] = (char)tolower(c);
+    }
+    out[j] = '\0';
+}
 
 // ── testo: decodifiche ──────────────────────────────────────────
 
@@ -434,6 +448,7 @@ static void summarize(MailEnt* e, const char* p, size_t n) {
     if (!e->from[0]) hdr_get(p, hl, "Return-Path", e->from, sizeof(e->from));
     if (!hdr_get(p, hl, "X-SegVault-Rcpt", e->to, sizeof(e->to))) hdr_get(p, hl, "To", e->to, sizeof(e->to));
     hdr_get(p, hl, "Subject", e->subject, sizeof(e->subject));
+    hdr_get(p, hl, "X-SegVault-Site", e->site, sizeof(e->site));
 }
 
 static void add_entry(MailStore* m, const MailEnt* e) {
@@ -527,6 +542,21 @@ void mail_set_limits(MailStore* m, int max_count, long long max_bytes) {
     mx_unlock(&m->mx);
 }
 
+int mail_recent(MailStore* m, MailBrief* out, int max) {
+    mx_lock(&m->mx);
+    int k = 0;
+    for (int i = m->n - 1; i >= 0 && k < max; i--, k++) {
+        const MailEnt* e = &m->v[i];
+        out[k].id = e->id;
+        out[k].when = e->when;
+        snprintf(out[k].site, sizeof(out[k].site), "%s", e->site);
+        snprintf(out[k].from, sizeof(out[k].from), "%s", e->from);
+        snprintf(out[k].subject, sizeof(out[k].subject), "%s", e->subject);
+    }
+    mx_unlock(&m->mx);
+    return k;
+}
+
 long long mail_bytes(MailStore* m) {
     mx_lock(&m->mx);
     long long b = m->total;
@@ -535,11 +565,31 @@ long long mail_bytes(MailStore* m) {
 }
 
 // salva un messaggio arrivato; ritorna l'id (0 se non si è potuto scrivere)
-static long store_message(MailStore* m, const char* client, const char* from, char rcpt[][256], int nrcpt, const char* data, size_t n) {
+// site: il nome utente di AUTH (convenzione di Herd: utente = casella). Senza, la casella del sito dalla cartella
+// dello script che ha chiamato mail() (X-SegVault-Dir, scritta da mail_sendmail_main)
+static long store_message(MailStore* m, const char* client, const char* site, const char* from, char rcpt[][256], int nrcpt,
+                          const char* data, size_t n) {
+    char box[64] = "";
+    site_clean(box, sizeof(box), site, strlen(site));
+    static const char dh[] = "X-SegVault-Dir: ";   // prima riga, messa da mail_sendmail_main: si usa e si toglie (è un percorso locale)
+    const char* nl = n > sizeof(dh) && !strncasecmp(data, dh, sizeof(dh) - 1) ? memchr(data, '\n', n) : NULL;
+    if (nl) {
+        char dir[1024], got[64] = "";
+        size_t dl = (size_t)(nl - data) - (sizeof(dh) - 1);
+        if (dl && data[sizeof(dh) - 1 + dl - 1] == '\r') dl--;
+        if (!box[0] && m->site_of && dl < sizeof(dir)) {
+            memcpy(dir, data + sizeof(dh) - 1, dl);
+            dir[dl] = 0;
+            if (m->site_of(m->site_ud, dir, got, sizeof(got))) site_clean(box, sizeof(box), got, strlen(got));
+        }
+        n -= (size_t)(nl + 1 - data);
+        data = nl + 1;
+    }
     JsonBuf f = {0};
     jb_printf(&f, "Return-Path: <%s>\r\nX-SegVault-Rcpt: ", from);
     for (int i = 0; i < nrcpt; i++) jb_printf(&f, "%s%s", i ? ", " : "", rcpt[i]);
     jb_lit(&f, "\r\n");
+    if (box[0]) jb_printf(&f, "X-SegVault-Site: %s\r\n", box);
     jb_raw(&f, data, n);
     if (f.oom) { free(f.data); return 0; }
     mx_lock(&m->mx);
@@ -628,7 +678,7 @@ static void smtp_addr(const char* arg, char* out, size_t n) {
 
 void mail_smtp_serve(MailStore* m, ml_sock fd, const char* client, atomic_int* stop) {
     LineIn in = { .fd = fd, .stop = stop };
-    char from[256] = "";
+    char from[256] = "", user[256] = "";
     char (*rcpt)[256] = malloc(sizeof(char[MAX_RCPT][256]));
     int nrcpt = 0;
     bool have_from = false;
@@ -651,19 +701,30 @@ void mail_smtp_serve(MailStore* m, ml_sock fd, const char* client, atomic_int* s
         } else if (!strcmp(verb, "HELO")) {
             ok = reply(fd, "250 segvault\r\n");
         } else if (!strcmp(verb, "AUTH")) {
-            // qualsiasi credenziale va bene: l'app è configurata come in produzione
+            // qualsiasi credenziale va bene: l'app è configurata come in produzione. Il nome utente sceglie la casella
+            // (P4.14, come Herd: MAIL_USERNAME=blog -> casella "blog")
             if (!strncasecmp(arg, "PLAIN", 5)) {
-                if (!arg[5]) {
-                    JsonBuf x = {0};
-                    ok = reply(fd, "334 \r\n") && read_line(&in, &x, 4096);
-                    free(x.data);
-                }
+                JsonBuf x = {0}, d = {0};
+                const char* a64 = arg + 5;
+                while (*a64 == ' ') a64++;
+                if (!*a64) { ok = reply(fd, "334 \r\n") && read_line(&in, &x, 4096); a64 = x.data ? x.data : ""; }
+                b64_decode_to(&d, a64, strlen(a64));          // authzid \0 authcid \0 password
+                const char* u = d.data ? memchr(d.data, '\0', d.len) : NULL;
+                if (u && (size_t)(u + 1 - d.data) < d.len) snprintf(user, sizeof(user), "%.*s", (int)strnlen(u + 1, d.len - (size_t)(u + 1 - d.data)), u + 1);
+                free(x.data);
+                free(d.data);
                 ok = ok && reply(fd, "235 2.7.0 Authentication successful\r\n");
             } else if (!strncasecmp(arg, "LOGIN", 5)) {
-                JsonBuf x = {0};
-                if (!arg[5]) { ok = reply(fd, "334 VXNlcm5hbWU6\r\n") && read_line(&in, &x, 4096); x.len = 0; }
+                JsonBuf x = {0}, d = {0};
+                const char* a64 = arg + 5;
+                while (*a64 == ' ') a64++;
+                if (!*a64) { ok = reply(fd, "334 VXNlcm5hbWU6\r\n") && read_line(&in, &x, 4096); a64 = x.data ? x.data : ""; }
+                b64_decode_to(&d, a64, strlen(a64));
+                snprintf(user, sizeof(user), "%.*s", (int)(d.len < 255 ? d.len : 255), d.data ? d.data : "");
+                x.len = 0;
                 ok = ok && reply(fd, "334 UGFzc3dvcmQ6\r\n") && read_line(&in, &x, 4096);
                 free(x.data);
+                free(d.data);
                 ok = ok && reply(fd, "235 2.7.0 Authentication successful\r\n");
             } else ok = reply(fd, "504 5.5.4 Unrecognized authentication type\r\n");
         } else if (!strcmp(verb, "MAIL") && !strncasecmp(arg, "FROM:", 5)) {
@@ -692,7 +753,7 @@ void mail_smtp_serve(MailStore* m, ml_sock fd, const char* client, atomic_int* s
                 }
                 if (too_big || msg.oom) ok = reply(fd, "552 5.3.4 Message too big\r\n");
                 else {
-                    long id = store_message(m, client, from, rcpt, nrcpt, msg.data ? msg.data : "", msg.len);
+                    long id = store_message(m, client, user, from, rcpt, nrcpt, msg.data ? msg.data : "", msg.len);
                     char r[96];
                     if (id) snprintf(r, sizeof(r), "250 2.0.0 Ok: queued as %ld\r\n", id);
                     else snprintf(r, sizeof(r), "451 4.3.0 Cannot store the message\r\n");
@@ -745,19 +806,22 @@ static const char MAIL_PAGE[] =
 ".ci b{text-transform:uppercase;font-size:11px;margin-right:6px}.ci.error{border-color:#dc2626}.ci.warning{border-color:#d97706}.ci.info{border-color:var(--acc)}.ci.ok{border-color:#16a34a}.ci code{font-size:12px;word-break:break-all}"
 "@media(max-width:700px){.wrap{flex-direction:column}#list{width:auto;max-width:none;max-height:40vh;border-right:0;border-bottom:1px solid var(--line)}}"
 "</style></head><body><header><h1>&#9993; SegVault Mail</h1><span id=\"cnt\" style=\"color:var(--mut)\"></span><span class=\"sp\"></span>"
-"<input id=\"q\" placeholder=\"Search\"><button id=\"clr\">Delete all</button></header>"
+"<select id=\"site\" hidden></select><input id=\"q\" placeholder=\"Search\"><button id=\"clr\">Delete all</button></header>"
 "<div class=\"wrap\"><div id=\"list\"></div><div id=\"view\"><div class=\"empty\">Messages sent to the SMTP port appear here.</div></div></div>"
 "<script>"
 "let msgs=[],cur=null,tab='html',sig='';const $=s=>document.querySelector(s);"
 "const esc=s=>String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));"
 "function when(t){const d=new Date(t*1000),n=new Date();return d.toDateString()==n.toDateString()?d.toLocaleTimeString():d.toLocaleString()}"
 "function size(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB'}"
-"const H={'X-SegVault-Admin':'1'};"   // (le modifiche lo vogliono: vedi admin_route in server.c)
+"const H={'X-SegVault-Admin':'1'},P=new URLSearchParams(location.search);"   // (le modifiche lo vogliono: vedi admin_route in server.c)
 "async function load(){try{const r=await fetch('api/messages');const j=await r.json();const s=JSON.stringify(j.messages.map(m=>m.id));"
-"msgs=j.messages;$('#cnt').textContent=msgs.length+' message'+(msgs.length==1?'':'s');if(s!=sig){sig=s;list()}}catch(e){}}"
-"function list(){const q=$('#q').value.toLowerCase();const v=msgs.filter(m=>!q||(m.subject+' '+m.from+' '+m.to).toLowerCase().includes(q));"
+"msgs=j.messages;$('#cnt').textContent=msgs.length+' message'+(msgs.length==1?'':'s');if(s!=sig){sig=s;boxes();list()}}catch(e){}}"
+// caselle dei siti (P4.14): il menu compare quando almeno un messaggio ne ha una
+"function boxes(){const b=[...new Set(msgs.map(m=>m.site).filter(x=>x))].sort(),e=$('#site'),c=e.value||P.get('site')||'';"
+"e.hidden=!b.length&&!c;e.innerHTML='<option value=\"\">All sites</option>'+[...new Set(c?[...b,c]:b)].map(x=>'<option'+(x==c?' selected':'')+'>'+esc(x)+'</option>').join('')}"
+"function list(){const q=$('#q').value.toLowerCase(),st=$('#site').value;const v=msgs.filter(m=>(!st||m.site==st)&&(!q||(m.subject+' '+m.from+' '+m.to).toLowerCase().includes(q)));"
 "$('#list').innerHTML=v.length?v.map(m=>'<div class=\"it'+(m.id==cur?' sel':'')+'\" data-id=\"'+m.id+'\"><div class=\"s\">'+esc(m.subject||'(no subject)')+'</div>"
-"<div class=\"m\"><span>'+esc(m.to)+'</span><span>'+when(m.time)+'</span></div></div>').join(''):'<div class=\"empty\">No messages</div>';"
+"<div class=\"m\"><span>'+(m.site?'['+esc(m.site)+'] ':'')+esc(m.to)+'</span><span>'+when(m.time)+'</span></div></div>').join(''):'<div class=\"empty\">No messages</div>';"
 "document.querySelectorAll('.it').forEach(e=>e.onclick=()=>show(+e.dataset.id))}"
 "async function show(id){cur=id;list();const r=await fetch('api/messages/'+id);if(!r.ok){$('#view').innerHTML='<div class=\"empty\">Message deleted</div>';return}const m=await r.json();"
 "if(!m.html&&tab=='html')tab='text';let h='<div id=\"meta\"><h2>'+esc(m.subject||'(no subject)')+'</h2><table>'+"
@@ -776,8 +840,8 @@ static const char MAIL_PAGE[] =
 "$('#body').innerHTML='<div class=\"chk\"><p>'+c.links+' link'+(c.links==1?'':'s')+', '+c.images+' image'+(c.images==1?'':'s')+' &middot; checked here, nothing is fetched</p>'+"
 "(c.issues.length?c.issues.map(i=>'<div class=\"ci '+i.level+'\"><b>'+i.level+'</b> '+esc(i.message)+(i.detail?'<br><code>'+esc(i.detail)+'</code>':'')+'</div>').join(''):'<div class=\"ci ok\">No problems found</div>')+'</div>'}"
 "else{const s=await (await fetch(id+'.eml')).text();$('#body').innerHTML='<pre>'+esc(s)+'</pre>'}}"
-"$('#q').oninput=list;$('#clr').onclick=async()=>{if(!msgs.length)return;await fetch('api/messages',{method:'DELETE',headers:H});cur=null;$('#view').innerHTML='';load()};"
-"let poll=setInterval(load,15000);load();"
+"$('#q').oninput=list;$('#site').onchange=list;$('#clr').onclick=async()=>{if(!msgs.length)return;await fetch('api/messages',{method:'DELETE',headers:H});cur=null;$('#view').innerHTML='';load()};"
+"let poll=setInterval(load,15000);load().then(()=>{if(P.get('id'))show(+P.get('id'))});"
 "try{const es=new EventSource('api/events');es.onmessage=()=>load();es.onerror=()=>{if(es.readyState==2){clearInterval(poll);poll=setInterval(load,1500)}}}catch(e){clearInterval(poll);poll=setInterval(load,1500)}"
 "</script></body></html>";
 
@@ -822,6 +886,8 @@ static void ent_json(JsonBuf* o, const MailEnt* e) {
     jb_str(o, e->to);
     jb_lit(o, ",\"subject\":");
     jb_str(o, e->subject);
+    jb_lit(o, ",\"site\":");
+    jb_str(o, e->site);
     jb_lit(o, "}");
 }
 
@@ -1295,8 +1361,9 @@ int mail_web(MailStore* m, const char* method, const char* sub, const char* quer
             return 200;
         }
         if (!get) return 405;
-        // filtri per i test automatici: ?to=, ?from=, ?subject=, ?q= (sottostringhe), ?limit=
-        char to[256], from[256], subj[256], q[256], lim[16];
+        // filtri per i test automatici: ?to=, ?from=, ?subject=, ?q= (sottostringhe), ?site= (la casella), ?limit=
+        char to[256], from[256], subj[256], q[256], lim[16], site[64];
+        query_val(query, "site", site, sizeof(site));
         query_val(query, "to", to, sizeof(to));
         query_val(query, "from", from, sizeof(from));
         query_val(query, "subject", subj, sizeof(subj));
@@ -1310,6 +1377,7 @@ int mail_web(MailStore* m, const char* method, const char* sub, const char* quer
             const MailEnt* e = &m->v[i];
             if (!contains_ci(e->to, to) || !contains_ci(e->from, from) || !contains_ci(e->subject, subj)) continue;
             if (q[0] && !contains_ci(e->to, q) && !contains_ci(e->from, q) && !contains_ci(e->subject, q)) continue;
+            if (site[0] && strcasecmp(e->site, site)) continue;
             if (shown++) jb_lit(out, ",");
             ent_json(out, e);
         }
@@ -1551,6 +1619,13 @@ int mail_sendmail_main(int port, int argc, char** argv) {
         // righe con CRLF, "." iniziale raddoppiato, Bcc tolto (resta solo nella busta)
         JsonBuf o = {0};
         bool in_head = true, skip_cont = false;
+        // la cartella dello script (php-cgi vi si sposta prima di eseguirlo): il server ne ricava la casella del sito
+        char cwd[1024];
+#ifdef _WIN32
+        if (_getcwd(cwd, sizeof(cwd)) && !strpbrk(cwd, "\r\n")) jb_printf(&o, "X-SegVault-Dir: %s\r\n", cwd);
+#else
+        if (getcwd(cwd, sizeof(cwd)) && !strpbrk(cwd, "\r\n")) jb_printf(&o, "X-SegVault-Dir: %s\r\n", cwd);
+#endif
         for (size_t i = 0; i < msg.len; ) {
             size_t e = i;
             while (e < msg.len && msg.data[e] != '\n') e++;

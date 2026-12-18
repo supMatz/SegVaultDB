@@ -571,6 +571,31 @@ const Site* find_site(SvServer* s, const char* name, size_t n) {
     return NULL;
 }
 
+// il sito configurato con la cartella più lunga che contiene dir, se no il sito automatico (prima cartella sotto
+// static_dir). Chiamata dal thread SMTP: s->sites non cambia dopo l'avvio
+bool site_of_dir(SvServer* s, const char* dir, char* out, size_t cap) {
+    char d[4200], r[4200];
+    if (!abs_path(dir, d, sizeof(d))) return false;
+    size_t best = 0;
+    for (int i = 0; i < s->n_sites; i++) {
+        if (!s->sites[i].dir || !abs_path(s->sites[i].dir, r, sizeof(r))) continue;
+        size_t l = strlen(r);
+        if (l > best && !strncmp(d, r, l) && (d[l] == '/' || !d[l])) {
+            best = l;
+            snprintf(out, cap, "%s", s->sites[i].name);
+        }
+    }
+    if (best) return true;
+    if (!s->static_dir || s->cfg.no_auto_sites || !abs_path(s->static_dir, r, sizeof(r))) return false;
+    size_t l = strlen(r);
+    if (strncmp(d, r, l) || d[l] != '/') return false;
+    const char* nm = d + l + 1;
+    size_t n = strcspn(nm, "/");
+    if (!site_label(nm, n)) return false;
+    snprintf(out, cap, "%.*s", (int)n, nm);
+    return true;
+}
+
 static bool use_site(SvServer* s, Request* rq, const char* name, size_t n) {
     const Site* st = find_site(s, name, n);
     char dir[4200];

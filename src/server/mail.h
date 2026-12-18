@@ -31,6 +31,13 @@ long       mail_seq(MailStore* m);    // cambia a ogni messaggio salvato o cance
 // chiamata a ogni messaggio salvato (per il registro del server), fuori dai lock dell'archivio
 typedef void (*MailNotify)(void* ud, const char* client, const char* from, const char* to, const char* subject, long id);
 void       mail_set_notify(MailStore* m, MailNotify fn, void* ud);
+// casella del sito (P4.14) dei messaggi da mail() di PHP: dalla cartella dello script, il nome del sito in out
+// (false = nessun sito). Chiamata dal thread SMTP, fuori dai lock dell'archivio
+typedef bool (*MailSiteOf)(void* ud, const char* dir, char* out, size_t cap);
+void       mail_set_site_of(MailStore* m, MailSiteOf fn, void* ud);
+// gli ultimi messaggi (dal più recente), al massimo max: quanti scritti in out
+typedef struct { long id; long long when; char site[64]; char from[256]; char subject[512]; } MailBrief;
+int        mail_recent(MailStore* m, MailBrief* out, int max);
 // conservazione (P4.14): oltre max_count messaggi o max_bytes byte si cancellano i più vecchi (il più recente resta
 // sempre). 0 = valori predefiniti (2 000 messaggi, 512 MB). Vale subito anche per i messaggi già tenuti
 void       mail_set_limits(MailStore* m, int max_count, long long max_bytes);

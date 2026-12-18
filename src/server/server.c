@@ -1650,12 +1650,15 @@ static bool svc_redis_start(SvServer* s, char* err, size_t errsz) {
     return true;
 }
 
+static bool mail_site_of(void* ud, const char* dir, char* out, size_t cap) { return site_of_dir((SvServer*)ud, dir, out, cap); }
+
 static bool svc_mail_start(SvServer* s, char* err, size_t errsz) {
     if (!s->mail) {
         char merr[300];
         s->mail = mail_store_open(s->mail_dir ? s->mail_dir : "mail", merr, sizeof(merr));
         if (!s->mail) { snprintf(err, errsz, "mail: %s", merr); return false; }
         mail_set_notify(s->mail, mail_logged, s);
+        mail_set_site_of(s->mail, mail_site_of, s);
         mail_set_limits(s->mail, 0, (long long)s->cfg.mail_max_mb << 20);
         if (!mail_set_relay(s->mail, s->mail_relay, s->mail_relay_ca, merr, sizeof(merr))) {
             mail_store_free(s->mail);
@@ -1745,6 +1748,8 @@ static int php_ini_build(SvServer* s, const char* cgi, const char** ini, char (*
     }
     if (s->mail_fd != BAD_SOCK) {                     // mail() di PHP verso la cattura delle email
 #ifdef _WIN32
+        // shortcut: su Windows mail() parla SMTP diretto, niente X-SegVault-Dir: la posta va nella casella del sito
+        // solo con SMTP AUTH; passare a sendmail_path con il nostro exe se serve la casella anche qui
         snprintf(ini_buf[0], 1400, "SMTP=127.0.0.1");
         snprintf(ini_buf[1], 1400, "smtp_port=%d", s->mail_port);
         ini[n_ini++] = ini_buf[0];
@@ -2500,6 +2505,20 @@ void sv_server_share_url(SvServer* s, char* out, size_t n) {
 }
 
 int sv_server_mail_count(SvServer* s) { return s->mail ? mail_count(s->mail) : 0; }
+
+int sv_server_mail_recent(SvServer* s, SvMailItem* out, int max) {
+    if (!s->mail || max <= 0) return 0;
+    MailBrief b[16];
+    int n = mail_recent(s->mail, b, max < 16 ? max : 16);
+    for (int i = 0; i < n; i++) {
+        out[i].id = b[i].id;
+        out[i].when = b[i].when;
+        snprintf(out[i].site, sizeof(out[i].site), "%s", b[i].site);
+        snprintf(out[i].from, sizeof(out[i].from), "%s", b[i].from);
+        snprintf(out[i].subject, sizeof(out[i].subject), "%s", b[i].subject);
+    }
+    return n;
+}
 
 int sv_server_https_port(const SvServer* s) { return s->https_fd != BAD_SOCK ? s->https_port : 0; }
 

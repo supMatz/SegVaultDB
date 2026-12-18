@@ -167,7 +167,7 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
     HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
-    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_COUNT
+    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_MAIL0, HIT_MAIL_LAST = HIT_MAIL0 + 4, HIT_COUNT
 };
 
 enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY, ACT_ADMIN };
@@ -221,6 +221,8 @@ struct ServerPanel {
     char            trust_msg[400];  // esito di "Trust certificate"
     int             log_filter;      // registro: 0 tutto, 1 web, 2 PHP, 3 API, 4 MySQL, 5 posta
     int             mail_count;
+    SvMailItem      mail_last[5];   // P4.14: gli ultimi messaggi, dal più recente (righe cliccabili)
+    int             n_mail_last;
     // siti con nome da server.ini ("site.blog=/percorso" o "site.app=http://127.0.0.1:5173")
     // (senza tetto, P3.11: con 32 il pannello ne leggeva 32 e riscrivendo il file cancellava gli altri)
     SvSite*         sites;           // name / target malloc'd (sites_free)
@@ -760,7 +762,9 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
         redraw = true;
     }
     int mc = sv_server_mail_count(p->srv);
-    if (mc != p->mail_count) { p->mail_count = mc; redraw = true; }
+    long top = p->n_mail_last ? p->mail_last[0].id : 0;
+    p->n_mail_last = sv_server_mail_recent(p->srv, p->mail_last, 5);
+    if (mc != p->mail_count || top != (p->n_mail_last ? p->mail_last[0].id : 0)) { p->mail_count = mc; redraw = true; }
     if ((int)st.uptime_s != p->last_uptime || st.connections != p->stats.connections || st.busy != p->stats.busy) redraw = true;
     p->last_uptime = (int)st.uptime_s;
     p->stats = st;
@@ -1136,6 +1140,26 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
             int mw = link_w(p, lbl);
             link_btn(p, HIT_OPEN_MAIL, (Rect){x - 8, y, mw, 24}, lbl, true);
             y += 26;
+            // gli ultimi messaggi: un clic apre quello nella pagina della posta
+            for (int i = 0; i < p->n_mail_last; i++) {
+                const SvMailItem* m = &p->mail_last[i];
+                Rect r = {x - 8, y, w + 8, 22};
+                p->hit[HIT_MAIL0 + i] = r;
+                if (in_rect(r, p->mx, p->my)) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
+                int sx = x;
+                if (m->site[0]) {
+                    char st[72];
+                    snprintf(st, sizeof(st), "[%s]", m->site);
+                    ui_text_clipped(win, st, sx, y + 4, w / 3, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
+                    sx += platform_measure_text_ex(win, st, -1, TH_FONT_SMALL, FONT_UI) + 6;
+                    if (sx > x + w / 3 + 6) sx = x + w / 3 + 6;
+                }
+                ui_text_clipped(win, m->subject[0] ? m->subject : tr("(no subject)"), sx, y + 4, x + w - sx, TH_TEXT_MUTED,
+                                TH_FONT_SMALL, FONT_UI);
+                y += 22;
+            }
+            for (int i = p->n_mail_last; i < 5; i++) p->hit[HIT_MAIL0 + i] = (Rect){0, 0, 0, 0};
+            y += 4;
         }
         snprintf(lb, sizeof(lb), tr("Apps send mail to 127.0.0.1:%d (any user and password, no TLS); PHP mail() goes there by itself. "
                  "Nothing leaves this computer."), g_settings.server_mail_port);
@@ -1796,6 +1820,12 @@ static ViewAction hit_action(ServerPanel* p, int hit) {
             if (!platform_open_url(p->site_url)) copy_text(p, hit, p->site_url);
             break;
         case HIT_OPEN_MAIL: open_admin(p, hit, "/.segvault/mail/"); break;
+        case HIT_MAIL0: case HIT_MAIL0 + 1: case HIT_MAIL0 + 2: case HIT_MAIL0 + 3: case HIT_MAIL_LAST: {
+            char nx[64];
+            snprintf(nx, sizeof(nx), "/.segvault/mail/?id=%ld", p->mail_last[hit - HIT_MAIL0].id);
+            open_admin(p, hit, nx);
+            break;
+        }
         case HIT_OPEN_DASH: open_admin(p, hit, NULL); break;
         case HIT_EDIT_PHPINI: {
             // php.ini del php-cgi in uso (creato da php.ini-development se manca); vale dal prossimo avvio

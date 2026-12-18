@@ -445,6 +445,7 @@
 { "MAIL CATCHER", "CATTURA-POSTA" },
 { "SMTP port %d", "Porta SMTP %d" },
 { "Open inbox (%d)", "Apri posta (%d)" },
+{ "(no subject)", "(senza oggetto)" },
 { "Nothing leaves this computer.", "Nulla esce da questo computer." },
 { "START WITH THE COMPUTER", "AVVIO CON IL COMPUTER" },
 { "In the tray", "Nell'area di notifica" },

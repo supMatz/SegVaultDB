@@ -54,7 +54,7 @@ parallelo, C alla fine.
 
 ### Fase 0 — veloci (1-2 sessioni)
 - [x] **P4.8** Xdebug solo per le richieste che lo chiedono (cookie / parametro `XDEBUG_SESSION` → pool con Xdebug)
-- [~] **P4.14** posta: pannello nella GUI, una casella per sito (fatti: inoltro a un SMTP vero, conservazione per dimensione, controlli HTML e link)
+- [x] **P4.14** posta: pannello nella GUI, una casella per sito, inoltro a un SMTP vero, conservazione per dimensione, controlli HTML e link (fatto 2026-12-18)
 - [x] **P4.22** porte occupate: proporre la prima libera e cambiarla dal pannello, .env e wp-config.php seguono la porta MySQL, chiudere il vecchio SegVault che la tiene
 - [x] **P1.22** DDL con lock per tabella: oggi anche `CREATE TABLE` aspetta ogni transazione aperta (nuova)
 - [x] **P3.13** client oltre PHP nella CI: `mysql`, `mysqldump`, Node `mysql2`, Python, JDBC, Adminer, phpMyAdmin
@@ -1486,7 +1486,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 | Web — HTTP/2, reverse proxy for Vite and WebSocket | ✓ | ✗ manual | ✗ | ✗ n/d |
 | Web — Node, Python and Go workers | ✓ process manager (P4.10) | ✗ | ✗ | ✓ multi-version |
 | Web — Redis-compatible cache | ✓ RESP server (P4.11) | ✗ | ✗ | ✗ n/d |
-| Web — mail catcher | Partial: SMTP plus web UI, no GUI pane and no mailbox per site (P4.14) | Partial: Mercury (Windows) | ✗ n/d | ✓ Mailpit |
+| Web — mail catcher | ✓ SMTP, web UI, GUI pane, mailbox per site (P4.14) | Partial: Mercury (Windows) | ✗ n/d | ✓ Mailpit |
 | Web — public sharing tunnel | ✓ (P4.12) | ✗ | ✗ | ✓ ngrok "Quick share" |
 | **DX — footprint** | ✓ single executable with PHP separate; Linux dev build is 10.9 MB server / 15.5 MB GUI unstripped (release size `[not-verified]`) | ✗ about 193 MB (Windows) | ✓ 52.7 MB | ✗ 229 MB Full |
 | DX — one-click apps | ✓ WordPress, Laravel and others (P4.9) | ✗ | ✗ | ✓ |
@@ -1526,7 +1526,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
 - ~~**P4.30** missing functions.~~ Done 2026-12-18.
 - ~~**P4.31** remaining statements (needs P4.27 for `VALUES ROW`).~~ Done 2026-12-18.
 - **P4.29** accounts, roles and grants, then the **P4.5** `mysql` schema views on top of P4.29.
-- ~~P4.3 (FULLTEXT index)~~ and ~~P4.2~~ done 2026-12-18; P4.14 remains.
+- ~~P4.3 (FULLTEXT index)~~ and ~~P4.2~~ and ~~P4.14~~ done 2026-12-18.
 
 *Why this order:* importing a dump is the first thing a user moving off XAMPP does, so P4.25 comes first. Query builders and migrations come next. Accounts are last because the `mysql.user` views and phpMyAdmin's account pages both need the P4.29 model.
 
@@ -1814,7 +1814,7 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     the CI job `migrate` pulls `tests/fixtures/migrate_mariadb.sql` (WordPress-like and sakila-like) from a real
     MariaDB 10.11 and checks equal row counts with no import errors.
 
-- [~] **P4.14 `[UX]` Mail catcher below Mailpit: no live updates, no release to a real SMTP server, no checks** — `[code]` · **Size:** `S` · **Deps:** `none`
+- [x] **P4.14 `[UX]` Mail catcher below Mailpit: no live updates, no release to a real SMTP server, no checks** — `[code]` · **Size:** `S` · **Deps:** `none`
   - **Where:** `src/server/mail.c` (SMTP capture, web page with search at `:701`, JSON API); no SSE / WebSocket, relay or retention code in the file (grep).
   - **Why:** Laragon bundles Mailpit, wired into PHP and the dashboard (laragon.org/docs/mailpit; release 8.0.0); XAMPP ships Mercury (a real MTA, Windows only, apachefriends.org/download.html).
   - **Do:** a Server-Sent Events stream for new messages (the server already streams SSE for PHP); "release" of a message to a configured SMTP relay (STARTTLS); HTML and link checks done locally; retention by count / size with pruning; raw / headers / HTML / text tabs. Rejected: embedding Mailpit (Go binary, second UI).
@@ -1844,6 +1844,15 @@ Cells: `✓` = yes, `Partial`, `✗` = no; "n/d" = not documented on the vendor 
     `javascript:`, verso la macchina di sviluppo (localhost, 127.x, reti private, `.test` / `.localhost` / `.local`…,
     anche nel testo semplice), `http:` in chiaro, `<script>`, `<form>`. Test in `tests/test_mail.c` (messaggio pieno di
     errori, messaggio pulito senza segnalazioni, 404, 405). **Restano:** pannello nella GUI, casella per sito (sopra).
+  - **2026-12-18: chiuso.** Casella per sito senza leggere `/proc`: il nome utente di SMTP AUTH è la casella (come
+    Herd: Laravel / Symfony mettono `MAIL_USERNAME=blog`), e per `mail()` il `--sendmail` scrive la propria cartella di
+    lavoro (php-cgi entra in quella dello script) in una prima riga `X-SegVault-Dir` che il server usa e toglie:
+    `site_of_dir` in `src/server/web.c` (sito configurato con il prefisso più lungo, se no il sito automatico sotto
+    la cartella web). Salvata come `X-SegVault-Site`, campo `site` e filtro `?site=` nell'API, menu dei siti nella
+    pagina. Pannello Server della GUI: ultimi 5 messaggi con `[sito]` e oggetto, un clic apre il messaggio
+    (`/.segvault/mail/?id=N` col link d'amministrazione). Limite: su Windows `mail()` parla SMTP diretto, quindi senza
+    AUTH non c'è casella. Test in `tests/test_mail.c` (AUTH PLAIN / LOGIN, `mail()` del PHP vero da `shop.localhost`,
+    `sv_server_mail_recent`).
 
 - [x] **P4.15 `[UX]` The desktop app is English-only (no Italian), while docs and release notes are Italian** — `[code]` · **Size:** `M` · **Deps:** `none`
   - **Where:** user-visible strings are literals in `src/widgets/*.c` (e.g. `src/widgets/server_view.c` "Start server", "Copy address", "Open SQL editor"); no language setting in `src/widgets/settings.c` (grep `language` / `locale`: none).

@@ -379,6 +379,8 @@ bool no_site_here(const Request* rq);
 void html_esc(JsonBuf* b, const char* t);
 void handle_web(SvServer* s, Request* rq, Response* rs);
 const Site* find_site(SvServer* s, const char* name, size_t n);
+// sito che contiene la cartella dir (casella della posta di mail(), P4.14)
+bool site_of_dir(SvServer* s, const char* dir, char* out, size_t cap);
 void dashboard(SvServer* s, Response* rs);
 bool compressible(const char* ctype);
 bool client_is_local(const Request* rq);

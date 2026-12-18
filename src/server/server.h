@@ -174,6 +174,9 @@ int       sv_server_redis_port(const SvServer* s);   // 0 se Redis è spento
 // P4.12: indirizzo pubblico della condivisione ("https://...trycloudflare.com"), "" finché il tunnel non lo dà
 void      sv_server_share_url(SvServer* s, char* out, size_t n);
 int       sv_server_mail_count(SvServer* s);         // messaggi catturati
+// gli ultimi messaggi catturati, dal più recente (al massimo 16): quanti scritti in out
+typedef struct { long id; long long when; char site[64]; char from[256]; char subject[512]; } SvMailItem;
+int       sv_server_mail_recent(SvServer* s, SvMailItem* out, int max);
 int       sv_server_https_port(const SvServer* s);   // 0 se HTTPS è spento
 // servizi accesi e spenti con il server in funzione, senza toccare gli altri (porte e cartelle quelle
 // della configurazione). Spegnere chiude anche le connessioni di quel servizio; con PHP le richieste in

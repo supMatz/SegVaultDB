@@ -383,7 +383,7 @@ int main(int argc, char** argv) {
     CHECK(r.status == 200 && has(&r, "X-SegVault-Rcpt: bob@example.com") && has(&r, "\r\n.punto iniziale"), "raw .eml: %d", r.status);
     free(r.body);
     r = http(port, "GET", "/.segvault/mail/", NULL);
-    CHECK(r.status == 200 && has(&r, "SegVault Mail") && has(&r, "api/messages"), "mail page: %d", r.status);
+    CHECK(r.status == 200 && has(&r, "SegVault Mail") && has(&r, "api/messages") && has(&r, "id=\"site\""), "mail page: %d", r.status);
     free(r.body);
     r = http(port, "GET", "/.segvault/mail", NULL);
     CHECK(r.status == 301, "redirect to the folder: %d", r.status);
@@ -488,6 +488,9 @@ int main(int argc, char** argv) {
         if (pid == 0) {
             dup2(pfd[0], 0);
             close(pfd[1]);
+            char sd[400];                       // P4.14: la cartella di lavoro (quella dello script) sceglie la casella
+            snprintf(sd, sizeof(sd), "%s/shop", www);
+            if (chdir(sd)) _exit(126);
             char ps[16];
             snprintf(ps, sizeof(ps), "%d", mport);
             execl(self, self, "--sendmail", ps, "-t", "-i", (char*)NULL);
@@ -503,6 +506,13 @@ int main(int argc, char** argv) {
         r = http(port, "GET", "/.segvault/mail/api/messages/latest", NULL);
         CHECK(has(&r, "Da sendmail") && has(&r, "dan@example.com, hidden@example.com") && has(&r, "Riga uno\\r\\n.riga col punto") &&
               !has(&r, "Bcc:"), "sendmail delivery: %s", r.body);
+        CHECK(has(&r, "\"site\":\"shop\"") && !has(&r, "X-SegVault-Dir"), "sendmail from the site folder -> mailbox shop: %s", r.body);
+        free(r.body);
+        r = http(port, "GET", "/.segvault/mail/api/messages?site=SHOP", NULL);
+        CHECK(has(&r, "Da sendmail") && !has(&r, "Reset password"), "filter site= (case-insensitive): %s", r.body);
+        free(r.body);
+        r = http(port, "GET", "/.segvault/mail/api/messages?site=user", NULL);
+        CHECK(has(&r, "Conferma ordine") && !has(&r, "Da sendmail"), "AUTH LOGIN user -> mailbox: %s", r.body);
         free(r.body);
     }
 
@@ -522,6 +532,34 @@ int main(int argc, char** argv) {
     r = http(port, "DELETE", "/.segvault/mail/api/messages", NULL);
     CHECK(r.status == 200 && sv_server_mail_count(s) == 0, "delete all: %d", r.status);
     free(r.body);
+    {   // P4.14: il nome utente di SMTP AUTH è la casella (PLAIN in una riga e su richiesta, LOGIN in una riga)
+        const char* auth[] = { "AUTH PLAIN AEJsb2cuU2l0ZQBwdw==\r\n", "AUTH PLAIN\r\n", "AUTH LOGIN c2hvcA==\r\n" };   // "\0Blog.Site\0pw", "shop"
+        for (int i = 0; i < 3; i++) {
+            int fd2 = connect_to(mport);
+            char l2[512];
+            smtp_reply(fd2, l2, sizeof(l2));
+            cmd(fd2, "EHLO t\r\n", l2, sizeof(l2));
+            int c = cmd(fd2, auth[i], l2, sizeof(l2));
+            if (i == 1 && c == 334) c = cmd(fd2, "AEJsb2cuU2l0ZQBwdw==\r\n", l2, sizeof(l2));
+            if (i == 2 && c == 334) c = cmd(fd2, "cHc=\r\n", l2, sizeof(l2));
+            CHECK(c == 235, "AUTH %d: %s", i, l2);
+            char sj[64];
+            snprintf(sj, sizeof(sj), "Subject: box %d\r\n\r\nx\r\n.\r\n", i);
+            CHECK(cmd(fd2, "MAIL FROM:<a@x.test>\r\n", l2, sizeof(l2)) == 250 && cmd(fd2, "RCPT TO:<b@x.test>\r\n", l2, sizeof(l2)) == 250 &&
+                  cmd(fd2, "DATA\r\n", l2, sizeof(l2)) == 354 && cmd(fd2, sj, l2, sizeof(l2)) == 250, "box %d: %s", i, l2);
+            cmd(fd2, "QUIT\r\n", l2, sizeof(l2));
+            close(fd2);
+        }
+        r = http(port, "GET", "/.segvault/mail/api/messages?site=blog.site", NULL);
+        CHECK(has(&r, "box 0") && has(&r, "box 1") && !has(&r, "box 2"), "AUTH PLAIN -> mailbox blog.site: %s", r.body);
+        free(r.body);
+        SvMailItem it[8];
+        int ni = sv_server_mail_recent(s, it, 8);
+        CHECK(ni == 3 && !strcmp(it[0].subject, "box 2") && !strcmp(it[0].site, "shop") && !strcmp(it[2].site, "blog.site") &&
+              it[0].id > it[2].id, "recent for the panel: %d %s/%s", ni, ni ? it[0].subject : "", ni ? it[0].site : "");
+        r = http(port, "DELETE", "/.segvault/mail/api/messages", NULL);
+        free(r.body);
+    }
     {   // P3.11: 70 allegati in un messaggio (con att[64] gli ultimi 6 sparivano dall'elenco e non si scaricavano)
         int fd2 = connect_to(mport);
         char last2[512];
@@ -562,6 +600,10 @@ int main(int argc, char** argv) {
         f = fopen(p, "w");
         fputs("<?php $ok = mail('eve@example.com', 'Benvenuta', \"Ciao Eve\\nsecondo rigo\", 'From: site@example.com'); echo $ok ? 'sent' : 'failed';", f);
         fclose(f);
+        snprintf(p, sizeof(p), "%s/shop/index.php", www);
+        f = fopen(p, "w");
+        fputs("<?php echo mail('gil@example.com', 'Dal negozio', 'ciao') ? 'sent' : 'failed';", f);
+        fclose(f);
         SvServerConfig c2 = cfg;
         c2.php_cgi = php;
         c2.php_workers = 1;
@@ -578,7 +620,15 @@ int main(int argc, char** argv) {
             CHECK(r.status == 200 && has(&r, "sent"), "php mail(): %d %s", r.status, r.body);
             free(r.body);
             r = http(port, "GET", "/.segvault/mail/api/messages/latest", NULL);
-            CHECK(has(&r, "\"subject\":\"Benvenuta\"") && has(&r, "eve@example.com") && has(&r, "Ciao Eve"), "caught from PHP: %s", r.body);
+            CHECK(has(&r, "\"subject\":\"Benvenuta\"") && has(&r, "eve@example.com") && has(&r, "Ciao Eve") && has(&r, "\"site\":\"\""),
+                  "caught from PHP: %s", r.body);
+            free(r.body);
+            snprintf(lh, sizeof(lh), "shop.localhost:%d", port);
+            r = http_host(port, lh, "GET", "/", NULL);
+            CHECK(r.status == 200 && has(&r, "sent"), "php mail() on a site: %d %s", r.status, r.body);
+            free(r.body);
+            r = http(port, "GET", "/.segvault/mail/api/messages/latest", NULL);
+            CHECK(has(&r, "Dal negozio") && has(&r, "\"site\":\"shop\""), "PHP mail() of site shop -> mailbox shop: %s", r.body);
             free(r.body);
             sv_server_stop(s);
             pthread_join(th, NULL);

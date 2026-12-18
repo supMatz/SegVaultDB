@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Posta per sito (P4.14): il nome utente di SMTP AUTH (`MAIL_USERNAME` di Laravel / Symfony) sceglie la casella, e
+  `mail()` di PHP finisce nella casella del sito che l'ha chiamata. La pagina della posta ha il menu dei siti, l'API il
+  campo `site` e il filtro `?site=`. Il pannello Server della GUI mostra gli ultimi 5 messaggi: un clic apre quello.
+  Su Windows `mail()` senza AUTH resta senza casella.
 - Le ricerche `MATCH ... AGAINST` su una colonna con `FULLTEXT KEY` usano un indice invertito in memoria: leggono solo
   le righe che contengono le parole cercate invece dell'intera tabella, e il punteggio non rilegge più la tabella.
   EXPLAIN mostra "Full-text index scan" (P4.3).
