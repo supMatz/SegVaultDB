@@ -1139,8 +1139,9 @@ static ASTNode* parse_query_primary(ParserState* ps) {
     consume(ps);
     ASTNode* q = parse_query(ps);
     ps->depth--;
-    if (!q || !ps->result->success) return q;
-    if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the query", peek(ps)); return q; }
+    // su errore niente nodo: il chiamante ci appenderebbe i suoi WITH sopra quelli di q, perdendoli
+    if (q && ps->result->success && !match(ps, TOK_RPAREN)) parse_fail(ps, "Expected ')' after the query", peek(ps));
+    if (!q || !ps->result->success) { free_node(q); return NULL; }
     const struct ASTNode* s = q;
     if (!s->select_stmt.set_next && !s->select_stmt.num_order && !s->select_stmt.has_limit && !s->select_stmt.num_ctes &&
         !s->select_stmt.num_into && !s->select_stmt.calc_found) return q;
