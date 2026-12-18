@@ -20,6 +20,7 @@ defaults:
 
 jobs:
   dist:
+    timeout-minutes: 150         # la build 1.10.0 ha superato i 70 minuti
     runs-on: ubuntu-24.04          # glibc 2.39: gli eseguibili Linux girano su glibc 2.38+ come documentato
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
