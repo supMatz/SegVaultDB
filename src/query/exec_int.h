@@ -847,6 +847,8 @@ struct SelectPlan {
     bool      sort_keys_out;              // P1.14: chiavi di ORDER BY in coda alle righe, non ordinate (ordinamento esterno)
     bool      stream_next;                // P1.14: blocco successivo di uno streaming: si rilegge solo la sorgente 0
     struct JPipe* jstream;                // P1.14: join a blocchi, tabelle hash delle sorgenti 1.. tenute fra i blocchi
+    int       jparts, jpass;              // P6: join a passate (jparts > 1): si leggono solo le righe con hash della chiave % jparts == jpass
+    int       jkc[2];                     // P6: colonna della chiave del join nelle sorgenti 0 e 1
     // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti
     int* range_col;
     ASTExpr** range_lo;

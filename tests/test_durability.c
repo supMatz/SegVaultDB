@@ -213,6 +213,23 @@ static void rt_add(RowText* t, const QueryResult* r) {
 static bool rt_begin(void* ud, const QueryResult* r) { ((RowText*)ud)->cols = r->num_cols; return true; }   // le righe arrivano a rows
 static bool rt_rows(void* ud, const QueryResult* r) { rt_add(ud, r); return true; }
 void xsort_set_budget(size_t bytes);
+void executor_set_join_budget(size_t bytes);
+int executor_join_passes(void);
+static int line_cmp(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
+// righe del testo in ordine (P6: il join a passate cambia l'ordine, non le righe)
+static void rt_sort(RowText* t) {
+    if (!t->len) return;
+    size_t n = 0, k = 0;
+    for (size_t i = 0; i < t->len; i++) n += t->buf[i] == '\n';
+    char** v = malloc(n * sizeof(char*));
+    char* out = malloc(t->len + 1);
+    for (char* l = strtok(t->buf, "\n"); l; l = strtok(NULL, "\n")) v[k++] = l;
+    qsort(v, k, sizeof(char*), line_cmp);
+    size_t w = 0;
+    for (size_t i = 0; i < k; i++) w += (size_t)sprintf(out + w, "%s\n", v[i]);
+    free(v); free(t->buf);
+    t->buf = out; t->len = w;
+}
 
 #define BASE  "sv_dur_base"
 #define WORK  "sv_dur_work"
@@ -2234,6 +2251,26 @@ int main(void) {
             db_result_free(mr); db_result_free(sr);
             free(want.buf); free(got.buf);
         }
+        // ── 13b. P6: join a passate per partizione (limite di memoria minuscolo): stesse righe del join normale, anche con
+        //        chiavi NULL e le righe mai unite di LEFT / RIGHT / FULL; il join con tre tabelle resta in una passata ──
+        executor_set_join_budget(1);
+        for (size_t qi = 0; qi < sizeof(js) / sizeof(js[0]); qi++) {
+            QueryResult* mr = db_execute(js[qi]);
+            RowText want = { 0 }, got = { 0 };
+            if (mr && mr->success) rt_add(&want, mr);
+            DbRowSink sk = { &got, rt_begin, rt_rows };
+            QueryResult* sr = db_execute_stream(js[qi], &sk);
+            int passes = executor_join_passes();
+            rt_sort(&want); rt_sort(&got);
+            bool two = strstr(js[qi], " u ") == NULL && strstr(js[qi], "<") == NULL;
+            bool same = mr && mr->success && mr->num_rows > 0 && sr && sr->success && sr->streamed &&
+                        sr->streamed_rows == mr->num_rows && want.len == got.len &&
+                        memcmp(want.buf, got.buf, want.len) == 0 && (passes > 1) == two;
+            CHECK(same, "JOIN in %d passes matches the normal result: %s", passes, js[qi]);
+            db_result_free(mr); db_result_free(sr);
+            free(want.buf); free(got.buf);
+        }
+        executor_set_join_budget(0);
         // ── 14. P1.14: funzioni finestra con l'ordinamento esterno: con run minuscoli (file temporanei, più
         //        passate di fusione) stesso risultato dell'ordinamento in memoria, per ogni tipo di funzione ──
         static const char* ws[] = {

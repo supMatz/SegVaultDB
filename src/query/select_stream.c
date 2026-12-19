@@ -26,11 +26,9 @@ static bool plan_streamable(const SelectPlan* p, bool ordered) {
            !n->select_stmt.distinct && !p->nwins && !n->select_stmt.has_limit && !n->select_stmt.calc_found;
 }
 
-// prepara il blocco successivo della sorgente 0 (false = era l'ultimo): le righe di questo non servono più,
-// le sorgenti 1.. (join) restano lette
-static bool stream_advance(SelectPlan* p) {
-    Source* S = &p->src[0];
-    if (!S->bmore) return false;
+// righe lette di una sorgente liberate: alla prossima esecuzione si rilegge
+static void src_drop(Source* S) {
+    for (int i = 0; !S->arena_rows && i < S->n; i++) tuple_free(S->rows[i]);
     arena_free(&S->arena);
     free(S->rows);
     free(S->rids);
@@ -39,6 +37,48 @@ static bool stream_advance(SelectPlan* p) {
     S->n = 0;
     S->arena_rows = false;
     S->loaded = false;
+}
+
+// P6: join di due tabelle a passate. La tabella a destra più grande del limite di memoria degli indici (metà della cache,
+// almeno 64 MB) si divide per hash della chiave del join: ogni passata rilegge le due tabelle e tiene solo le righe di
+// una partizione, così in memoria c'è una partizione invece di tutta la tabella. Le righe a destra mai unite
+// (RIGHT / FULL) escono alla fine della loro passata. Altro ordine, stesse righe
+size_t index_mem_limit(void);                   // src/bridge/db_api.c
+static size_t g_join_budget;
+static _Thread_local int g_join_passes;
+void executor_set_join_budget(size_t bytes) { g_join_budget = bytes; }
+int executor_join_passes(void) { return g_join_passes; }
+static void stream_parts(SelectPlan* p) {
+    p->jparts = 1;
+    p->jpass = 0;
+    g_join_passes = 1;
+    int kc, os, oc;
+    // shortcut: solo due sorgenti; con tre o più le righe mai unite dei passi successivi andrebbero divise anche loro
+    if (p->nsrc != 2 || p->src[1].is_view || p->probe_col[0] >= 0 || p->range_col[0] >= 0 || p->probe_col[1] >= 0 ||
+        p->range_col[1] >= 0 || !find_hash_cond(&p->jcond[1], 1, p->src, &kc, &os, &oc) || os != 0) return;
+    size_t budget = g_join_budget ? g_join_budget : index_mem_limit();
+    uint64_t parts = ((uint64_t)p->src[1].ts->num_pages * SV_PAGE_SIZE + budget - 1) / budget;
+    if (parts < 2) return;
+    p->jparts = g_join_passes = parts > 64 ? 64 : (int)parts;
+    p->jkc[0] = oc;
+    p->jkc[1] = kc;
+}
+
+// prepara il blocco successivo della sorgente 0 (false = era l'ultimo): le righe di questo non servono più,
+// le sorgenti 1.. (join) restano lette. Dopo l'ultimo blocco di una passata (P6) si riparte da capo con la successiva
+static bool stream_advance(SelectPlan* p) {
+    Source* S = &p->src[0];
+    if (!S->bmore) {
+        if (p->jpass + 1 >= p->jparts) return false;
+        p->jpass++;
+        src_drop(&p->src[1]);
+        join_stream_free(p);
+        src_drop(S);
+        p->loaded = false;
+        p->stream_next = false;
+        return true;
+    }
+    src_drop(S);
     p->loaded = false;
     p->stream_next = true;
     return true;
@@ -60,12 +100,13 @@ bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* out) {
     bool ordered = plan_streamable(p, true);
     if (outer || (!ordered && !plan_streamable(p, false))) return query_exec(p, outer, 0, out);
     p->batch = STREAM_BATCH;
+    stream_parts(p);
     XSort* xs = NULL;
     const ASTNode* n = p->n;
     if (ordered) {
         p->sort_keys_out = true;
         xs = xsort_new(p->nout, n->select_stmt.num_order, n->select_stmt.order_desc, n->select_stmt.order_nulls);
-        if (!xs) { snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
+        if (!xs) { p->jparts = 0; snprintf(p->err, sizeof(p->err), "Out of memory"); return false; }
     }
     bool ok = true;
     while (ok) {
@@ -94,6 +135,7 @@ bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* out) {
     }
     if (out->ncols == 0) out->ncols = p->nout;
     xsort_free(xs);
+    p->jparts = 0;                                  // (il piano può rieseguirsi senza streaming)
     return ok;
 }
 
@@ -113,6 +155,7 @@ static bool stream_block(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* s
 
 static QueryResult* stream_select(ExecCtx* ctx, SelectPlan* p, ASTNode* n, ExecRowSink* sink, bool ordered) {
     p->batch = STREAM_BATCH;
+    stream_parts(p);
     long long total = 0;
     bool first = true;
     char err[300] = "";

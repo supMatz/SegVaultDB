@@ -429,6 +429,12 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
     if (fast == 0) { p->st_scanned[s]++; return 0; }       // scartata senza decodificarla
     if (!tuple_view(view, data, len, S->ts, *sbuf, *scap)) return 0;
     p->st_scanned[s]++;
+    if (p->jparts > 1 && s < 2) {                          // P6: solo la partizione di questa passata (NULL nella prima)
+        uint64_t h;
+        int c = p->jkc[s];
+        if (col_hash(view, c, S->ts->columns[c].type, &h, false) ? (int)((h >> 32) % (uint64_t)p->jparts) != p->jpass : p->jpass != 0)
+            return 0;
+    }
     if (f->n && fast != 1) {
         cur[s] = view;
         bool keep = xv_all_true(f, ec);

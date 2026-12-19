@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Join di due tabelle più grandi della memoria per gli indici (`--index-memory`), inviato a blocchi al client: le
+  due tabelle si leggono in più passate, ognuna con la sola partizione dell'hash della chiave del join, invece di
+  tenere tutto il lato destro in memoria. Join 1,5 M × 1,5 M righe con `--cache-size 16`: picco da 468 a 140 MB.
+  Vale per JOIN, LEFT, RIGHT e FULL su una condizione di uguaglianza; con tre o più tabelle resta il caso di prima.
 - Import di un dump da 2 GB (12,7 M righe) con `--cache-size 16 --index-memory 32`: picco di memoria da 182 a 118 MB.
   La costruzione degli alberi su disco teneva 248 byte per pagina foglia anche per chiavi di pochi byte (32 MB su
   quell'indice), ora solo la lunghezza vera; il blocco di ordinamento degli alberi (32 MB) segue `--index-memory`

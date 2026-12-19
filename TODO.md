@@ -61,8 +61,9 @@ oltre la soglia è un bug.
       `bench/baseline-wire.json`, soglia 15 %); la tabella è nel README.
 - [~] **P5. Prove di scala** (ex P3.15): `bench/soak.c` ha fatto 30 minuti con 22 SIGKILL e 0 violazioni. Resta la prova
       da 8 ore con 100 milioni di righe su una macchina dedicata.
-- [ ] **P6. Join su disco a partizioni** (resto di P1.14): un join di due tabelle più grandi della cache tiene oggi
-      un lato in memoria.
+- [x] **P6. Join su disco a partizioni** (resto di P1.14): il join in streaming di due tabelle, col lato destro più
+      grande di `--index-memory`, passa le tabelle in N passate, una per partizione dell'hash della chiave.
+      Join 1,5 M × 1,5 M righe sul protocollo MySQL con cache 16 MB: picco da 468 a 140 MB (2,4 → 3,1 s).
 
 ## 4. Memoria
 
