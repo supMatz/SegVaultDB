@@ -29,9 +29,9 @@ oltre la soglia è un bug.
       Fatto il 2026-12-19: socket `gui.sock` su Linux, `FindWindow` + `WM_SV_TRAY` su Windows (la prima finestra
       SegVault, anche di un'altra cartella: shortcut annotato). Resta il font di X in `platform_error_box`.
 - [x] **B2. README: "pacchetto da 1,8 MB" non era vero** (2026-12-18): misurato con `make dist`, ora dice 3 MB.
-- [ ] **B3. "Non si riesce più a chiudere" dopo un dump grande** (osservato il 2026-12-04 su Hyprland / XWayland, la
-      richiesta di chiusura del compositor ignorata; vecchia versione). Da riprovare con la versione attuale; se
-      succede ancora, registrare gli eventi X ricevuti.
+- [x] **B3. "Non si riesce più a chiudere" dopo un dump grande** (2026-12-19): la richiesta di chiusura arrivava, ma
+      l'app aspettava la fine dello statement in corso con la finestra ancora mappata e ferma (6 s su Hyprland). Ora
+      la finestra sparisce subito e lo statement finisce dietro; `make test-close` (Xvfb in CI).
 - [~] **B4. Differenze da MySQL ancora aperte** (ex CR-B10): vanno chiuse una per una con un test in
       `tests/test_mysql.c` quando un client reale le incontra. I tre schemi virtuali `mysql`, `performance_schema`,
       `sys` non compaiono in `SHOW DATABASES` (shortcut annotato in `src/query/infoschema.c`).

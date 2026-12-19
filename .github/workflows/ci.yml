@@ -49,6 +49,9 @@ jobs:
       - name: No telemetry (server suites and GUI under the network guard, P4.23)
         run: make test-offline
 
+      - name: Closing during a long statement hides the window at once (B3)
+        run: make test-close
+
       - name: Build (Windows, MinGW-w64)
         run: make -j"$(nproc)" windows 2>&1 | tee build-win.log
 

@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Chiudere la finestra mentre gira uno statement lungo (un dump grande con F5) la toglie subito dallo schermo; lo
+  statement finisce dietro e poi l'app esce. Prima la finestra restava ferma e sembrava non chiudersi finché lo
+  statement non finiva (B3, riprodotto su Hyprland: 6 s ferma, ora 11 ms). La finestra dichiara anche il suo processo
+  (`_NET_WM_PID`). Test: `make test-close`.
 - Editor SQL veloce anche con dump grandi: a ogni tasto l'indice delle righe si aggiorna solo nel tratto cambiato, il
   lessico riparte dal punto di ripresa più vicino (uno ogni ~64 KB) e lo statement evidenziato si cerca da poco prima
   del cursore. Su un dump di 13 MB e 200 000 righe un tasto in mezzo passa da ~90 ms a ~4 ms, Invio da ~76 ms a ~6 ms.

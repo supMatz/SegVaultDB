@@ -203,6 +203,9 @@ int main(int argc, char** argv) {
     }
 
     printf("[SegVault] Closing...\n");
+    // via subito dallo schermo: chiudere durante uno statement lungo aspetta che finisca, e una finestra
+    // ferma intanto sembrava non chiudersi (B3)
+    platform_window_set_visible(win, false);
 
     // shutdown in ordine inverso all'inizializzazione //
     app_window_save_session(app);

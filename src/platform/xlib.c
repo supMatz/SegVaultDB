@@ -319,6 +319,10 @@ PlatformWindow* platform_window_create(const char* title, int w, int h) {
     Atom utf8     = XInternAtom(win->display, "UTF8_STRING", False);
     XChangeProperty(win->display, win->window, net_name, utf8, 8, PropModeReplace,
                     (const unsigned char*)title, (int)strlen(title));
+    // EWMH: il processo della finestra, per i window manager e per tests/check_close.sh
+    long pid = (long)getpid();
+    XChangeProperty(win->display, win->window, XInternAtom(win->display, "_NET_WM_PID", False), XA_CARDINAL, 32,
+                    PropModeReplace, (const unsigned char*)&pid, 1);
 
     XClassHint* ch = XAllocClassHint();
     if (ch) {

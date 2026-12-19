@@ -146,7 +146,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
 
 all: full server
 
@@ -322,6 +322,10 @@ test-tsan: $(TEST_PAR_SRCS) $(TEST_PHP_SRCS) $(TEST_SESS_SRCS) $(TEST_SERVER_SRC
 # P4.23: le suite del server con la guardia di rete (tests/netguard.c): nessun traffico fuori dal loopback
 test-offline: test_server test_web test_mail test_redis test_tls test_h2 test_php test_sessions test_mysql tests/netguard.c
 	sh tests/check_offline.sh
+
+# B3: chiudere durante uno statement lungo toglie subito la finestra dallo schermo
+test-close: full tests/xmapped.c
+	sh tests/check_close.sh
 
 TEST_MY_SRCS = tests/test_mysql_import.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c src/app/sql_text.c $(ENGINE_SRCS)
 
