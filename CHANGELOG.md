@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- MySQL: `SHOW DATABASES` e `information_schema.SCHEMATA` elencano anche `mysql`, `performance_schema` e `sys`, come
+  MySQL; un utente senza permessi vede solo `information_schema` e `performance_schema` (B4).
 - Siti: il menu ⋯ di un sito ha "Usa NOME.test": chiede la password di amministratore (pkexec su Linux, UAC su
   Windows) e aggiunge al file hosts la riga `127.0.0.1 NOME.test # SegVault`; la stessa voce poi la toglie. Il
   server serviva già `NOME.test`, mancava solo il nome. Il nome è validato nel processo che gira come

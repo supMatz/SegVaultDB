@@ -530,10 +530,13 @@ QueryResult* exec_show(ExecCtx* ctx, ASTNode* n) {
         r->num_cols = 1;
         r->col_names = sv_calloc(1, sizeof(char*));
         r->col_names[0] = sv_strdup("Database");
-        r->rows = sv_calloc((size_t)ctx->catalog->num_databases + 2, sizeof(Row));
+        r->rows = sv_calloc((size_t)ctx->catalog->num_databases + 5, sizeof(Row));
         r->num_rows = 0;
-        {                                       // come MySQL: information_schema c'è sempre (anche nel filtro con LIKE)
-            const char* v = "information_schema";
+        // come MySQL: gli schemi di sistema ci sono sempre (anche nel filtro con LIKE); un database vero con lo stesso nome vince
+        static const char* const SYS[] = { "information_schema", "mysql", "performance_schema", "sys" };
+        for (int i = 0; i < 4; i++) {
+            const char* v = SYS[i];
+            if (i && catalog_get_db(ctx->catalog, v)) continue;
             if (!n->select_stmt.has_show_like || like_match_esc(v, n->select_stmt.show_like, '\\'))
                 db_row_set(&r->rows[r->num_rows++], 1, &v, NULL);
         }

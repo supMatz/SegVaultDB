@@ -291,8 +291,9 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         int k = 0;
         for (int i = 0; i < result->num_rows; i++) {
             const Cell* c = &result->rows[i].cells[0];
-            // shortcut: mysql/sys/performance_schema not listed in SHOW DATABASES/SCHEMATA, add when a client needs them
-            if (!c->is_null && (!strcmp(c->value, "information_schema") || auth_can_see_db(g_session_user, c->value))) result->rows[k++] = result->rows[i];
+            // come MySQL: information_schema e performance_schema li vede chiunque, mysql e sys solo chi ha permessi
+            if (!c->is_null && (!strcmp(c->value, "information_schema") || !strcmp(c->value, "performance_schema") ||
+                                auth_can_see_db(g_session_user, c->value))) result->rows[k++] = result->rows[i];
             else free(result->rows[i].cells);
         }
         result->num_rows = k;

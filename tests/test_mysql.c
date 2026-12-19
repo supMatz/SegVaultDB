@@ -129,6 +129,11 @@ int main(void) {
     t("SELECT COUNT(*) > 30 FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'information_schema'", "1");
     t("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'KEYWORDS' ORDER BY ORDINAL_POSITION", "WORD;RESERVED");
     t("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'information_schema'", "1");
+    // B4: gli schemi virtuali compaiono in SHOW DATABASES e SCHEMATA, come in MySQL
+    t("SHOW DATABASES LIKE '%schema'", "information_schema;performance_schema");
+    t("SHOW DATABASES LIKE 'sys'", "sys");
+    t("SHOW DATABASES LIKE 'mysql'", "mysql");
+    t("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('mysql', 'performance_schema', 'sys')", "3");
     t("SELECT RESERVED FROM information_schema.KEYWORDS WHERE WORD = 'SELECT'", "1");
     t("SELECT CHARACTER_SET_NAME FROM information_schema.COLLATION_CHARACTER_SET_APPLICABILITY WHERE COLLATION_NAME = 'utf8mb4_bin'", "utf8mb4");
     t("SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES", "0");

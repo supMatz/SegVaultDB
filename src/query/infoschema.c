@@ -791,6 +791,11 @@ static void is_fixed_rows(ExecCtx* x, ISB* b, int ti) {
     if (ti == 0) {                                               // SCHEMATA: anche information_schema stesso (P4.5)
         isb_row(b); isb_s(b, "def"); isb_s(b, "information_schema"); isb_s(b, "utf8mb3"); isb_s(b, "utf8mb3_general_ci");
         isb_null(b); isb_s(b, "NO"); isb_end(b);
+        for (int id = 2; id <= 4; id++) {                         // performance_schema, sys, mysql (B4)
+            const char* nm = catalog_sys_schema_name(id);
+            if (catalog_get_db(x->catalog, nm) || (id != 2 && g_see_db && !g_see_db(nm))) continue;
+            isb_row(b); isb_s(b, "def"); isb_s(b, nm); isb_s(b, "utf8mb4"); isb_s(b, "utf8mb4_0900_ai_ci"); isb_null(b); isb_s(b, "NO"); isb_end(b);
+        }
     }
     if (ti == 1 || ti == 2)                                      // TABLES / COLUMNS di information_schema (P4.5)
         for (size_t i = 0; i < sizeof(IS_TABLES) / sizeof(IS_TABLES[0]) && b->ok; i++) {

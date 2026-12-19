@@ -132,7 +132,7 @@ int main(void) {
     CHECK(denied("SELECT nome FROM prodotto WHERE id IN (SELECT id FROM hr.stipendio)"), "cross-database subquery");
     CHECK(denied("INSERT INTO ordine SELECT id, id, euro FROM hr.stipendio"), "cross-database INSERT ... SELECT");
     CHECK(rows("SELECT p.nome FROM shop.prodotto p JOIN ordine o ON o.prodotto = p.id") == 2, "qualified own database: %s", g_err);
-    CHECK(rows("SHOW DATABASES") == 2 && has_row("SHOW DATABASES", "shop") && has_row("SHOW DATABASES", "information_schema"), "SHOW DATABASES lists only allowed databases (and information_schema)");
+    CHECK(rows("SHOW DATABASES") == 3 && has_row("SHOW DATABASES", "shop") && has_row("SHOW DATABASES", "information_schema") && has_row("SHOW DATABASES", "performance_schema"), "SHOW DATABASES lists only allowed databases (and information_schema, performance_schema)");
     CHECK(ok("USE shop") && ok("BEGIN") && ok("ROLLBACK"), "use, transactions");
     // P4.5: mysql.* solo con i permessi su mysql; performance_schema e sys per tutti
     CHECK(denied("SELECT User FROM mysql.user") && denied("USE mysql"), "mysql schema needs privileges: %s", g_err);

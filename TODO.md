@@ -32,9 +32,8 @@ oltre la soglia è un bug.
 - [x] **B3. "Non si riesce più a chiudere" dopo un dump grande** (2026-12-19): la richiesta di chiusura arrivava, ma
       l'app aspettava la fine dello statement in corso con la finestra ancora mappata e ferma (6 s su Hyprland). Ora
       la finestra sparisce subito e lo statement finisce dietro; `make test-close` (Xvfb in CI).
-- [~] **B4. Differenze da MySQL ancora aperte** (ex CR-B10): vanno chiuse una per una con un test in
-      `tests/test_mysql.c` quando un client reale le incontra. I tre schemi virtuali `mysql`, `performance_schema`,
-      `sys` non compaiono in `SHOW DATABASES` (shortcut annotato in `src/query/infoschema.c`).
+- [x] **B4. Differenze da MySQL ancora aperte** (ex CR-B10): i tre schemi virtuali compaiono in `SHOW DATABASES`
+      e `SCHEMATA` (2026-12-19). Le prossime differenze si chiudono una per una con un test in `tests/test_mysql.c`.
 
 ## 2. Usabilità della GUI
 
@@ -97,8 +96,8 @@ oltre la soglia è un bug.
 
 ## 6. Compatibilità
 
-- [~] **C1. Strumenti di amministrazione** (ex P4.5): restano la CI con Adminer e phpMyAdmin (P3.13) e gli schemi
-      virtuali in `SHOW DATABASES`.
+- [~] **C1. Strumenti di amministrazione** (ex P4.5): resta la CI con Adminer e phpMyAdmin (P3.13); gli schemi
+      virtuali in `SHOW DATABASES` sono fatti (B4).
 - [~] **C2. Import ed export** (ex P4.6): streaming, `.sql.gz`, `LOAD DATA` e ripresa fatti. Resta da provare un dump
       da 2 GB in CI con RSS < 150 MB.
 
