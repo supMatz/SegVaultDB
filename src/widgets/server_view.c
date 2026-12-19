@@ -204,6 +204,7 @@ struct ServerPanel {
     int             side_content;    // altezza del contenuto
     int             side_w;          // larghezza scelta trascinando il bordo (0 = predefinita); salvata nella sessione
     int             side_cur;        // larghezza dell'ultimo disegno (dove sta il bordo)
+    int             side_max;        // larghezza massima all'ultimo disegno
     unsigned        side_closed;     // gruppi chiusi (bit per gruppo), salvati nella sessione
     bool            side_drag, side_hover;
     uint64_t        last_poll;
@@ -1004,6 +1005,8 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     Rect hdr = { 0, top, SW - 1, SP_HEADER_H };
     platform_draw_text_ex(win, tr("SERVER"), -1, (Point){18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     platform_fill_rect(win, (Rect){SW - 1, top, 1, bottom - top}, TH_BORDER);
+    if (p->side_hover || p->side_drag)                     // il bordo si accende: si vede dove afferrarlo
+        platform_fill_rect(win, (Rect){SW - 2, top, 3, bottom - top}, p->side_drag ? TH_ACCENT : TH_BORDER_STRONG);
     // le opzioni scorrono sotto l'intestazione "SERVER" quando la finestra è bassa
     p->side_view = (Rect){ 0, top + SP_HEADER_H, SW - 1, SV_MAX(0, bottom - top - SP_HEADER_H) };
     p->side_scroll = SV_CLAMP(p->side_scroll, 0, SV_MAX(0, p->side_content - p->side_view.h));
@@ -1719,6 +1722,7 @@ void server_panel_draw(ServerPanel* p, int W, int H) {
     memset(p->hit, 0, sizeof(p->hit));
     platform_clear(p->win, TH_BG);
     int SW = p->side_cur = sidebar_width(p, W);
+    p->side_max = SV_MAX(SP_SIDEBAR_MIN, W - 360);
     draw_requests(p, SW, W, H);
     draw_sidebar(p, SW, H);
     draw_toolbar(p, W);
@@ -1997,16 +2001,21 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
     if (!p) return VIEW_NONE;
     // bordo della sidebar: si trascina per allargarla (come quello dell'editor)
     if (p->side_drag) {
-        if (evt->type == EVT_MOUSE_MOVE) { p->side_w = SV_MAX(SP_SIDEBAR_MIN, evt->mouse_x); platform_set_cursor(p->win, CURSOR_RESIZE_H); }
+        if (evt->type == EVT_MOUSE_MOVE) { p->side_w = SV_CLAMP(evt->mouse_x, SP_SIDEBAR_MIN, SV_MAX(SP_SIDEBAR_MIN, p->side_max)); platform_set_cursor(p->win, CURSOR_RESIZE_H); }
         else if (evt->type == EVT_MOUSE_UP) p->side_drag = false;
         if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_UP) return VIEW_REDRAW;
     }
-    if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN) {
+    bool site_modal = p->tab == 2 && p->sites_view && sites_view_modal(p->sites_view);
+    if ((evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN) && !site_modal) {
         Rect sv = p->side_view;
-        bool edge = abs(evt->mouse_x - p->side_cur) <= 3 && evt->mouse_y >= sv.y - SP_HEADER_H && evt->mouse_y < sv.y + sv.h;
-        if (edge != p->side_hover) platform_set_cursor(p->win, edge ? CURSOR_RESIZE_H : CURSOR_ARROW);
+        // fascia di 12 px: poca dentro (lì c'è la barra di scorrimento), il resto sul margine del registro
+        int dx = evt->mouse_x - p->side_cur;
+        bool edge = dx >= -3 && dx <= 8 && evt->mouse_y >= sv.y - SP_HEADER_H && evt->mouse_y < sv.y + sv.h;
+        bool changed = edge != p->side_hover;
+        if (changed) platform_set_cursor(p->win, edge ? CURSOR_RESIZE_H : CURSOR_ARROW);
         p->side_hover = edge;
         if (edge && evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT) { p->side_drag = true; return VIEW_REDRAW; }
+        if (changed && evt->type == EVT_MOUSE_MOVE) return VIEW_REDRAW;
     }
     if (p->tab == 2 && p->sites_view) {                  // scheda dei siti: procedura e menu prendono tutto
         bool modal = sites_view_modal(p->sites_view);

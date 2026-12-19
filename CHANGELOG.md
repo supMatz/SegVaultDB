@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Procedura «Nuovo sito»: ogni modello ha la sua icona (pagina, `</>`, cartella, terminale, matita, livelli, graffe,
+  moduli), disegnata dal tema e accesa sul modello scelto.
+- Il bordo della barra laterale del pannello Server si afferra senza mirare al pixel: la fascia è di 12 px (quasi tutta
+  sul margine del registro, per non coprire la barra di scorrimento), si illumina al passaggio e durante il
+  trascinamento; la larghezza resta nei limiti anche in `session.ini` e i clic nella procedura dei siti non la cambiano.
 - Barra laterale del pannello Server più comoda: più larga (340 px), ridimensionabile trascinandone il bordo e divisa
   in cinque gruppi richiudibili (Connessione, Accesso, API e database, Siti web, Generale); larghezza e gruppi chiusi
   restano in `session.ini`. Corretto il campo porta che, scorrendo, si disegnava sopra l'intestazione «SERVER».

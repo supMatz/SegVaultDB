@@ -562,6 +562,64 @@ static void draw_steps(SitesView* v, Rect P) {           // indicatore 1-2-3
 
 static bool tpl_enabled(const SitesView* v, int i) { return (i != TPL_LARAVEL && i != TPL_SYMFONY && i != TPL_DRUPAL) || v->have_composer; }
 
+// spezzata da coordinate in unità di s/2 attorno a (cx,cy)
+static void tpl_pl(PlatformWindow* w, float cx, float cy, float h, const float* p, int n, Color c) {
+    for (int i = 0; i + 1 < n; i++)
+        ui_line(w, cx + p[i * 2] * h, cy + p[i * 2 + 1] * h, cx + p[i * 2 + 2] * h, cy + p[i * 2 + 3] * h, 1.5f, c);
+}
+
+// icone generiche dei modelli (non i marchi dei progetti): pagina, </>, cartella, terminale, matita, livelli, { }, moduli
+static void tpl_icon(PlatformWindow* w, int t, float cx, float cy, float s, Color c) {
+    float h = s / 2;
+    switch (t) {
+    case TPL_STATIC: {
+        static const float pg[] = { -.6f,-.9f, .25f,-.9f, .6f,-.55f, .6f,.9f, -.6f,.9f, -.6f,-.9f };
+        static const float fd[] = { .25f,-.9f, .25f,-.55f, .6f,-.55f };
+        tpl_pl(w, cx, cy, h, pg, 6, c); tpl_pl(w, cx, cy, h, fd, 3, c);
+        ui_line(w, cx - .3f * h, cy, cx + .3f * h, cy, 1.5f, c);
+        ui_line(w, cx - .3f * h, cy + .4f * h, cx + .3f * h, cy + .4f * h, 1.5f, c);
+        break; }
+    case TPL_PHP: {
+        static const float l[] = { -.45f,-.5f, -.9f,0, -.45f,.5f }, r[] = { .45f,-.5f, .9f,0, .45f,.5f }, sl[] = { .15f,-.75f, -.15f,.75f };
+        tpl_pl(w, cx, cy, h, l, 3, c); tpl_pl(w, cx, cy, h, r, 3, c); tpl_pl(w, cx, cy, h, sl, 2, c);
+        break; }
+    case TPL_EXISTING: {
+        static const float f[] = { -.9f,-.65f, -.3f,-.65f, -.1f,-.4f, .9f,-.4f, .9f,.7f, -.9f,.7f, -.9f,-.65f };
+        static const float in[] = { -.9f,-.15f, .9f,-.15f };
+        tpl_pl(w, cx, cy, h, f, 7, c); tpl_pl(w, cx, cy, h, in, 2, c);
+        break; }
+    case TPL_DEVSERVER: {
+        static const float b[] = { -.9f,-.75f, .9f,-.75f, .9f,.75f, -.9f,.75f, -.9f,-.75f };
+        static const float pr[] = { -.55f,-.3f, -.2f,0, -.55f,.3f }, u[] = { .05f,.35f, .5f,.35f };
+        tpl_pl(w, cx, cy, h, b, 5, c); tpl_pl(w, cx, cy, h, pr, 3, c); tpl_pl(w, cx, cy, h, u, 2, c);
+        break; }
+    case TPL_WORDPRESS: {
+        static const float p[] = { -.75f,.75f, -.65f,.3f, .45f,-.8f, .8f,-.45f, -.3f,.65f, -.75f,.75f };
+        static const float e[] = { .25f,-.6f, .6f,-.25f }, base[] = { .05f,.8f, .85f,.8f };
+        tpl_pl(w, cx, cy, h, p, 6, c); tpl_pl(w, cx, cy, h, e, 2, c); tpl_pl(w, cx, cy, h, base, 2, c);
+        break; }
+    case TPL_LARAVEL:
+        for (int k = 0; k < 3; k++) {
+            float d = (k - 1) * .42f;
+            float q[] = { -.85f,d, 0,d - .4f, .85f,d, 0,d + .4f, -.85f,d };
+            tpl_pl(w, cx, cy, h, q, k == 0 ? 5 : 3, k == 0 ? c : ui_alpha(c, (uint8_t)(c.a * (k == 1 ? .8f : .6f))));
+        }
+        break;
+    case TPL_SYMFONY: {
+        static const float l[] = { -.3f,-.85f, -.55f,-.75f, -.55f,-.15f, -.85f,0, -.55f,.15f, -.55f,.75f, -.3f,.85f };
+        static const float r[] = { .3f,-.85f, .55f,-.75f, .55f,-.15f, .85f,0, .55f,.15f, .55f,.75f, .3f,.85f };
+        tpl_pl(w, cx, cy, h, l, 7, c); tpl_pl(w, cx, cy, h, r, 7, c);
+        ui_circle(w, (int)cx, (int)cy, (int)(s * .08f + 1), c);
+        break; }
+    default: {
+        int g = (int)(s * .38f), sp = (int)(s * .1f) + 1;
+        for (int k = 0; k < 4; k++)
+            platform_fill_rect_rounded(w, (Rect){ (int)cx - g - sp / 2 + (k % 2) * (g + sp), (int)cy - g - sp / 2 + (k / 2) * (g + sp), g, g },
+                                       k == 3 ? ui_alpha(c, (uint8_t)(c.a * .55f)) : c, 2);
+        break; }
+    }
+}
+
 static void draw_step1(SitesView* v, Rect P) {
     int tw = (P.w - 48 - 2 * 14) / 3, th = 112, y0 = P.y + 100;
     for (int i = 0; i < NTPL; i++) {
@@ -570,7 +628,10 @@ static void draw_step1(SitesView* v, Rect P) {
         bool en = tpl_enabled(v, i), on = v->tpl == i, hov = in_rect(r, v->mx, v->my);
         // senza Composer la scheda resta spenta, ma un clic apre la pagina per scaricarlo
         ui_round_box(v->win, r, on ? TH_ACCENT_SOFT : hov ? TH_HOVER : TH_EDITOR_BG, on ? TH_ACCENT : !en && hov ? TH_WARNING : TH_BORDER, 10);
-        platform_draw_text_ex(v->win, TPL_TITLE[i], -1, (Point){r.x + 16, r.y + 16}, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT,
+        Rect ic = { r.x + 14, r.y + 12, 30, 30 };
+        platform_fill_rect_rounded(v->win, ic, on ? ui_alpha(TH_ACCENT, 60) : TH_SURFACE_2, 8);
+        tpl_icon(v->win, i, ic.x + 15.f, ic.y + 15.f, 16, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT_MUTED);
+        platform_draw_text_ex(v->win, TPL_TITLE[i], -1, (Point){r.x + 54, r.y + 18}, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT,
                               TH_FONT_UI + 1, FONT_UI_BOLD);
         if (i >= TPL_WORDPRESS)                            // scaricati dalla rete: lo si dice subito
             platform_draw_text_ex(v->win, tr("download"), -1, (Point){r.x + r.w - 16 - text_w(v, tr("download"), TH_FONT_SMALL, FONT_UI), r.y + 19},
