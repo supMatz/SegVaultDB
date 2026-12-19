@@ -811,7 +811,8 @@ int main(int argc, char** argv) {
         snprintf(cf, sizeof(cf), "%s/cloudflared", tmp);
         snprintf(argsf, sizeof(argsf), "%s/cf.args", tmp);
         snprintf(sc, sizeof(sc), "#!/bin/sh\necho \"$*\" > '%s'\necho '2026-12-04T10:00:00Z INF +--------------------------------------------+'\n"
-                 "echo '2026-12-04T10:00:00Z INF |  https://fake-share-abc.trycloudflare.com  |'\nexec sleep 600\n", argsf);
+                 "echo '2026-12-04T10:00:00Z INF |  https://fake-share-abc.trycloudflare.com  |'\n"
+                 "echo '2026-12-04T10:00:01Z INF Registered tunnel connection connIndex=0'\nexec sleep 600\n", argsf);
         put(cf, sc);
         chmod(cf, 0755);
         setenv("SEGVAULT_CLOUDFLARED", cf, 1);
