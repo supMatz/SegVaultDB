@@ -285,8 +285,8 @@ All'avvio SegVault chiede come usarlo:
 ```
 ┌───────────────────────────────┐  ┌───────────────────────────────┐
 │ ▤  SQL editor             [1] │  │ ▥  API server             [2] │
-│ Write and run queries,        │  │ Let websites and desktop apps │
-│ explore the schema, ...       │  │ read and write this database  │
+│ Write and run queries,        │  │ PHP sites, MySQL databases,   │
+│ explore the schema, ...       │  │ mail and the HTTP/JSON API... │
 └───────────────────────────────┘  └───────────────────────────────┘
  [ ] Remember my choice (change it in Settings › Server)
 ```

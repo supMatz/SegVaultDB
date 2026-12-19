@@ -326,7 +326,7 @@
 /* --- Pannello impostazioni, aiuto --- */
 { "Saved automatically \xc2\xb7 %s", "Salvato automaticamente \xc2\xb7 %s" },
 { "Reset section", "Ripristina sezione" },
-{ "Let websites and desktop apps read and write this database over HTTP/JSON (TypeScript, JavaScript, Python, C#, Java...). Live request log.", "Permetti a siti web e app desktop di leggere e scrivere questo database via HTTP/JSON (TypeScript, JavaScript, Python, C#, Java...). Registro delle richieste in tempo reale." },
+{ "PHP sites, MySQL databases, mail and the HTTP/JSON API in one program. Live request log.", "Siti PHP, database MySQL, posta e API HTTP/JSON in un solo programma. Registro delle richieste in tempo reale." },
 { "%s \xc2\xb7 port %d", "%s \xc2\xb7 porta %d" },
 { "SERVER", "SERVER" },
 { "ADDRESS", "INDIRIZZO" },

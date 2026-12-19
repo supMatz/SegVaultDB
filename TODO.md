@@ -38,7 +38,7 @@ oltre la soglia è un bug.
 
 ## 2. Usabilità della GUI
 
-- [ ] **U1. La scheda iniziale "API server" racconta solo HTTP/JSON.** Il server è web + PHP + MySQL + posta + Redis:
+- [x] **U1. La scheda iniziale "API server" racconta solo HTTP/JSON.** Il server è web + PHP + MySQL + posta + Redis:
       la scheda deve dirlo in una riga ("Siti PHP, database MySQL, posta e API in un solo programma").
 - [ ] **U2. Accessibilità** (ex P4.16): i lettori di schermo vedono una finestra vuota. Esporre albero e testi con
       UI Automation (Windows) e AT-SPI (Linux) per i controlli principali: menu, schede, griglia, editor, pulsanti.

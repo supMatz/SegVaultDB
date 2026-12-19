@@ -57,8 +57,7 @@ static int text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Co
 static const char* const START_TITLE[2] = { "SQL editor", "API server" };
 static const char* const START_TEXT[2] = {
     "Write and run queries, explore the schema, read execution plans, import and export data.",
-    "Let websites and desktop apps read and write this database over HTTP/JSON "
-    "(TypeScript, JavaScript, Python, C#, Java...). Live request log.",
+    "PHP sites, MySQL databases, mail and the HTTP/JSON API in one program. Live request log.",
 };
 
 static void draw_start_icon(PlatformWindow* win, int k, int cx, int cy, Color c, Color bg) {

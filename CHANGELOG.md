@@ -6,6 +6,7 @@
   se nascosta nell'area di notifica) invece di mostrare "the data directory is already in use" (B1). Linux: socket
   `gui.sock` nella cartella dei dati; Windows: il messaggio del clic sull'icona alla finestra SegVault. Quando la
   cartella è di `segvault-server` il messaggio resta, ora tradotto.
+- La scheda iniziale del server dice cosa fa: siti PHP, database MySQL, posta e API in un solo programma (U1).
 
 ## 2.0.0 — 2026-12-19
 
