@@ -91,7 +91,7 @@ typedef struct {
     _Atomic int64_t end;    // fsize + inflight + blen, letto senza mutex (wal_bytes)
     _Atomic int writing;    // inflight != 0, letto senza mutex: chi aspetta quella scrittura gira un poco prima di dormire
     bool     failed;        // una scrittura o un fsync del log non è riuscito: niente più scritture
-    bool     unsynced;      // voci scritte (nel file o nel buffer) dopo l'ultimo fsync
+    _Atomic bool unsynced;  // voci scritte (nel file o nel buffer) dopo l'ultimo fsync; letto senza mutex come indizio
     // copia in memoria degli ultimi byte scritti nel file ([tpos, tpos + tlen), valida se finisce a fsize): il
     // ROLLBACK di una transazione piccola legge i suoi record da qui invece di riaprire e rileggere il file
     uint8_t* tail;
