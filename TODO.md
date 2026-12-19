@@ -133,7 +133,8 @@ oltre la soglia è un bug.
 - [ ] **Q3. Rifiniture di U2/U7**: l'albero accessibile è piatto e gli indici dei nodi cambiano tra un fotogramma e
       l'altro; il pattern Value di UIA è in sola lettura; durante le attese degli script UI e nei cicli modali il ponte
       non risponde; i nomi dei pulsanti a icona non sono tradotti.
-- [ ] **Q4. `platform_error_box` usa ancora il font bitmap di X** invece del font dell'interfaccia.
+- [x] **Q4. `platform_error_box` usa ancora il font bitmap di X**: ora è una finestra della piattaforma col font e i
+      colori dell'interfaccia, il messaggio va a capo (anche nei percorsi senza spazi); test in `test_platform`.
 - [ ] **Q5. U5 da provare con pkexec e UAC veri** (la CI li simula).
 
 ## Regole

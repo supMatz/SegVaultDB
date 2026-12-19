@@ -197,6 +197,19 @@ static void test_folder_dialog(void) {
     if (old_path) { setenv("PATH", old_path, 1); free(old_path); }
 }
 
+// finestra d'errore (Q4): a capo all'ultimo spazio che ci sta; un percorso senza spazi si spezza a un carattere
+// UTF-8 intero; mai una riga vuota che bloccherebbe il ciclo
+static void test_error_wrap(PlatformWindow* w) {
+    const char* s = "Cannot open the data directory /home/someone/a/very/long/path/that/never/ends/here";
+    int n = wrap_len(w, s, 200);
+    CHECK(n > 0 && s[n] == ' ' && platform_measure_text_ex(w, s, n, 14, FONT_UI) <= 200, "wrap at space: %d", n);
+    const char* p = "/\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8\xc3\xa8";
+    n = wrap_len(w, p, 40);
+    CHECK(n > 0 && n < (int)strlen(p) && ((unsigned char)p[n] & 0xC0) != 0x80, "wrap inside a word: %d", n);
+    CHECK(wrap_len(w, "\xc3\xa8xyz", 1) == 2, "a too narrow box still takes one character");
+    CHECK(wrap_len(w, "short\nnext", 500) == 5, "newline ends the line");
+}
+
 int main(void) {
     test_folder_dialog();
     Display* probe = XOpenDisplay(NULL);
@@ -208,6 +221,7 @@ int main(void) {
     test_input(w);
     test_scale(w);
     test_polygon(w);
+    test_error_wrap(w);
     platform_window_destroy(w);
     printf("test_platform: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

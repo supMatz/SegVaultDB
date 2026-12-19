@@ -1435,36 +1435,43 @@ void platform_thread_join(PlatformThread* t) {
     free(t);
 }
 
-// finestrella con il messaggio: si chiude con un click, un tasto o la X della finestra
+// prossimo a capo di una riga larga al massimo max px: all'ultimo spazio che ci sta, altrimenti (un percorso
+// senza spazi) all'ultimo carattere UTF-8 intero che ci sta
+static int wrap_len(PlatformWindow* w, const char* s, int max) {
+    int n = (int)strlen(s), sp = 0, i = 0;
+    while (i < n && s[i] != '\n') {
+        int j = i + 1;
+        while (j < n && ((unsigned char)s[j] & 0xC0) == 0x80) j++;
+        if (platform_measure_text_ex(w, s, j, 14, FONT_UI) > max) return sp ? sp : (i ? i : j);
+        if (s[i] == ' ') sp = i;
+        i = j;
+    }
+    return i;
+}
+
+// finestrella con il messaggio nel font dell'interfaccia: si chiude con un click, un tasto o la X della finestra
 void platform_error_box(const char* title, const char* message) {
     fprintf(stderr, "[%s] %s\n", title, message);
-    Display* d = XOpenDisplay(NULL);
-    if (!d) return;
-    int scr = DefaultScreen(d);
-    int w = 520, h = 130;
-    Window win = XCreateSimpleWindow(d, RootWindow(d, scr), 100, 100, (unsigned)w, (unsigned)h, 1,
-                                     BlackPixel(d, scr), WhitePixel(d, scr));
-    XStoreName(d, win, title);
-    Atom del = XInternAtom(d, "WM_DELETE_WINDOW", False);
-    XSetWMProtocols(d, win, &del, 1);
-    XSelectInput(d, win, ExposureMask | KeyPressMask | ButtonPressMask);
-    XMapWindow(d, win);
-    GC gc = XCreateGC(d, win, 0, NULL);
-    XSetForeground(d, gc, BlackPixel(d, scr));
-    for (;;) {
-        XEvent e;
-        XNextEvent(d, &e);
-        if (e.type == Expose) {
-            XDrawString(d, win, gc, 20, 40, title, (int)strlen(title));
-            XDrawString(d, win, gc, 20, 70, message, (int)strlen(message));
-            const char* hint = "Click or press a key to close.";
-            XDrawString(d, win, gc, 20, 105, hint, (int)strlen(hint));
-        } else if (e.type == KeyPress || e.type == ButtonPress ||
-                   (e.type == ClientMessage && (Atom)e.xclient.data.l[0] == del)) {
-            break;
+    if (!platform_init()) return;                   // si può chiamare prima di platform_init (avvio fallito)
+    PlatformWindow* w = platform_window_create(title, 560, 210);
+    if (!w) return;
+    platform_window_show(w);
+    for (bool open = true; open;) {
+        sEvent e;
+        while (platform_poll_event(w, &e))
+            if (e.type == EVT_QUIT || e.type == EVT_KEY_DOWN || e.type == EVT_MOUSE_DOWN) open = false;
+        platform_clear(w, COLOR_BG);
+        platform_draw_text_ex(w, title, -1, (Point){24, 20}, COLOR_TEXT, 16, FONT_UI_BOLD);
+        int lh = platform_text_height(w, 14, FONT_UI) + 4, y = 56;
+        for (const char* m = message; *m && y < 160; y += lh) {
+            int len = wrap_len(w, m, 512);
+            platform_draw_text_ex(w, m, len, (Point){24, y}, COLOR_TEXT, 14, FONT_UI);
+            m += len;
+            while (*m == ' ' || *m == '\n') m++;
         }
+        platform_draw_text_ex(w, "Click or press a key to close.", -1, (Point){24, 178}, COLOR_TEXT_DIM, 13, FONT_UI);
+        platform_present(w);
+        if (open) platform_wait_event(w, 500);
     }
-    XFreeGC(d, gc);
-    XDestroyWindow(d, win);
-    XCloseDisplay(d);
+    platform_window_destroy(w);
 }

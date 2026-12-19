@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Linux: la finestra «SegVault cannot start» usa il font e i colori dell'interfaccia e manda a capo i messaggi
+  lunghi, invece del font bitmap di X su una riga sola che usciva dalla finestra.
 - Anche `INSERT … SELECT` lascia passare le letture in attesa mentre calcola la SELECT e prepara le righe: con
   200 k righe la lettura peggiore scende da 100 a 23 ms.
 - Un UPDATE o DELETE lungo lascia passare le letture in attesa anche mentre libera le righe che ha scritto: su 500 k
