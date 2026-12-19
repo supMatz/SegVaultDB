@@ -842,7 +842,7 @@ bool platform_poll_event(PlatformWindow *win, sEvent *evt) {
 }
 
 void platform_wait_event(PlatformWindow* win, int timeout_ms) {
-    if (XPending(win->display)) return;
+    if (XPending(win->display) || ax_pending()) return;
     int fd = ConnectionNumber(win->display);
     fd_set fds;
     FD_ZERO(&fds);

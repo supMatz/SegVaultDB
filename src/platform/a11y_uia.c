@@ -20,6 +20,38 @@ typedef struct {
 #define AXP(p, m) ((AxProv*)((char*)(p) - offsetof(AxProv, m)))
 
 static HWND g_ax_hwnd;
+
+// uiautomationcore caricata a runtime e GUID scritti qui: il mingw di Ubuntu (make dist) non ha né la sua
+// libreria d'importazione né questi IID in libuuid
+static const IID AX_IID_SIMPLE = {0xd6dd68d1,0x86fd,0x4332,{0x86,0x66,0x9a,0xbe,0xde,0xa2,0xd2,0x4c}};
+static const IID AX_IID_FRAGMENT = {0xf7063da8,0x8359,0x439c,{0x92,0x97,0xbb,0xc5,0x29,0x9a,0x7d,0x87}};
+static const IID AX_IID_ROOT = {0x620ce2a5,0xab8f,0x40a9,{0x86,0xcb,0xde,0x3c,0x75,0x59,0x9b,0x58}};
+static const IID AX_IID_INVOKE = {0x54fcb24b,0xe18e,0x47a2,{0xb4,0xd3,0xec,0xcb,0xe7,0x75,0x99,0xa2}};
+static const IID AX_IID_VALUE = {0xc7935180,0x6fb3,0x4201,{0xb1,0x74,0x7d,0xf7,0x3a,0xdb,0xf6,0x4a}};
+
+typedef HRESULT (WINAPI *AxHostFn)(HWND, IRawElementProviderSimple**);
+typedef LRESULT (WINAPI *AxReturnFn)(HWND, WPARAM, LPARAM, IRawElementProviderSimple*);
+typedef BOOL (WINAPI *AxListenFn)(void);
+typedef HRESULT (WINAPI *AxRaiseFn)(IRawElementProviderSimple*, EVENTID);
+static AxHostFn ax_host_fn;
+static AxReturnFn ax_return_fn;
+static AxListenFn ax_listen_fn;
+static AxRaiseFn ax_raise_fn;
+
+static bool ax_load(void) {
+    static int st;                            // 0 = da provare, 1 = c'è, -1 = manca
+    if (!st) {
+        HMODULE m = LoadLibraryW(L"uiautomationcore.dll");
+        if (m) {
+            ax_host_fn = (AxHostFn)(void*)GetProcAddress(m, "UiaHostProviderFromHwnd");
+            ax_return_fn = (AxReturnFn)(void*)GetProcAddress(m, "UiaReturnRawElementProvider");
+            ax_listen_fn = (AxListenFn)(void*)GetProcAddress(m, "UiaClientsAreListening");
+            ax_raise_fn = (AxRaiseFn)(void*)GetProcAddress(m, "UiaRaiseAutomationEvent");
+        }
+        st = ax_host_fn && ax_return_fn && ax_listen_fn && ax_raise_fn ? 1 : -1;
+    }
+    return st > 0;
+}
 static AxProv* ax_prov(int idx);
 
 // un nodo che non c'è più (il fotogramma è cambiato): il client rilegge l'albero
@@ -27,11 +59,11 @@ static bool ax_stale(const AxProv* p) { return p->idx > 0 && !ax_node(p->idx); }
 
 static HRESULT ax_qi(AxProv* p, REFIID riid, void** out) {
     const A11yNode* n = ax_node(p->idx);
-    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IRawElementProviderSimple)) *out = &p->s;
-    else if (IsEqualIID(riid, &IID_IRawElementProviderFragment)) *out = &p->f;
-    else if (IsEqualIID(riid, &IID_IRawElementProviderFragmentRoot) && p->idx == 0) *out = &p->r;
-    else if (IsEqualIID(riid, &IID_IInvokeProvider) && n && ax_clickable(n->role)) *out = &p->i;
-    else if (IsEqualIID(riid, &IID_IValueProvider) && n && n->role == A11Y_TEXT) *out = &p->v;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &AX_IID_SIMPLE)) *out = &p->s;
+    else if (IsEqualIID(riid, &AX_IID_FRAGMENT)) *out = &p->f;
+    else if (IsEqualIID(riid, &AX_IID_ROOT) && p->idx == 0) *out = &p->r;
+    else if (IsEqualIID(riid, &AX_IID_INVOKE) && n && ax_clickable(n->role)) *out = &p->i;
+    else if (IsEqualIID(riid, &AX_IID_VALUE) && n && n->role == A11Y_TEXT) *out = &p->v;
     else { *out = NULL; return E_NOINTERFACE; }
     InterlockedIncrement(&p->ref);
     return S_OK;
@@ -106,7 +138,7 @@ static HRESULT STDMETHODCALLTYPE s_property(IRawElementProviderSimple* t, PROPER
 
 static HRESULT STDMETHODCALLTYPE s_host(IRawElementProviderSimple* t, IRawElementProviderSimple** ret) {
     *ret = NULL;
-    return AXP(t, s)->idx == 0 ? UiaHostProviderFromHwnd(g_ax_hwnd, ret) : S_OK;
+    return AXP(t, s)->idx == 0 ? ax_host_fn(g_ax_hwnd, ret) : S_OK;
 }
 
 static IRawElementProviderSimpleVtbl s_vt = { s_qi, s_addref, s_release, s_options, s_pattern, s_property, s_host };
@@ -236,7 +268,7 @@ static LRESULT ax_get_object(PlatformWindow* win, HWND hwnd, WPARAM wp, LPARAM l
     *handled = false;
     if ((LONG)lp != UiaRootObjectId) return 0;
     const char* env = getenv("SEGVAULT_A11Y");
-    if (env && !strcmp(env, "0")) return 0;
+    if ((env && !strcmp(env, "0")) || !ax_load()) return 0;
     AxProv* root = ax_prov(0);
     if (!root) return 0;
     g_ax_hwnd = hwnd;
@@ -246,7 +278,7 @@ static LRESULT ax_get_object(PlatformWindow* win, HWND hwnd, WPARAM wp, LPARAM l
         e.type = EVT_PAINT;
         push_event(win, &e);
     }
-    LRESULT r = UiaReturnRawElementProvider(hwnd, wp, lp, &root->s);
+    LRESULT r = ax_return_fn(hwnd, wp, lp, &root->s);
     ax_release(root);
     *handled = true;
     return r;
@@ -254,9 +286,9 @@ static LRESULT ax_get_object(PlatformWindow* win, HWND hwnd, WPARAM wp, LPARAM l
 
 // fine fotogramma: il nuovo elenco diventa quello servito; il fuoco spostato si annuncia
 static void ax_present(void) {
-    if (!ax_swap() || !UiaClientsAreListening()) return;
+    if (!ax_swap() || !ax_load() || !ax_listen_fn()) return;
     AxProv* p = ax_prov(g_axf.focus);
     if (!p) return;
-    UiaRaiseAutomationEvent(&p->s, UIA_AutomationFocusChangedEventId);
+    ax_raise_fn(&p->s, UIA_AutomationFocusChangedEventId);
     ax_release(p);
 }

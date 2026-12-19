@@ -93,6 +93,9 @@ static void ax_click(int obj) {
     }
 }
 
+// clic del lettore in coda: l'attesa non deve dormire (la sveglia può essere già stata consumata)
+static bool ax_pending(void) { return g_axf.qhead != g_axf.qtail; }
+
 static bool ax_pop_event(sEvent* out) {
     if (g_axf.qhead == g_axf.qtail) return false;
     *out = g_axf.queue[g_axf.qhead];

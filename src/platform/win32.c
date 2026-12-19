@@ -516,7 +516,7 @@ bool platform_poll_event(PlatformWindow* win, sEvent* evt) {
 }
 
 void platform_wait_event(PlatformWindow* win, int timeout_ms) {
-    if (win->q_head != win->q_tail) return;
+    if (win->q_head != win->q_tail || ax_pending()) return;
     MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)timeout_ms, QS_ALLINPUT);
 }
 

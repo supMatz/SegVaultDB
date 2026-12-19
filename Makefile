@@ -1,6 +1,6 @@
 ifeq ($(OS), Windows_NT)
     PLATFORM_SRC = src/platform/win32.c src/platform/fonts_embed.c
-    LIBS         = -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -luiautomationcore -loleaut32
+    LIBS         = -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -loleaut32
     OUT          = segvault.exe
     MKDIR        = mkdir
     RM           = del /Q /F
@@ -552,7 +552,7 @@ WIN_SERVER_OBJS = $(patsubst %.c,build-win/%.o,$(SERVER_SRCS))
 # query della GUI girano lì, e una ricerca regex o una routine annidata profonda lo esauriva)
 WIN_STACK = -Wl,--stack,16777216
 windows: $(WIN_OBJS) $(WIN_SERVER_OBJS)
-	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -luiautomationcore -loleaut32
+	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -loleaut32
 	$(WIN_CC) $(CFLAGS) -o segvault-server.exe $(WIN_SERVER_OBJS) -static $(WIN_STACK) -lws2_32 -liphlpapi -ladvapi32
 	@echo "=== Windows build: segvault.exe, segvault-server.exe ==="
 
