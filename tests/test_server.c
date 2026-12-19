@@ -2710,7 +2710,8 @@ int main(void) {
               "mail in the log: %s %s %s", nle ? le[0].svc : "", nle ? le[0].path : "", nle ? le[0].detail : "");
         CHECK(sv_server_service(s5, SV_SVC_MAIL, false, e5, sizeof(e5)) && sv_server_mail_port(s5) == 0, "mail off");
         r = request(sv_server_port(s5), "GET", "/api/v1/health", NULL, NULL);
-        nle = sv_server_recent(s5, le, 1);
+        // la voce del registro si scrive dopo la risposta: si aspetta che arrivi
+        for (int w = 0; w < 100 && !((nle = sv_server_recent(s5, le, 1)) == 1 && !strcmp(le[0].svc, "api")); w++) usleep(10000);
         CHECK(nle == 1 && !strcmp(le[0].svc, "api"), "API requests tagged: %s", nle ? le[0].svc : "");
         resp_free(&r);
         sv_server_stop(s5); pthread_join(th5, NULL); sv_server_free(s5);

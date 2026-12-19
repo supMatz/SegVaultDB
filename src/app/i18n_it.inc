@@ -849,3 +849,6 @@
 { "Statement inserted into the editor", "Istruzione inserita nell'editor" },
 { "Cannot open the data directory '%.300s': %.300s", "Impossibile aprire la cartella dei dati '%.300s': %.300s" },
 { "the data directory is already in use by another SegVault instance", "la cartella dei dati è già usata da un altro SegVault (per esempio segvault-server)" },
+{ "Browse\xe2\x80\xa6", "Sfoglia\xe2\x80\xa6" },
+{ "Choose the project folder", "Scegli la cartella del progetto" },
+{ "No folder dialog on this system (install zenity or kdialog): type the path", "Nessuna finestra per scegliere le cartelle su questo sistema (installa zenity o kdialog): scrivi il percorso" },
