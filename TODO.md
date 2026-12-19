@@ -39,8 +39,11 @@ oltre la soglia è un bug.
 
 - [x] **U1. La scheda iniziale "API server" racconta solo HTTP/JSON.** Il server è web + PHP + MySQL + posta + Redis:
       la scheda deve dirlo in una riga ("Siti PHP, database MySQL, posta e API in un solo programma").
-- [ ] **U2. Accessibilità** (ex P4.16): i lettori di schermo vedono una finestra vuota. Esporre albero e testi con
+- [x] **U2. Accessibilità** (ex P4.16): i lettori di schermo vedono una finestra vuota. Esporre albero e testi con
       UI Automation (Windows) e AT-SPI (Linux) per i controlli principali: menu, schede, griglia, editor, pulsanti.
+      (2026-12-19: AT-SPI su Linux, `make test-a11y`; Windows passa alla voce U7)
+- [ ] **U7. UI Automation su Windows**: stessi nodi di U2 (`platform_a11y_node` è già chiamata dai widget, in
+      win32.c è vuota) serviti con `UiaReturnRawElementProvider` su `WM_GETOBJECT`.
 - [x] **U3. Editor oltre 16 MB lento**: indice delle righe e lessico rifatti per intero a ogni tasto. Servono un
       indice delle righe incrementale e punti di ripresa del lessico. Oggi i file più grandi vanno con *Esegui file SQL*.
 - [x] **U4. Scelta della cartella del sito con una finestra** invece di scrivere il percorso (Windows `IFileDialog`,

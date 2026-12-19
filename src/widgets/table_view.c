@@ -243,6 +243,7 @@ static void table_view_draw(Widget* self, PlatformWindow* win) {
     tv->win = win;
 
     platform_fill_rect(win, b, tv->color_row_even);
+    platform_a11y_node(win, A11Y_TABLE, NULL, NULL, b, 0);
 
     if (!has_grid(tv)) {
         draw_message(tv, win);

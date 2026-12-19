@@ -781,6 +781,11 @@ void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int 
 
 float platform_ui_scale(PlatformWindow* win) { return win ? win->scale : 1.0f; }
 
+// shortcut: niente UI Automation su Windows, i nodi di accessibilità si scartano (voce in TODO)
+void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags) {
+    (void)win; (void)role; (void)name; (void)text; (void)r; (void)flags;
+}
+
 void platform_set_ui_scale(PlatformWindow* win, float scale) {
     if (!win) return;
     win->scale_req = scale > 0 ? scale : 0;

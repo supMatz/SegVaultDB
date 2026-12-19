@@ -137,6 +137,7 @@ static void tree_view_draw(Widget* self, PlatformWindow* win) {
     Rect b = self->bounds;
 
     platform_fill_rect(win, b, tv->color_bg);
+    platform_a11y_node(win, A11Y_TREE, NULL, NULL, b, 0);
     tree_view_clamp_scroll(tv);
 
     if (tv->root->num_children == 0) {

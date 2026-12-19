@@ -109,6 +109,8 @@ static inline Rect SCR(const PlatformWindow* w, Rect r) {
     return (Rect){x0, y0, x1 - x0, y1 - y0};
 }
 
+#include "a11y_atspi.c"   // lettori di schermo (U2)
+
 // -- utilità --
 
 static unsigned long to_pixel(Color c) {
@@ -371,6 +373,7 @@ PlatformWindow* platform_window_create(const char* title, int w, int h) {
     // pre-carica i font principali
     get_font(win, 13, FONT_UI);
     get_font(win, 14, FONT_MONO);
+    ax_start(win->display);
 
     return win;
 }
@@ -626,6 +629,8 @@ static int utf8_to_cps(const char* s, int n, uint32_t* out, int max) {
 }
 
 bool platform_poll_event(PlatformWindow *win, sEvent *evt) {
+    ax_dispatch(win);
+    if (ax_pop_event(evt)) return true;
     if (win->resize_pending) {
         win->resize_pending = false;
         memset(evt, 0, sizeof(*evt));
@@ -844,6 +849,8 @@ void platform_wait_event(PlatformWindow* win, int timeout_ms) {
     FD_SET(fd, &fds);
     int maxfd = fd;
     if (win->inst_path[0]) { FD_SET(win->inst_fd, &fds); if (win->inst_fd > maxfd) maxfd = win->inst_fd; }
+    int afd = ax_fd();
+    if (afd >= 0) { FD_SET(afd, &fds); if (afd > maxfd) maxfd = afd; }
     struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
     select(maxfd + 1, &fds, NULL, NULL, &tv);
 }
@@ -1001,6 +1008,7 @@ int platform_draw_text_ex(PlatformWindow* win, const char* text, int len, Point 
 
     XGlyphInfo ext;
     XftTextExtentsUtf8(win->display, f, (const FcChar8*)text, len, &ext);
+    ax_text(win, text, len, (Rect){ pos.x, pos.y, UNSC(win, ext.xOff), UNSC(win, f->ascent + f->descent) });
     return UNSC(win, ext.xOff);
 }
 
@@ -1065,6 +1073,7 @@ void platform_present(PlatformWindow *win) {
     // lento (desktop remoto, X senza accelerazione) altrimenti i fotogrammi si accumulano e
     // l'interfaccia resta indietro di secondi rispetto all'input
     XSync(win->display, False);
+    ax_present();
 }
 
 void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int pw, int ph) {

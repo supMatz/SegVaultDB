@@ -26,7 +26,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libx11-dev libxft-dev libxrender-dev libfontconfig1-dev mingw-w64 xvfb xauth
+            build-essential pkg-config libx11-dev libxft-dev libxrender-dev libfontconfig1-dev mingw-w64 xvfb xauth \
+            dbus at-spi2-core python3-gi gir1.2-atspi-2.0
 
       - name: Build (Linux)
         run: make -j"$(nproc)" 2>&1 | tee build.log
@@ -51,6 +52,9 @@ jobs:
 
       - name: Closing during a long statement hides the window at once (B3)
         run: make test-close
+
+      - name: A screen reader sees and presses SegVault's buttons and tabs (U2, AT-SPI)
+        run: make test-a11y
 
       - name: Build (Windows, MinGW-w64)
         run: make -j"$(nproc)" windows 2>&1 | tee build-win.log

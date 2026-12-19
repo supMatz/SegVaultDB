@@ -146,7 +146,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
 
 all: full server
 
@@ -232,7 +232,7 @@ test_textbox: $(TEST_TEXTBOX_SRCS) src/widgets/textbox.h
 test_strbuf: tests/test_strbuf.c include/sv_strbuf.h
 	$(CC) $(CFLAGS) -o test_strbuf tests/test_strbuf.c
 
-test_platform: tests/test_platform.c src/platform/xlib.c src/platform/fonts_embed.c src/platform/platform.h
+test_platform: tests/test_platform.c src/platform/xlib.c src/platform/a11y_atspi.c src/platform/fonts_embed.c src/platform/platform.h
 	$(CC) $(CFLAGS) $(INCLUDES) -o test_platform tests/test_platform.c src/platform/fonts_embed.c $(LIBS)
 
 TEST_DESIGN_SRCS = tests/test_table_design.c src/app/table_design.c $(ENGINE_SRCS)
@@ -326,6 +326,10 @@ test-offline: test_server test_web test_mail test_redis test_tls test_h2 test_ph
 # B3: chiudere durante uno statement lungo toglie subito la finestra dallo schermo
 test-close: full tests/xmapped.c
 	sh tests/check_close.sh
+
+# U2: un lettore di schermo (AT-SPI) vede e preme bottoni e schede
+test-a11y: full
+	sh tests/check_a11y.sh
 
 TEST_MY_SRCS = tests/test_mysql_import.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c src/app/sql_text.c $(ENGINE_SRCS)
 

@@ -41,6 +41,10 @@ static void button_draw(Widget* self, PlatformWindow* win) {
     Rect b = self->bounds;
     bool hover   = self->state == WIDGET_STATE_HOVER;
     bool pressed = self->state == WIDGET_STATE_PRESSED;
+    // senza testo il nome per i lettori di schermo viene dall'icona
+    static const char* icon_names[] = { "", "Run", "Confirm", "Undo", "Refresh", "Delete", "Stop" };
+    platform_a11y_node(win, A11Y_BUTTON, tr(btn->label[0] ? btn->label : icon_names[btn->icon]), NULL, b,
+                       self->enabled ? 0 : A11Y_DISABLED);
 
     // scelta colori in base allo stato
     Color bg = btn->color_bg, text = btn->color_text;

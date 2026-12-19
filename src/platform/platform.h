@@ -180,6 +180,14 @@ void platform_present(PlatformWindow* win);
 // scala (testo nitido alla dimensione reale, non un'immagine ingrandita). 0 = automatica (X11: Xft.dpi o
 // SV_UI_SCALE; Windows: dpi del monitor, aggiornato con WM_DPICHANGED). Dopo il cambio arriva un EVT_RESIZE
 float platform_ui_scale(PlatformWindow* win);
+
+// Accessibilità: i widget dichiarano i loro nodi mentre disegnano; il testo disegnato diventa etichetta da solo.
+// Linux li espone ai lettori di schermo via AT-SPI; altrove è una chiamata vuota.
+typedef enum { A11Y_LABEL, A11Y_BUTTON, A11Y_TEXT, A11Y_TAB, A11Y_TABLE, A11Y_TREE, A11Y_MENU_ITEM } A11yRole;
+#define A11Y_FOCUSED  1
+#define A11Y_SELECTED 2
+#define A11Y_DISABLED 4
+void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags);
 void  platform_set_ui_scale(PlatformWindow* win, float scale);
 
 // cursore del mouse sulla finestra

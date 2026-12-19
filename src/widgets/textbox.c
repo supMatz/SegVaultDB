@@ -1636,6 +1636,7 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
     Rect b = self->bounds;
     bool focused = self->state == WIDGET_STATE_FOCUSED;
     tb->win = win;
+    platform_a11y_node(win, A11Y_TEXT, NULL, tb->text, b, focused ? A11Y_FOCUSED : 0);
 
     // -- metriche --
     tb->char_w      = SV_MAX(1, platform_measure_text_ex(win, "MMMMMMMMMM", 10, tb->font_size, FONT_MONO) / 10);

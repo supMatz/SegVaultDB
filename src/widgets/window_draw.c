@@ -215,6 +215,7 @@ static void draw_theme_menu(AppWindow* app) {
         if (i == app->theme_hover) platform_fill_rect_rounded(win, row, TH_ELEVATED_HOVER, 6);
         draw_theme_swatch(win, t, row.x + 18, row.y + row.h / 2, 8);
         bool cur = i == theme_current();
+        platform_a11y_node(win, A11Y_MENU_ITEM, t->name, NULL, row, cur ? A11Y_SELECTED : 0);
         platform_draw_text_ex(win, t->name, -1, (Point){row.x + 36, ui_text_y(win, row, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI)},
                               TH_TEXT, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI);
         const char* kind = t->light ? "light" : "dark";
@@ -232,6 +233,7 @@ static int draw_theme_button(AppWindow* app, int x_right) {
     int pw = theme_pill_w(app);
     Rect b = {x_right - pw, MENUBAR_H + TOOLBAR_H / 2 - 15, pw, 30};
     app->theme_btn = b;
+    platform_a11y_node(win, A11Y_BUTTON, t->name, NULL, b, 0);
     bool hover = rect_has(b, app->mouse_x, app->mouse_y) || app->theme_menu_open;
     ui_round_box(win, b, hover ? TH_ELEVATED_HOVER : TH_ELEVATED, TH_BORDER_STRONG, 15);
     draw_theme_swatch(win, t, b.x + 17, b.y + 15, 7);
@@ -311,6 +313,7 @@ static void draw_toolbar(AppWindow* app) {
             if (on) platform_fill_rect_rounded(win, in, TH_ACCENT_SOFT, 6);
             else if (hov) platform_fill_rect_rounded(win, in, TH_HOVER, 6);
             const char* lbl = page_label(p, app->compact);
+            platform_a11y_node(win, A11Y_TAB, page_label(p, 0), NULL, r, on ? A11Y_SELECTED : 0);
             int w = platform_measure_text_ex(win, lbl, -1, TH_FONT_UI, FONT_UI_BOLD);
             platform_draw_text_ex(win, lbl, -1, (Point){r.x + (r.w - w) / 2, ui_text_y(win, r, TH_FONT_UI, FONT_UI_BOLD)},
                                   on ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI_BOLD);
@@ -513,6 +516,7 @@ static void draw_result_tabs(AppWindow* app) {
         app->tab_rects[i] = t;
         bool active = i == app->cur_tab;
         bool hover = rect_has(t, app->mouse_x, app->mouse_y);
+        platform_a11y_node(win, A11Y_TAB, label, NULL, t, active ? A11Y_SELECTED : 0);
         if (active || hover) platform_fill_rect_rounded(win, t, active ? TH_ACCENT_SOFT : TH_HOVER, 6);
         platform_draw_text_ex(win, label, -1, (Point){t.x + 11, ui_text_y(win, t, TH_FONT_SMALL + 1, FONT_UI)},
                               active ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_SMALL + 1, active ? FONT_UI_BOLD : FONT_UI);
