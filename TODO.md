@@ -90,8 +90,8 @@ oltre la soglia è un bug.
       dentro l'eseguibile.
 - [x] **S3. Sezioni inutilizzate** (2026-12-18): `-ffunction-sections -fdata-sections -Wl,--gc-sections` sulle build
       Linux (server −72 KB, GUI −12 KB). Non su MinGW: lì gli .exe crescevano di 200-400 KB.
-- [ ] **S4. Controllo del peso nella CI**: `make check-sizes` controlla le righe dei file; aggiungere la dimensione
-      degli eseguibili con la soglia della tabella in alto.
+- [x] **S4. Controllo del peso nella CI** (2026-12-19): `make check-sizes` controlla anche `segvault-server` e
+      `segvault` senza simboli contro la soglia della tabella in alto (2,7 e 4,5 MB), se sono già compilati.
 
 ## 6. Compatibilità
 

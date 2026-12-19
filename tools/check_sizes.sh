@@ -36,5 +36,12 @@ printf '%s\n' "$long" | awk -v max="$FMAX" '$1 > max' | while read -r len id; do
     esac
 done
 if [ -f .check_sizes_bad ]; then rm -f .check_sizes_bad; bad=1; fi
-[ "$bad" -eq 0 ] && echo "check-sizes: every file in src/ has at most $MAX lines, every function at most $FMAX (3 known exceptions); $over150 functions over 150 lines"
+# S4: eseguibili Linux senza simboli entro la soglia della tabella in TODO.md (se sono già compilati)
+for pair in segvault-server:2831155 segvault:4718592; do
+    bin=${pair%%:*}; lim=${pair#*:}
+    [ -f "$bin" ] && command -v strip >/dev/null || continue
+    strip -o .check_sizes_bin "$bin" && sz=$(wc -c < .check_sizes_bin); rm -f .check_sizes_bin
+    if [ "${sz:-0}" -gt "$lim" ]; then echo "$bin: $sz bytes stripped (limit $lim, TODO.md S4)"; bad=1; fi
+done
+[ "$bad" -eq 0 ] && echo "check-sizes: every file in src/ has at most $MAX lines, every function at most $FMAX (3 known exceptions); $over150 functions over 150 lines; executables within the size limits"
 exit $bad
