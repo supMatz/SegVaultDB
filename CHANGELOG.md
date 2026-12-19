@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- `ALTER TABLE` con una sola operazione lascia passare le letture di altre tabelle mentre copia le righe: con
+  500 k righe la lettura peggiore di un'altra tabella scende da 93 a 4,5 ms.
 - `CREATE INDEX`, `DROP INDEX` e `ALTER TABLE … ALTER/RENAME INDEX` tengono gli indici in memoria già costruiti della
   tabella: prima la prima lettura dopo rileggeva tutta la tabella tenendo il lock (63 ms su 500 k righe, ora 0).
 - Linux: la finestra «SegVault cannot start» usa il font e i colori dell'interfaccia e manda a capo i messaggi

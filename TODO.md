@@ -75,6 +75,10 @@ oltre la soglia è un bug.
       150–160 ms, `OPTIMIZE` 63 ms. Riscrivere la tabella in una copia fuori lock e scambiarla alla fine; ~56 ms di
       questi sono la prima lettura dopo, che ricostruisce l'indice in memoria della chiave primaria (RID nuovi):
       costruirlo durante la copia.
+      Fatto in parte: un `ALTER TABLE` a una sola operazione cede ogni 4096 righe mentre le copia (catalogo e tabella
+      vecchia ancora intatti), così le letture di altre tabelle passano: da 93 a 4,5 ms su 500 k righe. Restano le
+      letture della stessa tabella (lock X dei metadati per tutto l'ALTER), gli ALTER a più operazioni, `OPTIMIZE`
+      (via del lock globale) e la ricostruzione dell'indice della chiave primaria dopo lo scambio.
 - [x] **P8. Prima lettura dopo `CREATE INDEX`**: CREATE / DROP / ALTER INDEX tengono gli indici in memoria già
       costruiti (le righe non cambiano): lettura peggiore su 500 k righe da 63 a 0 ms. Dopo le DDL che riscrivono
       la tabella la ricostruzione resta, in P7.

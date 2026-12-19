@@ -93,7 +93,8 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
     // l'ALTER riusciva e lasciava doppioni nella chiave primaria (AUD-1)
     KeyChecks* kc = conv >= 0 && !fail ? keychecks_new(ns, conv) : NULL;
     if (conv >= 0 && !fail && !kc) fail = "Out of memory";
-    while (!fail && (t = heap_scan_next(scan, &rid)) != NULL) {
+    for (uint32_t r = 0; !fail && (t = heap_scan_next(scan, &rid)) != NULL; r++) {
+        if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (righe nuove fuori dal catalogo) (P7)
         Tuple* nt = tuple_create(ns->num_columns);
         if (!nt) { tuple_free(t); fail = "Out of memory"; break; }
         for (int i = 0; i < ns->num_columns && !fail; i++) {

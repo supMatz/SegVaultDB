@@ -862,6 +862,18 @@ static void index_keep_test(void) {
     CHECK(ok("DROP INDEX iv2 ON t") && mi_peek("ik", "t", "id") == pk && num("SELECT COUNT(*) FROM t WHERE v = 3") == 715, "DROP INDEX keeps it too");
 }
 
+static void* lw_reader_u(void* a) {
+    (void)a;
+    while (!atomic_load(&g_lw_stop)) {
+        if (!atomic_load(&g_lw_on)) { usleep(50); continue; }
+        bool refused = false;
+        QueryResult* r = db_execute_readonly("SELECT COUNT(*) FROM u", "lw", NULL, 0, &refused);
+        if (r && r->success && atomic_load(&g_lw_on)) atomic_fetch_add(&g_lw_reads, 1);
+        db_result_free(r);
+    }
+    return NULL;
+}
+
 static void long_write_test(void) {
     CHECK(ok("CREATE DATABASE lw") && ok("USE lw") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(20))") &&
           ok("INSERT INTO t SELECT x, 0, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 60000) AS g(x)"), "long write table");
@@ -880,6 +892,27 @@ static void long_write_test(void) {
     CHECK(db_writer_yields() > y0 && atomic_load(&g_lw_reads) > 0, "the UPDATE let readers in (%llu yields, %ld reads)",
           db_writer_yields() - y0, atomic_load(&g_lw_reads));
     CHECK(ok("DELETE FROM t WHERE id > 30000") && num("SELECT COUNT(*) FROM t") == 30000, "long DELETE");
+    // P7: ALTER TABLE lascia entrare le letture delle altre tabelle mentre copia le righe (quelle di t aspettano il
+    // suo lock dei metadati); con più operazioni no
+    CHECK(ok("CREATE TABLE u (id INT PRIMARY KEY)") && ok("INSERT INTO u VALUES (5)"), "other table");
+    atomic_store(&g_lw_stop, 0);
+    atomic_store(&g_lw_reads, 0);
+    for (int i = 0; i < 3; i++) pthread_create(&th[i], NULL, lw_reader_u, NULL);
+    atomic_store(&g_lw_on, 1);
+    usleep(2000);
+    y0 = db_writer_yields();
+    bool alt = ok("ALTER TABLE t ADD COLUMN w INT DEFAULT 3");
+    unsigned long long ya = db_writer_yields() - y0;
+    long ra = atomic_load(&g_lw_reads);
+    y0 = db_writer_yields();
+    bool alt2 = ok("ALTER TABLE t ADD COLUMN x INT DEFAULT 4, ADD COLUMN y INT DEFAULT 5");
+    unsigned long long yb = db_writer_yields() - y0;
+    atomic_store(&g_lw_on, 0);
+    atomic_store(&g_lw_stop, 1);
+    for (int i = 0; i < 3; i++) pthread_join(th[i], NULL);
+    CHECK(alt && alt2 && num("SELECT SUM(w) + SUM(x) + SUM(y) FROM t") == 30000 * 12, "ALTER during reads: rows copied");
+    CHECK(ya > 0 && ra > 0, "the ALTER let readers of another table in (%llu yields, %ld reads)", ya, ra);
+    CHECK(yb == 0, "an ALTER with more operations does not (%llu yields)", yb);
 }
 
 // P1.23: corsie di scrittura. 8 thread, ognuno con la sua sessione e la sua tabella, UPDATE di una riga in
