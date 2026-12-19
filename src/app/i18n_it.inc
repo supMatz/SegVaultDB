@@ -864,7 +864,7 @@
 { "Cannot start the download", "Impossibile avviare il download" },
 { "Download cancelled", "Download annullato" },
 { "Public address copied: %.200s", "Indirizzo pubblico copiato: %.200s" },
-{ "The network blocks Cloudflare Tunnel (outbound port 7844, UDP and TCP): allow it in the firewall or use another network", "La rete blocca Cloudflare Tunnel (porta 7844 in uscita, UDP e TCP): consentila nel firewall o usa un'altra rete" },
+{ "Cloudflare Tunnel cannot get out on port 7844 (UDP and TCP): a VPN or a firewall blocks it; leave SegVault out of the VPN (Mullvad: mullvad-exclude) or allow the port", "Cloudflare Tunnel non esce sulla porta 7844 (UDP e TCP): la blocca una VPN o un firewall; escludi SegVault dalla VPN (Mullvad: mullvad-exclude) o consenti la porta" },
 { "%.200s is in the clipboard: anyone with it can open this site", "%.200s \xc3\xa8 negli appunti: chiunque lo abbia pu\xc3\xb2 aprire questo sito" },
 { "runs a command", "esegue un comando" },
 { "Connection", "Connessione" },

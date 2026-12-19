@@ -173,7 +173,7 @@ int       sv_server_mail_port(const SvServer* s);    // 0 se la cattura delle em
 int       sv_server_redis_port(const SvServer* s);   // 0 se Redis è spento
 // P4.12: indirizzo pubblico della condivisione ("https://...trycloudflare.com"), "" finché il tunnel non è collegato,
 // "!" SV_SHARE_BLOCKED se cloudflared non raggiunge Cloudflare
-#define SV_SHARE_BLOCKED "The network blocks Cloudflare Tunnel (outbound port 7844, UDP and TCP): allow it in the firewall or use another network"
+#define SV_SHARE_BLOCKED "Cloudflare Tunnel cannot get out on port 7844 (UDP and TCP): a VPN or a firewall blocks it; leave SegVault out of the VPN (Mullvad: mullvad-exclude) or allow the port"
 void      sv_server_share_url(SvServer* s, char* out, size_t n);
 // U6: apre il tunnel verso il sito nm (come --share) con il server in funzione, al posto di quello di prima;
 // NULL o "" lo chiude. false (con err) se il nome non va o cloudflared non c'è

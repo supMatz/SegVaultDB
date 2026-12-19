@@ -7,7 +7,7 @@
   `%LOCALAPPDATA%\SegVault`, senza diritti di amministratore) e apre il tunnel; l'indirizzo pubblico va subito negli
   appunti. Su macOS resta `brew install cloudflared`.
 - Condivisione: l'indirizzo pubblico appare e va negli appunti solo quando il tunnel è davvero collegato a Cloudflare
-  (prima si apriva l'errore 1033); se la rete blocca la porta 7844 in uscita (UDP e TCP) la condivisione si chiude
+  (prima si apriva l'errore 1033); se la porta 7844 in uscita è bloccata (UDP e TCP, per esempio da una VPN come Mullvad o da un firewall) la condivisione si chiude
   e la scheda dice perché, invece di restare su "Apertura del tunnel…".
 - Il download di cloudflared avviene in sottofondo: la finestra resta usabile e ridimensionabile, e "Annulla il
   download" nel menu del sito lo ferma subito. In generale, Annulla ferma all'istante i programmi esterni in attesa
