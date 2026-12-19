@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- CI: Adminer e phpMyAdmin aprono anche le pagine degli schemi `mysql`, `performance_schema`, `sys` e
+  `information_schema` senza errori (`tests/compat/webapps.sh`, 85 controlli; chiude C1).
 - Condivisione: se cloudflared esce dopo essersi collegato, l'indirizzo morto sparisce subito dalla scheda del sito
   ("Apertura del tunnel…"); al riavvio automatico arriva e si copia quello nuovo.
 - MySQL: `SHOW DATABASES` e `information_schema.SCHEMATA` elencano anche `mysql`, `performance_schema` e `sys`, come

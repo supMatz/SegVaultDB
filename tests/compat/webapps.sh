@@ -62,7 +62,8 @@ for q in "" "&db=shop" "&db=shop&table=items" "&db=shop&select=items" "&db=shop&
          "&db=shop&procedure=add_item" "&db=shop&function=item_count" "&db=shop&callf=item_count" "&db=shop&call=add_item" \
          "&db=shop&trigger=items&name=items_bi" "&db=shop&database=" "&db=shop&schema=" "&db=shop&sql=" \
          "&db=shop&dump=" "&db=shop&event=" "&privileges=" "&user=root&host=%25" "&processlist=" "&variables=" "&status=" \
-         "&db=shop&search=1&where%5B0%5D%5Bval%5D=mouse"; do
+         "&db=shop&search=1&where%5B0%5D%5Bval%5D=mouse" "&db=mysql" "&db=performance_schema" "&db=sys" \
+         "&db=information_schema"; do
     curl -s -i -c "$J" -b "$J" "$B$q" > "$WORK/p"; check "adminer $q" "$WORK/p"
 done
 # comando SQL ed esportazione con il token del modulo
@@ -107,7 +108,9 @@ for r in "/" "/server/databases" "/server/status" "/server/status/variables" "/s
          "/table/structure&db=shop&table=items" "/sql&db=shop&table=items&pos=0" "/table/sql&db=shop&table=items" \
          "/table/search&db=shop&table=items" "/table/operations&db=shop&table=items" "/table/export&db=shop&table=items" \
          "/table/relation&db=shop&table=items" "/table/tracking&db=shop&table=items" "/table/change&db=shop&table=items" \
-         "/table/structure&db=shop&table=v_items" "/sql&db=shop&table=v_items&pos=0"; do
+         "/table/structure&db=shop&table=v_items" "/sql&db=shop&table=v_items&pos=0" \
+         "/database/structure&db=mysql" "/database/structure&db=performance_schema" "/database/structure&db=sys" \
+         "/database/structure&db=information_schema"; do
     curl -s -i -c "$K" -b "$K" "$P$r" > "$WORK/p"; check "phpMyAdmin $r" "$WORK/p"
 done
 # l'export di phpMyAdmin (SQL completo con routine e trigger) per la reimportazione

@@ -96,8 +96,8 @@ oltre la soglia è un bug.
 
 ## 6. Compatibilità
 
-- [~] **C1. Strumenti di amministrazione** (ex P4.5): resta la CI con Adminer e phpMyAdmin (P3.13); gli schemi
-      virtuali in `SHOW DATABASES` sono fatti (B4).
+- [x] **C1. Strumenti di amministrazione** (ex P4.5): Adminer 6.3.2 e phpMyAdmin 5.2.3 nella CI
+      (`tests/compat/webapps.sh`), con le pagine degli schemi di sistema (19 dicembre 2026); schemi in `SHOW DATABASES` (B4).
 - [~] **C2. Import ed export** (ex P4.6): streaming, `.sql.gz`, `LOAD DATA` e ripresa fatti. Resta da provare un dump
       da 2 GB in CI con RSS < 150 MB.
 
