@@ -1,0 +1,13 @@
+{
+ "bulk_load": 1.649,
+ "count_scan_8": 4.593,
+ "index_order_limit_8": 2.862,
+ "insert_autocommit_1": 0.821,
+ "insert_autocommit_8": 0.661,
+ "page_12q_8": 3.282,
+ "point_1": 2.322,
+ "point_32": 1.824,
+ "point_8": 2.467,
+ "range_1000_8": 1.112,
+ "update_rows_8": 0.869
+}
