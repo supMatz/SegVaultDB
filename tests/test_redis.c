@@ -155,6 +155,11 @@ int main(void) {
     CHECK(eq(&in, "GET e", "(nil)") && eq(&in, "TTL e", "-2") && eq(&in, "TTL a", "-1"), "the key expired");
     CHECK(eq(&in, "EXPIRE a 100", "1") && eq(&in, "TTL a", "100") && eq(&in, "PERSIST a", "1") && eq(&in, "TTL a", "-1"), "EXPIRE / TTL / PERSIST");
     CHECK(eq(&in, "SETEX sx 10 v", "OK") && eq(&in, "TYPE sx", "string") && eq(&in, "DEL sx a nope", "2"), "SETEX / TYPE / DEL");
+    CHECK(eq(&in, "SET o v EX 9223372036854775807", "-ERR invalid expire time in 'set' command") &&
+          eq(&in, "SETEX o 9223372036854775807 v", "-ERR invalid expire time in 'setex' command") &&
+          eq(&in, "SET o v", "OK") && eq(&in, "EXPIRE o 9223372036854775807", "-ERR invalid expire time in 'expire' command") &&
+          eq(&in, "PEXPIRE o 9223372036854775807", "-ERR invalid expire time in 'expire' command") && eq(&in, "TTL o", "-1"),
+          "expire times that overflow are refused");
     // binari
     const char* ba[3] = { "SET", "bin", "\0\xff\r\n" };
     size_t bl[3] = { 3, 3, 4 };

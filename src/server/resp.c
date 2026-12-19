@@ -61,6 +61,12 @@ SCOPO: Redis compatibile (vedi resp.h, P4.11).
   #define RS_SEND_FLAGS MSG_NOSIGNAL
   #define rs_close close
 #endif
+// scadenza assoluta in ms da v (secondi se sec, relativa a ora se rel); false se va in overflow, come Redis
+static bool exp_at(long long v, bool sec, bool rel, long long* at) {
+    if (sec && __builtin_mul_overflow(v, 1000LL, &v)) return false;
+    if (!rel) { *at = v; return true; }
+    return !__builtin_add_overflow(v, rs_now(), at);
+}
 
 #define NDB        16
 #define MAX_BULK   (64u << 20)      // un argomento (Redis: 512 MB; qui basta per una cache di sviluppo)
@@ -715,7 +721,8 @@ static void rc_expire(Conn* conn, const Cmd* cmd) {
     if (!num_ll(A(2), &v)) { o_err(o, E_INT); return; }
     DNode* x = key_get(r, o->db, A(1));
     if (!x) { o_int(o, 0); return; }
-    long long at = NAME("EXPIRE") ? rs_now() + v * 1000 : NAME("PEXPIRE") ? rs_now() + v : NAME("EXPIREAT") ? v * 1000 : v;
+    long long at;
+    if (!exp_at(v, NAME("EXPIRE") || NAME("EXPIREAT"), NAME("EXPIRE") || NAME("PEXPIRE"), &at)) { o_err(o, "ERR invalid expire time in 'expire' command"); return; }
     Obj* ob = x->v;
     if (argc > 3 && ((IS(3, "NX") && ob->exp) || (IS(3, "XX") && !ob->exp) || (IS(3, "GT") && (!ob->exp || at <= ob->exp)) ||
                      (IS(3, "LT") && ob->exp && at >= ob->exp))) { o_int(o, 0); return; }
@@ -892,7 +899,7 @@ static void rc_set(Conn* conn, const Cmd* cmd) {
     if (ex) {
         long long v;
         if (!num_ll(A(2), &v) || v <= 0) { o_err(o, "ERR invalid expire time in 'setex' command"); return; }
-        exp = rs_now() + (NAME("SETEX") ? v * 1000 : v);
+        if (!exp_at(v, NAME("SETEX"), true, &exp)) { o_err(o, "ERR invalid expire time in 'setex' command"); return; }
     }
     for (int i = 3; NAME("SET") && i < argc; i++) {
         long long v;
@@ -901,8 +908,10 @@ static void rc_set(Conn* conn, const Cmd* cmd) {
         else if (IS(i, "KEEPTTL")) keepttl = true;
         else if (IS(i, "GET")) get = true;
         else if ((IS(i, "EX") || IS(i, "PX") || IS(i, "EXAT") || IS(i, "PXAT")) && i + 1 < argc) {
-            if (!num_ll(A(i + 1), &v) || v <= 0) { o_err(o, "ERR invalid expire time in 'set' command"); return; }
-            exp = IS(i, "EX") ? rs_now() + v * 1000 : IS(i, "PX") ? rs_now() + v : IS(i, "EXAT") ? v * 1000 : v;
+            if (!num_ll(A(i + 1), &v) || v <= 0 || !exp_at(v, IS(i, "EX") || IS(i, "EXAT"), IS(i, "EX") || IS(i, "PX"), &exp)) {
+                o_err(o, "ERR invalid expire time in 'set' command");
+                return;
+            }
             i++;
         } else { o_err(o, E_SYNTAX); return; }
     }
