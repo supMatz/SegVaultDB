@@ -19,6 +19,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <stdatomic.h>
 
 #define CARD_W   300
 #define CARD_H   156
@@ -26,7 +27,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #define PAD      20
 #define MAX_PHP  8
 
-enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP, PEND_GET_CF };
+enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP };
 enum { MENU_NONE, MENU_PHP, MENU_MORE };
 enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_SHARE, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
 
@@ -103,7 +104,20 @@ struct SitesView {
     char       get_ver[8];                                // la versione da scaricare in php\<v> ("" = PHP principale)
     Rect       php_banner_btn, done_link;
     char       share_site[64], share_url[200];    // U6: il sito sul tunnel pubblico e il suo indirizzo ("" finché non c'è)
+    // cloudflared scaricato in un thread: la finestra resta usabile e il menu del sito lo annulla subito
+    PlatformThread* cf_thread;
+    atomic_int cf_cancel, cf_done;
+    bool       cf_ok;
+    char       cf_site[64], cf_err[400], cf_ready[64];   // cf_ready: scaricato, il tunnel di questo sito è da aprire
 };
+
+static void cf_worker(void* arg) {
+    SitesView* v = arg;
+    db_set_thread_cancel(&v->cf_cancel);                 // run_wait ferma curl appena si annulla
+    v->cf_ok = devtools_get_cloudflared(v->cf_err, sizeof(v->cf_err));
+    db_set_thread_cancel(NULL);
+    atomic_store(&v->cf_done, 1);
+}
 
 // pagine utili anche se non sono strumenti da controllare
 static const char* const X_NAME[3] = { "WordPress", "Laragon", "XAMPP" };
@@ -174,6 +188,7 @@ SitesView* sites_view_create(PlatformWindow* win) {
 
 void sites_view_destroy(SitesView* v) {
     if (!v) return;
+    if (v->cf_thread) { atomic_store(&v->cf_cancel, 1); platform_thread_join(v->cf_thread); }   // curl si ferma entro 50 ms
     LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
     for (int i = 0; i < 5; i++) if (all[i]) widget_destroy((Widget*)all[i]);
     sites_free(v->sites);
@@ -387,7 +402,8 @@ static void menu_open(SitesView* v, int kind, int site, Rect anchor) {
         char tmp[8];
         if (s->has_env || wp_define(s, "DB_NAME", tmp, sizeof(tmp))) menu_add(v, MI_COPY_PW, "Copy database password");
         if (v->have_editor && s->kind != SITE_PROXY) menu_add(v, MI_EDITOR, "Open in VS Code");
-        menu_add(v, MI_SHARE, strcmp(v->share_site, s->name) ? "Share on the Internet" : "Stop sharing");
+        menu_add(v, MI_SHARE, v->cf_thread && !strcmp(v->cf_site, s->name) ? "Cancel the download"
+                              : strcmp(v->share_site, s->name) ? "Share on the Internet" : "Stop sharing");
         if (s->kind != SITE_FOLDER) menu_add(v, MI_REMOVE, "Remove from the list");
     }
     int w = 230, h = v->menu_n * 30 + 8;
@@ -1080,11 +1096,24 @@ static SitesAction menu_event(SitesView* v, sEvent* evt) {
         v->p_site = *s;
         if (id == MI_SHARE) {
             char cf[1024];
-            if (strcmp(v->share_site, s->name) && !sv_cloudflared_find(cf, sizeof(cf))) {   // prima volta: lo scarica l'app
-                snprintf(v->status, sizeof(v->status), "%s", tr("Downloading cloudflared for the tunnel (about 40 MB, only the first time)..."));
+            if (v->cf_thread) {                          // un download alla volta; dal suo sito lo si annulla
+                if (!strcmp(v->cf_site, s->name)) {
+                    atomic_store(&v->cf_cancel, 1);
+                    snprintf(v->status, sizeof(v->status), "%s", tr("Cancelling\xe2\x80\xa6"));
+                } else snprintf(v->status, sizeof(v->status), tr("cloudflared is still downloading for %.60s"), v->cf_site);
                 v->status_err = false;
-                v->pend = PEND_GET_CF;
-                return act(SA_APPLY, NULL);
+                return act(SA_REDRAW, NULL);
+            }
+            if (strcmp(v->share_site, s->name) && !sv_cloudflared_find(cf, sizeof(cf))) {   // prima volta: lo scarica l'app
+                snprintf(v->cf_site, sizeof(v->cf_site), "%s", s->name);
+                atomic_store(&v->cf_cancel, 0);
+                atomic_store(&v->cf_done, 0);
+                v->cf_thread = platform_thread_start(cf_worker, v);
+                snprintf(v->status, sizeof(v->status), "%s", v->cf_thread
+                         ? tr("Downloading cloudflared for the tunnel (about 40 MB, only the first time); the site menu cancels it")
+                         : tr("Cannot start the download"));
+                v->status_err = !v->cf_thread;
+                return act(SA_REDRAW, NULL);
             }
             return act(SA_SHARE, strcmp(v->share_site, s->name) ? s->name : "");
         }
@@ -1236,9 +1265,6 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
             v->have_php = true;
             v->tfound[DT_PHP] = devtools_probe(DT_PHP, NULL, v->tver[DT_PHP], sizeof(v->tver[DT_PHP]));
         }
-    } else if (v->pend == PEND_GET_CF) {
-        ok = devtools_get_cloudflared(err, en);
-        if (ok) snprintf(v->applied.share, sizeof(v->applied.share), "%s", v->p_site.name);   // il tunnel parte subito dopo
     } else snprintf(err, en, tr("nothing to do"));
     return ok;
 }
@@ -1268,9 +1294,6 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
                      v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->mig_dberr, v->ini_path);
         else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : tr("The import failed"));
         v->status_err = !ok;
-    } else if (v->pend == PEND_GET_CF) {
-        if (!ok) snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : tr("The download failed"));
-        v->status_err = !ok;
     } else if (v->pend == PEND_PROBE || v->pend == PEND_GET_PHP) {
         if (!ok) snprintf(v->tools_msg, sizeof(v->tools_msg), "%.299s", msg && msg[0] ? msg : tr("The download failed"));
         else if (v->pend == PEND_PROBE) snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("Tools checked"));
@@ -1296,6 +1319,15 @@ void sites_view_status(SitesView* v, const char* msg, bool err) {
 
 bool sites_view_tick(SitesView* v, uint64_t now_ms) {
     if (!v) return false;
+    if (v->cf_thread && atomic_load(&v->cf_done)) {
+        platform_thread_join(v->cf_thread);
+        v->cf_thread = NULL;
+        if (v->cf_ok) snprintf(v->cf_ready, sizeof(v->cf_ready), "%s", v->cf_site);   // il pannello apre il tunnel
+        else if (atomic_load(&v->cf_cancel)) snprintf(v->status, sizeof(v->status), "%s", tr("Download cancelled"));
+        else snprintf(v->status, sizeof(v->status), "%.299s", v->cf_err[0] ? v->cf_err : tr("The download failed"));
+        v->status_err = !v->cf_ok && !atomic_load(&v->cf_cancel);
+        return true;
+    }
     int a = folder_pick_poll(v->le_web), b = folder_pick_poll(v->le_folder);
     if (a < 0 || b < 0) snprintf(v->wiz_err, sizeof(v->wiz_err), "%s", tr("No folder dialog on this system (install zenity or kdialog): type the path"));
     if (a || b) return true;
@@ -1319,6 +1351,13 @@ SitesAction sites_view_command(SitesView* v, SitesCommand c) {
     case SVC_RECHECK:  v->wiz = false; tools_open(v); v->pend = PEND_PROBE; return act(SA_APPLY, NULL);
     }
     return act(SA_NONE, NULL);
+}
+
+bool sites_view_take_share(SitesView* v, char* site, size_t n) {
+    if (!v || !v->cf_ready[0]) return false;
+    snprintf(site, n, "%s", v->cf_ready);
+    v->cf_ready[0] = '\0';
+    return true;
 }
 
 bool sites_view_share(SitesView* v, const char* site, const char* url) {

@@ -248,6 +248,9 @@ void sites_free(SiteInfo* v) { free(v); }
 
 // esegue argv (cercato nel PATH) nella cartella cwd (NULL = quella attuale), uscita e errori in log (NULL = scartati);
 // il codice di uscita, -1 se non parte o supera timeout_s secondi (fermato)
+bool sv_thread_cancelled(void);                  // src/table/heap.c: Annulla dell'attesa (ui_call) o del download
+
+// processo figlio fino alla fine, al tempo scaduto o all'annullamento del thread (allora viene fermato subito)
 static int run_wait(const char* const* argv, const char* cwd, const char* log, int timeout_s) {
 #ifdef _WIN32
     char cmd[8192];
@@ -268,7 +271,9 @@ static int run_wait(const char* const* argv, const char* cwd, const char* log, i
     BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd, &si, &pi);
     if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     if (!ok) return -1;
-    DWORD w = WaitForSingleObject(pi.hProcess, (DWORD)timeout_s * 1000);
+    DWORD w = WAIT_TIMEOUT;
+    for (long waited = 0; waited < (long)timeout_s * 1000 && !sv_thread_cancelled(); waited += 50)
+        if ((w = WaitForSingleObject(pi.hProcess, 50)) != WAIT_TIMEOUT) break;
     DWORD code = (DWORD)-1;
     if (w == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
     else TerminateProcess(pi.hProcess, 1);
@@ -293,7 +298,7 @@ static int run_wait(const char* const* argv, const char* cwd, const char* log, i
         pid_t r = waitpid(pid, &st, WNOHANG);
         if (r == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
         if (r < 0) return -1;
-        if (waited >= (long)timeout_s * 1000) { kill(pid, SIGKILL); waitpid(pid, &st, 0); return -1; }
+        if (waited >= (long)timeout_s * 1000 || sv_thread_cancelled()) { kill(pid, SIGKILL); waitpid(pid, &st, 0); return -1; }
         struct timespec ts = { 0, 50 * 1000000L };
         nanosleep(&ts, NULL);
     }

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 #include "harness.h"
 
 static void put(const char* path, const char* text) {
@@ -241,6 +242,16 @@ int main(void) {
           "wp-config.php follows the new port (%d)", nch);
     CHECK(sites_update_mysql_port("www", "server.ini", 3311, 3311) == 0 && sites_update_mysql_port("www", "server.ini", 4000, 4001) == 0,
           "same port or a port no site uses: nothing rewritten");
+
+    {   // Annulla dell'attesa (o del download di cloudflared): il processo figlio si ferma subito, non al tempo scaduto
+        atomic_int cancel = 1;
+        const char* sl[] = { "sleep", "10", NULL };
+        uint64_t t0 = (uint64_t)time(NULL);
+        db_set_thread_cancel(&cancel);
+        int r = sites_run_wait(sl, NULL, NULL, 30);
+        db_set_thread_cancel(NULL);
+        CHECK(r == -1 && (uint64_t)time(NULL) - t0 < 3, "cancelled wait stops the child at once: r=%d", r);
+    }
 
     db_shutdown();
     if (g_fail) { printf("sites tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

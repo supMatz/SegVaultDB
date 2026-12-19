@@ -401,33 +401,44 @@ static void ui_exec_worker(void* arg) {
     atomic_store(&u->done, 1);
 }
 
-static Rect ui_wait_box(int win_w, int win_h, Rect* cancel_btn) {
-    int w = 380, h = 64;
+// avanzamento di un lavoro lungo di ui_call (import in streaming, P4.6): byte fatti / totali, scritti dal thread del
+// lavoro e letti dal ridisegno del riquadro; s_ui_cancel = Annulla / Esc del lavoro in corso
+atomic_llong s_prog_done, s_prog_total;
+atomic_int*  s_ui_cancel;
+
+static void ui_wait_msg(char* msg, size_t n, uint64_t since, bool cancelling) {
+    unsigned secs = (unsigned)((platform_time_ms() - since) / 1000);
+    long long pd = atomic_load(&s_prog_done), pt = atomic_load(&s_prog_total);
+    if (cancelling) snprintf(msg, n, "%s", tr("Cancelling\xe2\x80\xa6"));
+    else if (pt > 0) snprintf(msg, n, tr("Importing\xe2\x80\xa6 %lld / %lld MB (%d%%) %us"), pd >> 20, pt >> 20,
+                              (int)(pd * 100 / pt), secs);
+    else snprintf(msg, n, tr("Waiting for the database\xe2\x80\xa6 %us"), secs);
+}
+
+#define UI_WAIT_SUB tr("Another session may hold a lock \xc2\xb7 Esc cancels")
+
+// largo quanto il testo più lungo più il pulsante: le scritte non finiscono sotto Cancel
+static Rect ui_wait_box(PlatformWindow* win, int win_w, int win_h, const char* msg, Rect* cancel_btn) {
+    int t1 = platform_measure_text_ex(win, msg, -1, TH_FONT_UI, FONT_UI_BOLD);
+    int t2 = platform_measure_text_ex(win, UI_WAIT_SUB, -1, TH_FONT_SMALL, FONT_UI);
+    int w = 18 + (t1 > t2 ? t1 : t2) + 16 + 96, h = 64;
+    if (w < 380) w = 380;
     Rect box = { (win_w - w) / 2, (win_h - h) / 2, w, h };
     if (cancel_btn) *cancel_btn = (Rect){ box.x + box.w - 96, box.y + 16, 80, 32 };
     return box;
 }
 
-// avanzamento di un lavoro lungo di ui_call (import in streaming, P4.6): byte fatti / totali, scritti dal thread del
-// lavoro e letti dal ridisegno del riquadro; s_ui_cancel = Annulla / Esc del lavoro in corso
-atomic_llong s_prog_done, s_prog_total;
-atomic_int*  s_ui_cancel;
 static void ui_wait_draw(AppWindow* app, int win_w, int win_h, uint64_t since, bool cancelling) {
     PlatformWindow* win = app->win;
     Rect cb;
-    Rect box = ui_wait_box(win_w, win_h, &cb);
+    char msg[96];
+    ui_wait_msg(msg, sizeof(msg), since, cancelling);
+    Rect box = ui_wait_box(win, win_w, win_h, msg, &cb);
     ui_round_box(win, (Rect){box.x - 1, box.y - 1, box.w + 2, box.h + 2}, TH_BORDER_STRONG, TH_BORDER_STRONG, 9);
     ui_round_box(win, box, TH_ELEVATED, TH_BORDER, 8);
-    char msg[96];
-    unsigned secs = (unsigned)((platform_time_ms() - since) / 1000);
-    long long pd = atomic_load(&s_prog_done), pt = atomic_load(&s_prog_total);
-    if (cancelling) snprintf(msg, sizeof(msg), "%s", tr("Cancelling\xe2\x80\xa6"));
-    else if (pt > 0) snprintf(msg, sizeof(msg), tr("Importing\xe2\x80\xa6 %lld / %lld MB (%d%%) %us"), pd >> 20, pt >> 20,
-                              (int)(pd * 100 / pt), secs);
-    else snprintf(msg, sizeof(msg), tr("Waiting for the database\xe2\x80\xa6 %us"), secs);
     int fs = TH_FONT_UI;
     platform_draw_text_ex(win, msg, -1, (Point){box.x + 18, box.y + 14}, TH_TEXT, fs, FONT_UI_BOLD);
-    platform_draw_text_ex(win, tr("Another session may hold a lock \xc2\xb7 Esc cancels"), -1,
+    platform_draw_text_ex(win, UI_WAIT_SUB, -1,
                           (Point){box.x + 18, box.y + 36}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
     ui_round_box(win, cb, cancelling ? TH_ELEVATED_PRESS : TH_ELEVATED_HOVER, TH_BORDER_STRONG, 6);
     int tw = platform_measure_text_ex(win, tr("Cancel"), -1, fs, FONT_UI);
@@ -514,7 +525,9 @@ static void ui_wait_for(UiExec* u) {
                     break;
                 case EVT_MOUSE_DOWN: {
                     Rect cb;
-                    ui_wait_box(cur_w, cur_h, &cb);
+                    char msg[96];
+                    ui_wait_msg(msg, sizeof(msg), t0, cancelling);
+                    ui_wait_box(app->win, cur_w, cur_h, msg, &cb);
                     if (shown && ev.mouse_x >= cb.x && ev.mouse_x < cb.x + cb.w && ev.mouse_y >= cb.y && ev.mouse_y < cb.y + cb.h) {
                         cancelling = true;
                         atomic_store(&u->cancel, 1);

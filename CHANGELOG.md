@@ -6,6 +6,9 @@
   (ultima release ufficiale di GitHub, verificata con lo SHA-256 pubblicato, in `~/.local/share/segvault` o
   `%LOCALAPPDATA%\SegVault`, senza diritti di amministratore) e apre il tunnel; l'indirizzo pubblico va subito negli
   appunti. Su macOS resta `brew install cloudflared`.
+- Il download di cloudflared avviene in sottofondo: la finestra resta usabile e ridimensionabile, e "Annulla il
+  download" nel menu del sito lo ferma subito. In generale, Annulla ferma all'istante i programmi esterni in attesa
+  (curl, composer, npm...), e il riquadro di attesa si allarga al testo invece di coprirlo con il pulsante.
 - Procedura «Nuovo sito»: ogni modello ha la sua icona (pagina, `</>`, cartella, terminale, matita, livelli, graffe,
   moduli), disegnata dal tema e accesa sul modello scelto.
 - Il bordo della barra laterale del pannello Server si afferra senza mirare al pixel: la fascia è di 12 px (quasi tutta

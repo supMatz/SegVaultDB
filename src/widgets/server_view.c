@@ -355,7 +355,6 @@ void server_panel_after_sites(ServerPanel* p) {
     if (changed) save_settings(p);
     if ((changed || ap.restart) && p->srv) { server_panel_stop(p); server_panel_start(p); }
     if (ap.rescan) php_names_load(p);                    // PHP appena scaricato: versioni e avviso da rileggere
-    if (ap.share[0]) share_open(p, ap.share);         // cloudflared appena scaricato
     sites_reload(p);
 }
 
@@ -774,6 +773,8 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
     if (p->flash_hit >= 0 && now_ms >= p->flash_until) { p->flash_hit = -1; redraw = true; }
     if (p->tab == 2 && p->sites_view) {
         if (sites_view_tick(p->sites_view, now_ms)) redraw = true;
+        char cf_site[64];
+        if (sites_view_take_share(p->sites_view, cf_site, sizeof(cf_site))) { share_open(p, cf_site); redraw = true; }
         if (p->srv && p->share_site[0]) {                // U6: l'indirizzo arriva da cloudflared dopo qualche secondo
             char u[200];
             sv_server_share_url(p->srv, u, sizeof(u));

@@ -38,7 +38,6 @@ typedef struct {                       // cosa il pannello deve fare dopo sites_
     bool php_on, mysql_on;             // da accendere
     char web_dir[1024];                // cartella web da impostare ("" = invariata)
     bool rescan;                       // PHP appena scaricato: rileggere le versioni installate
-    char share[64];                    // cloudflared appena scaricato: il sito da condividere ("" = nessuno)
 } SitesApplied;
 
 SitesView*  sites_view_create(PlatformWindow* win);
@@ -55,6 +54,8 @@ void        sites_view_status(SitesView* v, const char* msg, bool err);   // rig
 bool        sites_view_tick(SitesView* v, uint64_t now_ms);
 // U6: quale sito è condiviso e a quale indirizzo pubblico ("" = nessuno / non ancora); true se è cambiato
 bool        sites_view_share(SitesView* v, const char* site, const char* url);
+// cloudflared scaricato in sottofondo: il sito il cui tunnel va aperto ora (una volta sola)
+bool        sites_view_take_share(SitesView* v, char* site, size_t n);
 // comandi dalla barra dei menu del pannello server
 typedef enum { SVC_NEW_SITE, SVC_IMPORT, SVC_TOOLS, SVC_GET_PHP, SVC_RECHECK } SitesCommand;
 SitesAction sites_view_command(SitesView* v, SitesCommand c);
