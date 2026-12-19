@@ -2722,7 +2722,7 @@ int main(void) {
         char fake[700], e6[300], u6[200] = "";
         snprintf(fake, sizeof(fake), "%s/cloudflared", dir);
         FILE* ff = fopen(fake, "w");
-        if (ff) { fputs("#!/bin/sh\necho '|  https://fake-tunnel.trycloudflare.com  |' >&2\nexec sleep 30\n", ff); fclose(ff); }
+        if (ff) { fputs("#!/bin/sh\necho '|  https://fake-tunnel.trycloudflare.com  |' >&2\nsleep 0.3\necho 'INF Registered tunnel connection connIndex=0' >&2\nexec sleep 30\n", ff); fclose(ff); }
         chmod(fake, 0755);
         setenv("SEGVAULT_CLOUDFLARED", fake, 1);
         CHECK(!sv_server_share(s2, "bad name", e6, sizeof(e6)) && e6[0], "share: a bad site name is refused");

@@ -2115,18 +2115,26 @@ FcgiPool* php_cfg_swap(SvServer* s, FcgiPool* base, const char* extra, const cha
 // P4.10: una riga di un processo dei siti nel registro (servizio "proc") e, senza --quiet, sullo stderr
 static void proc_logged(void* ud, const char* name, const char* line, bool event) {
     SvServer* s = ud;
-    // P4.12: cloudflared scrive l'indirizzo del tunnel quick in un riquadro: "|  https://a-b-c.trycloudflare.com  |"
-    const char* u = !event && !strcmp(name, "share") ? strstr(line, "https://") : NULL;
+    // P4.12: cloudflared scrive l'indirizzo del tunnel quick in un riquadro: "|  https://a-b-c.trycloudflare.com  |";
+    // vale solo dopo "Registered tunnel connection" (prima Cloudflare risponde 1033)
+    bool sh = !event && !strcmp(name, "share");
+    const char* u = sh ? strstr(line, "https://") : NULL;
     if (u && strstr(u, ".trycloudflare.com")) {
         size_t ul = strcspn(u, " |\t");
         mx_lock(&s->svc_mx);
-        bool fresh = strncmp(s->share_url, u, ul) || s->share_url[ul];
-        if (fresh) snprintf(s->share_url, sizeof(s->share_url), "%.*s", (int)(ul < 190 ? ul : 190), u);
-        char host[160];
-        snprintf(host, sizeof(host), "%s", s->share_host);
+        snprintf(s->share_pend, sizeof(s->share_pend), "%.*s", (int)(ul < 190 ? ul : 190), u);
         mx_unlock(&s->svc_mx);
-        if (fresh) fprintf(stderr, "[share] %s is public at %.*s (only the site: the API and the admin pages answer 403)\n",
-                           host, (int)(ul < 190 ? ul : 190), u);
+    } else if (sh && (strstr(line, "Registered tunnel connection") || strstr(line, "Allow outbound"))) {
+        bool up = strstr(line, "Registered") != NULL;
+        char host[160], url[200];
+        mx_lock(&s->svc_mx);
+        bool fresh = up ? s->share_pend[0] && strcmp(s->share_url, s->share_pend) : !s->share_url[0];
+        if (fresh) snprintf(s->share_url, sizeof(s->share_url), "%s", up ? s->share_pend : "!" SV_SHARE_BLOCKED);
+        snprintf(host, sizeof(host), "%s", s->share_host);
+        snprintf(url, sizeof(url), "%s", s->share_url);
+        mx_unlock(&s->svc_mx);
+        if (fresh && up) fprintf(stderr, "[share] %s is public at %s (only the site: the API and the admin pages answer 403)\n", host, url);
+        else if (fresh) fprintf(stderr, "[share] %s\n", SV_SHARE_BLOCKED);
     }
     if (!s->cfg.quiet || event) fprintf(stderr, "[%s] %s\n", name, line);
     log_entry(s, "", "proc", name, line, event ? "process" : "", "", event ? 200 : 0, 0, 0);
@@ -2474,7 +2482,7 @@ bool sv_server_share(SvServer* s, const char* nm, char* err, size_t errsz) {
     if (!s->psup) { snprintf(err, errsz, "process supervisor unavailable"); return false; }
     procs_stop(s->psup, "share");
     mx_lock(&s->svc_mx);
-    s->share_url[0] = s->share_host[0] = 0;
+    s->share_url[0] = s->share_pend[0] = s->share_host[0] = 0;
     mx_unlock(&s->svc_mx);
     if (!nm || !nm[0]) return true;
     bool ok = strlen(nm) < 100;

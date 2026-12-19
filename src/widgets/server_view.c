@@ -778,7 +778,11 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
         if (p->srv && p->share_site[0]) {                // U6: l'indirizzo arriva da cloudflared dopo qualche secondo
             char u[200];
             sv_server_share_url(p->srv, u, sizeof(u));
-            if (sites_view_share(p->sites_view, p->share_site, u)) {
+            if (u[0] == '!') {                           // il tunnel non si collega: si chiude e si dice perché
+                share_open(p, "");
+                sites_view_status(p->sites_view, tr(u + 1), true);
+                redraw = true;
+            } else if (sites_view_share(p->sites_view, p->share_site, u)) {
                 redraw = true;
                 if (u[0]) {                              // pronto da incollare: niente clic sulla scheda
                     char m[300];
