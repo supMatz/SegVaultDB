@@ -817,9 +817,9 @@ unsigned long long db_writer_yields(void);
 // dopo l'ultima riga scritta il punto di cessione torna ancora (prima: ~50 ms ferme su 500 000 righe). In un processo
 // a parte: i due hook del test sostituiscono quelli del motore
 #include "src/query/executor.h"
-static long g_fy_after;
-static void fy_row(const char* db, const TableSchema* ts, uint8_t type, const Tuple* n, const Tuple* o) { g_fy_after = 0; }
-static void fy_yield(void) { g_fy_after++; }
+static long g_fy_after, g_fy_before, g_fy_rows;
+static void fy_row(const char* db, const TableSchema* ts, uint8_t type, const Tuple* n, const Tuple* o) { g_fy_after = 0; g_fy_rows++; }
+static void fy_yield(void) { g_fy_after++; if (!g_fy_rows) g_fy_before++; }
 static void free_yield_test(void) {
     if (system("rm -rf sv_sess_fy && mkdir -p sv_sess_fy") != 0) return;
     pid_t pid = fork();
@@ -832,11 +832,16 @@ static void free_yield_test(void) {
         if (!ok("UPDATE t SET v = 1")) _exit(4);
         long upd = g_fy_after;
         if (!ok("DELETE FROM t WHERE id > 10000")) _exit(5);
-        _exit(upd >= 4 && g_fy_after >= 2 ? 0 : 10 + (int)(upd > 9 ? 9 : upd));
+        if (upd < 4 || g_fy_after < 2) _exit(10 + (int)(upd > 9 ? 9 : upd));
+        // INSERT … SELECT: la SELECT intera si calcola prima della prima riga scritta (P9)
+        if (!ok("CREATE TABLE u (id INT PRIMARY KEY, v INT)")) _exit(6);
+        g_fy_rows = g_fy_before = 0;
+        if (!ok("INSERT INTO u SELECT x, 1 FROM GENERATE_SERIES(1, 20000) AS g(x)")) _exit(7);
+        _exit(g_fy_before >= 4 ? 0 : 20 + (int)(g_fy_before > 9 ? 9 : g_fy_before));
     }
     int st = 0;
     waitpid(pid, &st, 0);
-    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "UPDATE / DELETE yield while freeing their rows (exit %d)", WEXITSTATUS(st));
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "UPDATE / DELETE yield while freeing their rows, INSERT … SELECT while computing the SELECT (exit %d)", WEXITSTATUS(st));
     if (system("rm -rf sv_sess_fy")) {}
 }
 

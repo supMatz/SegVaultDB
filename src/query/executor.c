@@ -1788,6 +1788,7 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
         if (!ix) return "Out of memory (key index)";
         StrMap batch = {0};
         for (int r = 0; r < nrows && !fail; r++) {
+            if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (controlli: niente scritto)
             char key[KEY_BUF];
             if (!tuple_key(ts, rows[r], keys[k].cols, keys[k].n, key, sizeof(key))) {
                 if (keys[k].primary) { snprintf(msg, mn, "Primary key column cannot be NULL"); fail = msg; }

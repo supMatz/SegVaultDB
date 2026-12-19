@@ -75,9 +75,9 @@ oltre la soglia è un bug.
       150–160 ms, `OPTIMIZE` 63 ms. Riscrivere la tabella in una copia fuori lock e scambiarla alla fine.
 - [ ] **P8. Prima lettura dopo una DDL o `CREATE INDEX`**: ricostruisce l'indice in memoria (56 ms su 500 k righe)
       tenendo il lock. Costruirlo nella DDL stessa o cedere durante la ricostruzione.
-- [ ] **P9. `INSERT … SELECT` calcola la SELECT senza cedere**: `query_exec` (`src/query/dml.c:176`) materializza
-      tutte le righe prima del primo punto di cessione; 200 k righe da `GENERATE_SERIES` fermano le letture 100 ms.
-      Serve un punto di cessione nel ciclo di uscita della pipeline SELECT.
+- [x] **P9. `INSERT … SELECT` calcola la SELECT senza cedere**: ora cede ogni 4096 righe nel ciclo di uscita della
+      SELECT, nei controlli di chiave (`validate_inserts`) e nella costruzione delle tuple, tutti prima di scrivere.
+      200 k righe da `GENERATE_SERIES`: lettura peggiore da 100 a 23 ms (test in `test_sessions`).
 - [ ] **P10. `GROUP BY` su un join carica entrambi i lati** (646 MB su 1,5 M × 1,5 M): estendere le passate a
       partizioni di P6 all'aggregazione e ai join di tre o più tabelle.
 

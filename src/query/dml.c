@@ -219,6 +219,7 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
     char ai_buf[32];
 
     for (int r = 0; r < nrows && !fail; r++) {
+        if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (righe nuove: niente scritto ancora)
         static _Thread_local char fail_buf[200];
         memset(given, 0, ncap);
         memset(direct, 0, ncap);

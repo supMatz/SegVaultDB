@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Anche `INSERT … SELECT` lascia passare le letture in attesa mentre calcola la SELECT e prepara le righe: con
+  200 k righe la lettura peggiore scende da 100 a 23 ms.
 - Un UPDATE o DELETE lungo lascia passare le letture in attesa anche mentre libera le righe che ha scritto: su 500 k
   righe la lettura peggiore durante `UPDATE t SET v = 1` scende da 75 a 22 ms.
 - Accessibilità su Linux: i lettori di schermo (Orca e gli altri client AT-SPI) vedono la finestra di SegVault con

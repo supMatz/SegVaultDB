@@ -2339,6 +2339,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
     // 5. risultato (testi nell'arena del risultato se è vuoto e le righe si calcolano qui; con DISTINCT passano già fatte)
     if (!distinct && res->nrows == 0 && !res->sarena) res->sarena = true;
     for (int i = 0; i < count && !ec.err[0]; i++) {
+        if (i && !(i & 4095) && g_yield_hook && !p->x->trig_depth) g_yield_hook();   // (INSERT … SELECT: niente scritto ancora)
         int k = order[first + i];
         OVal* row = orows_add(res);
         if (!row) { free(order); orows_free(&all); AFAIL("Out of memory"); }

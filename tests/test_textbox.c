@@ -35,6 +35,7 @@ int platform_measure_text_ex(PlatformWindow* w, const char* t, int len, int size
 int platform_text_height(PlatformWindow* w, int size, FontStyle st) { (void)w; (void)st; return size + 4; }
 void platform_set_clipboard(PlatformWindow* w, const char* t) { (void)w; (void)t; }
 char* platform_get_clipboard(PlatformWindow* w) { (void)w; return NULL; }
+void platform_a11y_node(PlatformWindow* w, A11yRole r, const char* n, const char* t, Rect b, int f) { (void)w; (void)r; (void)n; (void)t; (void)b; (void)f; }
 
 static int g_limit_calls;
 static void on_limit(void* ud) { (void)ud; g_limit_calls++; }
