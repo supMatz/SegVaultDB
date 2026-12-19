@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Pulsante "Browse…" per scegliere la cartella del sito invece di scriverla, nel pannello Web folder e nella creazione
+  di un sito (U4): Windows usa la finestra cartelle di Esplora risorse, Linux `zenity` o `kdialog`. Senza nessuno dei
+  due il pannello dice di scrivere il percorso.
 - Aprire SegVault una seconda volta sulla stessa cartella dei dati porta in primo piano la finestra già aperta (anche
   se nascosta nell'area di notifica) invece di mostrare "the data directory is already in use" (B1). Linux: socket
   `gui.sock` nella cartella dei dati; Windows: il messaggio del clic sull'icona alla finestra SegVault. Quando la

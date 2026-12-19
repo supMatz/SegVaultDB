@@ -3,6 +3,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 */
 #include "../app/i18n.h"
 #include "sites_view.h"
+#include "folder_pick.h"
 #include "theme.h"
 #include "line_edit.h"
 #include "../app/sites.h"
@@ -69,6 +70,7 @@ struct SitesView {
     int        step, tpl, php_sel;                 // php_sel: -1 predefinita, altrimenti indice in php[]
     bool       make_db;
     LineEdit*  le_name, *le_web, *le_folder, *le_port, *le_cmd;
+    Rect       browse_web, browse_folder;               // "Browse…" accanto ai campi cartella
     Rect       wiz_panel, wiz_close, tpl_rect[NTPL], btn_back, btn_next, db_box, php_chip[MAX_PHP + 1];
     char       wiz_err[300];
     bool       done, done_ok;
@@ -519,6 +521,15 @@ static void field(SitesView* v, LineEdit* le, const char* label, int x, int y, i
     widget_draw((Widget*)le, v->win);
 }
 
+// campo cartella: come field, con "Browse…" a destra
+static void field_dir(SitesView* v, LineEdit* le, Rect* browse, const char* label, int x, int y, int w) {
+    const char* b = "Browse\xe2\x80\xa6";
+    int bw = text_w(v, tr(b), TH_FONT_UI, FONT_UI) + 28;
+    field(v, le, label, x, y, w - bw - 8);
+    *browse = (Rect){x + w - bw, y + 18, bw, 32};
+    button(v, *browse, b, 0);
+}
+
 static void checkbox(PlatformWindow* win, int cx, int cy, bool on, bool hover) {
     Rect b = { cx - 8, cy - 8, 16, 16 };
     ui_round_box(win, b, on ? TH_ACCENT : TH_SURFACE, on ? TH_ACCENT : hover ? TH_ACCENT : TH_BORDER_STRONG, 4);
@@ -575,10 +586,10 @@ static void draw_step2(SitesView* v, Rect P) {
     }
     y += 70;
     if (tpl_web(v->tpl)) {
-        field(v, v->le_web, v->web_dir[0] ? "WEB FOLDER (sites are created here)" : "WEB FOLDER (created and used from now on)", x, y, w);
+        field_dir(v, v->le_web, &v->browse_web, v->web_dir[0] ? "WEB FOLDER (sites are created here)" : "WEB FOLDER (created and used from now on)", x, y, w);
         y += 70;
     }
-    if (v->tpl == TPL_EXISTING) { field(v, v->le_folder, "PROJECT FOLDER (Laravel: the folder that contains public/)", x, y, w); y += 70; }
+    if (v->tpl == TPL_EXISTING) { field_dir(v, v->le_folder, &v->browse_folder, "PROJECT FOLDER (Laravel: the folder that contains public/)", x, y, w); y += 70; }
     if (v->tpl == TPL_DEVSERVER) {
         field(v, v->le_port, "PORT OF THE DEV SERVER", x, y, 160);
         field(v, v->le_cmd, "COMMAND TO KEEP RUNNING (optional, started in the project folder)", x + 176, y, w - 176);
@@ -946,6 +957,14 @@ static SitesAction wiz_event(SitesView* v, sEvent* evt) {
         if (in_rect(v->btn_back, x, y)) { v->done = false; v->step = 1; return act(SA_REDRAW, NULL); }
         return act(SA_NONE, NULL);
     }
+    if (v->step == 1 && tpl_web(v->tpl) && in_rect(v->browse_web, x, y)) {
+        folder_pick_start(v->win, v->le_web, tr("Choose the web folder"));
+        return act(SA_REDRAW, NULL);
+    }
+    if (v->step == 1 && v->tpl == TPL_EXISTING && in_rect(v->browse_folder, x, y)) {
+        folder_pick_start(v->win, v->le_folder, tr("Choose the project folder"));
+        return act(SA_REDRAW, NULL);
+    }
     LineEdit* all[5] = { v->le_name, v->le_web, v->le_folder, v->le_port, v->le_cmd };
     for (int i = 0; i < 5; i++)
         if (all[i]->base.visible && widget_contains_point((Widget*)all[i], x, y)) {
@@ -1185,7 +1204,11 @@ void sites_view_status(SitesView* v, const char* msg, bool err) {
 }
 
 bool sites_view_tick(SitesView* v, uint64_t now_ms) {
-    LineEdit* f = v && v->wiz ? focused(v) : NULL;
+    if (!v) return false;
+    int a = folder_pick_poll(v->le_web), b = folder_pick_poll(v->le_folder);
+    if (a < 0 || b < 0) snprintf(v->wiz_err, sizeof(v->wiz_err), "%s", tr("No folder dialog on this system (install zenity or kdialog): type the path"));
+    if (a || b) return true;
+    LineEdit* f = v->wiz ? focused(v) : NULL;
     return f && line_edit_tick(f, now_ms);
 }
 

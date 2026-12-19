@@ -169,9 +169,38 @@ static void test_polygon(PlatformWindow* w) {
     CHECK(platform_read_pixels(w, (Rect){20, 20, 1, 1}, px) && abs((int)(px[0] & 0xff) - 128) <= 3, "alpha polygon %u", px[0] & 0xff);
 }
 
+// FILE_DIALOG_FOLDER: un finto zenity nel PATH riceve --directory e la cartella scelta torna al chiamante
+static void test_folder_dialog(void) {
+    char dir[] = "/tmp/sv_fdlg_XXXXXX";
+    if (!mkdtemp(dir)) { CHECK(0, "mkdtemp"); return; }
+    char prog[300], log[300], out[512];
+    snprintf(prog, sizeof(prog), "%s/zenity", dir);
+    snprintf(log, sizeof(log), "%s/args", dir);
+    FILE* f = fopen(prog, "w");
+    fprintf(f, "#!/bin/sh\necho \"$@\" > %s\necho /srv/www/site\n", log);
+    fclose(f);
+    chmod(prog, 0755);
+    char* old_path = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+    unsetenv("XDG_CURRENT_DESKTOP");
+    setenv("PATH", dir, 1);
+    int r = platform_file_dialog(NULL, FILE_DIALOG_FOLDER, "Pick", "SQL|*.sql", dir, out, sizeof(out));
+    CHECK(r == 1 && strcmp(out, "/srv/www/site") == 0, "folder dialog: r=%d out='%s'", r, out);
+    char args[1024] = "";
+    f = fopen(log, "r");
+    if (f) { if (!fgets(args, sizeof(args), f)) args[0] = '\0'; fclose(f); }
+    CHECK(strstr(args, "--directory") && strstr(args, "--title=Pick") && !strstr(args, "--file-filter"),
+          "zenity args: %s", args);
+    unlink(log); unlink(prog);
+    r = platform_file_dialog(NULL, FILE_DIALOG_FOLDER, NULL, NULL, NULL, out, sizeof(out));
+    CHECK(r == -1, "no chooser in PATH should give -1, got %d", r);
+    rmdir(dir);
+    if (old_path) { setenv("PATH", old_path, 1); free(old_path); }
+}
+
 int main(void) {
+    test_folder_dialog();
     Display* probe = XOpenDisplay(NULL);
-    if (!probe) { printf("test_platform: no X display, skipped\n"); return 0; }
+    if (!probe) { printf("test_platform: no X display, %d passed, %d failed\n", g_pass, g_fail); return g_fail ? 1 : 0; }
     XCloseDisplay(probe);
     if (!platform_init()) { printf("FAIL platform_init\n"); return 1; }
     PlatformWindow* w = platform_window_create("SegVault test", 400, 300);   // mai mostrata

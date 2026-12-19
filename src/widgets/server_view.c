@@ -5,6 +5,7 @@
 #include "line_edit.h"
 #include "button.h"
 #include "sites_view.h"
+#include "folder_pick.h"
 #include "../app/sites.h"
 #include "../app/devtools.h"
 #include "../server/server.h"
@@ -166,7 +167,7 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
     HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
-    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_MAIL0, HIT_MAIL_LAST = HIT_MAIL0 + 4, HIT_COUNT
+    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_BROWSE_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_MAIL0, HIT_MAIL_LAST = HIT_MAIL0 + 4, HIT_COUNT
 };
 
 enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY, ACT_ADMIN };
@@ -736,6 +737,12 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
     bool redraw = false;
     if (p->port_edit && line_edit_tick(p->port_edit, now_ms)) redraw = true;
     if (p->web_edit && line_edit_tick(p->web_edit, now_ms)) redraw = true;
+    int fp = folder_pick_poll(p->web_edit);
+    if (fp > 0) { web_commit(p); redraw = true; }
+    else if (fp < 0) {
+        snprintf(p->error, sizeof(p->error), "%s", tr("No folder dialog on this system (install zenity or kdialog): type the path"));
+        redraw = true;
+    }
     if (p->flash_hit >= 0 && now_ms >= p->flash_until) { p->flash_hit = -1; redraw = true; }
     if (p->tab == 2 && p->sites_view) {
         if (sites_view_tick(p->sites_view, now_ms)) redraw = true;
@@ -1054,8 +1061,10 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
 
     // sito servito insieme all'API (stessa origine: niente CORS), come la htdocs di XAMPP
     y = section_label(win, "WEB FOLDER", x, y);
+    int bw = link_w(p, "Browse\xe2\x80\xa6");
+    link_btn(p, HIT_BROWSE_WEB, (Rect){x + w - bw, y + 2, bw, 24}, "Browse\xe2\x80\xa6", true);
     if (p->web_edit) {
-        p->web_edit->base.bounds = (Rect){x, y, w, 28};
+        p->web_edit->base.bounds = (Rect){x, y, w - bw - 4, 28};
         p->web_edit->base.visible = true;
         widget_draw((Widget*)p->web_edit, win);
     }
@@ -1875,6 +1884,9 @@ static ViewAction hit_action(ServerPanel* p, int hit) {
         }
         case HIT_MAIL_OFF: case HIT_MAIL_ON:
             service_switch(p, &g_settings.server_mail, hit == HIT_MAIL_ON, SV_SVC_MAIL);
+            break;
+        case HIT_BROWSE_WEB:
+            folder_pick_start(p->win, we, tr("Choose the web folder"));
             break;
         case HIT_CLEAR_WEB:
             if (we) line_edit_set_text(we, "");

@@ -44,8 +44,8 @@ oltre la soglia è un bug.
       UI Automation (Windows) e AT-SPI (Linux) per i controlli principali: menu, schede, griglia, editor, pulsanti.
 - [ ] **U3. Editor oltre 16 MB lento**: indice delle righe e lessico rifatti per intero a ogni tasto. Servono un
       indice delle righe incrementale e punti di ripresa del lessico. Oggi i file più grandi vanno con *Esegui file SQL*.
-- [ ] **U4. Scelta della cartella del sito con una finestra** invece di scrivere il percorso (Windows `IFileDialog`,
-      Linux portale XDG o `zenity` se c'è).
+- [x] **U4. Scelta della cartella del sito con una finestra** invece di scrivere il percorso (Windows `IFileDialog`,
+      Linux `zenity` / `kdialog` se c'è): pulsante "Browse…" nel pannello Web folder e nella creazione del sito.
 - [ ] **U5. Domini `.test`** oltre a `.localhost`: richiede di scrivere il file hosts con i permessi giusti.
 - [ ] **U6. Condivisione del sito (tunnel) dalla scheda del sito** (oggi solo dal pannello Server).
 
@@ -54,9 +54,9 @@ oltre la soglia è un bug.
 - [~] **P1. Scritture e letture sul protocollo MySQL** (ex P1.17): la fase 1 è fatta (SELECT fuori transazione col lock
       in lettura). Restano una `DbSession` esplicita in `ExecCtx` al posto della sessione attiva scambiata, e latch più
       fini al posto di `g_db_rw` (catalogo, tabella, WAL). Oggi una scrittura ferma le letture per la sua durata.
-- [ ] **P2. Indice secondario con `ORDER BY id LIMIT`**: 0,59× MariaDB (42 k contro 72 k q/s). InnoDB tiene la chiave
-      primaria nell'indice secondario; qui si legge ogni riga della chiave. Fatto quando: ≥ 1× in `make bench-wire`.
-- [ ] **P3. Pagina mista da 12 query con un UPDATE**: 0,83× MariaDB (680 contro 819 pagine/s). Segue da P1.
+- [x] **P2. Indice secondario con `ORDER BY id LIMIT`**: ×1,99 MariaDB in `make bench-wire` (142 k contro 72 k q/s,
+      19 dicembre 2026); la voce era rimasta con la misura di prima di P1.
+- [x] **P3. Pagina mista da 12 query con un UPDATE**: ×1,63 MariaDB (1 367 contro 840 pagine/s, 19 dicembre 2026).
 - [~] **P4. Benchmark sul filo nella CI** (ex P3.14): `make bench-wire` esiste; mancano il job settimanale con soglia
       ±15 %, l'import del dump da 100 MB e la tabella nel README.
 - [~] **P5. Prove di scala** (ex P3.15): `bench/soak.c` ha fatto 30 minuti con 22 SIGKILL e 0 violazioni. Resta la prova

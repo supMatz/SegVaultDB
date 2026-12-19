@@ -12,6 +12,8 @@ SCOPO: Implementa platform.h usando le API native Windows.
 #include <windowsx.h>  // GET_X_LPARAM, GET_Y_LPARAM
 #include <shellapi.h>  // ShellExecuteA (platform_open_url)
 #include <commdlg.h>   // GetOpenFileNameA / GetSaveFileNameA
+#define COBJMACROS
+#include <shobjidl.h>  // IFileOpenDialog (scelta di una cartella)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -840,11 +842,49 @@ bool platform_open_file(const char* path) {
     return (INT_PTR)ShellExecuteA(NULL, "open", "notepad.exe", q, NULL, SW_SHOWNORMAL) > 32;
 }
 
+// cartella: la finestra di Esplora risorse con FOS_PICKFOLDERS; -1 se COM non c'è o il percorso non sta in ANSI
+static int folder_dialog(PlatformWindow* win, const char* title, const char* initial, char* out, size_t outsz) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog* dlg = NULL;
+    int r = -1;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void**)&dlg))) {
+        FILEOPENDIALOGOPTIONS o = 0;
+        IFileOpenDialog_GetOptions(dlg, &o);
+        IFileOpenDialog_SetOptions(dlg, o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        WCHAR w[MAX_PATH * 2];
+        if (title && *title && MultiByteToWideChar(CP_ACP, 0, title, -1, w, MAX_PATH * 2)) IFileOpenDialog_SetTitle(dlg, w);
+        IShellItem* it = NULL;
+        if (initial && *initial && MultiByteToWideChar(CP_ACP, 0, initial, -1, w, MAX_PATH * 2) &&
+            SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &IID_IShellItem, (void**)&it))) {
+            IFileOpenDialog_SetFolder(dlg, it);
+            IShellItem_Release(it);
+            it = NULL;
+        }
+        HRESULT hr = IFileOpenDialog_Show(dlg, win ? win->hwnd : NULL);
+        if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) r = 0;
+        else if (SUCCEEDED(hr) && SUCCEEDED(IFileOpenDialog_GetResult(dlg, &it))) {
+            PWSTR path = NULL;
+            if (SUCCEEDED(IShellItem_GetDisplayName(it, SIGDN_FILESYSPATH, &path))) {
+                BOOL lossy = FALSE;
+                int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, path, -1, out, (int)outsz, NULL, &lossy);
+                r = n > 0 && !lossy ? 1 : -1;               // lettere fuori dalla code page: si scrive a mano
+                if (r < 0) out[0] = '\0';
+                CoTaskMemFree(path);
+            }
+            IShellItem_Release(it);
+        }
+        IFileOpenDialog_Release(dlg);
+    }
+    if (SUCCEEDED(init)) CoUninitialize();
+    return r;
+}
+
 // ── finestra Apri / Salva di Windows ──
 int platform_file_dialog(PlatformWindow* win, FileDialogKind kind, const char* title, const char* filter,
                          const char* initial, char* out, size_t outsz) {
     if (!out || outsz < 2) return -1;
     out[0] = '\0';
+    if (kind == FILE_DIALOG_FOLDER) return folder_dialog(win, title, initial, out, outsz);
     // "SQL files|*.sql;*.txt" -> "SQL files\0*.sql;*.txt\0All files\0*.*\0\0"
     char flt[512];
     size_t fl = 0;

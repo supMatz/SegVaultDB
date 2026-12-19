@@ -201,7 +201,8 @@ bool  platform_open_folder(const char* path);
 // cartella o file proposto (anche NULL). Ritorna 1 = scelto (percorso in out), 0 = annullato,
 // -1 = nessuna finestra disponibile (il chiamante chiede il percorso a mano).
 // Linux: non usa X11, si può chiamare da un thread di lavoro; Windows: dal thread della finestra.
-typedef enum { FILE_DIALOG_OPEN, FILE_DIALOG_SAVE } FileDialogKind;
+// FILE_DIALOG_FOLDER: sceglie una cartella esistente (filter ignorato)
+typedef enum { FILE_DIALOG_OPEN, FILE_DIALOG_SAVE, FILE_DIALOG_FOLDER } FileDialogKind;
 int   platform_file_dialog(PlatformWindow* win, FileDialogKind kind, const char* title, const char* filter,
                            const char* initial, char* out, size_t outsz);
 

@@ -1253,7 +1253,7 @@ int platform_file_dialog(PlatformWindow* win, FileDialogKind kind, const char* t
     out[0] = '\0';
     // "SQL files|*.sql;*.txt" -> nome e modelli separati da spazi
     char fname[128] = "", fpat[256] = "";
-    if (filter && *filter) {
+    if (filter && *filter && kind != FILE_DIALOG_FOLDER) {
         const char* bar = strchr(filter, '|');
         snprintf(fname, sizeof(fname), "%.*s", bar ? (int)(bar - filter) : (int)strlen(filter), filter);
         snprintf(fpat, sizeof(fpat), "%s", bar ? bar + 1 : "*");
@@ -1266,7 +1266,7 @@ int platform_file_dialog(PlatformWindow* win, FileDialogKind kind, const char* t
     if (stat(start, &st) == 0 && S_ISDIR(st.st_mode) && sl && start[sl - 1] != '/' && sl + 1 < sizeof(start)) {
         start[sl] = '/'; start[sl + 1] = '\0';                  // zenity: cartella di partenza solo con la '/'
     }
-    const char* t = title && *title ? title : (kind == FILE_DIALOG_SAVE ? "Save as" : "Open");
+    const char* t = title && *title ? title : (kind == FILE_DIALOG_SAVE ? "Save as" : kind == FILE_DIALOG_FOLDER ? "Choose folder" : "Open");
     char prog[1100];
     const char* desk = getenv("XDG_CURRENT_DESKTOP");
     bool kde = desk && strstr(desk, "KDE");
@@ -1282,6 +1282,7 @@ int platform_file_dialog(PlatformWindow* win, FileDialogKind kind, const char* t
             snprintf(a_title, sizeof(a_title), "--title=%s", t);
             argv[a++] = a_title;
             if (kind == FILE_DIALOG_SAVE) argv[a++] = "--save";
+            if (kind == FILE_DIALOG_FOLDER) argv[a++] = "--directory";
             snprintf(a_file, sizeof(a_file), "--filename=%s", start);
             argv[a++] = a_file;
             if (fpat[0]) {
@@ -1296,7 +1297,8 @@ int platform_file_dialog(PlatformWindow* win, FileDialogKind kind, const char* t
             argv[a++] = "--title";
             snprintf(a_title, sizeof(a_title), "%s", t);
             argv[a++] = a_title;
-            argv[a++] = kind == FILE_DIALOG_SAVE ? "--getsavefilename" : "--getopenfilename";
+            argv[a++] = kind == FILE_DIALOG_SAVE ? "--getsavefilename"
+                      : kind == FILE_DIALOG_FOLDER ? "--getexistingdirectory" : "--getopenfilename";
             snprintf(a_file, sizeof(a_file), "%s", start);
             argv[a++] = a_file;
             if (fpat[0]) {
