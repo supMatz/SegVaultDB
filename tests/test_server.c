@@ -2711,11 +2711,28 @@ int main(void) {
         CHECK(sv_server_service(s5, SV_SVC_MAIL, false, e5, sizeof(e5)) && sv_server_mail_port(s5) == 0, "mail off");
         r = request(sv_server_port(s5), "GET", "/api/v1/health", NULL, NULL);
         // la voce del registro si scrive dopo la risposta: si aspetta che arrivi
-        for (int w = 0; w < 100 && !((nle = sv_server_recent(s5, le, 1)) == 1 && !strcmp(le[0].svc, "api")); w++) usleep(10000);
+        for (int w5 = 0; w5 < 100 && !((nle = sv_server_recent(s5, le, 1)) == 1 && !strcmp(le[0].svc, "api")); w5++) usleep(10000);
         CHECK(nle == 1 && !strcmp(le[0].svc, "api"), "API requests tagged: %s", nle ? le[0].svc : "");
         resp_free(&r);
         sv_server_stop(s5); pthread_join(th5, NULL); sv_server_free(s5);
         if (system("rm -rf sv_svc_mail")) {}
+    }
+
+    {   // U6: il tunnel pubblico si apre e si chiude a server avviato (un cloudflared finto stampa l'indirizzo)
+        char fake[700], e6[300], u6[200] = "";
+        snprintf(fake, sizeof(fake), "%s/cloudflared", dir);
+        FILE* ff = fopen(fake, "w");
+        if (ff) { fputs("#!/bin/sh\necho '|  https://fake-tunnel.trycloudflare.com  |' >&2\nexec sleep 30\n", ff); fclose(ff); }
+        chmod(fake, 0755);
+        setenv("SEGVAULT_CLOUDFLARED", fake, 1);
+        CHECK(!sv_server_share(s2, "bad name", e6, sizeof(e6)) && e6[0], "share: a bad site name is refused");
+        CHECK(sv_server_share(s2, "blog", e6, sizeof(e6)), "share opened: %s", e6);
+        for (int w6 = 0; w6 < 300 && !u6[0]; w6++) { usleep(10000); sv_server_share_url(s2, u6, sizeof(u6)); }
+        CHECK(!strcmp(u6, "https://fake-tunnel.trycloudflare.com"), "share: public address read: %s", u6);
+        CHECK(sv_server_share(s2, "", e6, sizeof(e6)), "share closed");
+        sv_server_share_url(s2, u6, sizeof(u6));
+        CHECK(!u6[0], "share: no address once closed: %s", u6);
+        unsetenv("SEGVAULT_CLOUDFLARED");
     }
 
     sv_server_stop(s);

@@ -173,6 +173,9 @@ int       sv_server_mail_port(const SvServer* s);    // 0 se la cattura delle em
 int       sv_server_redis_port(const SvServer* s);   // 0 se Redis è spento
 // P4.12: indirizzo pubblico della condivisione ("https://...trycloudflare.com"), "" finché il tunnel non lo dà
 void      sv_server_share_url(SvServer* s, char* out, size_t n);
+// U6: apre il tunnel verso il sito nm (come --share) con il server in funzione, al posto di quello di prima;
+// NULL o "" lo chiude. false (con err) se il nome non va o cloudflared non c'è
+bool      sv_server_share(SvServer* s, const char* nm, char* err, size_t errsz);
 int       sv_server_mail_count(SvServer* s);         // messaggi catturati
 // gli ultimi messaggi catturati, dal più recente (al massimo 16): quanti scritti in out
 typedef struct { long id; long long when; char site[64]; char from[256]; char subject[512]; } SvMailItem;

@@ -27,9 +27,9 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 
 enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP };
 enum { MENU_NONE, MENU_PHP, MENU_MORE };
-enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
+enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_SHARE, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
 
-typedef struct { Rect card, open, https, folder, req, php, more; } CardHit;
+typedef struct { Rect card, open, https, folder, req, php, more, pub; } CardHit;
 
 #define NTPL 8
 static const char* const TPL_TITLE[NTPL] = { "Static site", "PHP app", "Existing folder", "Dev server", "WordPress", "Laravel", "Symfony", "Drupal" };
@@ -101,6 +101,7 @@ struct SitesView {
     Rect       tools_btn, tools_panel, tools_close, tools_recheck, tools_done, t_link[DT_COUNT], t_cmd[DT_COUNT], t_get_php, t_add_php[3], x_link[3];
     char       get_ver[8];                                // la versione da scaricare in php\<v> ("" = PHP principale)
     Rect       php_banner_btn, done_link;
+    char       share_site[64], share_url[200];    // U6: il sito sul tunnel pubblico e il suo indirizzo ("" finché non c'è)
 };
 
 // pagine utili anche se non sono strumenti da controllare
@@ -216,6 +217,7 @@ static void site_url(const SitesView* v, const SiteInfo* s, bool https, char* ou
 // ── schede ──────────────────────────────────────────────────────
 
 static void chip(SitesView* v, int* x, int y, const char* t, Color fg, Color bg) {
+    t = tr(t);
     int w = text_w(v, t, TH_FONT_SMALL, FONT_UI_BOLD) + 14;
     platform_fill_rect_rounded(v->win, (Rect){*x, y, w, 20}, bg, 10);
     platform_draw_text_ex(v->win, t, -1, (Point){*x + 7, ui_text_y(v->win, (Rect){0, y, 0, 20}, TH_FONT_SMALL, FONT_UI_BOLD)}, fg, TH_FONT_SMALL, FONT_UI_BOLD);
@@ -261,6 +263,11 @@ static void draw_card(SitesView* v, int i, Rect c) {
     if (s->db[0]) { char dl[SV_MAX_NAME_LEN + 4]; snprintf(dl, sizeof(dl), "DB %s", s->db); chip(v, &x, y, dl, TH_TEXT_MUTED, TH_SURFACE_2); }
     if (s->proc[0]) chip(v, &x, y, "runs a command", TH_TEXT_MUTED, TH_SURFACE_2);
     if (v->https_port) chip(v, &x, y, "HTTPS", TH_TEXT_MUTED, TH_SURFACE_2);
+    if (!strcmp(v->share_site, s->name)) {               // U6: sul tunnel pubblico; un clic copia l'indirizzo
+        int x0 = x;
+        chip(v, &x, y, v->share_url[0] ? "Public \xe2\x80\x94 copy address" : "Opening the tunnel\xe2\x80\xa6", TH_ON_ACCENT, TH_SUCCESS);
+        h->pub = (Rect){x0, y, x - x0 - 6, 20};
+    }
     // azioni
     int by = c.y + c.h - 40, bx = c.x + 12;
     const char* labels[5] = { "Open", v->https_port ? "HTTPS" : NULL, s->kind != SITE_PROXY ? "Folder" : NULL, "Requests", "\xe2\x80\xa6" };
@@ -379,6 +386,7 @@ static void menu_open(SitesView* v, int kind, int site, Rect anchor) {
         char tmp[8];
         if (s->has_env || wp_define(s, "DB_NAME", tmp, sizeof(tmp))) menu_add(v, MI_COPY_PW, "Copy database password");
         if (v->have_editor && s->kind != SITE_PROXY) menu_add(v, MI_EDITOR, "Open in VS Code");
+        menu_add(v, MI_SHARE, strcmp(v->share_site, s->name) ? "Share on the Internet" : "Stop sharing");
         if (s->kind != SITE_FOLDER) menu_add(v, MI_REMOVE, "Remove from the list");
     }
     int w = 230, h = v->menu_n * 30 + 8;
@@ -1008,6 +1016,7 @@ static SitesAction menu_event(SitesView* v, sEvent* evt) {
             return act(SA_REDRAW, NULL);
         }
         v->p_site = *s;
+        if (id == MI_SHARE) return act(SA_SHARE, strcmp(v->share_site, s->name) ? s->name : "");
         if (id == MI_REMOVE) { v->pend = PEND_REMOVE; return act(SA_APPLY, NULL); }
         if (id >= MI_PHP_DEFAULT) {
             int k = id - MI_PHP_DEFAULT - 1;
@@ -1044,6 +1053,11 @@ SitesAction sites_view_event(SitesView* v, sEvent* evt) {
         if (in_rect(h->https, x, y)) { site_url(v, s, true, u, sizeof(u)); return act(SA_OPEN_URL, u); }
         if (in_rect(h->folder, x, y)) return act(SA_OPEN_FOLDER, s->target);
         if (in_rect(h->req, x, y)) return act(SA_SHOW_REQUESTS, s->name);
+        if (in_rect(h->pub, x, y) && v->share_url[0]) {
+            snprintf(v->status, sizeof(v->status), tr("%.200s is in the clipboard: anyone with it can open this site"), v->share_url);
+            v->status_err = false;
+            return act(SA_COPY, v->share_url);
+        }
         if (in_rect(h->php, x, y)) { menu_open(v, MENU_PHP, i, h->php); return act(SA_REDRAW, NULL); }
         if (in_rect(h->more, x, y)) { menu_open(v, MENU_MORE, i, h->more); return act(SA_REDRAW, NULL); }
     }
@@ -1228,4 +1242,11 @@ SitesAction sites_view_command(SitesView* v, SitesCommand c) {
     case SVC_RECHECK:  v->wiz = false; tools_open(v); v->pend = PEND_PROBE; return act(SA_APPLY, NULL);
     }
     return act(SA_NONE, NULL);
+}
+
+bool sites_view_share(SitesView* v, const char* site, const char* url) {
+    if (!v || (!strcmp(v->share_site, site) && !strcmp(v->share_url, url))) return false;
+    snprintf(v->share_site, sizeof(v->share_site), "%s", site);
+    snprintf(v->share_url, sizeof(v->share_url), "%s", url);
+    return true;
 }

@@ -234,6 +234,7 @@ struct ServerPanel {
     SitesView*      sites_view;      // scheda dei siti (sites_view.c)
     Rect            sites_area;
     char            site_filter[64]; // registro: solo le richieste di questo sito ("" = tutte)
+    char            share_site[64];  // U6: il sito sul tunnel pubblico ("" = nessuno)
     char            php_names[8][24];// versioni di PHP trovate (per la scheda dei siti)
     int             n_php_names;
     bool            have_composer;   // composer nel PATH (modello Laravel della procedura)
@@ -709,6 +710,8 @@ void server_panel_stop(ServerPanel* p) {
     p->srv = NULL;
     p->stats.connections = 0;
     p->stats.busy = false;
+    p->share_site[0] = '\0';                          // il tunnel muore col server; riaprirlo darebbe un altro indirizzo
+    sites_view_share(p->sites_view, "", "");
 }
 
 void server_panel_destroy(ServerPanel* p) {
@@ -746,6 +749,11 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
     if (p->flash_hit >= 0 && now_ms >= p->flash_until) { p->flash_hit = -1; redraw = true; }
     if (p->tab == 2 && p->sites_view) {
         if (sites_view_tick(p->sites_view, now_ms)) redraw = true;
+        if (p->srv && p->share_site[0]) {                // U6: l'indirizzo arriva da cloudflared dopo qualche secondo
+            char u[200];
+            sv_server_share_url(p->srv, u, sizeof(u));
+            if (sites_view_share(p->sites_view, p->share_site, u)) redraw = true;
+        }
         if (now_ms - p->last_sites >= 3000 && !sites_view_modal(p->sites_view)) {   // cartelle nuove fatte fuori dall'app
             p->last_sites = now_ms;
             sites_reload(p);
@@ -1728,6 +1736,22 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
         p->tab = 0;
         p->log_scroll = 0;
         return VIEW_REDRAW;
+    case SA_SHARE: {                                     // U6: tunnel pubblico verso il sito ("" = chiuderlo)
+        char m[900], err[300];
+        if (a->arg[0] && !p->srv && !server_panel_start(p)) {
+            snprintf(m, sizeof(m), tr("The server did not start: %.700s"), p->error[0] ? p->error : tr("see the left column"));
+            sites_view_status(p->sites_view, m, true);
+            return VIEW_REDRAW;
+        }
+        if (p->srv && !sv_server_share(p->srv, a->arg, err, sizeof(err))) {
+            sites_view_status(p->sites_view, err, true);
+            return VIEW_REDRAW;
+        }
+        snprintf(p->share_site, sizeof(p->share_site), "%.63s", p->srv ? a->arg : "");
+        sites_view_share(p->sites_view, p->share_site, "");
+        sites_view_status(p->sites_view, tr(p->share_site[0] ? "Opening the tunnel: the public address appears on the card" : "Sharing stopped"), false);
+        return VIEW_REDRAW;
+    }
     case SA_COPY: platform_set_clipboard(p->win, a->arg); return VIEW_REDRAW;
     case SA_APPLY: return VIEW_SITES_APPLY;
     case SA_REDRAW: return VIEW_REDRAW;

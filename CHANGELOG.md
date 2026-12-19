@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Condivisione di un sito su Internet dalla sua scheda (U6): nel menu «…» del sito «Condividi su Internet» apre un
+  tunnel cloudflared (lo stesso di `--share`) a server avviato, senza riavviarlo; la scheda mostra «Apertura del
+  tunnel…» e poi il chip «Pubblico», che copia l'indirizzo trycloudflare.com con un clic. «Smetti di condividere»
+  chiude il tunnel; fermare il server lo chiude comunque. Nuova `sv_server_share()` e `procs_stop()`.
 - Il server fermo restituisce la memoria della cache delle pagine (M3): dopo un minuto senza letture né transazioni
   aperte fa un checkpoint, toglie le pagine non toccate dall'ultima passata e rende al sistema le lastre libere
   (`madvise` su Linux, `MEM_RESET` su Windows); una passata al minuto finché resta fermo. 60 000 righe caricate:

@@ -352,6 +352,22 @@ int procs_pid(ProcSup* s, const char* key) {
     return pid;
 }
 
+bool procs_stop(ProcSup* s, const char* key) {
+    if (!s || !key) return false;
+    pm_lock(&s->mx);
+    int i = 0;
+    while (i < s->n && strcmp(s->v[i].key, key)) i++;
+    bool found = i < s->n;
+    if (found) {
+        Proc* p = &s->v[i];
+        if (running(p)) { drain(s, p); stop_proc(p); say(s, p, "stopped", true); }
+        free(p->key); free(p->name); free(p->cmd); free(p->cwd);
+        s->v[i] = s->v[--s->n];
+    }
+    pm_unlock(&s->mx);
+    return found;
+}
+
 void procs_free(ProcSup* s) {
     if (!s) return;
     pm_lock(&s->mx);

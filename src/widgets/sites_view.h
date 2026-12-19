@@ -15,7 +15,8 @@ SCOPO: scheda "Sites" del pannello Server: una scheda grafica per sito (aprire n
 typedef struct SitesView SitesView;
 
 typedef enum { SA_NONE, SA_REDRAW, SA_OPEN_URL, SA_OPEN_FOLDER, SA_SHOW_REQUESTS, SA_COPY, SA_APPLY,
-               SA_OPEN_LINK } SitesActionKind;   // SA_OPEN_LINK: pagina esterna (download), senza avviare il server
+               SA_OPEN_LINK, SA_SHARE } SitesActionKind;   // SA_OPEN_LINK: pagina esterna (download), senza avviare il server;
+                                                           // SA_SHARE: tunnel pubblico verso il sito arg ("" = chiuderlo)
 typedef struct { SitesActionKind kind; char arg[1100]; } SitesAction;   // arg: URL, cartella, nome del sito, testo
 
 typedef struct {                       // ambiente del pannello per elenco e procedura
@@ -51,6 +52,8 @@ void        sites_view_done(SitesView* v, bool ok, const char* msg);
 void        sites_view_applied(const SitesView* v, SitesApplied* out);
 void        sites_view_status(SitesView* v, const char* msg, bool err);   // riga di stato sopra le schede
 bool        sites_view_tick(SitesView* v, uint64_t now_ms);
+// U6: quale sito è condiviso e a quale indirizzo pubblico ("" = nessuno / non ancora); true se è cambiato
+bool        sites_view_share(SitesView* v, const char* site, const char* url);
 // comandi dalla barra dei menu del pannello server
 typedef enum { SVC_NEW_SITE, SVC_IMPORT, SVC_TOOLS, SVC_GET_PHP, SVC_RECHECK } SitesCommand;
 SitesAction sites_view_command(SitesView* v, SitesCommand c);

@@ -2122,9 +2122,11 @@ static void proc_logged(void* ud, const char* name, const char* line, bool event
         mx_lock(&s->svc_mx);
         bool fresh = strncmp(s->share_url, u, ul) || s->share_url[ul];
         if (fresh) snprintf(s->share_url, sizeof(s->share_url), "%.*s", (int)(ul < 190 ? ul : 190), u);
+        char host[160];
+        snprintf(host, sizeof(host), "%s", s->share_host);
         mx_unlock(&s->svc_mx);
         if (fresh) fprintf(stderr, "[share] %s is public at %.*s (only the site: the API and the admin pages answer 403)\n",
-                           s->share_host, (int)(ul < 190 ? ul : 190), u);
+                           host, (int)(ul < 190 ? ul : 190), u);
     }
     if (!s->cfg.quiet || event) fprintf(stderr, "[%s] %s\n", name, line);
     log_entry(s, "", "proc", name, line, event ? "process" : "", "", event ? 200 : 0, 0, 0);
@@ -2435,47 +2437,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     socklen_t al = sizeof(addr);
     getsockname(s->listen_fd, (struct sockaddr*)&addr, &al);
     s->port = ntohs(addr.sin_port);
-    if (cfg->share && cfg->share[0] && s->psup) {         // P4.12: il tunnel pubblico (serve la porta: qui)
-        const char* nm = cfg->share;
-        bool ok = strlen(nm) < 100;
-        for (const char* q = nm; *q && ok; q++) ok = isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == '.';
-        if (!ok) { snprintf(err, errsz, "--share: invalid site name '%.100s'", nm); sv_server_free(s); return NULL; }
-        char cf[1024] = "";
-        const char* env = getenv("SEGVAULT_CLOUDFLARED");
-        if (env && env[0]) { if (path_is(env, S_IFREG)) snprintf(cf, sizeof(cf), "%s", env); }
-        else {
-#ifdef _WIN32
-            const char* exe_name = "cloudflared.exe";
-            char sep = ';';
-#else
-            const char* exe_name = "cloudflared";
-            char sep = ':';
-#endif
-            const char* path = getenv("PATH");
-            while (path && *path && !cf[0]) {
-                const char* e = strchr(path, sep);
-                size_t l = e ? (size_t)(e - path) : strlen(path);
-                char cand[1024];
-                snprintf(cand, sizeof(cand), "%.*s/%s", (int)(l < 900 ? l : 900), path, exe_name);
-                if (l && path_is(cand, S_IFREG)) snprintf(cf, sizeof(cf), "%s", cand);
-                path = e ? e + 1 : NULL;
-            }
-        }
-        if (!cf[0] || strchr(cf, '\'') || strchr(cf, '"')) {
-            snprintf(err, errsz, "--share needs cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) on the PATH");
-            sv_server_free(s);
-            return NULL;
-        }
-        snprintf(s->share_host, sizeof(s->share_host), "%s%s", nm, strchr(nm, '.') ? "" : ".localhost");
-        if (!strcmp(nm, "localhost")) snprintf(s->share_host, sizeof(s->share_host), "localhost");
-        char cmd[1600];
-#ifdef _WIN32
-        snprintf(cmd, sizeof(cmd), "\"%s\" tunnel --no-autoupdate --url http://127.0.0.1:%d --http-host-header %s", cf, s->port, s->share_host);
-#else
-        snprintf(cmd, sizeof(cmd), "'%s' tunnel --no-autoupdate --url http://127.0.0.1:%d --http-host-header %s", cf, s->port, s->share_host);
-#endif
-        procs_ensure(s->psup, "share", "share", cmd, NULL, 0);
-    }
+    if (cfg->share && cfg->share[0] && !sv_server_share(s, cfg->share, err, errsz)) { sv_server_free(s); return NULL; }
 #ifndef _WIN32
     sv_inner_register(s->port, inner_connect, s);      // ponte TLS e stream HTTP/2 in memoria (anche se HTTPS parte dopo)
     s->inner_registered = true;
@@ -2507,6 +2469,56 @@ int sv_server_mysql_port(const SvServer* s) { return s->mysql_fd != BAD_SOCK ? s
 
 int sv_server_mail_port(const SvServer* s) { return s->mail_fd != BAD_SOCK ? s->mail_port : 0; }
 int sv_server_redis_port(const SvServer* s) { return s->redis_fd != BAD_SOCK ? s->redis_port : 0; }
+// P4.12 / U6: il tunnel pubblico verso un sito (NULL o "" lo chiude); un altro sito sostituisce quello di prima
+bool sv_server_share(SvServer* s, const char* nm, char* err, size_t errsz) {
+    if (!s->psup) { snprintf(err, errsz, "process supervisor unavailable"); return false; }
+    procs_stop(s->psup, "share");
+    mx_lock(&s->svc_mx);
+    s->share_url[0] = s->share_host[0] = 0;
+    mx_unlock(&s->svc_mx);
+    if (!nm || !nm[0]) return true;
+    bool ok = strlen(nm) < 100;
+    for (const char* q = nm; *q && ok; q++) ok = isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == '.';
+    if (!ok) { snprintf(err, errsz, "--share: invalid site name '%.100s'", nm); return false; }
+    char cf[1024] = "";
+    const char* env = getenv("SEGVAULT_CLOUDFLARED");
+    if (env && env[0]) { if (path_is(env, S_IFREG)) snprintf(cf, sizeof(cf), "%s", env); }
+    else {
+#ifdef _WIN32
+        const char* exe_name = "cloudflared.exe";
+        char sep = ';';
+#else
+        const char* exe_name = "cloudflared";
+        char sep = ':';
+#endif
+        const char* path = getenv("PATH");
+        while (path && *path && !cf[0]) {
+            const char* e = strchr(path, sep);
+            size_t l = e ? (size_t)(e - path) : strlen(path);
+            char cand[1024];
+            snprintf(cand, sizeof(cand), "%.*s/%s", (int)(l < 900 ? l : 900), path, exe_name);
+            if (l && path_is(cand, S_IFREG)) snprintf(cf, sizeof(cf), "%s", cand);
+            path = e ? e + 1 : NULL;
+        }
+    }
+    if (!cf[0] || strchr(cf, '\'') || strchr(cf, '"')) {
+        snprintf(err, errsz, "--share needs cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) on the PATH");
+        return false;
+    }
+    char host[160];
+    snprintf(host, sizeof(host), "%s%s", nm, strchr(nm, '.') || !strcmp(nm, "localhost") ? "" : ".localhost");
+    mx_lock(&s->svc_mx);
+    snprintf(s->share_host, sizeof(s->share_host), "%s", host);
+    mx_unlock(&s->svc_mx);
+    char cmd[1600];
+#ifdef _WIN32
+    snprintf(cmd, sizeof(cmd), "\"%s\" tunnel --no-autoupdate --url http://127.0.0.1:%d --http-host-header %s", cf, s->port, host);
+#else
+    snprintf(cmd, sizeof(cmd), "'%s' tunnel --no-autoupdate --url http://127.0.0.1:%d --http-host-header %s", cf, s->port, host);
+#endif
+    return procs_ensure(s->psup, "share", "share", cmd, NULL, 0);
+}
+
 void sv_server_share_url(SvServer* s, char* out, size_t n) {
     mx_lock(&s->svc_mx);
     snprintf(out, n, "%s", s->share_url);
