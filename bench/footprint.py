@@ -2,7 +2,7 @@
 """Avvio, memoria e disco: SegVault contro MariaDB (il database degli stack XAMPP / Laragon / FlyEnv / EnvKit).
 
 Uso:  python3 -I bench/footprint.py [--mariadb build-bench/mariadb] [--mariadb-libs build-bench/mariadb-shim]
-                                     [--php /usr/bin/php-cgi] [--runs 5] [--json]
+                                     [--php /usr/bin/php-cgi] [--runs 5] [--json] [--max-rss-mb 8]
 
 Misura, per ognuno, la mediana di --runs esecuzioni:
   - prima messa in servizio: cartella dati vuota -> server pronto (SegVault crea i file da sé; MariaDB:
@@ -195,7 +195,9 @@ def main():
     ap.add_argument("--php", default=shutil.which("php-cgi"))
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--max-rss-mb", type=float, help="exit 1 if the server's RSS at rest is over this (M2, CI budget)")
     a = ap.parse_args()
+    os.makedirs(os.path.join(ROOT, "build-bench"), exist_ok=True)
     work = tempfile.mkdtemp(prefix="svfoot", dir=os.path.join(ROOT, "build-bench"))
     try:
         www = os.path.join(work, "www")
@@ -222,6 +224,12 @@ def main():
         if os.path.exists(f"{a.mariadb}/bin/mariadbd"):
             out["binary_kb"]["mariadbd"] = os.path.getsize(f"{a.mariadb}/bin/mariadbd") // 1024
             out["binary_kb"]["mariadb_install_dir"] = du_kb(a.mariadb)
+        if a.max_rss_mb is not None:
+            mb = out["segvault"]["rss_kb"] / 1024
+            print(f"segvault-server RSS at rest: {mb:.1f} MB (budget {a.max_rss_mb:.1f} MB)")
+            if mb > a.max_rss_mb:
+                sys.exit(1)
+            return
         if a.json:
             print(json.dumps(out, indent=1))
             return

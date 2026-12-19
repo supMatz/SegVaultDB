@@ -77,8 +77,8 @@ oltre la soglia è un bug.
 - [x] **M4. Buffer statici grandi nel server** (2026-12-19): la cache di `MATCH ... AGAINST` (`g_ftq`, 20 KB) era
       `_Thread_local`, azzerata (quindi nella RSS) in ogni thread: ora è allocata alla prima MATCH e liberata a fine
       statement. `rcpt` in `src/server/mail.c` (51 KB) resta: lo tocca solo il comando `sendmail`, che esce subito.
-- [ ] **M2. Budget della RSS nella CI**: `bench/footprint.py --json` nella CI con soglia (server 8 MB a riposo), così un
-      aumento si vede nella PR che lo introduce.
+- [x] **M2. Budget della RSS nella CI** (2026-12-19): `bench/footprint.py --max-rss-mb 8` nella CI esce con 1 se il
+      server a riposo supera 8 MB (oggi 5,0 MB), così un aumento si vede nel commit che lo introduce.
 - [ ] **M3. Cache di pagine ridotta a riposo**: misurare la RSS dopo un'ora di uso e rilasciare le pagine fredde
       (`madvise(MADV_DONTNEED)` / `DiscardVirtualMemory`) quando il server è fermo.
 
