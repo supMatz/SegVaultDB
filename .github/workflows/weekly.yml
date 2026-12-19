@@ -1,0 +1,51 @@
+name: Weekly bench
+
+# P4/C2: ogni settimana l'import di un dump da 100 MB e da 2 GB (RSS < 150 MB) e SegVault contro MariaDB 10.11 sul
+# protocollo MySQL, con soglia del 15 % sul rapporto per scenario (bench/baseline-wire.json)
+on:
+  schedule:
+    - cron: "41 3 * * 0"
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          make -j"$(nproc)" server bench_wire
+      - name: Import 100 MB dump
+        run: sh bench/import.sh ./segvault-server 100
+      - name: Import 2 GB dump, RSS < 150 MB
+        run: IMPORT_ARGS="--cache-size 16 --index-memory 32" sh bench/import.sh ./segvault-server 2048 150
+      - name: Wire bench, SegVault vs MariaDB 10.11
+        run: |
+          docker run -d --name maria -p 23307:3306 -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb:10.11 \
+            --innodb-buffer-pool-size=128M --innodb-flush-log-at-trx-commit=1
+          mkdir -p wire-sv
+          ./segvault-server --quiet --port 0 --mysql-port 23306 --synchronous FULL --cache-size 128 wire-sv > wire-sv.log 2>&1 &
+          for p in 23306 23307; do
+            for i in $(seq 120); do (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null && break; sleep 1; done
+          done
+          sleep 5   # MariaDB apre la porta prima di aver finito di creare root
+          ./bench_wire 23306 segvault 3 --json > sv.jsonl
+          ./bench_wire 23307 mariadb 3 --json > maria.jsonl
+          python3 bench/wire_check.py --self-test
+          python3 bench/wire_check.py sv.jsonl maria.jsonl --baseline bench/baseline-wire.json --tolerance 0.15 \
+            --save wire-ratios.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wire-bench
+          path: |
+            sv.jsonl
+            maria.jsonl
+            wire-ratios.json

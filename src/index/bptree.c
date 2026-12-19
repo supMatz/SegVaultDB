@@ -7,18 +7,13 @@
 // ── costruzione ─────────────────────────────────────────────────
 
 typedef struct {
-    uint32_t page;
-    uint16_t klen;
-    char     key[BPT_MAX_KEY];
-} FirstKey;                                   // prima chiave di ogni pagina di un livello
-
-typedef struct {
     BufferPool* bp;
     uint64_t    lsn;
     uint32_t*   all;                          // pagine prese (per restituirle se qualcosa va storto)
     int         nall, capall;
-    FirstKey*   lvl;                          // pagine del livello in costruzione
-    int         nlvl, caplvl;
+    uint8_t*    lvl;                          // pagine del livello in costruzione: [pagina u32][klen u16][chiave], impacchettate
+    size_t      lvlb, caplvlb;                // (prima 248 byte per pagina: 32 MB su un indice da 12 M chiavi)
+    int         nlvl;
     Page*       cur;
     uint32_t    cur_id;
     bool        inner;
@@ -29,6 +24,17 @@ static bool grow_any(void** v, int* cap, int need, size_t elem) {
     int nc = *cap ? *cap * 2 : 64;
     while (nc < need) nc *= 2;
     void* nv = sv_try_realloc(*v, elem * (size_t)nc);
+    if (!nv) return false;
+    *v = nv;
+    *cap = nc;
+    return true;
+}
+
+static bool grow_bytes(uint8_t** v, size_t* cap, size_t need) {
+    if (need <= *cap) return true;
+    size_t nc = *cap ? *cap * 2 : 4096;
+    while (nc < need) nc *= 2;
+    uint8_t* nv = sv_try_realloc(*v, nc);
     if (!nv) return false;
     *v = nv;
     *cap = nc;
@@ -50,14 +56,16 @@ static bool open_page(Builder* b, const char* key, uint16_t klen) {
     bp_unpin(b->bp, id, false);                  // il pin di bp_new_page (resta quello di bp_fetch)
     if (!p) return false;
     if (!grow_any((void**)&b->all, &b->capall, b->nall + 1, sizeof(uint32_t)) ||
-        !grow_any((void**)&b->lvl, &b->caplvl, b->nlvl + 1, sizeof(FirstKey))) { bp_unpin(b->bp, id, false); return false; }
+        !grow_bytes(&b->lvl, &b->caplvlb, b->lvlb + 6 + klen)) { bp_unpin(b->bp, id, false); return false; }
     b->all[b->nall++] = id;
     p->flags = (uint16_t)(PAGE_FLAG_INDEX | (b->inner ? PAGE_FLAG_INNER : 0));
     page_set_next(p, 0);
-    FirstKey* f = &b->lvl[b->nlvl++];
-    f->page = id;
-    f->klen = klen;
-    memcpy(f->key, key, klen);
+    uint8_t* f = b->lvl + b->lvlb;
+    memcpy(f, &id, 4);
+    memcpy(f + 4, &klen, 2);
+    memcpy(f + 6, key, klen);
+    b->lvlb += 6 + (size_t)klen;
+    b->nlvl++;
     b->cur = p;
     b->cur_id = id;
     return true;
@@ -123,23 +131,29 @@ int bpt_builder_finish(BptBuilder* x, uint32_t* root, int* pages) {
     close_page(b);
     // livelli interni, finché ne resta una pagina sola
     while (rc == SV_OK && b->nlvl > 1) {
-        FirstKey* below = b->lvl;
+        uint8_t* below = b->lvl;
         int nbelow = b->nlvl;
+        const uint8_t* f = below;
         b->lvl = NULL;
-        b->nlvl = b->caplvl = 0;
+        b->nlvl = 0;
+        b->lvlb = b->caplvlb = 0;
         b->inner = true;
         for (int i = 0; i < nbelow && rc == SV_OK; i++) {
+            uint32_t pg; uint16_t kl;
+            memcpy(&pg, f, 4); memcpy(&kl, f + 4, 2);
+            const char* key = (const char*)f + 6;
+            f += 6 + (size_t)kl;
             size_t len = 0;
-            put16(x->rec, below[i].klen); len = 2;
-            memcpy(x->rec + len, below[i].key, below[i].klen); len += below[i].klen;
-            put32(x->rec + len, below[i].page); len += 4;
-            if (!put(b, x->rec, (uint16_t)len, below[i].key, below[i].klen)) rc = SV_ERR;
+            put16(x->rec, kl); len = 2;
+            memcpy(x->rec + len, key, kl); len += kl;
+            put32(x->rec + len, pg); len += 4;
+            if (!put(b, x->rec, (uint16_t)len, key, kl)) rc = SV_ERR;
         }
         close_page(b);
         free(below);
     }
     if (rc == SV_OK) {
-        *root = b->lvl[0].page;
+        memcpy(root, b->lvl, 4);
         if (pages) *pages = b->nall;
     } else builder_drop(x);
     free(b->all);

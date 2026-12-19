@@ -538,7 +538,13 @@ void trees_write(void) { trees_write_ex(false); }
 // transazioni aperte (P1.1) resta solo ciò che serve per annullarle (i loro record), così una transazione
 // dimenticata aperta non fa più crescere il log all'infinito né blocca il checkpoint
 static long long g_index_mem;             // memoria massima degli indici in memoria (0 = metà della cache, almeno 64 MB)
-void db_set_index_memory(long long bytes) { g_index_mem = bytes > 0 ? bytes : 0; }
+void executor_set_tree_sort_block(size_t bytes);   // src/query/memindex.c
+void db_set_index_memory(long long bytes) {
+    g_index_mem = bytes > 0 ? bytes : 0;
+    // anche il blocco di ordinamento degli alberi (32 MB) sta nel limite: metà, almeno 1 MB (0 = predefinito)
+    size_t blk = (size_t)g_index_mem / 2;
+    executor_set_tree_sort_block(g_index_mem == 0 ? 0 : blk < ((size_t)1 << 20) ? (size_t)1 << 20 : blk < ((size_t)32 << 20) ? blk : (size_t)32 << 20);
+}
 size_t index_mem_limit(void) {
     if (g_index_mem > 0) return (size_t)g_index_mem;
     size_t over = (size_t)(g_cache_mb > 0 ? g_cache_mb : auto_cache_mb()) << 19;

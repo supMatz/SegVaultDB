@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Import di un dump da 2 GB (12,7 M righe) con `--cache-size 16 --index-memory 32`: picco di memoria da 182 a 118 MB.
+  La costruzione degli alberi su disco teneva 248 byte per pagina foglia anche per chiavi di pochi byte (32 MB su
+  quell'indice), ora solo la lunghezza vera; il blocco di ordinamento degli alberi (32 MB) segue `--index-memory`
+  (metà, almeno 1 MB). `bench/import.sh SERVER MB [RSS_MAX]` genera il dump e controlla righe e memoria (C2).
+- CI settimanale (`weekly.yml`): import da 100 MB e da 2 GB (RSS < 150 MB) e SegVault contro MariaDB 10.11 sul
+  protocollo MySQL, con un rapporto per scenario confrontato con `bench/baseline-wire.json` (soglia 15 %) (P4).
 - CI: Adminer e phpMyAdmin aprono anche le pagine degli schemi `mysql`, `performance_schema`, `sys` e
   `information_schema` senza errori (`tests/compat/webapps.sh`, 85 controlli; chiude C1).
 - Condivisione: se cloudflared esce dopo essersi collegato, l'indirizzo morto sparisce subito dalla scheda del sito

@@ -56,8 +56,9 @@ oltre la soglia è un bug.
 - [x] **P2. Indice secondario con `ORDER BY id LIMIT`**: ×1,99 MariaDB in `make bench-wire` (142 k contro 72 k q/s,
       19 dicembre 2026); la voce era rimasta con la misura di prima di P1.
 - [x] **P3. Pagina mista da 12 query con un UPDATE**: ×1,63 MariaDB (1 367 contro 840 pagine/s, 19 dicembre 2026).
-- [~] **P4. Benchmark sul filo nella CI** (ex P3.14): `make bench-wire` esiste; mancano il job settimanale con soglia
-      ±15 %, l'import del dump da 100 MB e la tabella nel README.
+- [x] **P4. Benchmark sul filo nella CI** (ex P3.14): `.github/workflows/weekly.yml` (domenica e a mano) importa un
+      dump da 100 MB e confronta SegVault con MariaDB 10.11 per scenario (`bench/wire_check.py`, rapporto contro
+      `bench/baseline-wire.json`, soglia 15 %); la tabella è nel README.
 - [~] **P5. Prove di scala** (ex P3.15): `bench/soak.c` ha fatto 30 minuti con 22 SIGKILL e 0 violazioni. Resta la prova
       da 8 ore con 100 milioni di righe su una macchina dedicata.
 - [ ] **P6. Join su disco a partizioni** (resto di P1.14): un join di due tabelle più grandi della cache tiene oggi
@@ -98,8 +99,8 @@ oltre la soglia è un bug.
 
 - [x] **C1. Strumenti di amministrazione** (ex P4.5): Adminer 6.3.2 e phpMyAdmin 5.2.3 nella CI
       (`tests/compat/webapps.sh`), con le pagine degli schemi di sistema (19 dicembre 2026); schemi in `SHOW DATABASES` (B4).
-- [~] **C2. Import ed export** (ex P4.6): streaming, `.sql.gz`, `LOAD DATA` e ripresa fatti. Resta da provare un dump
-      da 2 GB in CI con RSS < 150 MB.
+- [x] **C2. Import ed export** (ex P4.6): streaming, `.sql.gz`, `LOAD DATA` e ripresa fatti. Dump da 2 GB (12,7 M
+      righe) con `--cache-size 16 --index-memory 32`: 118 MB di RSS, ogni settimana in CI con soglia 150 MB.
 
 ## 7. Distribuzione
 
