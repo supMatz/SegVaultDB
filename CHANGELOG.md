@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- `CREATE INDEX`, `DROP INDEX` e `ALTER TABLE … ALTER/RENAME INDEX` tengono gli indici in memoria già costruiti della
+  tabella: prima la prima lettura dopo rileggeva tutta la tabella tenendo il lock (63 ms su 500 k righe, ora 0).
 - Linux: la finestra «SegVault cannot start» usa il font e i colori dell'interfaccia e manda a capo i messaggi
   lunghi, invece del font bitmap di X su una riga sola che usciva dalla finestra.
 - Anche `INSERT … SELECT` lascia passare le letture in attesa mentre calcola la SELECT e prepara le righe: con

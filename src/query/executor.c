@@ -2082,8 +2082,7 @@ static QueryResult* exec_create_index(ExecCtx* ctx, ASTNode* n) {
     if (catalog_add_index(ctx->catalog, db->name, n->create_index.table_name, &idx) != SV_OK)
         return result_error_msg("Failed to create index");
 
-    // l'indice in memoria viene costruito dalle righe al primo utilizzo
-    mi_invalidate_table(db->name, ts->name);
+    mi_index_changed(db->name, ts->name);    // un indice in memoria nuovo si costruisce al primo utilizzo
 
     return result_ok_msg(0);
 }
@@ -2096,7 +2095,7 @@ static QueryResult* exec_drop_index(ExecCtx* ctx, ASTNode* n) {
     for (int i = 0; i < ts->num_indexes; i++) {
         if (strcasecmp(ts->indexes[i].name, n->drop_index.index_name) == 0) {
             Index gone = ts->indexes[i];
-            mi_invalidate_table(db->name, ts->name);
+            mi_index_changed(db->name, ts->name);
             memmove(&ts->indexes[i], &ts->indexes[i+1], (ts->num_indexes - i - 1) * sizeof(Index));
             ts->num_indexes--;
             func_index_drop_hidden(ctx, db->name, ts->name, &gone);   // le colonne nascoste di un indice funzionale

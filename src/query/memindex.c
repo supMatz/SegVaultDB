@@ -116,6 +116,14 @@ void executor_invalidate_table(BufferPool* bp, const char* db, const char* table
     heap_cache_forget(bp, root_page_id);
 }
 
+// P8: CREATE / DROP / ALTER INDEX cambiano solo le dichiarazioni, non le righe: gli indici in memoria già costruiti
+// restano giusti (prima buttati: la prima lettura dopo rileggeva la tabella, 56 ms su 500 000 righe col lock);
+// spaziali e full-text sì, il planner li rilegge dalle dichiarazioni
+void mi_index_changed(const char* db, const char* table) {
+    sp_invalidate_table(db, table);
+    fti_invalidate_table(db, table);
+}
+
 void mi_invalidate_table(const char* db, const char* table) {
     if (g_lane) {                                      // altre corsie scorrono la lista: fuori ora, liberati in esclusiva
         sp_invalidate_table(db, table);

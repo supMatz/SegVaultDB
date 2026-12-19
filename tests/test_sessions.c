@@ -845,6 +845,23 @@ static void free_yield_test(void) {
     if (system("rm -rf sv_sess_fy")) {}
 }
 
+// P8: CREATE / DROP / ALTER INDEX non toccano le righe: l'indice in memoria della chiave primaria già costruito resta
+// (prima buttato: la prima lettura dopo rileggeva la tabella tenendo il lock, 56 ms su 500 000 righe)
+struct MemIndex* mi_peek(const char* db, const char* table, const char* col);
+static void index_keep_test(void) {
+    CHECK(ok("CREATE DATABASE ik") && ok("USE ik") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT)") &&
+          ok("INSERT INTO t SELECT x, x % 7 FROM GENERATE_SERIES(1, 5000) AS g(x)") && num("SELECT v FROM t WHERE id = 50") == 1,
+          "index keep table");
+    struct MemIndex* pk = mi_peek("ik", "t", "id");
+    CHECK(pk != NULL, "primary key index built by the lookup");
+    bool ddl = ok("CREATE INDEX iv ON t (v)") && ok("ALTER TABLE t RENAME INDEX iv TO iv2") && ok("ALTER TABLE t ALTER INDEX iv2 INVISIBLE") &&
+               ok("ALTER TABLE t ALTER INDEX iv2 VISIBLE");
+    CHECK(ddl && mi_peek("ik", "t", "id") == pk, "CREATE / ALTER INDEX keep the primary key index (%p -> %p)", (void*)pk, (void*)mi_peek("ik", "t", "id"));
+    CHECK(ok("INSERT INTO t VALUES (9001, 3)") && ok("DELETE FROM t WHERE id = 50") && num("SELECT COUNT(*) FROM t WHERE v = 3") == 715 &&
+          num("SELECT v FROM t WHERE id = 9001") == 3 && num("SELECT COUNT(*) FROM t WHERE id = 50") == 0, "both indexes right after more writes");
+    CHECK(ok("DROP INDEX iv2 ON t") && mi_peek("ik", "t", "id") == pk && num("SELECT COUNT(*) FROM t WHERE v = 3") == 715, "DROP INDEX keeps it too");
+}
+
 static void long_write_test(void) {
     CHECK(ok("CREATE DATABASE lw") && ok("USE lw") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(20))") &&
           ok("INSERT INTO t SELECT x, 0, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 60000) AS g(x)"), "long write table");
@@ -1799,6 +1816,7 @@ int main(void) {
     }
     snap_index_test();
     long_write_test();
+    index_keep_test();
     long_read_test();
     multi_read_test();
     rr_test();

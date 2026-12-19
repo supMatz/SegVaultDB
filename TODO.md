@@ -72,9 +72,12 @@ oltre la soglia è un bug.
       Join 1,5 M × 1,5 M righe sul protocollo MySQL con cache 16 MB: picco da 468 a 140 MB (2,4 → 3,1 s).
 
 - [ ] **P7. DDL lunghe fermano le letture**: `ALTER TABLE ADD/MODIFY COLUMN` su 500 k righe blocca le letture per
-      150–160 ms, `OPTIMIZE` 63 ms. Riscrivere la tabella in una copia fuori lock e scambiarla alla fine.
-- [ ] **P8. Prima lettura dopo una DDL o `CREATE INDEX`**: ricostruisce l'indice in memoria (56 ms su 500 k righe)
-      tenendo il lock. Costruirlo nella DDL stessa o cedere durante la ricostruzione.
+      150–160 ms, `OPTIMIZE` 63 ms. Riscrivere la tabella in una copia fuori lock e scambiarla alla fine; ~56 ms di
+      questi sono la prima lettura dopo, che ricostruisce l'indice in memoria della chiave primaria (RID nuovi):
+      costruirlo durante la copia.
+- [x] **P8. Prima lettura dopo `CREATE INDEX`**: CREATE / DROP / ALTER INDEX tengono gli indici in memoria già
+      costruiti (le righe non cambiano): lettura peggiore su 500 k righe da 63 a 0 ms. Dopo le DDL che riscrivono
+      la tabella la ricostruzione resta, in P7.
 - [x] **P9. `INSERT … SELECT` calcola la SELECT senza cedere**: ora cede ogni 4096 righe nel ciclo di uscita della
       SELECT, nei controlli di chiave (`validate_inserts`) e nella costruzione delle tuple, tutti prima di scrivere.
       200 k righe da `GENERATE_SERIES`: lettura peggiore da 100 a 23 ms (test in `test_sessions`).

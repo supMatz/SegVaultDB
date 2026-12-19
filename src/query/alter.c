@@ -589,7 +589,7 @@ static QueryResult* alter_index(Database* db, TableSchema* ts, ASTNode* n) {
         if (ix) sv_strlcpy(ix->name, sizeof(ix->name), to);
         else sv_strlcpy(uc->name, sizeof(uc->name), to);
     }
-    mi_invalidate_table(db->name, ts->name);           // anche gli indici spaziali: il planner li rilegge
+    mi_index_changed(db->name, ts->name);              // gli indici spaziali: il planner li rilegge
     return result_ok_msg(0);
 }
 

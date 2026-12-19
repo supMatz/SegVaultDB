@@ -759,6 +759,7 @@ KeyChecks* keychecks_new(const TableSchema* ns, int conv);
 MemIndex* mi_get(ExecCtx* ctx, const char* db, TableSchema* ts, int ci);
 MemIndex* mi_get_cols(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int ncols);
 void mi_invalidate_table(const char* db, const char* table);
+void mi_index_changed(const char* db, const char* table);
 const RidList* mi_lookup(MemIndex* ix, const char* key);
 void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid);
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid);
