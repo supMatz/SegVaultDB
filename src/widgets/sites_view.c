@@ -13,6 +13,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include "../app/devtools.h"
 #include "../server/server.h"
 #include "../server/fastcgi.h"
+#include "../server/procs.h"
 #include "../../include/common.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,7 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #define PAD      20
 #define MAX_PHP  8
 
-enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP };
+enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP, PEND_GET_CF };
 enum { MENU_NONE, MENU_PHP, MENU_MORE };
 enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_SHARE, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
 
@@ -1077,7 +1078,16 @@ static SitesAction menu_event(SitesView* v, sEvent* evt) {
             return act(SA_REDRAW, NULL);
         }
         v->p_site = *s;
-        if (id == MI_SHARE) return act(SA_SHARE, strcmp(v->share_site, s->name) ? s->name : "");
+        if (id == MI_SHARE) {
+            char cf[1024];
+            if (strcmp(v->share_site, s->name) && !sv_cloudflared_find(cf, sizeof(cf))) {   // prima volta: lo scarica l'app
+                snprintf(v->status, sizeof(v->status), "%s", tr("Downloading cloudflared for the tunnel (about 40 MB, only the first time)..."));
+                v->status_err = false;
+                v->pend = PEND_GET_CF;
+                return act(SA_APPLY, NULL);
+            }
+            return act(SA_SHARE, strcmp(v->share_site, s->name) ? s->name : "");
+        }
         if (id == MI_REMOVE) { v->pend = PEND_REMOVE; return act(SA_APPLY, NULL); }
         if (id >= MI_PHP_DEFAULT) {
             int k = id - MI_PHP_DEFAULT - 1;
@@ -1226,6 +1236,9 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
             v->have_php = true;
             v->tfound[DT_PHP] = devtools_probe(DT_PHP, NULL, v->tver[DT_PHP], sizeof(v->tver[DT_PHP]));
         }
+    } else if (v->pend == PEND_GET_CF) {
+        ok = devtools_get_cloudflared(err, en);
+        if (ok) snprintf(v->applied.share, sizeof(v->applied.share), "%s", v->p_site.name);   // il tunnel parte subito dopo
     } else snprintf(err, en, tr("nothing to do"));
     return ok;
 }
@@ -1254,6 +1267,9 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
             snprintf(v->status, sizeof(v->status), tr("%d sites imported from %s (%d skipped), %d php.ini settings; databases: %.150s (details in %.200s.import.txt)"),
                      v->mig_added, migrate_kind_name(v->mig_kind), v->mig_skipped, v->mig_php > 0 ? v->mig_php : 0, v->mig_dberr, v->ini_path);
         else snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : tr("The import failed"));
+        v->status_err = !ok;
+    } else if (v->pend == PEND_GET_CF) {
+        if (!ok) snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : tr("The download failed"));
         v->status_err = !ok;
     } else if (v->pend == PEND_PROBE || v->pend == PEND_GET_PHP) {
         if (!ok) snprintf(v->tools_msg, sizeof(v->tools_msg), "%.299s", msg && msg[0] ? msg : tr("The download failed"));

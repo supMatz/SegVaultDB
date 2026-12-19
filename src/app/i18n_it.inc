@@ -858,6 +858,8 @@
 { "Opening the tunnel\xe2\x80\xa6", "Apertura del tunnel\xe2\x80\xa6" },
 { "Opening the tunnel: the public address appears on the card", "Apertura del tunnel: l'indirizzo pubblico compare sulla scheda" },
 { "Sharing stopped", "Condivisione chiusa" },
+{ "Downloading cloudflared for the tunnel (about 40 MB, only the first time)...", "Scarico cloudflared per il tunnel (circa 40 MB, solo la prima volta)..." },
+{ "Public address copied: %.200s", "Indirizzo pubblico copiato: %.200s" },
 { "%.200s is in the clipboard: anyone with it can open this site", "%.200s \xc3\xa8 negli appunti: chiunque lo abbia pu\xc3\xb2 aprire questo sito" },
 { "runs a command", "esegue un comando" },
 { "Connection", "Connessione" },

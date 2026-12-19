@@ -2480,29 +2480,11 @@ bool sv_server_share(SvServer* s, const char* nm, char* err, size_t errsz) {
     bool ok = strlen(nm) < 100;
     for (const char* q = nm; *q && ok; q++) ok = isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == '.';
     if (!ok) { snprintf(err, errsz, "--share: invalid site name '%.100s'", nm); return false; }
-    char cf[1024] = "";
-    const char* env = getenv("SEGVAULT_CLOUDFLARED");
-    if (env && env[0]) { if (path_is(env, S_IFREG)) snprintf(cf, sizeof(cf), "%s", env); }
-    else {
-#ifdef _WIN32
-        const char* exe_name = "cloudflared.exe";
-        char sep = ';';
-#else
-        const char* exe_name = "cloudflared";
-        char sep = ':';
-#endif
-        const char* path = getenv("PATH");
-        while (path && *path && !cf[0]) {
-            const char* e = strchr(path, sep);
-            size_t l = e ? (size_t)(e - path) : strlen(path);
-            char cand[1024];
-            snprintf(cand, sizeof(cand), "%.*s/%s", (int)(l < 900 ? l : 900), path, exe_name);
-            if (l && path_is(cand, S_IFREG)) snprintf(cf, sizeof(cf), "%s", cand);
-            path = e ? e + 1 : NULL;
-        }
-    }
+    char cf[1024];
+    sv_cloudflared_find(cf, sizeof(cf));
     if (!cf[0] || strchr(cf, '\'') || strchr(cf, '"')) {
-        snprintf(err, errsz, "--share needs cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) on the PATH");
+        sv_cloudflared_local(cf, sizeof(cf));
+        snprintf(err, errsz, "--share needs cloudflared (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) on the PATH or in %.400s", cf);
         return false;
     }
     char host[160];

@@ -5,6 +5,7 @@ SCOPO: strumenti di sviluppo attorno a SegVault (vedi devtools.h).
 #include "sites.h"
 #include "../server/fastcgi.h"
 #include "../server/json.h"
+#include "../server/procs.h"
 #include "../bridge/auth.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -426,4 +427,110 @@ bool devtools_get_php(const char* exe_dir, const char* ver, char* err, size_t en
     remove(log);
     return true;
 #endif
+}
+
+// ── cloudflared, verificato (U6) ──
+
+bool devtools_cloudflared_asset(const char* json, size_t len, const char* want, char* url, size_t un, char sha[65]) {
+    if (un) url[0] = '\0';
+    sha[0] = '\0';
+    if (!json || !want || !want[0]) return false;
+    char e[96];
+    JsonVal* root = json_parse(json, len, e, sizeof(e));
+    if (!root) return false;
+    static const char pre[] = "https://github.com/cloudflare/cloudflared/releases/download/";
+    const JsonVal* as = root->type == JSON_OBJECT ? json_get(root, "assets") : NULL;
+    bool ok = false;
+    for (int i = 0; as && as->type == JSON_ARRAY && i < as->count && !ok; i++) {
+        const JsonVal* nm = json_get(&as->items[i], "name");
+        const JsonVal* u = json_get(&as->items[i], "browser_download_url");
+        const JsonVal* d = json_get(&as->items[i], "digest");
+        if (!nm || !u || !d || nm->type != JSON_STRING || u->type != JSON_STRING || d->type != JSON_STRING || strcmp(nm->str, want)) continue;
+        // solo un indirizzo del progetto, senza caratteri da shell: curl lo riceve come argomento
+        if (strncmp(u->str, pre, sizeof(pre) - 1) || u->len >= un || strspn(u->str, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:/.-_") != u->len) continue;
+        if (d->len != 71 || strncmp(d->str, "sha256:", 7)) continue;
+        bool hex = true;
+        for (int j = 0; j < 64 && hex; j++) { hex = isxdigit((unsigned char)d->str[7 + j]) != 0; sha[j] = (char)tolower((unsigned char)d->str[7 + j]); }
+        sha[64] = '\0';
+        if (!hex) { sha[0] = '\0'; continue; }
+        snprintf(url, un, "%s", u->str);
+        ok = true;
+    }
+    json_free(root);
+    return ok;
+}
+
+bool devtools_get_cloudflared(char* err, size_t en) {
+    err[0] = '\0';
+    const char* want =
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+        "cloudflared-windows-amd64.exe";
+#elif defined(__linux__) && defined(__x86_64__)
+        "cloudflared-linux-amd64";
+#elif defined(__linux__) && defined(__aarch64__)
+        "cloudflared-linux-arm64";
+#else
+        NULL;   // shortcut: macOS ha solo i .tgz; lì serve "brew install cloudflared"
+#endif
+    if (!want) { snprintf(err, en, "Install cloudflared (on macOS: brew install cloudflared), then share again"); return false; }
+    char dest[1024], dir[1024], tmp[1100], rj[1100], log[1100];
+    sv_cloudflared_local(dest, sizeof(dest));
+    snprintf(dir, sizeof(dir), "%s", dest);
+    char* sl = strrchr(dir, '/');
+#ifdef _WIN32
+    char* bs = strrchr(dir, '\\');
+    if (!sl || (bs && bs > sl)) sl = bs;
+#endif
+    if (!sl) { snprintf(err, en, "No folder for cloudflared"); return false; }
+    *sl = '\0';
+    for (char* c = dir + 1; ; c++) {                     // la cartella e quelle sopra (~/.local/share/segvault)
+        bool end = *c == '\0';
+        if (end || *c == '/' || *c == '\\') {
+            char keep = *c;
+            *c = '\0';
+#ifdef _WIN32
+            _mkdir(dir);
+#else
+            mkdir(dir, 0700);
+#endif
+            *c = keep;
+        }
+        if (end) break;
+    }
+    snprintf(tmp, sizeof(tmp), "%s.download", dest);
+    snprintf(rj, sizeof(rj), "%s.release.json", dest);
+    snprintf(log, sizeof(log), "%s.log", dest);
+    const char* ra[] = { "curl", "-fsSL", "--proto", "=https", "--retry", "2", "-o", rj,
+                         "https://api.github.com/repos/cloudflare/cloudflared/releases/latest", NULL };
+    char* json = NULL;
+    size_t jl = 0;
+    if (sites_run_wait(ra, dir, log, 120) == 0) {
+        FILE* f = fopen(rj, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (sz > 0 && sz < (4L << 20) && (json = malloc((size_t)sz + 1)) != NULL) {
+                jl = fread(json, 1, (size_t)sz, f);
+                json[jl] = '\0';
+            }
+            fclose(f);
+        }
+    }
+    remove(rj);
+    char url[400], sha[65];
+    bool found = json && devtools_cloudflared_asset(json, jl, want, url, sizeof(url), sha);
+    free(json);
+    if (!found) { snprintf(err, en, "The latest cloudflared release could not be read from GitHub (no internet, or curl missing)"); return false; }
+    const char* da[] = { "curl", "-fsSL", "--proto", "=https", "--retry", "2", "-o", tmp, url, NULL };
+    if (sites_run_wait(da, dir, log, 900) != 0) { remove(tmp); snprintf(err, en, "cloudflared could not be downloaded (see %.600s)", log); return false; }
+    if (!devtools_verify_file(tmp, sha, err, en)) return false;
+#ifdef _WIN32
+    remove(dest);                                        // rename non sostituisce un file su Windows
+#else
+    chmod(tmp, 0755);
+#endif
+    if (rename(tmp, dest) != 0) { remove(tmp); snprintf(err, en, "cloudflared could not be saved as %.600s", dest); return false; }
+    remove(log);
+    return true;
 }

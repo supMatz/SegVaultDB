@@ -8,6 +8,7 @@ SCOPO: processi dei progetti tenuti in vita dal server (vedi procs.h, P4.10).
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
   #include <windows.h>
@@ -380,4 +381,46 @@ void procs_free(ProcSup* s) {
     pm_unlock(&s->mx);
     pm_destroy(&s->mx);
     free(s);
+}
+
+static bool is_file(const char* p) { struct stat st; return stat(p, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG; }
+
+// U6: dove l'app scarica cloudflared per l'utente (niente diritti di amministratore)
+void sv_cloudflared_local(char* out, size_t n) {
+#ifdef _WIN32
+    const char* d = getenv("LOCALAPPDATA");
+    snprintf(out, n, "%s\\SegVault\\cloudflared.exe", d && d[0] ? d : ".");
+#else
+    const char* x = getenv("XDG_DATA_HOME"), *h = getenv("HOME");
+    if (x && x[0] == '/') snprintf(out, n, "%s/segvault/cloudflared", x);
+    else snprintf(out, n, "%s/.local/share/segvault/cloudflared", h && h[0] ? h : ".");
+#endif
+}
+
+bool sv_cloudflared_find(char* cf, size_t n) {
+    cf[0] = '\0';
+    const char* env = getenv("SEGVAULT_CLOUDFLARED");
+    if (env && env[0]) { if (is_file(env)) snprintf(cf, n, "%s", env); return cf[0] != '\0'; }
+#ifdef _WIN32
+    const char* exe_name = "cloudflared.exe";
+    char sep = ';';
+#else
+    const char* exe_name = "cloudflared";
+    char sep = ':';
+#endif
+    const char* path = getenv("PATH");
+    while (path && *path && !cf[0]) {
+        const char* e = strchr(path, sep);
+        size_t l = e ? (size_t)(e - path) : strlen(path);
+        char cand[1024];
+        snprintf(cand, sizeof(cand), "%.*s/%s", (int)(l < 900 ? l : 900), path, exe_name);
+        if (l && is_file(cand)) snprintf(cf, n, "%s", cand);
+        path = e ? e + 1 : NULL;
+    }
+    if (!cf[0]) {
+        char loc[1024];
+        sv_cloudflared_local(loc, sizeof(loc));
+        if (is_file(loc)) snprintf(cf, n, "%s", loc);
+    }
+    return cf[0] != '\0';
 }

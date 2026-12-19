@@ -319,6 +319,23 @@ static void php_names_load(ServerPanel* p) {
 
 SitesView* server_panel_sites(ServerPanel* p) { return p ? p->sites_view : NULL; }
 
+// U6: tunnel pubblico verso il sito nm ("" = chiuderlo); avvia il server se è fermo
+static void share_open(ServerPanel* p, const char* nm) {
+    char m[900], err[600];
+    if (nm[0] && !p->srv && !server_panel_start(p)) {
+        snprintf(m, sizeof(m), tr("The server did not start: %.700s"), p->error[0] ? p->error : tr("see the left column"));
+        sites_view_status(p->sites_view, m, true);
+        return;
+    }
+    if (p->srv && !sv_server_share(p->srv, nm, err, sizeof(err))) {
+        sites_view_status(p->sites_view, err, true);
+        return;
+    }
+    snprintf(p->share_site, sizeof(p->share_site), "%.63s", p->srv ? nm : "");
+    sites_view_share(p->sites_view, p->share_site, "");
+    sites_view_status(p->sites_view, tr(p->share_site[0] ? "Opening the tunnel: the public address appears on the card" : "Sharing stopped"), false);
+}
+
 // dopo sites_view_apply (creazione, versione di PHP, rimozione): cartella web, PHP e MySQL da accendere, server.ini
 // riletto, server riavviato se serve, siti riletti
 void server_panel_after_sites(ServerPanel* p) {
@@ -338,6 +355,7 @@ void server_panel_after_sites(ServerPanel* p) {
     if (changed) save_settings(p);
     if ((changed || ap.restart) && p->srv) { server_panel_stop(p); server_panel_start(p); }
     if (ap.rescan) php_names_load(p);                    // PHP appena scaricato: versioni e avviso da rileggere
+    if (ap.share[0]) share_open(p, ap.share);         // cloudflared appena scaricato
     sites_reload(p);
 }
 
@@ -759,7 +777,15 @@ bool server_panel_tick(ServerPanel* p, uint64_t now_ms) {
         if (p->srv && p->share_site[0]) {                // U6: l'indirizzo arriva da cloudflared dopo qualche secondo
             char u[200];
             sv_server_share_url(p->srv, u, sizeof(u));
-            if (sites_view_share(p->sites_view, p->share_site, u)) redraw = true;
+            if (sites_view_share(p->sites_view, p->share_site, u)) {
+                redraw = true;
+                if (u[0]) {                              // pronto da incollare: niente clic sulla scheda
+                    char m[300];
+                    platform_set_clipboard(p->win, u);
+                    snprintf(m, sizeof(m), tr("Public address copied: %.200s"), u);
+                    sites_view_status(p->sites_view, m, false);
+                }
+            }
         }
         if (now_ms - p->last_sites >= 3000 && !sites_view_modal(p->sites_view)) {   // cartelle nuove fatte fuori dall'app
             p->last_sites = now_ms;
@@ -1811,22 +1837,7 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
         p->tab = 0;
         p->log_scroll = 0;
         return VIEW_REDRAW;
-    case SA_SHARE: {                                     // U6: tunnel pubblico verso il sito ("" = chiuderlo)
-        char m[900], err[300];
-        if (a->arg[0] && !p->srv && !server_panel_start(p)) {
-            snprintf(m, sizeof(m), tr("The server did not start: %.700s"), p->error[0] ? p->error : tr("see the left column"));
-            sites_view_status(p->sites_view, m, true);
-            return VIEW_REDRAW;
-        }
-        if (p->srv && !sv_server_share(p->srv, a->arg, err, sizeof(err))) {
-            sites_view_status(p->sites_view, err, true);
-            return VIEW_REDRAW;
-        }
-        snprintf(p->share_site, sizeof(p->share_site), "%.63s", p->srv ? a->arg : "");
-        sites_view_share(p->sites_view, p->share_site, "");
-        sites_view_status(p->sites_view, tr(p->share_site[0] ? "Opening the tunnel: the public address appears on the card" : "Sharing stopped"), false);
-        return VIEW_REDRAW;
-    }
+    case SA_SHARE: share_open(p, a->arg); return VIEW_REDRAW;
     case SA_COPY: platform_set_clipboard(p->win, a->arg); return VIEW_REDRAW;
     case SA_APPLY: return VIEW_SITES_APPLY;
     case SA_REDRAW: return VIEW_REDRAW;

@@ -69,4 +69,12 @@ bool devtools_verify_file(const char* path, const char* sha, char* err, size_t e
 // consiglio del gestore di pacchetti. Lento: da un thread
 bool devtools_get_php(const char* exe_dir, const char* ver, char* err, size_t en);
 
+// U6: dall'API delle release di GitHub (releases/latest di cloudflare/cloudflared) l'asset want
+// ("cloudflared-linux-amd64"): indirizzo di download (solo github.com/cloudflare/cloudflared) e SHA-256 dal campo digest
+bool devtools_cloudflared_asset(const char* json, size_t len, const char* want, char* url, size_t un, char sha[65]);
+
+// scarica l'ultimo cloudflared per questo sistema in sv_cloudflared_local, verificato con lo SHA-256 pubblicato
+// (Linux x64/arm64, Windows x64; altrove false con il consiglio). Lento: da un thread
+bool devtools_get_cloudflared(char* err, size_t en);
+
 #endif

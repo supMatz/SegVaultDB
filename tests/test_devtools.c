@@ -1,6 +1,7 @@
 // Strumenti di sviluppo (src/app/devtools.c): versione dalla prima riga di --version, gestore di pacchetti da
 // os-release, comandi d'installazione, tabella delle pagine di download, ricerca nel PATH e prova di un programma vero.
 #include "src/app/devtools.h"
+#include "src/server/procs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,6 +133,42 @@ int main(void) {
     CHECK(!devtools_php_release(REL, strlen(REL), "7.0", zip, sizeof(zip), sha, full, sizeof(full)), "a missing version");
     CHECK(!devtools_php_release("<html>302</html>", 16, "8.4", zip, sizeof(zip), sha, full, sizeof(full)), "not JSON (a redirect page)");
     CHECK(!devtools_php_release(REL, strlen(REL), "8.4", zip, 10, sha, full, sizeof(full)), "a name that does not fit is refused");
+
+    // releases/latest di cloudflare/cloudflared (ridotto): asset giusto, digest sha256, solo indirizzi del progetto
+    static const char CF[] =
+        "{\"tag_name\":\"2026.12.2\",\"assets\":["
+        "{\"name\":\"cloudflared-linux-arm64\",\"browser_download_url\":\"https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-arm64\",\"digest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\"},"
+        "{\"name\":\"cloudflared-linux-amd64\",\"browser_download_url\":\"https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64\",\"digest\":\"sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"},"
+        "{\"name\":\"cloudflared-windows-amd64.exe\",\"browser_download_url\":\"https://evil.example/cloudflared.exe\",\"digest\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},"
+        "{\"name\":\"cloudflared-darwin-amd64.tgz\",\"browser_download_url\":\"https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/x;rm\",\"digest\":\"sha256:3333333333333333333333333333333333333333333333333333333333333333\"},"
+        "{\"name\":\"cloudflared-fips-linux-amd64\",\"browser_download_url\":\"https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-fips-linux-amd64\",\"digest\":\"md5:44\"}]}";
+    char cu[400];
+    CHECK(devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-linux-amd64", cu, sizeof(cu), sha) &&
+          !strcmp(cu, "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64") &&
+          !strcmp(sha, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"), "cloudflared amd64: %s %s", cu, sha);
+    CHECK(devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-linux-arm64", cu, sizeof(cu), sha) && !strncmp(sha, "1111", 4), "arm64");
+    CHECK(!devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-windows-amd64.exe", cu, sizeof(cu), sha) && !cu[0] && !sha[0], "another host is refused");
+    CHECK(!devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-darwin-amd64.tgz", cu, sizeof(cu), sha), "shell characters are refused");
+    CHECK(!devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-fips-linux-amd64", cu, sizeof(cu), sha), "no sha256 digest");
+    CHECK(!devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-linux-amd64", cu, 20, sha), "an address that does not fit is refused");
+    CHECK(!devtools_cloudflared_asset("{\"message\":\"API rate limit exceeded\"}", 38, "cloudflared-linux-amd64", cu, sizeof(cu), sha), "rate limited");
+
+    // la copia scaricata dall'app si trova anche senza PATH
+    char xdg[1100], loc[1200], cf[1200];
+    CHECK(getcwd(cwd, sizeof(cwd)) != NULL, "cwd");
+    snprintf(xdg, sizeof(xdg), "%s/xdg", cwd);
+    char* save_path = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+    unsetenv("SEGVAULT_CLOUDFLARED");
+    setenv("XDG_DATA_HOME", xdg, 1);
+    setenv("PATH", "/nonexistent", 1);
+    sv_cloudflared_local(loc, sizeof(loc));
+    CHECK(!strcmp(loc + strlen(cwd), "/xdg/segvault/cloudflared"), "local path: %s", loc);
+    CHECK(!sv_cloudflared_find(cf, sizeof(cf)) && !cf[0], "not downloaded yet");
+    mkdir("xdg", 0700); mkdir("xdg/segvault", 0700);
+    put("xdg/segvault/cloudflared", "#!/bin/sh\n", 0755);
+    CHECK(sv_cloudflared_find(cf, sizeof(cf)) && !strcmp(cf, loc), "downloaded copy found: %s", cf);
+    if (save_path) { setenv("PATH", save_path, 1); free(save_path); }
+    unsetenv("XDG_DATA_HOME");
 
     // SHA-256 di un file e un download alterato
     put("dl.zip", "abc", 0644);

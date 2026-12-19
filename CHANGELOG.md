@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Condividere un sito su Internet è più semplice: se cloudflared manca, «Condividi» lo scarica da solo la prima volta
+  (ultima release ufficiale di GitHub, verificata con lo SHA-256 pubblicato, in `~/.local/share/segvault` o
+  `%LOCALAPPDATA%\SegVault`, senza diritti di amministratore) e apre il tunnel; l'indirizzo pubblico va subito negli
+  appunti. Su macOS resta `brew install cloudflared`.
 - Procedura «Nuovo sito»: ogni modello ha la sua icona (pagina, `</>`, cartella, terminale, matita, livelli, graffe,
   moduli), disegnata dal tema e accesa sul modello scelto.
 - Il bordo della barra laterale del pannello Server si afferra senza mirare al pixel: la fascia è di 12 px (quasi tutta

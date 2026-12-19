@@ -29,4 +29,8 @@ bool procs_stop(ProcSup* p, const char* key);
 // ferma tutti i processi (e i loro figli) e libera
 void procs_free(ProcSup* p);
 
+// cloudflared: SEGVAULT_CLOUDFLARED, poi il PATH, poi la copia scaricata dall'app (sv_cloudflared_local); false se manca
+bool      sv_cloudflared_find(char* out, size_t n);
+void      sv_cloudflared_local(char* out, size_t n);   // ~/.local/share/segvault/cloudflared, %LOCALAPPDATA%\SegVault\cloudflared.exe
+
 #endif

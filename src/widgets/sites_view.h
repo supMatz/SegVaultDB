@@ -38,6 +38,7 @@ typedef struct {                       // cosa il pannello deve fare dopo sites_
     bool php_on, mysql_on;             // da accendere
     char web_dir[1024];                // cartella web da impostare ("" = invariata)
     bool rescan;                       // PHP appena scaricato: rileggere le versioni installate
+    char share[64];                    // cloudflared appena scaricato: il sito da condividere ("" = nessuno)
 } SitesApplied;
 
 SitesView*  sites_view_create(PlatformWindow* win);
