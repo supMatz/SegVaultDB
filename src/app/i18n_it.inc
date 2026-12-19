@@ -300,6 +300,8 @@
 { "All settings restored to their defaults", "Tutte le impostazioni riportate ai valori predefiniti" },
 { "Documentation opened in the browser", "Documentazione aperta nel browser" },
 { "Cannot open the browser: the address is in the clipboard", "Impossibile aprire il browser: l'indirizzo \xc3\xa8 negli appunti" },
+{ "Confirm", "Conferma" },
+{ "Refresh", "Aggiorna" },
 { "Run", "Esegui" },
 { "Format", "Formatta" },
 { "Fmt", "Form" },

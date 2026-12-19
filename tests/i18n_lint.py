@@ -23,6 +23,8 @@ SAME = {"SegVault", "SQL", "UTF-8", "PK", "FK", "PHP", "MySQL", "Redis", "HTTP",
         "Laragon", "UniServerZ", "Mailpit", "phpMyAdmin", "Adminer", "WordPress", "Laravel", "Node", "null", "true", "false",
         "DEFAULT", "MMMMMMMMMM", "admin", "UML", "ER"}
 
+# arrays of texts that are passed to tr() by index
+TR_ARRAYS = ("icon_names",)
 LIT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
@@ -160,6 +162,10 @@ def main():
                 if name in RAW_DRAW:
                     missing.append((path, src.count("\n", 0, pos) + 1, "not inside tr()", text))
                 elif text not in keys:
+                    missing.append((path, src.count("\n", 0, pos) + 1, "no Italian entry", text))
+        for m in re.finditer(r"\b(?:%s)\s*\[\s*\]\s*=\s*\{" % "|".join(TR_ARRAYS), src):
+            for pos, text in literals(src, m.end(), src.find("}", m.end())):
+                if wants(text) and text not in keys:
                     missing.append((path, src.count("\n", 0, pos) + 1, "no Italian entry", text))
     seen = set()
     for path, line, why, text in missing:

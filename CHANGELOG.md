@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- I lettori di schermo leggono in italiano anche i pulsanti a icona «Conferma» e «Aggiorna» (prima in inglese);
+  `tests/i18n_lint.py` controlla anche l'elenco dei nomi delle icone.
 - `GROUP BY` su un join di due tabelle legge a blocchi e a passate come il join semplice, verso il client e nelle
   tabelle derivate: con 1,5 M × 1,5 M righe il picco di memoria scende da +481 a +305 MB.
 - `ALTER TABLE` con una sola operazione lascia passare le letture di altre tabelle mentre copia le righe: con
