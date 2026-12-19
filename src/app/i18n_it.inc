@@ -860,3 +860,8 @@
 { "Sharing stopped", "Condivisione chiusa" },
 { "%.200s is in the clipboard: anyone with it can open this site", "%.200s \xc3\xa8 negli appunti: chiunque lo abbia pu\xc3\xb2 aprire questo sito" },
 { "runs a command", "esegue un comando" },
+{ "Connection", "Connessione" },
+{ "Access", "Accesso" },
+{ "API and database", "API e database" },
+{ "Websites", "Siti web" },
+{ "General", "Generale" },

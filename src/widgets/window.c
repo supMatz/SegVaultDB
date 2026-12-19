@@ -2828,6 +2828,10 @@ void app_window_set_data_dir(AppWindow* app, const char* dir) {
             else if (!strncmp(line, "modified=", 9)) modified = atoi(line + 9);
             else if (!strncmp(line, "font=", 5) && !have_settings) tb->font_size = SV_CLAMP(atoi(line + 5), 10, 28);
             else if (!strncmp(line, "sidebar=", 8)) { app->sidebar_w = atoi(line + 8); layout_widgets(app); }
+            else if (!strncmp(line, "server_side=", 12)) {
+                int sw = 0, closed = 0;
+                if (sscanf(line + 12, "%d,%d", &sw, &closed) >= 1) server_panel_set_layout(app->server, sw, closed);
+            }
             else if (!strncmp(line, "theme=", 6) && !have_settings) {
                 int ti = theme_find(line + 6);
                 if (ti >= 0) set_theme(app, ti, false);
@@ -2927,8 +2931,10 @@ void app_window_save_session(AppWindow* app) {
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     FILE* f = fopen(tmp, "wb" SV_FE);
     if (!f) return;
-    fprintf(f, "file=%s\ncursor=%d\nmodified=%d\nfont=%d\ntheme=%s\nsidebar=%d\n",
+    int side_w, closed;
+    server_panel_get_layout(app->server, &side_w, &closed);
+    fprintf(f, "file=%s\ncursor=%d\nmodified=%d\nfont=%d\ntheme=%s\nsidebar=%d\nserver_side=%d,%d\n",
             app->file_path, app->editor->cursor_pos, app->modified ? 1 : 0, app->editor->font_size,
-            theme_get(theme_current())->name, app->sidebar_w);
+            theme_get(theme_current())->name, app->sidebar_w, side_w, closed);
     sv_fclose_replace(f, tmp, path);
 }

@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Barra laterale del pannello Server più comoda: più larga (340 px), ridimensionabile trascinandone il bordo e divisa
+  in cinque gruppi richiudibili (Connessione, Accesso, API e database, Siti web, Generale); larghezza e gruppi chiusi
+  restano in `session.ini`. Corretto il campo porta che, scorrendo, si disegnava sopra l'intestazione «SERVER».
 - Condivisione di un sito su Internet dalla sua scheda (U6): nel menu «…» del sito «Condividi su Internet» apre un
   tunnel cloudflared (lo stesso di `--share`) a server avviato, senza riavviarlo; la scheda mostra «Apertura del
   tunnel…» e poi il chip «Pubblico», che copia l'indirizzo trycloudflare.com con un clic. «Smetti di condividere»

@@ -162,12 +162,14 @@ ViewAction start_screen_event(StartScreen* s, const sEvent* evt) {
 #define SP_HEADER_H   38          // intestazioni "SERVER" e "REQUESTS" (come EXPLORER / RESULTS)
 #define SP_FOOTER_H   26
 #define SP_ROW_H      26          // righe del registro
-#define SP_SIDEBAR_W  296
+#define SP_SIDEBAR_W  340         // predefinita; il bordo si trascina (side_w)
+#define SP_SIDEBAR_MIN 260
+#define SP_SIDE_GROUPS 5          // gruppi della sidebar che si aprono e chiudono
 
 enum {
     HIT_COPY_URL, HIT_COPY_LAN, HIT_PORT_MINUS, HIT_PORT_PLUS, HIT_ACCESS_LOCAL, HIT_ACCESS_LAN,
     HIT_TOKEN_OFF, HIT_TOKEN_ON, HIT_COPY_TOKEN, HIT_NEW_TOKEN, HIT_COPY_ROOTPW, HIT_CORS_OFF, HIT_CORS_ON, HIT_TIME_MINUS,
-    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_BROWSE_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_MAIL0, HIT_MAIL_LAST = HIT_MAIL0 + 4, HIT_COUNT
+    HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_BROWSE_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_MAIL0, HIT_MAIL_LAST = HIT_MAIL0 + 4, HIT_GROUP0, HIT_GROUP_LAST = HIT_GROUP0 + SP_SIDE_GROUPS - 1, HIT_COUNT
 };
 
 enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY, ACT_ADMIN };
@@ -200,6 +202,10 @@ struct ServerPanel {
     Rect            side_view;       // parte visibile della colonna delle opzioni (scorre con la rotella)
     int             side_scroll;     // pixel scorsi
     int             side_content;    // altezza del contenuto
+    int             side_w;          // larghezza scelta trascinando il bordo (0 = predefinita); salvata nella sessione
+    int             side_cur;        // larghezza dell'ultimo disegno (dove sta il bordo)
+    unsigned        side_closed;     // gruppi chiusi (bit per gruppo), salvati nella sessione
+    bool            side_drag, side_hover;
     uint64_t        last_poll;
     int             last_uptime;
     LineEdit*       port_edit;
@@ -819,6 +825,22 @@ static void segmented(ServerPanel* p, int id0, Rect r, const char* a, const char
 }
 
 // [−] valore [+]
+static bool rect_inside(Rect a, Rect b) {
+    return a.y >= b.y && a.y + a.h <= b.y + b.h;
+}
+
+// campo vero (LineEdit) nella sidebar: si disegna solo se sta tutto nella parte visibile, perché il suo clip
+// sostituisce quello della sidebar; a metà sotto l'intestazione resta la sua cornice con il testo
+static void side_field(ServerPanel* p, Widget* f, Rect v, const char* text) {
+    PlatformWindow* win = p->win;
+    f->bounds = v;
+    f->visible = rect_inside(v, p->side_view);
+    if (f->visible) { widget_draw(f, win); platform_set_clip(win, p->side_view); return; }
+    ui_round_box(win, v, TH_EDITOR_BG, TH_BORDER, 6);
+    platform_draw_text_ex(win, text, -1, (Point){v.x + 8, ui_text_y(win, v, TH_FONT_SMALL + 1, FONT_MONO)}, TH_TEXT,
+                          TH_FONT_SMALL + 1, FONT_MONO);
+}
+
 static void stepper(ServerPanel* p, int id_minus, int id_plus, Rect r, const char* value, Widget* field) {
     PlatformWindow* win = p->win;
     Rect m = { r.x, r.y, r.h, r.h }, pl = { r.x + r.w - r.h, r.y, r.h, r.h };
@@ -831,7 +853,7 @@ static void stepper(ServerPanel* p, int id_minus, int id_plus, Rect r, const cha
         text_center(win, b, k ? "+" : "\xe2\x88\x92", TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
     }
     Rect v = { m.x + m.w + 4, r.y, r.w - 2 * r.h - 8, r.h };
-    if (field) { field->bounds = v; field->visible = true; widget_draw(field, win); }
+    if (field) side_field(p, field, v, value);
     else {
         ui_round_box(win, v, TH_EDITOR_BG, TH_BORDER, 6);
         text_center(win, v, value, TH_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
@@ -842,6 +864,42 @@ static void stepper(ServerPanel* p, int id_minus, int id_plus, Rect r, const cha
 static int section_label(PlatformWindow* win, const char* t, int x, int y) {
     platform_draw_text_ex(win, tr(t), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     return y + platform_text_height(win, TH_FONT_SMALL, FONT_UI_BOLD) + 6;
+}
+
+// gruppo della sidebar che si apre e chiude con un clic (come le cartelle dell'explorer); true se aperto
+static bool side_group(ServerPanel* p, int g, const char* t, int SW, int* y) {
+    PlatformWindow* win = p->win;
+    Rect r = { 6, *y, SW - 13, 28 };
+    bool open = !(p->side_closed & (1u << g));
+    p->hit[HIT_GROUP0 + g] = r;
+    if (in_rect(r, p->mx, p->my) && in_rect(p->side_view, p->mx, p->my)) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
+    ui_icon_chevron(win, 18, r.y + r.h / 2, 12, open ? CHEVRON_DOWN : CHEVRON_RIGHT, TH_TEXT_MUTED);
+    platform_draw_text_ex(win, tr(t), -1, (Point){30, ui_text_y(win, r, TH_FONT_SMALL + 1, FONT_UI_BOLD)}, TH_TEXT,
+                          TH_FONT_SMALL + 1, FONT_UI_BOLD);
+    *y += r.h + (open ? 6 : 4);
+    return open;
+}
+
+// linea del ramo aperto, sotto la freccia del gruppo
+static void group_guide(PlatformWindow* win, int y0, int y1) {
+    if (y1 - y0 > 16) platform_fill_rect(win, (Rect){18, y0 - 2, 1, y1 - y0 - 12}, TH_BORDER);
+}
+
+static int sidebar_width(ServerPanel* p, int W) {
+    int def = W >= 900 ? SP_SIDEBAR_W : SV_MAX(SP_SIDEBAR_MIN, W * 34 / 100);
+    int max = SV_MAX(SP_SIDEBAR_MIN, W - 360);              // il registro resta leggibile
+    return SV_CLAMP(p->side_w > 0 ? p->side_w : def, SP_SIDEBAR_MIN, max);
+}
+
+void server_panel_get_layout(ServerPanel* p, int* side_w, int* closed) {
+    *side_w = p ? p->side_w : 0;
+    *closed = p ? (int)p->side_closed : 0;
+}
+
+void server_panel_set_layout(ServerPanel* p, int side_w, int closed) {
+    if (!p) return;
+    p->side_w = side_w > 0 ? side_w : 0;
+    p->side_closed = (unsigned)closed & ((1u << SP_SIDE_GROUPS) - 1);
 }
 
 static void format_uptime(double s, char* out, size_t n) {
@@ -934,10 +992,6 @@ static void draw_toolbar(ServerPanel* p, int W) {
     }
 }
 
-static bool rect_inside(Rect a, Rect b) {
-    return a.y >= b.y && a.y + a.h <= b.y + b.h;
-}
-
 // un punto della colonna delle opzioni nascosto dallo scorrimento (sotto l'intestazione o il piè di pagina)
 static bool side_hidden(const ServerPanel* p, int x, int y) {
     return x < p->side_view.x + p->side_view.w && !in_rect(p->side_view, x, y);
@@ -955,252 +1009,272 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
     p->side_scroll = SV_CLAMP(p->side_scroll, 0, SV_MAX(0, p->side_content - p->side_view.h));
     platform_set_clip(win, p->side_view);
 
-    int x = 18, w = SW - 36, y0 = top + SP_HEADER_H + 4, y = y0 - p->side_scroll;
-    char buf[64];
+    int x = 32, w = SW - 50, y0 = top + SP_HEADER_H + 4, y = y0 - p->side_scroll;
+    char buf[64], lb[200];
+    // i campi si mostrano solo se il loro gruppo è aperto (li riaccende il disegno)
+    if (p->port_edit) p->port_edit->base.visible = false;
+    if (p->web_edit) p->web_edit->base.visible = false;
     bool running = p->srv != NULL;
 
-    // indirizzi
-    y = section_label(win, "ADDRESS", x, y);
-    if (running) {
-        int cw = link_w(p, "Copy");
-        ui_text_clipped(win, p->url, x, y + 4, w - cw - 4, TH_ACCENT_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
-        link_btn(p, HIT_COPY_URL, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
-        y += 26;
-        if (p->lan_url[0]) {
-            ui_text_clipped(win, p->lan_url, x, y + 4, w - cw - 4, TH_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
-            link_btn(p, HIT_COPY_LAN, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
-            y += 26;
-        }
-        if (p->mysql_addr[0]) {
-            ui_text_clipped(win, p->mysql_addr, x, y + 4, w - cw - 4, TH_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
-            link_btn(p, HIT_COPY_MYSQL, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
-            y += 26;
-        }
-        if (p->error[0])                                // un servizio che non è partito
-            y += text_wrap(win, p->error, x, y + 4, w, TH_ERROR_TEXT, TH_FONT_SMALL + 1) + 2;
-    } else {
-        y += text_wrap(win, p->error[0] ? p->error : "Not running. Press F5 or Start server.", x, y + 4, w,
-                       p->error[0] ? TH_ERROR_TEXT : TH_TEXT_FAINT, TH_FONT_SMALL + 1) + 2;
-    }
-    if (p->error[0] && p->fix_port) {                   // P4.22: la porta occupata si cambia con un clic
-        char lb[48];
-        snprintf(lb, sizeof(lb), tr("Use port %d instead"), p->fix_port);
-        link_btn(p, HIT_USE_PORT, (Rect){x - 8, y + 2, link_w(p, lb), 24}, lb, true);
-        if (p->fix_pid) {                               // la tiene un SegVault aperto prima (un'altra finestra, un server)
-            char sb[64];
-            snprintf(sb, sizeof(sb), "%s", tr("Stop the other SegVault"));
-            link_btn(p, HIT_STOP_OTHER, (Rect){x - 8 + link_w(p, lb) + 4, y + 2, link_w(p, sb), 24}, sb, true);
-        }
-        y += 28;
-    }
-    y += 14;
-
-    // opzioni
-    y = section_label(win, "PORT", x, y);
-    snprintf(buf, sizeof(buf), "%d", g_settings.server_port);
-    if (p->port_edit && !line_edit_focused(p->port_edit) && strcmp(p->port_edit->text, buf)) line_edit_set_text(p->port_edit, buf);
-    stepper(p, HIT_PORT_MINUS, HIT_PORT_PLUS, (Rect){x, y, SV_MIN(w, 170), 28}, buf, p->port_edit ? (Widget*)p->port_edit : NULL);
-    y += 28 + 16;
-
-    y = section_label(win, "REACHABLE FROM", x, y);
-    segmented(p, HIT_ACCESS_LOCAL, (Rect){x, y, w, 28}, "This computer", "Local network", g_settings.server_lan ? 1 : 0, true);
-    y += 28 + 16;
-
-    y = section_label(win, "TOKEN", x, y);
-    bool forced = g_settings.server_lan || g_settings.server_cors;
-    segmented(p, HIT_TOKEN_OFF, (Rect){x, y, w, 28}, "Off", forced ? "Required (forced)" : "Required", token_required() ? 1 : 0, !forced);
-    y += 28 + 4;
-    if (token_required() && p->token[0]) {
-        int cw = link_w(p, "Copy"), nw2 = link_w(p, "New");
-        char shown[40];
-        snprintf(shown, sizeof(shown), "%.10s\xe2\x80\xa6", p->token);
-        ui_text_clipped(win, shown, x, y + 5, w - cw - nw2 - 8, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
-        link_btn(p, HIT_COPY_TOKEN, (Rect){x + w - cw - nw2 - 2, y, cw, 24}, "Copy", true);
-        link_btn(p, HIT_NEW_TOKEN, (Rect){x + w - nw2, y, nw2, 24}, "New", true);
-        y += 26;
-    }
-    y += 12;
-
-    if (p->root_pw[0] && !token_required() && !g_settings.server_users) {   // P4.21
-        y = section_label(win, "ROOT PASSWORD", x, y);
-        int cw = link_w(p, "Copy");
-        char shown[40];
-        snprintf(shown, sizeof(shown), "%.4s\xe2\x80\xa6", p->root_pw);
-        ui_text_clipped(win, shown, x, y + 5, w - cw - 4, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
-        link_btn(p, HIT_COPY_ROOTPW, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
-        y += 26;
-        y += text_wrap(win, "For MySQL clients and apps (user root). Your own account on this computer logs in without it "
-                            "where the system can tell (Unix socket; local TCP on Linux).", x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
-        y += 12;
-    }
-    y = section_label(win, "USER LOGIN", x, y);
-    segmented(p, HIT_USERS_OFF, (Rect){x, y, w, 28}, "Off", "Required", g_settings.server_users ? 1 : 0, true);
-    y += 28 + 4;
-    if (g_settings.server_users) {
-        int nu = 0;
-        if (!running) { DbUserInfo tmp[1]; nu = db_list_users(tmp, 1); }
-        y += text_wrap(win, running || nu ? "Apps send user:password (HTTP Basic); the token, if set, still gives full access."
-                                          : "No users yet: create them in Settings \xe2\x80\xba Users & permissions.",
-                       x, y + 2, w, running || nu ? TH_TEXT_FAINT : TH_WARNING, TH_FONT_SMALL) + 2;
-    }
-    y += 12;
-
-    y = section_label(win, "MYSQL PROTOCOL", x, y);
-    char lb[200];
-    snprintf(lb, sizeof(lb), tr("Port %d"), g_settings.server_mysql_port);
-    segmented(p, HIT_MYSQL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mysql ? 1 : 0, true);
-    y += 28 + 4;
-    if (g_settings.server_mysql) {
-        snprintf(lb, sizeof(lb), tr("PHP, Python, Java and the mysql client connect as to MySQL: host 127.0.0.1, port %d, "
-                 "a user from Users & permissions (or root with the token as password)."), g_settings.server_mysql_port);
-        y += text_wrap(win, lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
-    }
-    y += 12;
-
-    y = section_label(win, "WEB APPS (CORS)", x, y);
-    segmented(p, HIT_CORS_OFF, (Rect){x, y, w, 28}, "Same origin", "Any origin", g_settings.server_cors ? 1 : 0, true);
-    y += 28 + 16;
-
-    y = section_label(win, "TIME LIMIT", x, y);
-    if (g_settings.server_timeout) snprintf(buf, sizeof(buf), "%d s", g_settings.server_timeout);
-    else snprintf(buf, sizeof(buf), "none");
-    stepper(p, HIT_TIME_MINUS, HIT_TIME_PLUS, (Rect){x, y, SV_MIN(w, 170), 28}, buf, NULL);
-    y += 28 + 16;
-
-    // sito servito insieme all'API (stessa origine: niente CORS), come la htdocs di XAMPP
-    y = section_label(win, "WEB FOLDER", x, y);
-    int bw = link_w(p, "Browse\xe2\x80\xa6");
-    link_btn(p, HIT_BROWSE_WEB, (Rect){x + w - bw, y + 2, bw, 24}, "Browse\xe2\x80\xa6", true);
-    if (p->web_edit) {
-        p->web_edit->base.bounds = (Rect){x, y, w - bw - 4, 28};
-        p->web_edit->base.visible = true;
-        widget_draw((Widget*)p->web_edit, win);
-    }
-    y += 28 + 4;
-    if (p->web_dir[0]) {
-        int ow = link_w(p, "Open site"), cw2 = link_w(p, "Clear");
+    if (side_group(p, 0, "Connection", SW, &y)) {
+        int gy = y;
+        // indirizzi
+        y = section_label(win, "ADDRESS", x, y);
         if (running) {
-            link_btn(p, HIT_OPEN_SITE, (Rect){x - 8, y, ow, 24}, "Open site", true);
-            ui_text_clipped(win, p->site_url, x + ow, y + 5, w - ow - cw2 - 8, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
-        } else platform_draw_text_ex(win, tr("Served at / when running"), -1, (Point){x, y + 5}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
-        link_btn(p, HIT_CLEAR_WEB, (Rect){x + w - cw2, y, cw2, 24}, "Clear", true);
-        y += 26;
-    } else {
-        platform_draw_text_ex(win, tr("Enter a folder to serve a website"), -1, (Point){x, y + 3}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
-        y += 22;
-    }
-    y += 12;
-
-    // PHP nella cartella web (come Apache + PHP di XAMPP)
-    y = section_label(win, "PHP", x, y);
-    segmented(p, HIT_PHP_OFF, (Rect){x, y, w, 28}, "Off", "Run .php files", g_settings.server_php ? 1 : 0, true);
-    y += 28 + 4;
-    if (g_settings.server_php) {
-        char msg[800];
-        if (running && p->php_desc[0])
-            snprintf(msg, sizeof(msg), "%s. Pretty URLs go to index.php; PHP warnings appear in the request log.%s", p->php_desc,
-                     g_settings.server_mysql ? "" : tr(" Turn the MySQL protocol on so scripts reach the database (mysqli, PDO)."));
-        else
-            snprintf(msg, sizeof(msg), "php-cgi is looked for in a php folder next to SegVault, the PATH, C:\\xampp\\php "
-                     "(or set php_cgi=PATH in server.ini).%s", g_settings.server_mysql ? "" : tr(" Scripts reach the database through the MySQL protocol."));
-        y += text_wrap(win, msg, x, y + 2, w, !g_settings.server_mysql && running ? TH_WARNING : TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
-        int ew = link_w(p, "Edit php.ini");
-        link_btn(p, HIT_EDIT_PHPINI, (Rect){x - 8, y, ew, 24}, "Edit php.ini", true);
-        y += 26;
-    }
-    y += 12;
-
-    // siti per cartella (www/blog -> blog.localhost) e cruscotto
-    if (p->web_dir[0] || p->n_sites) {
-        char msg[300];
-        snprintf(msg, sizeof(msg), "Every folder of the web folder is a site: http://NAME.localhost:%d (Laravel: its public/). "
-                 "Dev servers: site.NAME=http://127.0.0.1:5173 in server.ini.", g_settings.server_port);
-        y += text_wrap(win, msg, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
-        if (running) {
-            int dw = link_w(p, "All sites");
-            link_btn(p, HIT_OPEN_DASH, (Rect){x - 8, y, dw, 24}, "All sites", true);
+            int cw = link_w(p, "Copy");
+            ui_text_clipped(win, p->url, x, y + 4, w - cw - 4, TH_ACCENT_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
+            link_btn(p, HIT_COPY_URL, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
             y += 26;
-        }
-        y += 12;
-    }
-
-    // HTTPS con la CA locale (come Laragon / mkcert)
-    y = section_label(win, "HTTPS", x, y);
-    snprintf(lb, sizeof(lb), tr("Port %d + HTTP/2"), g_settings.server_https_port);
-    segmented(p, HIT_HTTPS_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_https ? 1 : 0, true);
-    y += 28 + 4;
-    if (g_settings.server_https) {
-        int tw = link_w(p, "Trust certificate");
-        if (running && p->https_url[0]) {
-            int ow = link_w(p, "Open");
-            link_btn(p, HIT_OPEN_HTTPS, (Rect){x - 8, y, ow, 24}, "Open", true);
-            ui_text_clipped(win, p->https_url, x + ow - 4, y + 5, w - ow - tw - 4, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
-        }
-        link_btn(p, HIT_TRUST_CA, (Rect){x + w - tw, y, tw, 24}, "Trust certificate", true);
-        y += 26;
-        snprintf(lb, sizeof(lb), "Every site also answers on https://NAME.localhost:%d with a certificate from a local authority "
-                 "(DATA/certs/ca.crt). Trust it once and browsers open the sites without warnings.", g_settings.server_https_port);
-        y += text_wrap(win, p->trust_msg[0] ? p->trust_msg : lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
-    }
-    y += 12;
-
-    // cattura delle email (come Mailpit)
-    y = section_label(win, "MAIL CATCHER", x, y);
-    snprintf(lb, sizeof(lb), tr("SMTP port %d"), g_settings.server_mail_port);
-    segmented(p, HIT_MAIL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mail ? 1 : 0, true);
-    y += 28 + 4;
-    if (g_settings.server_mail) {
-        if (running && p->mail_url[0]) {
-            char lbl[48];
-            snprintf(lbl, sizeof(lbl), tr("Open inbox (%d)"), p->mail_count);
-            int mw = link_w(p, lbl);
-            link_btn(p, HIT_OPEN_MAIL, (Rect){x - 8, y, mw, 24}, lbl, true);
-            y += 26;
-            // gli ultimi messaggi: un clic apre quello nella pagina della posta
-            for (int i = 0; i < p->n_mail_last; i++) {
-                const SvMailItem* m = &p->mail_last[i];
-                Rect r = {x - 8, y, w + 8, 22};
-                p->hit[HIT_MAIL0 + i] = r;
-                if (in_rect(r, p->mx, p->my)) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
-                int sx = x;
-                if (m->site[0]) {
-                    char st[72];
-                    snprintf(st, sizeof(st), "[%s]", m->site);
-                    ui_text_clipped(win, st, sx, y + 4, w / 3, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
-                    sx += platform_measure_text_ex(win, st, -1, TH_FONT_SMALL, FONT_UI) + 6;
-                    if (sx > x + w / 3 + 6) sx = x + w / 3 + 6;
-                }
-                ui_text_clipped(win, m->subject[0] ? m->subject : tr("(no subject)"), sx, y + 4, x + w - sx, TH_TEXT_MUTED,
-                                TH_FONT_SMALL, FONT_UI);
-                y += 22;
+            if (p->lan_url[0]) {
+                ui_text_clipped(win, p->lan_url, x, y + 4, w - cw - 4, TH_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
+                link_btn(p, HIT_COPY_LAN, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
+                y += 26;
             }
-            for (int i = p->n_mail_last; i < 5; i++) p->hit[HIT_MAIL0 + i] = (Rect){0, 0, 0, 0};
-            y += 4;
+            if (p->mysql_addr[0]) {
+                ui_text_clipped(win, p->mysql_addr, x, y + 4, w - cw - 4, TH_TEXT, TH_FONT_SMALL + 1, FONT_MONO);
+                link_btn(p, HIT_COPY_MYSQL, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
+                y += 26;
+            }
+            if (p->error[0])                                // un servizio che non è partito
+                y += text_wrap(win, p->error, x, y + 4, w, TH_ERROR_TEXT, TH_FONT_SMALL + 1) + 2;
+        } else {
+            y += text_wrap(win, p->error[0] ? p->error : "Not running. Press F5 or Start server.", x, y + 4, w,
+                           p->error[0] ? TH_ERROR_TEXT : TH_TEXT_FAINT, TH_FONT_SMALL + 1) + 2;
         }
-        snprintf(lb, sizeof(lb), tr("Apps send mail to 127.0.0.1:%d (any user and password, no TLS); PHP mail() goes there by itself. "
-                 "Nothing leaves this computer."), g_settings.server_mail_port);
-        y += text_wrap(win, lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+        if (p->error[0] && p->fix_port) {                   // P4.22: la porta occupata si cambia con un clic
+            char ub[48];
+            snprintf(ub, sizeof(ub), tr("Use port %d instead"), p->fix_port);
+            link_btn(p, HIT_USE_PORT, (Rect){x - 8, y + 2, link_w(p, ub), 24}, ub, true);
+            if (p->fix_pid) {                               // la tiene un SegVault aperto prima (un'altra finestra, un server)
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%s", tr("Stop the other SegVault"));
+                link_btn(p, HIT_STOP_OTHER, (Rect){x - 8 + link_w(p, ub) + 4, y + 2, link_w(p, sb), 24}, sb, true);
+            }
+            y += 28;
+        }
+        y += 14;
+
+        // opzioni
+        y = section_label(win, "PORT", x, y);
+        snprintf(buf, sizeof(buf), "%d", g_settings.server_port);
+        if (p->port_edit && !line_edit_focused(p->port_edit) && strcmp(p->port_edit->text, buf)) line_edit_set_text(p->port_edit, buf);
+        stepper(p, HIT_PORT_MINUS, HIT_PORT_PLUS, (Rect){x, y, SV_MIN(w, 170), 28}, buf, p->port_edit ? (Widget*)p->port_edit : NULL);
+        y += 28 + 16;
+
+        y = section_label(win, "REACHABLE FROM", x, y);
+        segmented(p, HIT_ACCESS_LOCAL, (Rect){x, y, w, 28}, "This computer", "Local network", g_settings.server_lan ? 1 : 0, true);
+        y += 28 + 16;
+        group_guide(win, gy, y);
     }
-    y += 12;
 
-    // avvio con il computer: l'app parte nell'area di notifica con il server acceso
-    y = section_label(win, "START WITH THE COMPUTER", x, y);
-    bool auto_on = platform_autostart_get();
-    segmented(p, HIT_AUTO_OFF, (Rect){x, y, w, 28}, "Off", "In the tray", auto_on ? 1 : 0, true);
-    y += 28 + 4;
-    y += text_wrap(win, auto_on ? "At login SegVault starts hidden in the notification area with the server on (same data folder)."
-                                : "Start SegVault at login, hidden in the notification area, with the server on.",
-                   x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
-    y += 12;
+    if (side_group(p, 1, "Access", SW, &y)) {
+        int gy = y;
+        y = section_label(win, "TOKEN", x, y);
+        bool forced = g_settings.server_lan || g_settings.server_cors;
+        segmented(p, HIT_TOKEN_OFF, (Rect){x, y, w, 28}, "Off", forced ? "Required (forced)" : "Required", token_required() ? 1 : 0, !forced);
+        y += 28 + 4;
+        if (token_required() && p->token[0]) {
+            int cw = link_w(p, "Copy"), nw2 = link_w(p, "New");
+            char shown[40];
+            snprintf(shown, sizeof(shown), "%.10s\xe2\x80\xa6", p->token);
+            ui_text_clipped(win, shown, x, y + 5, w - cw - nw2 - 8, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
+            link_btn(p, HIT_COPY_TOKEN, (Rect){x + w - cw - nw2 - 2, y, cw, 24}, "Copy", true);
+            link_btn(p, HIT_NEW_TOKEN, (Rect){x + w - nw2, y, nw2, 24}, "New", true);
+            y += 26;
+        }
+        y += 12;
 
-    // prova rapida
-    y = section_label(win, "TRY IT", x, y);
-    char ex[400];
-    example_text(p, ex, sizeof(ex), true);
-    int cw = link_w(p, "Copy curl");
-    y += text_wrap(win, ex, x, y + 2, w, TH_TEXT_MUTED, TH_FONT_SMALL) + 2;
-    link_btn(p, HIT_COPY_EXAMPLE, (Rect){x - 8, y, cw, 24}, "Copy curl", true);
-    y += 30;
+        if (p->root_pw[0] && !token_required() && !g_settings.server_users) {   // P4.21
+            y = section_label(win, "ROOT PASSWORD", x, y);
+            int cw = link_w(p, "Copy");
+            char shown[40];
+            snprintf(shown, sizeof(shown), "%.4s\xe2\x80\xa6", p->root_pw);
+            ui_text_clipped(win, shown, x, y + 5, w - cw - 4, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
+            link_btn(p, HIT_COPY_ROOTPW, (Rect){x + w - cw, y, cw, 24}, "Copy", true);
+            y += 26;
+            y += text_wrap(win, "For MySQL clients and apps (user root). Your own account on this computer logs in without it "
+                                "where the system can tell (Unix socket; local TCP on Linux).", x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+            y += 12;
+        }
+        y = section_label(win, "USER LOGIN", x, y);
+        segmented(p, HIT_USERS_OFF, (Rect){x, y, w, 28}, "Off", "Required", g_settings.server_users ? 1 : 0, true);
+        y += 28 + 4;
+        if (g_settings.server_users) {
+            int nu = 0;
+            if (!running) { DbUserInfo tmp[1]; nu = db_list_users(tmp, 1); }
+            y += text_wrap(win, running || nu ? "Apps send user:password (HTTP Basic); the token, if set, still gives full access."
+                                              : "No users yet: create them in Settings \xe2\x80\xba Users & permissions.",
+                           x, y + 2, w, running || nu ? TH_TEXT_FAINT : TH_WARNING, TH_FONT_SMALL) + 2;
+        }
+        y += 12;
+        group_guide(win, gy, y);
+    }
+
+    if (side_group(p, 2, "API and database", SW, &y)) {
+        int gy = y;
+        y = section_label(win, "MYSQL PROTOCOL", x, y);
+        snprintf(lb, sizeof(lb), tr("Port %d"), g_settings.server_mysql_port);
+        segmented(p, HIT_MYSQL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mysql ? 1 : 0, true);
+        y += 28 + 4;
+        if (g_settings.server_mysql) {
+            snprintf(lb, sizeof(lb), tr("PHP, Python, Java and the mysql client connect as to MySQL: host 127.0.0.1, port %d, "
+                     "a user from Users & permissions (or root with the token as password)."), g_settings.server_mysql_port);
+            y += text_wrap(win, lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+        }
+        y += 12;
+
+        y = section_label(win, "WEB APPS (CORS)", x, y);
+        segmented(p, HIT_CORS_OFF, (Rect){x, y, w, 28}, "Same origin", "Any origin", g_settings.server_cors ? 1 : 0, true);
+        y += 28 + 16;
+
+        y = section_label(win, "TIME LIMIT", x, y);
+        if (g_settings.server_timeout) snprintf(buf, sizeof(buf), "%d s", g_settings.server_timeout);
+        else snprintf(buf, sizeof(buf), "none");
+        stepper(p, HIT_TIME_MINUS, HIT_TIME_PLUS, (Rect){x, y, SV_MIN(w, 170), 28}, buf, NULL);
+        y += 28 + 16;
+        group_guide(win, gy, y);
+    }
+
+    if (side_group(p, 3, "Websites", SW, &y)) {
+        int gy = y;
+        // sito servito insieme all'API (stessa origine: niente CORS), come la htdocs di XAMPP
+        y = section_label(win, "WEB FOLDER", x, y);
+        int bw = link_w(p, "Browse\xe2\x80\xa6");
+        link_btn(p, HIT_BROWSE_WEB, (Rect){x + w - bw, y + 2, bw, 24}, "Browse\xe2\x80\xa6", true);
+        if (p->web_edit) {
+            side_field(p, (Widget*)p->web_edit, (Rect){x, y, w - bw - 4, 28}, p->web_edit->text);
+        }
+        y += 28 + 4;
+        if (p->web_dir[0]) {
+            int ow = link_w(p, "Open site"), cw2 = link_w(p, "Clear");
+            if (running) {
+                link_btn(p, HIT_OPEN_SITE, (Rect){x - 8, y, ow, 24}, "Open site", true);
+                ui_text_clipped(win, p->site_url, x + ow, y + 5, w - ow - cw2 - 8, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
+            } else platform_draw_text_ex(win, tr("Served at / when running"), -1, (Point){x, y + 5}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+            link_btn(p, HIT_CLEAR_WEB, (Rect){x + w - cw2, y, cw2, 24}, "Clear", true);
+            y += 26;
+        } else {
+            platform_draw_text_ex(win, tr("Enter a folder to serve a website"), -1, (Point){x, y + 3}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+            y += 22;
+        }
+        y += 12;
+
+        // PHP nella cartella web (come Apache + PHP di XAMPP)
+        y = section_label(win, "PHP", x, y);
+        segmented(p, HIT_PHP_OFF, (Rect){x, y, w, 28}, "Off", "Run .php files", g_settings.server_php ? 1 : 0, true);
+        y += 28 + 4;
+        if (g_settings.server_php) {
+            char msg[800];
+            if (running && p->php_desc[0])
+                snprintf(msg, sizeof(msg), "%s. Pretty URLs go to index.php; PHP warnings appear in the request log.%s", p->php_desc,
+                         g_settings.server_mysql ? "" : tr(" Turn the MySQL protocol on so scripts reach the database (mysqli, PDO)."));
+            else
+                snprintf(msg, sizeof(msg), "php-cgi is looked for in a php folder next to SegVault, the PATH, C:\\xampp\\php "
+                         "(or set php_cgi=PATH in server.ini).%s", g_settings.server_mysql ? "" : tr(" Scripts reach the database through the MySQL protocol."));
+            y += text_wrap(win, msg, x, y + 2, w, !g_settings.server_mysql && running ? TH_WARNING : TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+            int ew = link_w(p, "Edit php.ini");
+            link_btn(p, HIT_EDIT_PHPINI, (Rect){x - 8, y, ew, 24}, "Edit php.ini", true);
+            y += 26;
+        }
+        y += 12;
+
+        // siti per cartella (www/blog -> blog.localhost) e cruscotto
+        if (p->web_dir[0] || p->n_sites) {
+            char msg[300];
+            snprintf(msg, sizeof(msg), "Every folder of the web folder is a site: http://NAME.localhost:%d (Laravel: its public/). "
+                     "Dev servers: site.NAME=http://127.0.0.1:5173 in server.ini.", g_settings.server_port);
+            y += text_wrap(win, msg, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+            if (running) {
+                int dw = link_w(p, "All sites");
+                link_btn(p, HIT_OPEN_DASH, (Rect){x - 8, y, dw, 24}, "All sites", true);
+                y += 26;
+            }
+            y += 12;
+        }
+
+        // HTTPS con la CA locale (come Laragon / mkcert)
+        y = section_label(win, "HTTPS", x, y);
+        snprintf(lb, sizeof(lb), tr("Port %d + HTTP/2"), g_settings.server_https_port);
+        segmented(p, HIT_HTTPS_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_https ? 1 : 0, true);
+        y += 28 + 4;
+        if (g_settings.server_https) {
+            int tw = link_w(p, "Trust certificate");
+            if (running && p->https_url[0]) {
+                int ow = link_w(p, "Open");
+                link_btn(p, HIT_OPEN_HTTPS, (Rect){x - 8, y, ow, 24}, "Open", true);
+                ui_text_clipped(win, p->https_url, x + ow - 4, y + 5, w - ow - tw - 4, TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_MONO);
+            }
+            link_btn(p, HIT_TRUST_CA, (Rect){x + w - tw, y, tw, 24}, "Trust certificate", true);
+            y += 26;
+            snprintf(lb, sizeof(lb), "Every site also answers on https://NAME.localhost:%d with a certificate from a local authority "
+                     "(DATA/certs/ca.crt). Trust it once and browsers open the sites without warnings.", g_settings.server_https_port);
+            y += text_wrap(win, p->trust_msg[0] ? p->trust_msg : lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+        }
+        y += 12;
+
+        // cattura delle email (come Mailpit)
+        y = section_label(win, "MAIL CATCHER", x, y);
+        snprintf(lb, sizeof(lb), tr("SMTP port %d"), g_settings.server_mail_port);
+        segmented(p, HIT_MAIL_OFF, (Rect){x, y, w, 28}, "Off", lb, g_settings.server_mail ? 1 : 0, true);
+        y += 28 + 4;
+        if (g_settings.server_mail) {
+            if (running && p->mail_url[0]) {
+                char lbl[48];
+                snprintf(lbl, sizeof(lbl), tr("Open inbox (%d)"), p->mail_count);
+                int mw = link_w(p, lbl);
+                link_btn(p, HIT_OPEN_MAIL, (Rect){x - 8, y, mw, 24}, lbl, true);
+                y += 26;
+                // gli ultimi messaggi: un clic apre quello nella pagina della posta
+                for (int i = 0; i < p->n_mail_last; i++) {
+                    const SvMailItem* m = &p->mail_last[i];
+                    Rect r = {x - 8, y, w + 8, 22};
+                    p->hit[HIT_MAIL0 + i] = r;
+                    if (in_rect(r, p->mx, p->my)) platform_fill_rect_rounded(win, r, TH_HOVER, 5);
+                    int sx = x;
+                    if (m->site[0]) {
+                        char st[72];
+                        snprintf(st, sizeof(st), "[%s]", m->site);
+                        ui_text_clipped(win, st, sx, y + 4, w / 3, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
+                        sx += platform_measure_text_ex(win, st, -1, TH_FONT_SMALL, FONT_UI) + 6;
+                        if (sx > x + w / 3 + 6) sx = x + w / 3 + 6;
+                    }
+                    ui_text_clipped(win, m->subject[0] ? m->subject : tr("(no subject)"), sx, y + 4, x + w - sx, TH_TEXT_MUTED,
+                                    TH_FONT_SMALL, FONT_UI);
+                    y += 22;
+                }
+                for (int i = p->n_mail_last; i < 5; i++) p->hit[HIT_MAIL0 + i] = (Rect){0, 0, 0, 0};
+                y += 4;
+            }
+            snprintf(lb, sizeof(lb), tr("Apps send mail to 127.0.0.1:%d (any user and password, no TLS); PHP mail() goes there by itself. "
+                     "Nothing leaves this computer."), g_settings.server_mail_port);
+            y += text_wrap(win, lb, x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+        }
+        y += 12;
+        group_guide(win, gy, y);
+    }
+
+    if (side_group(p, 4, "General", SW, &y)) {
+        int gy = y;
+        // avvio con il computer: l'app parte nell'area di notifica con il server acceso
+        y = section_label(win, "START WITH THE COMPUTER", x, y);
+        bool auto_on = platform_autostart_get();
+        segmented(p, HIT_AUTO_OFF, (Rect){x, y, w, 28}, "Off", "In the tray", auto_on ? 1 : 0, true);
+        y += 28 + 4;
+        y += text_wrap(win, auto_on ? "At login SegVault starts hidden in the notification area with the server on (same data folder)."
+                                    : "Start SegVault at login, hidden in the notification area, with the server on.",
+                       x, y + 2, w, TH_TEXT_FAINT, TH_FONT_SMALL) + 2;
+        y += 12;
+
+        // prova rapida
+        y = section_label(win, "TRY IT", x, y);
+        char ex[400];
+        example_text(p, ex, sizeof(ex), true);
+        int cw = link_w(p, "Copy curl");
+        y += text_wrap(win, ex, x, y + 2, w, TH_TEXT_MUTED, TH_FONT_SMALL) + 2;
+        link_btn(p, HIT_COPY_EXAMPLE, (Rect){x - 8, y, cw, 24}, "Copy curl", true);
+        y += 30;
+        group_guide(win, gy, y);
+    }
     platform_draw_text_ex(win, running ? tr("Option changes restart the server") : tr("Saved in settings.ini"), -1,
                           (Point){x, y}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
     y += 28;
@@ -1212,9 +1286,6 @@ static void draw_sidebar(ServerPanel* p, int SW, int H) {
         int ty = sv.y + (sv.h - th) * p->side_scroll / SV_MAX(1, p->side_content - sv.h);
         platform_fill_rect_rounded(win, (Rect){SW - 7, ty + 2, 4, th - 4}, TH_BORDER_STRONG, 2);
     }
-    // campi fuori dalla parte visibile: non disegnati altrove e non cliccabili
-    if (p->port_edit && !rect_inside(p->port_edit->base.bounds, sv)) p->port_edit->base.visible = false;
-    if (p->web_edit && !rect_inside(p->web_edit->base.bounds, sv)) p->web_edit->base.visible = false;
     platform_reset_clip(win);
 }
 
@@ -1647,7 +1718,7 @@ void server_panel_draw(ServerPanel* p, int W, int H) {
     if (!p) return;
     memset(p->hit, 0, sizeof(p->hit));
     platform_clear(p->win, TH_BG);
-    int SW = W >= 900 ? SP_SIDEBAR_W : SV_MAX(220, W * 32 / 100);
+    int SW = p->side_cur = sidebar_width(p, W);
     draw_requests(p, SW, W, H);
     draw_sidebar(p, SW, H);
     draw_toolbar(p, W);
@@ -1763,6 +1834,7 @@ static ViewAction sites_action(ServerPanel* p, const SitesAction* a) {
 static ViewAction hit_action(ServerPanel* p, int hit) {
     LineEdit* we = p->web_edit;
     char ex[400];
+    if (hit >= HIT_GROUP0 && hit <= HIT_GROUP_LAST) { p->side_closed ^= 1u << (hit - HIT_GROUP0); return VIEW_REDRAW; }
     switch (hit) {
         case HIT_COPY_URL: copy_text(p, hit, p->url); break;
         case HIT_COPY_LAN: copy_text(p, hit, p->lan_url); break;
@@ -1923,6 +1995,19 @@ static ViewAction hit_action(ServerPanel* p, int hit) {
 
 ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
     if (!p) return VIEW_NONE;
+    // bordo della sidebar: si trascina per allargarla (come quello dell'editor)
+    if (p->side_drag) {
+        if (evt->type == EVT_MOUSE_MOVE) { p->side_w = SV_MAX(SP_SIDEBAR_MIN, evt->mouse_x); platform_set_cursor(p->win, CURSOR_RESIZE_H); }
+        else if (evt->type == EVT_MOUSE_UP) p->side_drag = false;
+        if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_UP) return VIEW_REDRAW;
+    }
+    if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN) {
+        Rect sv = p->side_view;
+        bool edge = abs(evt->mouse_x - p->side_cur) <= 3 && evt->mouse_y >= sv.y - SP_HEADER_H && evt->mouse_y < sv.y + sv.h;
+        if (edge != p->side_hover) platform_set_cursor(p->win, edge ? CURSOR_RESIZE_H : CURSOR_ARROW);
+        p->side_hover = edge;
+        if (edge && evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT) { p->side_drag = true; return VIEW_REDRAW; }
+    }
     if (p->tab == 2 && p->sites_view) {                  // scheda dei siti: procedura e menu prendono tutto
         bool modal = sites_view_modal(p->sites_view);
         bool mouse = evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP || evt->type == EVT_MOUSE_WHEEL;

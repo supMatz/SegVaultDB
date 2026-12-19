@@ -47,6 +47,9 @@ void         server_panel_after_sites(ServerPanel* p);
 // barra dei menu della finestra in modalità server: il pannello si disegna sotto `top` pixel; i comandi fanno
 // quello che fanno i controlli del pannello
 void         server_panel_set_top(ServerPanel* p, int top);
+// larghezza della sidebar (0 = predefinita) e gruppi chiusi (bit), salvati con la sessione dell'app
+void         server_panel_get_layout(ServerPanel* p, int* side_w, int* closed);
+void         server_panel_set_layout(ServerPanel* p, int side_w, int closed);
 typedef enum {
     SC_TOGGLE, SC_RESTART, SC_COPY_URL, SC_COPY_LAN, SC_COPY_MYSQL, SC_COPY_TOKEN, SC_COPY_ROOTPW,
     SC_OPEN_SITE, SC_OPEN_HTTPS, SC_OPEN_DASH, SC_OPEN_MAIL, SC_EDIT_PHPINI, SC_TRUST_CA,
