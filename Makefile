@@ -1,6 +1,6 @@
 ifeq ($(OS), Windows_NT)
     PLATFORM_SRC = src/platform/win32.c src/platform/fonts_embed.c
-    LIBS         = -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32
+    LIBS         = -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -luiautomationcore -loleaut32
     OUT          = segvault.exe
     MKDIR        = mkdir
     RM           = del /Q /F
@@ -146,7 +146,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
 
 all: full server
 
@@ -232,7 +232,7 @@ test_textbox: $(TEST_TEXTBOX_SRCS) src/widgets/textbox.h
 test_strbuf: tests/test_strbuf.c include/sv_strbuf.h
 	$(CC) $(CFLAGS) -o test_strbuf tests/test_strbuf.c
 
-test_platform: tests/test_platform.c src/platform/xlib.c src/platform/a11y_atspi.c src/platform/fonts_embed.c src/platform/platform.h
+test_platform: tests/test_platform.c src/platform/xlib.c src/platform/a11y_atspi.c src/platform/a11y_frame.c src/platform/fonts_embed.c src/platform/platform.h
 	$(CC) $(CFLAGS) $(INCLUDES) -o test_platform tests/test_platform.c src/platform/fonts_embed.c $(LIBS)
 
 TEST_DESIGN_SRCS = tests/test_table_design.c src/app/table_design.c $(ENGINE_SRCS)
@@ -351,6 +351,12 @@ WIN_RUN ?= WINEDEBUG=-all DISPLAY= wine   # su Windows (MSYS2): make test-win WI
 test-win: tests/test_win.c $(ENGINE_SRCS)
 	$(WIN_CC) -std=c11 -D_GNU_SOURCE -O1 $(WIN_EXTRA) -I. $(BASE_INCLUDES) -o test_win.exe tests/test_win.c $(ENGINE_SRCS) -static $(WIN_STACK) -lws2_32 -ladvapi32
 	cd /tmp && $(WIN_RUN) $(CURDIR)/test_win.exe
+
+# U7: Narrator vede bottoni, schede e campi di segvault.exe via UI Automation (wine vuole un DISPLAY: niente DISPLAY= qui)
+UIA_RUN ?= WINEDEBUG=-all wine   # su Windows (MSYS2): make test-uia WIN_CC=gcc UIA_RUN=
+test-uia: tests/check_uia.c windows
+	$(WIN_CC) -std=c11 -O1 -o check_uia.exe tests/check_uia.c -static -lole32 -loleaut32 -luuid
+	$(UIA_RUN) ./check_uia.exe ./segvault.exe
 
 # fuzzer mutazionale sotto ASan + UBSan: make fuzz [FUZZ_TARGET=sql|json|...|vhosts|all, elenco in tests/fuzz/fuzz.c] [FUZZ_SECS=60]
 FUZZ_TARGET ?= all
@@ -546,7 +552,7 @@ WIN_SERVER_OBJS = $(patsubst %.c,build-win/%.o,$(SERVER_SRCS))
 # query della GUI girano lì, e una ricerca regex o una routine annidata profonda lo esauriva)
 WIN_STACK = -Wl,--stack,16777216
 windows: $(WIN_OBJS) $(WIN_SERVER_OBJS)
-	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32
+	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -luiautomationcore -loleaut32
 	$(WIN_CC) $(CFLAGS) -o segvault-server.exe $(WIN_SERVER_OBJS) -static $(WIN_STACK) -lws2_32 -liphlpapi -ladvapi32
 	@echo "=== Windows build: segvault.exe, segvault-server.exe ==="
 

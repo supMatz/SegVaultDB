@@ -4,7 +4,10 @@
 
 - Accessibilità su Linux: i lettori di schermo (Orca e gli altri client AT-SPI) vedono la finestra di SegVault con
   pulsanti, schede, campi di testo, griglia e albero, ciascuno col suo nome, e possono premere pulsanti e schede.
-  Il ponte carica libdbus solo se c'è; `SEGVAULT_A11Y=0` lo spegne. Su Windows (UI Automation) non c'è ancora.
+  Il ponte carica libdbus solo se c'è; `SEGVAULT_A11Y=0` lo spegne.
+- Accessibilità su Windows: Narrator e gli altri client UI Automation vedono gli stessi nodi (pulsanti, schede,
+  campi di testo, griglia, albero) con nome, tipo di controllo, posizione e focus, e premono pulsanti e schede con
+  Invoke. Il modello dei nodi è lo stesso di Linux; `SEGVAULT_A11Y=0` lo spegne anche qui.
 - Join di due tabelle più grandi della memoria per gli indici (`--index-memory`), inviato a blocchi al client: le
   due tabelle si leggono in più passate, ognuna con la sola partizione dell'hash della chiave del join, invece di
   tenere tutto il lato destro in memoria. Join 1,5 M × 1,5 M righe con `--cache-size 16`: picco da 468 a 140 MB.

@@ -87,6 +87,7 @@ bin/windows-x86_64/
 bin/SegVault-*
 *_tsan
 test_win.exe
+check_uia.exe
 fuzz_sv
 *_asan
 

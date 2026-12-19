@@ -114,6 +114,8 @@ jobs:
         run: make test-win WIN_CC=gcc WIN_RUN=
       - name: Build segvault-server.exe and segvault.exe natively
         run: make -j4 windows WIN_CC=gcc
+      - name: Narrator's view of segvault.exe (UI Automation tree, Invoke on the Designer tab)
+        run: make test-uia WIN_CC=gcc UIA_RUN=
 
   macos:
     runs-on: macos-latest

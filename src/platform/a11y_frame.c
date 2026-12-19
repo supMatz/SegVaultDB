@@ -1,0 +1,114 @@
+// Accessibilità (U2, U7): l'elenco dei nodi di un fotogramma, comune ad AT-SPI (Linux) e UI Automation (Windows).
+// Incluso dal ponte della piattaforma (stessa unità di compilazione di xlib.c / win32.c).
+// Durante il disegno i widget dichiarano i nodi (platform_a11y_node; ogni testo disegnato fuori da un
+// nodo è un'etichetta); a platform_present l'elenco costruito diventa quello servito (ax_swap).
+// Un nodo k del fotogramma servito è l'oggetto k + 1; 0 è la finestra.
+
+typedef struct { A11yRole role; int flags; Rect r; uint32_t name, text; } A11yNode;   // name/text: offset in chars
+typedef struct { A11yNode* n; int count, cap; char* chars; uint32_t used, chars_cap; } A11yFrame;
+
+static struct {
+    bool      on;                   // un lettore di schermo può chiedere: altrimenti non si raccoglie nulla
+    A11yFrame build, pub;           // fotogramma in costruzione / servito
+    bool      open;                 // un nodo è già arrivato dopo l'ultimo present
+    int       focus;                // nodo con il fuoco servito (-1)
+    sEvent    queue[8];             // clic chiesti dal lettore
+    int       qhead, qtail;
+} g_axf = { .focus = -1 };
+
+static uint32_t ax_chars(A11yFrame* f, const char* s, int len) {
+    if (!s) return UINT32_MAX;
+    if (len < 0) len = (int)strlen(s);
+    if (f->used + (uint32_t)len + 1 > f->chars_cap) {
+        uint32_t cap = f->chars_cap ? f->chars_cap : 4096;
+        while (f->used + (uint32_t)len + 1 > cap) cap *= 2;
+        char* p = realloc(f->chars, cap);
+        if (!p) return UINT32_MAX;
+        f->chars = p; f->chars_cap = cap;
+    }
+    uint32_t off = f->used;
+    memcpy(f->chars + off, s, (size_t)len);
+    f->chars[off + (uint32_t)len] = 0;
+    f->used += (uint32_t)len + 1;
+    return off;
+}
+
+static const char* ax_str(const A11yFrame* f, uint32_t off) { return off == UINT32_MAX ? "" : f->chars + off; }
+
+// un nodo il cui testo lo rappresenta già: le etichette disegnate dentro non si ripetono
+static bool ax_owns_text(A11yRole r) { return r == A11Y_BUTTON || r == A11Y_TAB || r == A11Y_MENU_ITEM || r == A11Y_TEXT; }
+static bool ax_clickable(A11yRole r) { return r == A11Y_BUTTON || r == A11Y_TAB || r == A11Y_MENU_ITEM; }
+
+static void ax_add(A11yRole role, const char* name, int name_len, const char* text, Rect r, int flags) {
+    A11yFrame* f = &g_axf.build;
+    if (!g_axf.open) { f->count = 0; f->used = 0; g_axf.open = true; }
+    if (f->count == f->cap) {
+        int cap = f->cap ? f->cap * 2 : 256;
+        A11yNode* p = realloc(f->n, (size_t)cap * sizeof(*p));
+        if (!p) return;
+        f->n = p; f->cap = cap;
+    }
+    // shortcut: testo di un editor limitato a 64 KB per fotogramma, copiato a ogni disegno
+    int tl = text ? (int)strnlen(text, 65536) : 0;
+    f->n[f->count++] = (A11yNode){ role, flags, r, ax_chars(f, name, name_len), text ? ax_chars(f, text, tl) : UINT32_MAX };
+}
+
+void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags) {
+    (void)win;
+    if (!g_axf.on) return;
+    ax_add(role, name, -1, text, r, flags);
+}
+
+// testo disegnato in r (pixel logici): un'etichetta, se cade in view e non appartiene a un nodo che lo dice già
+static void ax_label(const char* s, int len, Rect r, Rect view) {
+    int i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+    if (i == len) return;
+    if (r.x >= view.x + view.w || r.x + r.w <= view.x || r.y >= view.y + view.h || r.y + r.h <= view.y) return;
+    A11yFrame* f = &g_axf.build;
+    if (g_axf.open)
+        for (int k = f->count - 1; k >= 0; k--) {
+            const A11yNode* n = &f->n[k];
+            if (ax_owns_text(n->role) && r.x >= n->r.x && r.x < n->r.x + n->r.w && r.y + r.h / 2 >= n->r.y
+                && r.y + r.h / 2 < n->r.y + n->r.h) return;
+        }
+    ax_add(A11Y_LABEL, s, len, NULL, r, 0);
+}
+
+static const A11yNode* ax_node(int obj) { return obj >= 1 && obj <= g_axf.pub.count ? &g_axf.pub.n[obj - 1] : NULL; }
+
+// il lettore preme un nodo: un clic sintetico al suo centro, servito da platform_poll_event
+static void ax_click(int obj) {
+    const A11yNode* n = ax_node(obj);
+    if (!n) return;
+    int x = n->r.x + n->r.w / 2, y = n->r.y + n->r.h / 2;
+    static const sEventType seq[3] = { EVT_MOUSE_MOVE, EVT_MOUSE_DOWN, EVT_MOUSE_UP };
+    for (int k = 0; k < 3; k++) {
+        int next = (g_axf.qtail + 1) % 8;
+        if (next == g_axf.qhead) return;
+        sEvent* e = &g_axf.queue[g_axf.qtail];
+        memset(e, 0, sizeof(*e));
+        e->type = seq[k]; e->mouse_x = x; e->mouse_y = y; e->mouse_button = k ? SV_MOUSE_LEFT : 0;
+        g_axf.qtail = next;
+    }
+}
+
+static bool ax_pop_event(sEvent* out) {
+    if (g_axf.qhead == g_axf.qtail) return false;
+    *out = g_axf.queue[g_axf.qhead];
+    g_axf.qhead = (g_axf.qhead + 1) % 8;
+    return true;
+}
+
+// fine fotogramma: quello costruito diventa quello servito; true se il fuoco è passato a un altro nodo
+static bool ax_swap(void) {
+    if (!g_axf.on) return false;
+    if (!g_axf.open) { g_axf.build.count = 0; g_axf.build.used = 0; }
+    A11yFrame t = g_axf.pub; g_axf.pub = g_axf.build; g_axf.build = t;
+    g_axf.open = false;
+    int focus = -1;
+    for (int k = 0; k < g_axf.pub.count; k++) if (g_axf.pub.n[k].flags & A11Y_FOCUSED) focus = k + 1;
+    if (focus == g_axf.focus) return false;
+    g_axf.focus = focus;
+    return focus > 0;
+}

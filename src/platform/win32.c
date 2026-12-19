@@ -68,6 +68,9 @@ struct PlatformWindow {
     float   scale;
     float   scale_req;   // 0 = dpi del monitor (aggiornato da WM_DPICHANGED), altrimenti da Settings
     UINT    dpi;
+
+    bool    ax_has_clip;  // clip corrente in pixel logici: le etichette fuori non sono visibili (a11y)
+    Rect    ax_clip;
 };
 
 #ifndef WM_DPICHANGED
@@ -131,6 +134,9 @@ static void push_event(PlatformWindow* win, const sEvent* e) {
     win->q_tail = next;
 }
 
+#include "a11y_frame.c"
+#include "a11y_uia.c"
+
 static uint32_t win_modifiers(void) {
     uint32_t m = 0;
     if (GetKeyState(VK_CONTROL) & 0x8000) m |= SV_MOD_CTRL;
@@ -163,6 +169,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!win) return DefWindowProcW(hwnd, msg, wp, lp);
 
     switch (msg) {
+        case WM_GETOBJECT: {
+            bool handled;
+            LRESULT r = ax_get_object(win, hwnd, wp, lp, &handled);
+            if (handled) return r;
+            break;
+        }
+
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
             sEvent e = {0};
@@ -489,6 +502,7 @@ void platform_window_show(PlatformWindow* win) {
 
 bool platform_poll_event(PlatformWindow* win, sEvent* evt) {
     MSG msg;
+    if (ax_pop_event(evt)) return true;
     while (win->q_head == win->q_tail && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -585,6 +599,9 @@ int platform_draw_text_ex(PlatformWindow* win, const char* text, int len, Point 
     SIZE sz;
     GetTextExtentPoint32W(win->hdc_mem, w, n, &sz);
     SelectObject(win->hdc_mem, old);
+    if (g_axf.on)
+        ax_label(text, len, (Rect){ pos.x, pos.y, UNSC(win, sz.cx), UNSC(win, sz.cy) },
+                 win->ax_has_clip ? win->ax_clip : (Rect){ 0, 0, UNSC(win, win->width), UNSC(win, win->height) });
     return UNSC(win, sz.cx);
 }
 
@@ -715,6 +732,7 @@ void platform_fill_rect_rounded(PlatformWindow* win, Rect r, Color c, int radius
 }
 
 void platform_set_clip(PlatformWindow* win, Rect r) {
+    win->ax_has_clip = true; win->ax_clip = r;
     r = SCR(win, r);
     HRGN rgn = CreateRectRgn(r.x, r.y, r.x + r.w, r.y + r.h);
     SelectClipRgn(win->hdc_mem, rgn);
@@ -722,6 +740,7 @@ void platform_set_clip(PlatformWindow* win, Rect r) {
 }
 
 void platform_reset_clip(PlatformWindow* win) {
+    win->ax_has_clip = false;
     SelectClipRgn(win->hdc_mem, NULL);
 }
 
@@ -760,6 +779,7 @@ bool platform_read_pixels(PlatformWindow* win, Rect lr, uint32_t* out) {
 
 void platform_present(PlatformWindow* win) {
     BitBlt(win->hdc, 0, 0, win->width, win->height, win->hdc_mem, 0, 0, SRCCOPY);
+    ax_present();
 }
 
 void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int pw, int ph) {
@@ -780,11 +800,6 @@ void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int 
 // -- scala --
 
 float platform_ui_scale(PlatformWindow* win) { return win ? win->scale : 1.0f; }
-
-// shortcut: niente UI Automation su Windows, i nodi di accessibilità si scartano (voce in TODO)
-void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags) {
-    (void)win; (void)role; (void)name; (void)text; (void)r; (void)flags;
-}
 
 void platform_set_ui_scale(PlatformWindow* win, float scale) {
     if (!win) return;

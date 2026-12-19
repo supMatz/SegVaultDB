@@ -42,8 +42,10 @@ oltre la soglia è un bug.
 - [x] **U2. Accessibilità** (ex P4.16): i lettori di schermo vedono una finestra vuota. Esporre albero e testi con
       UI Automation (Windows) e AT-SPI (Linux) per i controlli principali: menu, schede, griglia, editor, pulsanti.
       (2026-12-19: AT-SPI su Linux, `make test-a11y`; Windows passa alla voce U7)
-- [ ] **U7. UI Automation su Windows**: stessi nodi di U2 (`platform_a11y_node` è già chiamata dai widget, in
+- [x] **U7. UI Automation su Windows**: stessi nodi di U2 (`platform_a11y_node` è già chiamata dai widget, in
       win32.c è vuota) serviti con `UiaReturnRawElementProvider` su `WM_GETOBJECT`.
+      (2026-12-19: modello comune in a11y_frame.c, provider in a11y_uia.c, `make test-uia`; wine 11 non ha i
+      pattern del client UIA, quindi Invoke lo prova il job windows-native)
 - [x] **U3. Editor oltre 16 MB lento**: indice delle righe e lessico rifatti per intero a ogni tasto. Servono un
       indice delle righe incrementale e punti di ripresa del lessico. Oggi i file più grandi vanno con *Esegui file SQL*.
 - [x] **U4. Scelta della cartella del sito con una finestra** invece di scrivere il percorso (Windows `IFileDialog`,

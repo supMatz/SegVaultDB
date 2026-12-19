@@ -6,6 +6,7 @@
 // shortcut: albero piatto (applicazione > finestra > nodi) e percorsi = posizione nel fotogramma, che
 // cambiano se l'interfaccia cambia; un albero con identità stabili se servirà la navigazione per gruppi.
 #include <dlfcn.h>
+#include "a11y_frame.c"
 
 typedef struct DBusConnection DBusConnection;
 typedef struct DBusMessage DBusMessage;
@@ -60,83 +61,17 @@ enum { S_ACTIVE = 1, S_EDITABLE = 7, S_ENABLED = 8, S_FOCUSABLE = 11, S_FOCUSED 
 #define ATSPI_ROOT "/org/a11y/atspi/accessible/root"
 #define ATSPI_PFX  "/org/a11y/atspi/accessible/"
 
-typedef struct { A11yRole role; int flags; Rect r; uint32_t name, text; } A11yNode;   // name/text: offset in chars
-typedef struct { A11yNode* n; int count, cap; char* chars; uint32_t used, chars_cap; } A11yFrame;
-
 static struct {
     DBusConnection* conn;
     char   bus[64];                 // nostro nome unico sul bus di accessibilità
     char   reg_bus[64], reg_path[128]; // genitore dell'applicazione (il desktop del registro)
     int    app_id;
-    A11yFrame build, pub;           // fotogramma in costruzione / servito
-    bool   open;                    // un nodo è già arrivato dopo l'ultimo present
-    int    focus;                   // nodo con il fuoco servito (-1)
-    sEvent queue[8];                // clic chiesti da DoAction
-    int    qhead, qtail;
-} g_ax = { .focus = -1 };
+} g_ax;
 
-static uint32_t ax_chars(A11yFrame* f, const char* s, int len) {
-    if (!s) return UINT32_MAX;
-    if (len < 0) len = (int)strlen(s);
-    if (f->used + (uint32_t)len + 1 > f->chars_cap) {
-        uint32_t cap = f->chars_cap ? f->chars_cap : 4096;
-        while (f->used + (uint32_t)len + 1 > cap) cap *= 2;
-        char* p = realloc(f->chars, cap);
-        if (!p) return UINT32_MAX;
-        f->chars = p; f->chars_cap = cap;
-    }
-    uint32_t off = f->used;
-    memcpy(f->chars + off, s, (size_t)len);
-    f->chars[off + (uint32_t)len] = 0;
-    f->used += (uint32_t)len + 1;
-    return off;
-}
-
-static const char* ax_str(const A11yFrame* f, uint32_t off) { return off == UINT32_MAX ? "" : f->chars + off; }
-
-// un nodo il cui testo lo rappresenta già: le etichette disegnate dentro non si ripetono
-static bool ax_owns_text(A11yRole r) { return r == A11Y_BUTTON || r == A11Y_TAB || r == A11Y_MENU_ITEM || r == A11Y_TEXT; }
-static bool ax_clickable(A11yRole r) { return r == A11Y_BUTTON || r == A11Y_TAB || r == A11Y_MENU_ITEM; }
-
-static void ax_add(A11yRole role, const char* name, int name_len, const char* text, Rect r, int flags) {
-    A11yFrame* f = &g_ax.build;
-    if (!g_ax.open) { f->count = 0; f->used = 0; g_ax.open = true; }
-    if (f->count == f->cap) {
-        int cap = f->cap ? f->cap * 2 : 256;
-        A11yNode* p = realloc(f->n, (size_t)cap * sizeof(*p));
-        if (!p) return;
-        f->n = p; f->cap = cap;
-    }
-    // shortcut: testo di un editor limitato a 64 KB per fotogramma, copiato a ogni disegno
-    int tl = text ? (int)strnlen(text, 65536) : 0;
-    f->n[f->count++] = (A11yNode){ role, flags, r, ax_chars(f, name, name_len), text ? ax_chars(f, text, tl) : UINT32_MAX };
-}
-
-void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags) {
-    (void)win;
-    if (!g_ax.conn) return;
-    ax_add(role, name, -1, text, r, flags);
-}
-
-// ogni testo disegnato: un'etichetta, se è visibile e non appartiene a un nodo che lo dice già
+// ogni testo disegnato: un'etichetta, se è visibile
 static void ax_text(PlatformWindow* win, const char* s, int len, Rect r) {
-    if (!g_ax.conn) return;
-    int i = 0;
-    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
-    if (i == len) return;
-    if (r.x + r.w <= 0 || r.y + r.h <= 0 || SC(win, r.x) >= win->w || SC(win, r.y) >= win->h) return;
-    if (win->has_clip) {
-        Rect c = win->clip;
-        if (r.x >= c.x + c.w || r.x + r.w <= c.x || r.y >= c.y + c.h || r.y + r.h <= c.y) return;
-    }
-    A11yFrame* f = &g_ax.build;
-    if (g_ax.open)
-        for (int k = f->count - 1; k >= 0; k--) {
-            const A11yNode* n = &f->n[k];
-            if (ax_owns_text(n->role) && r.x >= n->r.x && r.x < n->r.x + n->r.w && r.y + r.h / 2 >= n->r.y
-                && r.y + r.h / 2 < n->r.y + n->r.h) return;
-        }
-    ax_add(A11Y_LABEL, s, len, NULL, r, 0);
+    if (!g_axf.on) return;
+    ax_label(s, len, r, win->has_clip ? win->clip : (Rect){ 0, 0, UNSC(win, win->w), UNSC(win, win->h) });
 }
 
 // -- D-Bus: scrittura delle risposte --
@@ -171,11 +106,10 @@ static int ax_obj_of(const char* path) {                 // -2 = sconosciuto
     if (strncmp(path, ATSPI_PFX, pl)) return -2;
     char* end;
     long v = strtol(path + pl, &end, 10);
-    if (*end || v < 1 || v > g_ax.pub.count + 1) return -2;
+    if (*end || v < 1 || v > g_axf.pub.count + 1) return -2;
     return (int)v - 1;
 }
 
-static const A11yNode* ax_node(int obj) { return obj >= 1 ? &g_ax.pub.n[obj - 1] : NULL; }
 
 static uint32_t ax_role(int obj) {
     static const uint32_t map[] = { [A11Y_LABEL] = 29, [A11Y_BUTTON] = 43, [A11Y_TEXT] = 61, [A11Y_TAB] = 37,
@@ -203,13 +137,13 @@ static const char* ax_role_name(uint32_t r) {
 static const char* ax_name(int obj) {
     if (obj < 0) return "SegVault";
     if (obj == 0) return "SegVault";
-    return ax_str(&g_ax.pub, ax_node(obj)->name);
+    return ax_str(&g_axf.pub, ax_node(obj)->name);
 }
 
 static const char* ax_content(int obj) {
     const A11yNode* n = ax_node(obj);
     if (!n) return "";
-    return n->text != UINT32_MAX ? ax_str(&g_ax.pub, n->text) : ax_str(&g_ax.pub, n->name);
+    return n->text != UINT32_MAX ? ax_str(&g_axf.pub, n->text) : ax_str(&g_axf.pub, n->name);
 }
 
 static int ax_utf8_len(const char* s) { int n = 0; for (; *s; s++) if (((unsigned char)*s & 0xC0) != 0x80) n++; return n; }
@@ -261,7 +195,7 @@ static bool ax_prop(DBusMessageIter* it, int obj, const char* iface, const char*
         if (!strcmp(prop, "Name")) { VAR("s"); ax_puts(&v, ax_name(obj)); END(); return true; }
         if (!strcmp(prop, "Description") || !strcmp(prop, "Locale") || !strcmp(prop, "AccessibleId")
             || !strcmp(prop, "HelpText")) { VAR("s"); ax_puts(&v, !strcmp(prop, "Locale") ? "it_IT.UTF-8" : ""); END(); return true; }
-        if (!strcmp(prop, "ChildCount")) { i = obj < 0 ? 1 : obj == 0 ? g_ax.pub.count : 0; VAR("i"); ax_put(&v, 'i', &i); END(); return true; }
+        if (!strcmp(prop, "ChildCount")) { i = obj < 0 ? 1 : obj == 0 ? g_axf.pub.count : 0; VAR("i"); ax_put(&v, 'i', &i); END(); return true; }
         if (!strcmp(prop, "Parent")) {
             VAR("(so)");
             if (obj < 0) ax_ref(&v, g_ax.reg_bus, g_ax.reg_path);
@@ -303,20 +237,6 @@ static bool ax_arg_s(DBusMessage* m, int idx, const char** out) {
     if (p_dbus_message_iter_get_arg_type(&it) != 's') return false;
     p_dbus_message_iter_get_basic(&it, out);
     return true;
-}
-
-static void ax_click(int obj) {
-    Rect r = ax_node(obj)->r;
-    int x = r.x + r.w / 2, y = r.y + r.h / 2;
-    static const sEventType seq[3] = { EVT_MOUSE_MOVE, EVT_MOUSE_DOWN, EVT_MOUSE_UP };
-    for (int k = 0; k < 3; k++) {
-        int next = (g_ax.qtail + 1) % 8;
-        if (next == g_ax.qhead) return;
-        sEvent* e = &g_ax.queue[g_ax.qtail];
-        memset(e, 0, sizeof(*e));
-        e->type = seq[k]; e->mouse_x = x; e->mouse_y = y; e->mouse_button = k ? SV_MOUSE_LEFT : 0;
-        g_ax.qtail = next;
-    }
 }
 
 // risposta per un metodo; NULL = sconosciuto
@@ -361,7 +281,7 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
             return r;
         }
     } else if (!strcmp(iface, "org.a11y.atspi.Accessible")) {
-        int nchild = obj < 0 ? 1 : obj == 0 ? g_ax.pub.count : 0;
+        int nchild = obj < 0 ? 1 : obj == 0 ? g_axf.pub.count : 0;
         if (!strcmp(mem, "GetChildAtIndex") && ax_arg_i(m, 0, &i0)) {
             if (i0 >= 0 && i0 < nchild) ax_ref_obj(&it, obj < 0 ? 0 : i0 + 1);
             else ax_ref(&it, g_ax.bus, "/org/a11y/atspi/null");
@@ -414,7 +334,7 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
             bool in = i0 >= e.x && i0 < e.x + e.w && i1 >= e.y && i1 < e.y + e.h;
             if (mem[0] == 'C') { dbus_bool_t b = in; ax_put(&it, 'b', &b); return r; }
             int hit = -1;                                  // l'ultimo disegnato è quello in primo piano
-            for (int k = g_ax.pub.count; in && obj == 0 && k >= 1 && hit < 0; k--) {
+            for (int k = g_axf.pub.count; in && obj == 0 && k >= 1 && hit < 0; k--) {
                 Rect q = ax_extents(win, k, (uint32_t)c);
                 if (i0 >= q.x && i0 < q.x + q.w && i1 >= q.y && i1 < q.y + q.h) hit = k;
             }
@@ -545,6 +465,7 @@ static void ax_start(Display* dpy) {
     if (r) p_dbus_message_unref(r);
     if (!g_ax.reg_bus[0]) { p_dbus_connection_close(c); p_dbus_connection_unref(c); return; }
     g_ax.conn = c;
+    g_axf.on = true;
 }
 
 static int ax_fd(void) {
@@ -560,24 +481,10 @@ static void ax_dispatch(PlatformWindow* win) {
     p_dbus_connection_flush(g_ax.conn);
 }
 
-static bool ax_pop_event(sEvent* out) {
-    if (g_ax.qhead == g_ax.qtail) return false;
-    *out = g_ax.queue[g_ax.qhead];
-    g_ax.qhead = (g_ax.qhead + 1) % 8;
-    return true;
-}
-
 // fine fotogramma: quello costruito diventa quello servito; un cambio di fuoco si annuncia
 static void ax_present(void) {
-    if (!g_ax.conn) return;
-    if (!g_ax.open) { g_ax.build.count = 0; g_ax.build.used = 0; }
-    A11yFrame t = g_ax.pub; g_ax.pub = g_ax.build; g_ax.build = t;
-    g_ax.open = false;
-    int focus = -1;
-    for (int k = 0; k < g_ax.pub.count; k++) if (g_ax.pub.n[k].flags & A11Y_FOCUSED) focus = k + 1;
-    if (focus == g_ax.focus) return;
-    g_ax.focus = focus;
-    if (focus < 0) return;
+    if (!g_ax.conn || !ax_swap()) return;
+    int focus = g_axf.focus;
     char path[96];
     ax_path(focus, path, sizeof path);
     DBusMessage* s = p_dbus_message_new_signal(path, "org.a11y.atspi.Event.Object", "StateChanged");
