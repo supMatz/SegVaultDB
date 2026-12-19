@@ -42,7 +42,7 @@ oltre la soglia è un bug.
       la scheda deve dirlo in una riga ("Siti PHP, database MySQL, posta e API in un solo programma").
 - [ ] **U2. Accessibilità** (ex P4.16): i lettori di schermo vedono una finestra vuota. Esporre albero e testi con
       UI Automation (Windows) e AT-SPI (Linux) per i controlli principali: menu, schede, griglia, editor, pulsanti.
-- [ ] **U3. Editor oltre 16 MB lento**: indice delle righe e lessico rifatti per intero a ogni tasto. Servono un
+- [x] **U3. Editor oltre 16 MB lento**: indice delle righe e lessico rifatti per intero a ogni tasto. Servono un
       indice delle righe incrementale e punti di ripresa del lessico. Oggi i file più grandi vanno con *Esegui file SQL*.
 - [x] **U4. Scelta della cartella del sito con una finestra** invece di scrivere il percorso (Windows `IFileDialog`,
       Linux `zenity` / `kdialog` se c'è): pulsante "Browse…" nel pannello Web folder e nella creazione del sito.

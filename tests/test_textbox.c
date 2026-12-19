@@ -3,6 +3,7 @@
 // tempo di disegno con un testo di molti MB.
 //   make test_textbox && ./test_textbox
 #include "src/widgets/textbox.h"
+#include "src/app/sql_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -198,6 +199,49 @@ int main(void) {
     MOUSE(EVT_MOUSE_DOWN, 2, 0); MOUSE(EVT_MOUSE_MOVE, 8, 0);
     CHECK(!strcmp(SEL(), "pha be"), "a single click still drags by character: '%s'", sel);
     MOUSE(EVT_MOUSE_UP, 8, 0);
+
+    // 8. scrivere in mezzo a un dump di quasi 16 MB: indice delle righe e lessico non si rifanno per intero a ogni tasto
+    free(dump);
+    dump = make_dump(200000, &dl);                      // circa 13 MB
+    textbox_set_text(tb, dump);
+    tb->cursor_pos = tb->line_starts[tb->num_lines / 2];
+    tb->sel_anchor = -1;
+    tb->base.draw((Widget*)tb, win);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EVT_CHAR;
+    t0 = platform_time_ms();
+    for (int k = 0; k < 100; k++) {
+        ev.character = (k % 10 == 9) ? '\'' : (uint32_t)('a' + k % 26);
+        tb->base.handle_event((Widget*)tb, &ev);
+        tb->base.draw((Widget*)tb, win);
+    }
+    double per_key = ms_since(t0) / 100;
+    CHECK(per_key < 15, "typing in the middle of a %d-line text: %.2f ms per key and frame", tb->num_lines, per_key);
+    ev.type = EVT_KEY_DOWN; ev.key = KEY_ENTER;
+    t0 = platform_time_ms();
+    for (int k = 0; k < 50; k++) { tb->base.handle_event((Widget*)tb, &ev); tb->base.draw((Widget*)tb, win); }
+    CHECK(ms_since(t0) / 50 < 15, "Enter in the middle: %.2f ms per key and frame", ms_since(t0) / 50);
+    // una selezione su più righe sostituita da un carattere
+    tb->sel_anchor = tb->line_starts[tb->num_lines / 3];
+    tb->cursor_pos = tb->line_starts[tb->num_lines / 3 + 4] + 2;
+    ev.type = EVT_CHAR; ev.character = 'x';
+    tb->base.handle_event((Widget*)tb, &ev);
+    tb->base.draw((Widget*)tb, win);
+    // lo statement evidenziato (diviso da poco prima del cursore) è quello del calcolo su tutto il testo
+    {
+        SqlRange r;
+        bool found = sql_statement_at(tb->text, tb->text_len, tb->cursor_pos, &r);
+        int l0 = 0, l1 = 0;
+        for (int i = 0; found && i < SV_MAX(r.code_start, r.end_semi - 1); i++)
+            if (tb->text[i] == '\n') { if (i < r.code_start) l0++; l1++; }
+        CHECK(found && tb->st_l0 == l0 && tb->st_l1 == l1, "the highlighted statement is lines %d-%d (expected %d-%d)", tb->st_l0, tb->st_l1, l0, l1);
+    }
+    // l'indice incrementale è uguale a quello rifatto da capo
+    {
+        int n = 1, wrong = tb->line_starts[0] != 0;
+        for (int i = 0; i < tb->text_len; i++) if (tb->text[i] == '\n') { if (n >= tb->num_lines || tb->line_starts[n] != i + 1) wrong++; n++; }
+        CHECK(n == tb->num_lines && !wrong, "the line index after the edits matches the text: %d of %d lines, %d wrong", n, tb->num_lines, wrong);
+    }
 
     free(huge);
     free(dump);

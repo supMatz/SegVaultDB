@@ -108,16 +108,20 @@ static int line_of(const char* s, int pos) {
     return l;
 }
 
-bool sql_statement_at(const char* s, int len, int pos, SqlRange* out) {
-    // al massimo un intervallo per ';' più uno finale
-    int cap = 2;
-    for (int i = 0; i < len; i++) if (s[i] == ';') cap++;
+bool sql_statement_at(const char* s, int len, int pos, SqlRange* out) { return sql_statement_from(s, len, 0, pos, out) == 1; }
+
+int sql_statement_from(const char* s, int len, int from, int pos, SqlRange* out) {
+    // si divide solo fin dove serve: al massimo un intervallo per ';' prima di pos, più quello di pos e uno ancora
+    int cap = 3;
+    for (int i = from; i < pos && i < len; i++) if (s[i] == ';') cap++;
     SqlRange stack_ranges[64];
     SqlRange* ranges = cap <= 64 ? stack_ranges : malloc(sizeof(SqlRange) * cap);
-    if (!ranges) return false;
-    bool found = sql_statement_in(s, pos, ranges, sql_split(s, len, ranges, cap), out);
+    if (!ranges) return 0;
+    bool found = sql_statement_in(s + from, pos - from, ranges, sql_split(s + from, len - from, ranges, cap), out);
     if (ranges != stack_ranges) free(ranges);
-    return found;
+    if (!found) return from > 0 ? -1 : 0;
+    out->start += from; out->code_start += from; out->end += from; out->end_semi += from;
+    return from > 0 && out->start == from ? -1 : 1;
 }
 
 static bool sql_statement_in(const char* s, int pos, SqlRange* ranges, int n, SqlRange* out) {

@@ -24,6 +24,9 @@ int  sql_split(const char* s, int len, SqlRange* out, int max_out);
 
 // statement che contiene la posizione pos; false se non c'è codice
 bool sql_statement_at(const char* s, int len, int pos, SqlRange* out);
+// lo stesso dividendo da from (un punto fuori da stringhe e commenti) a poco dopo pos: 1 trovato, 0 niente codice,
+// -1 la finestra non basta (niente trovato, o lo statement parte da from): riprovare da più indietro
+int  sql_statement_from(const char* s, int len, int from, int pos, SqlRange* out);
 
 // classificazione parole per l'highlighting
 typedef enum { SQL_WORD_IDENT, SQL_WORD_KEYWORD, SQL_WORD_TYPE, SQL_WORD_FUNC, SQL_WORD_LITERAL } SqlWordKind;

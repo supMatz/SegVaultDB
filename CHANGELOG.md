@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Editor SQL veloce anche con dump grandi: a ogni tasto l'indice delle righe si aggiorna solo nel tratto cambiato, il
+  lessico riparte dal punto di ripresa più vicino (uno ogni ~64 KB) e lo statement evidenziato si cerca da poco prima
+  del cursore. Su un dump di 13 MB e 200 000 righe un tasto in mezzo passa da ~90 ms a ~4 ms, Invio da ~76 ms a ~6 ms.
 - Condividere un sito su Internet è più semplice: se cloudflared manca, «Condividi» lo scarica da solo la prima volta
   (ultima release ufficiale di GitHub, verificata con lo SHA-256 pubblicato, in `~/.local/share/segvault` o
   `%LOCALAPPDATA%\SegVault`, senza diritti di amministratore) e apre il tunnel; l'indirizzo pubblico va subito negli

@@ -63,6 +63,7 @@ static bool is_word_char(char c) {
 
 static void rebuild_lines(TextBox* tb) {
     tb->edit_seq++;                                     // (dopo ogni modifica del testo: le cache del disegno scadono)
+    tb->lex_ck_n = 0;
     tb->num_lines = 0;
     int need = 1;
     for (int i = 0; i < tb->text_len; i++) if (tb->text[i] == '\n') need++;
@@ -91,6 +92,30 @@ static int line_of(const TextBox* tb, int off) {
 }
 
 static int line_start(const TextBox* tb, int l) { return tb->line_starts[l]; }
+
+// aggiorna l'indice delle righe dopo che [start, old_end) è diventato i slen byte in start: si tocca solo il tratto
+// cambiato e si spostano gli inizi delle righe dopo (prima l'indice si rifaceva per intero a ogni tasto)
+static void splice_lines(TextBox* tb, int start, int old_end, int slen) {
+    if (tb->num_lines < 1) { rebuild_lines(tb); return; }
+    tb->edit_seq++;
+    while (tb->lex_ck_n > 0 && tb->lex_ck[2 * (tb->lex_ck_n - 1)] > start) tb->lex_ck_n--;   // il testo prima di start non cambia
+    int a = line_of(tb, start) + 1, b = line_of(tb, old_end) + 1;      // righe che partivano in (start, old_end]
+    int add = 0;
+    for (int i = start; i < start + slen; i++) if (tb->text[i] == '\n') add++;
+    int n = tb->num_lines - (b - a) + add;
+    if (n > tb->lines_cap) {
+        int* nl = realloc(tb->line_starts, (size_t)(n + 256) * sizeof(int));
+        if (!nl) { rebuild_lines(tb); return; }
+        tb->line_starts = nl;
+        tb->lines_cap   = n + 256;
+    }
+    int delta = slen - (old_end - start);
+    memmove(tb->line_starts + a + add, tb->line_starts + b, (size_t)(tb->num_lines - b) * sizeof(int));
+    for (int k = a + add; k < n; k++) tb->line_starts[k] += delta;
+    int k = a;
+    for (int i = start; i < start + slen; i++) if (tb->text[i] == '\n') tb->line_starts[k++] = i + 1;
+    tb->num_lines = n;
+}
 
 static int line_end(const TextBox* tb, int l) {
     return (l + 1 < tb->num_lines) ? tb->line_starts[l + 1] - 1 : tb->text_len;
@@ -309,7 +334,7 @@ static void replace_range(TextBox* tb, int start, int end, const char* s, int sl
     tb->cursor_pos = start + slen;
     tb->sel_anchor = -1;
     tb->popup_open = false;
-    rebuild_lines(tb);
+    splice_lines(tb, start, end, slen);
     update_cursor_linecol(tb);
     tb->pref_col   = tb->cursor_col;
     tb->error_line = -1;
@@ -705,6 +730,7 @@ static void paste_from_clipboard(TextBox* tb) {
 #define POPUP_PAD    4
 
 static bool in_code_at(const TextBox* tb, int pos); // definita dopo il lexer
+static bool statement_at(TextBox* tb, int pos, SqlRange* r);
 static char char_at(const TextBox* tb, int pos);
 
 static void popup_close(TextBox* tb) {
@@ -784,7 +810,7 @@ static void popup_add_kind(TextBox* tb, CompletionKind k, const char* pre, int p
 // Se qual è un alias di una tabella nota, scrive il nome della tabella in out.
 static bool resolve_table_alias(const TextBox* tb, const char* qual, char* out, int out_cap) {
     SqlRange r;
-    if (!sql_statement_at(tb->text, tb->text_len, tb->cursor_pos, &r)) return false;
+    if (!statement_at((TextBox*)tb, tb->cursor_pos, &r)) return false;   // (scrive solo la cache dei punti di ripresa)
     const char* s = tb->text;
     int i = r.start, end = SV_MIN(r.end_semi, tb->text_len);
     char prev[64] = "", prev2[64] = "";   // ultime due parole lette
@@ -1394,28 +1420,62 @@ static LexState lex_state_from(const TextBox* tb, int from, LexState st, int upt
     }
     return st;
 }
-static LexState lex_state_at(const TextBox* tb, int upto) { return lex_state_from(tb, 0, LX_NORMAL, upto); }
+#define LEX_CK_STEP 65536
 
-// stato all'inizio della riga che parte da upto, dalla cache se il testo non è cambiato: scorrendo verso il basso si
-// analizza solo il tratto nuovo (prima, a ogni frame, tutto il testo fino alla prima riga visibile). upto è sempre un
-// inizio di riga, quindi nessun simbolo di due caratteri resta a cavallo del punto in cui si riprende
-static LexState lex_state_cached(TextBox* tb, int upto) {
-    LexState st;
-    if (tb->lex_seq == tb->edit_seq && tb->lex_pos <= upto) st = lex_state_from(tb, tb->lex_pos, (LexState)tb->lex_state, upto);
-    else st = lex_state_at(tb, upto);
-    tb->lex_seq = tb->edit_seq;
-    tb->lex_pos = upto;
-    tb->lex_state = (int)st;
-    return st;
+// stato del lessico in upto ripartendo dall'ultimo punto di ripresa prima di upto. I punti stanno a inizio riga ogni
+// ~64 KB (così nessun simbolo di due caratteri resta a cavallo) e una modifica scarta solo quelli dopo di lei: un tasto
+// rianalizza al massimo un tratto, non tutto il testo fino alla riga visibile
+static LexState lex_state_upto(TextBox* tb, int upto) {
+    int lo = 0, hi = tb->lex_ck_n;                      // primo punto oltre upto
+    while (lo < hi) { int mid = (lo + hi) / 2; if (tb->lex_ck[2 * mid] <= upto) lo = mid + 1; else hi = mid; }
+    int pos = lo ? tb->lex_ck[2 * (lo - 1)] : 0;
+    LexState st = lo ? (LexState)tb->lex_ck[2 * (lo - 1) + 1] : LX_NORMAL;
+    for (;;) {
+        int l = line_of(tb, pos + LEX_CK_STEP) + 1;
+        if (l >= tb->num_lines || line_start(tb, l) > upto) break;
+        int np = line_start(tb, l);
+        st = lex_state_from(tb, pos, st, np);
+        pos = np;
+        if (lo == tb->lex_ck_n) {                       // si aggiunge solo in coda: la lista resta crescente
+            if (tb->lex_ck_n == tb->lex_ck_cap) {
+                int cap = tb->lex_ck_cap ? tb->lex_ck_cap * 2 : 64;
+                int* nc = realloc(tb->lex_ck, (size_t)cap * 2 * sizeof(int));
+                if (!nc) continue;                      // senza memoria si va avanti senza salvare
+                tb->lex_ck = nc; tb->lex_ck_cap = cap;
+            }
+            tb->lex_ck[2 * tb->lex_ck_n] = pos;
+            tb->lex_ck[2 * tb->lex_ck_n + 1] = (int)st;
+            tb->lex_ck_n++;
+            lo++;
+        }
+    }
+    return lex_state_from(tb, pos, st, upto);
+}
+
+// statement sotto pos come sql_statement_at, ma nei testi grandi si divide solo da un punto di ripresa (fuori da
+// stringhe e commenti) poco prima di pos, tornando indietro finché lo statement non comincia dentro la finestra.
+// shortcut: un ';' nel corpo di un trigger prima della finestra può far partire la finestra a metà corpo, e allora si
+// evidenzia solo il pezzo dopo quel ';'; Ctrl+Enter usa sempre il calcolo su tutto il testo
+static bool statement_at(TextBox* tb, int pos, SqlRange* r) {
+    if (tb->text_len <= (1 << 20)) return sql_statement_at(tb->text, tb->text_len, pos, r);
+    lex_state_upto(tb, line_start(tb, line_of(tb, pos)));          // crea i punti di ripresa fino a pos
+    int k = tb->lex_ck_n;
+    for (;;) {
+        while (k > 0 && (tb->lex_ck[2 * (k - 1)] > pos || tb->lex_ck[2 * (k - 1) + 1] != LX_NORMAL)) k--;
+        int from = k > 0 ? tb->lex_ck[2 * (k - 1)] : 0;
+        int res = sql_statement_from(tb->text, tb->text_len, from, pos, r);
+        if (res >= 0) return res == 1;
+        k--;                                            // la finestra non basta: si parte dal punto prima
+    }
 }
 
 // true se pos non è dentro una stringa o un commento
-static bool in_code_at(const TextBox* tb, int pos) {
-    if (lex_state_at(tb, pos) != LX_NORMAL) return false;
-    // commento "--" sulla stessa riga prima di pos
+static bool in_code_at(const TextBox* ctb, int pos) {
+    TextBox* tb = (TextBox*)ctb;                        // (scrive solo la cache dei punti di ripresa)
     int ls = line_start(tb, line_of(tb, pos));
-    LexState st = lex_state_at(tb, ls);
-    if (st != LX_NORMAL) return false;
+    LexState st = lex_state_upto(tb, ls);
+    if (st != LX_NORMAL || lex_state_from(tb, ls, st, pos) != LX_NORMAL) return false;
+    // commento "--" sulla stessa riga prima di pos
     for (int i = ls; i + 1 < pos; i++) {
         char c = tb->text[i];
         if (c == '\'' || c == '"' || c == '`') {           // salta la stringa
@@ -1609,7 +1669,7 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
         if (tb->st_seq != tb->edit_seq || tb->st_cursor != tb->cursor_pos) {
             SqlRange r;
             tb->st_l0 = tb->st_l1 = -1;
-            if (sql_statement_at(tb->text, tb->text_len, tb->cursor_pos, &r)) {
+            if (statement_at(tb, tb->cursor_pos, &r)) {
                 tb->st_l0 = line_of(tb, r.code_start);
                 tb->st_l1 = line_of(tb, SV_MAX(r.code_start, r.end_semi - 1));
             }
@@ -1648,7 +1708,7 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
         }
     }
 
-    LexState st = lex_state_cached(tb, line_start(tb, first));
+    LexState st = lex_state_upto(tb, line_start(tb, first));
 
     for (int l = first; l < last; l++) {
         int y  = b.y + tb->pad_top + (l - first) * tb->line_height;
@@ -1774,6 +1834,7 @@ static void textbox_destroy_fn(Widget* self) {
     TextBox* tb = (TextBox*)self;
     free(tb->text);
     free(tb->line_starts);
+    free(tb->lex_ck);
     for (int i = 0; i < tb->undo_count; i++) free(tb->undo[i].text);
     for (int i = 0; i < tb->redo_count; i++) free(tb->redo[i].text);
     free(tb->comp_items);

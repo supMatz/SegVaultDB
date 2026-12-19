@@ -131,7 +131,7 @@ typedef struct {
 
     // cache del disegno (un testo di molti MB non si rianalizza a ogni frame): valide finché edit_seq non cambia
     unsigned edit_seq;      // cresce a ogni modifica del testo
-    unsigned lex_seq;  int lex_pos;  int lex_state;      // stato del lessico all'inizio della riga lex_pos
+    int* lex_ck; int lex_ck_n, lex_ck_cap;            // punti di ripresa del lessico: coppie (inizio riga, stato), crescenti
     unsigned st_seq;   int st_cursor; int st_l0, st_l1;  // righe dello statement corrente per st_cursor
 
 
