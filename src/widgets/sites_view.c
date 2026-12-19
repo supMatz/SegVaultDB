@@ -20,6 +20,12 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #include <string.h>
 #include <strings.h>
 #include <stdatomic.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>   // ShellExecuteExA "runas" (U5)
+#else
+#include <unistd.h>     // readlink
+#endif
 
 #define CARD_W   300
 #define CARD_H   156
@@ -27,9 +33,9 @@ SCOPO: scheda "Sites" e procedura "New site" del pannello Server (vedi sites_vie
 #define PAD      20
 #define MAX_PHP  8
 
-enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP };
+enum { PEND_NONE, PEND_CREATE, PEND_SET_PHP, PEND_REMOVE, PEND_IMPORT, PEND_PROBE, PEND_GET_PHP, PEND_HOSTS };
 enum { MENU_NONE, MENU_PHP, MENU_MORE };
-enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_SHARE, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
+enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_SHARE, MI_HOSTS, MI_REMOVE, MI_PHP_DEFAULT = 200 };   // voci dei menu (PHP: MI_PHP_DEFAULT + i + 1)
 
 typedef struct { Rect card, open, https, folder, req, php, more, pub; } CardHit;
 
@@ -83,6 +89,7 @@ struct SitesView {
     SiteRequest req;
     char       p_name[64], p_web[1024], p_folder[1024], p_cmd[512], p_php[24], p_pw[64];
     SiteInfo   p_site;
+    bool       p_hosts_add;                               // U5: NOME.test nel file hosts (false = toglierlo)
     SiteResult res;
     SitesApplied applied;
     // passaggio da XAMPP / Laragon / UniServerZ (P4.13)
@@ -404,6 +411,10 @@ static void menu_open(SitesView* v, int kind, int site, Rect anchor) {
         if (v->have_editor && s->kind != SITE_PROXY) menu_add(v, MI_EDITOR, "Open in VS Code");
         menu_add(v, MI_SHARE, v->cf_thread && !strcmp(v->cf_site, s->name) ? "Cancel the download"
                               : strcmp(v->share_site, s->name) ? "Share on the Internet" : "Stop sharing");
+        char hl[48];
+        v->p_hosts_add = !sites_hosts_file_has(sites_hosts_path(), s->name);
+        snprintf(hl, sizeof(hl), tr(v->p_hosts_add ? "Use %.20s.test (admin password)" : "Stop using %.20s.test"), s->name);
+        menu_add(v, MI_HOSTS, hl);
         if (s->kind != SITE_FOLDER) menu_add(v, MI_REMOVE, "Remove from the list");
     }
     int w = 230, h = v->menu_n * 30 + 8;
@@ -1118,6 +1129,7 @@ static SitesAction menu_event(SitesView* v, sEvent* evt) {
             return act(SA_SHARE, strcmp(v->share_site, s->name) ? s->name : "");
         }
         if (id == MI_REMOVE) { v->pend = PEND_REMOVE; return act(SA_APPLY, NULL); }
+        if (id == MI_HOSTS) { v->pend = PEND_HOSTS; return act(SA_APPLY, NULL); }
         if (id >= MI_PHP_DEFAULT) {
             int k = id - MI_PHP_DEFAULT - 1;
             snprintf(v->p_php, sizeof(v->p_php), "%s", k >= 0 && k < v->nphp ? v->php[k] : "");
@@ -1187,6 +1199,32 @@ static void mig_databases(SitesView* v, const MigPlan* p, FILE* report) {
         if (report && v->mig_dberr[0]) fprintf(report, "import of %s: %s\n", dump, v->mig_dberr);
     } else if (report) fprintf(report, "databases not copied: %s\n", v->mig_dberr);
     for (int i = 0; i < n; i++) free(names[i]);
+}
+
+// U5: questo stesso programma con --hosts-add/--hosts-remove NOME, come amministratore (pkexec / UAC), e la sua attesa
+static bool hosts_elevated(const char* name, bool add, char* err, size_t en) {
+    const char* op = add ? "--hosts-add" : "--hosts-remove";
+#ifdef _WIN32
+    char exe[MAX_PATH], par[96];
+    if (!GetModuleFileNameA(NULL, exe, sizeof(exe))) { snprintf(err, en, "%s", tr("cannot find the folder of SegVault")); return false; }
+    snprintf(par, sizeof(par), "%s %s", op, name);
+    SHELLEXECUTEINFOA se = { .cbSize = sizeof(se), .fMask = SEE_MASK_NOCLOSEPROCESS, .lpVerb = "runas", .lpFile = exe, .lpParameters = par, .nShow = SW_HIDE };
+    if (!ShellExecuteExA(&se) || !se.hProcess) { snprintf(err, en, "%s", tr("Administrator permission was not given")); return false; }
+    WaitForSingleObject(se.hProcess, 60000);
+    DWORD rc = 1;
+    GetExitCodeProcess(se.hProcess, &rc);
+    CloseHandle(se.hProcess);
+#else
+    char exe[1024];
+    ssize_t l = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (l <= 0) { snprintf(err, en, "%s", tr("cannot find the folder of SegVault")); return false; }
+    exe[l] = '\0';
+    const char* av[] = { "pkexec", exe, op, name, NULL };
+    int rc = sites_run_wait(av, NULL, NULL, 300);       // la password si scrive nella finestra di polkit
+    if (rc == 126 || rc == 127 || rc == -1) { snprintf(err, en, "%s", tr("Administrator permission was not given (pkexec)")); return false; }
+#endif
+    if (rc != 0) snprintf(err, en, tr("%.200s could not be changed"), sites_hosts_path());
+    return rc == 0;
 }
 
 bool sites_view_apply(SitesView* v, char* err, size_t en) {
@@ -1265,6 +1303,8 @@ bool sites_view_apply(SitesView* v, char* err, size_t en) {
             v->have_php = true;
             v->tfound[DT_PHP] = devtools_probe(DT_PHP, NULL, v->tver[DT_PHP], sizeof(v->tver[DT_PHP]));
         }
+    } else if (v->pend == PEND_HOSTS) {
+        ok = hosts_elevated(v->p_site.name, v->p_hosts_add, err, en);
     } else snprintf(err, en, tr("nothing to do"));
     return ok;
 }
@@ -1300,6 +1340,11 @@ void sites_view_done(SitesView* v, bool ok, const char* msg) {
         else if (v->get_ver[0]) snprintf(v->tools_msg, sizeof(v->tools_msg), tr("PHP %s downloaded and verified: choose it in the PHP menu of a site"), v->get_ver);
         else snprintf(v->tools_msg, sizeof(v->tools_msg), "%s", tr("PHP downloaded next to SegVault; it is now in use"));
         v->tools_err = !ok;
+    } else if (v->pend == PEND_HOSTS) {
+        if (!ok) snprintf(v->status, sizeof(v->status), "%.299s", msg && msg[0] ? msg : tr("The hosts file was not changed"));
+        else if (v->p_hosts_add) snprintf(v->status, sizeof(v->status), tr("http://%.60s.test:%d/ now opens this site"), v->p_site.name, v->port);
+        else snprintf(v->status, sizeof(v->status), tr("%.60s.test removed from the hosts file"), v->p_site.name);
+        v->status_err = !ok;
     } else {
         snprintf(v->status, sizeof(v->status), "%s", ok ? (v->pend == PEND_REMOVE ? tr("Removed from the list (the folder is untouched)") : tr("PHP version saved"))
                                                          : (msg && msg[0] ? msg : tr("The change was refused")));

@@ -56,16 +56,17 @@ static bool make_dirs(const char* path, char* made, size_t mn) {
 }
 
 // tutto il file in memoria (terminato da '\0'); NULL se manca o è oltre 1 MB
-static char* read_all(const char* path) {
+static char* read_cap(const char* path, size_t max) {
     FILE* f = fopen(path, "rb" SV_FE);
     if (!f) return NULL;
-    char* buf = malloc(INI_MAX + 1);
-    size_t n = buf ? fread(buf, 1, INI_MAX + 1, f) : 0;
+    char* buf = malloc(max + 1);
+    size_t n = buf ? fread(buf, 1, max + 1, f) : 0;
     fclose(f);
-    if (!buf || n > INI_MAX) { free(buf); return NULL; }
+    if (!buf || n > max) { free(buf); return NULL; }
     buf[n] = '\0';
     return buf;
 }
+static char* read_all(const char* path) { return read_cap(path, INI_MAX); }
 
 // private = solo il proprietario (0600 / ACL del proprietario): per il .env con la password del database
 static bool write_file(const char* path, const char* text, bool private_file) {
@@ -778,4 +779,71 @@ int sites_update_mysql_port(const char* web_dir, const char* ini_path, int old_p
     }
     sites_free(v);
     return changed;
+}
+
+// ── U5: NOME.test nel file hosts (riga "127.0.0.1 NOME.test # SegVault"; le righe altrui non si toccano) ──
+
+static bool hosts_line_is(const char* l, size_t n, const char* name) {
+    char want[128];
+    int w = snprintf(want, sizeof(want), "127.0.0.1 %s.test # SegVault", name);
+    if (n && l[n - 1] == '\r') n--;
+    return w > 0 && (size_t)w == n && !memcmp(l, want, n);
+}
+
+bool sites_hosts_has(const char* text, const char* name) {
+    for (const char* p = text; p && *p; ) {
+        const char* e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (hosts_line_is(p, n, name)) return true;
+        p = e ? e + 1 : NULL;
+    }
+    return false;
+}
+
+char* sites_hosts_edit(const char* text, const char* name, bool add) {
+    size_t tl = strlen(text);
+    char* out = malloc(tl + 160);
+    if (!out) return NULL;
+    size_t k = 0;
+    for (const char* p = text; *p; ) {
+        const char* e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p + 1) : strlen(p);
+        if (!hosts_line_is(p, e ? n - 1 : n, name)) { memcpy(out + k, p, n); k += n; }
+        p += n;
+    }
+    if (add) {
+        const char* nl = strstr(text, "\r\n") ? "\r\n" : "\n";
+        if (k && out[k - 1] != '\n') k += (size_t)sprintf(out + k, "%s", nl);
+        k += (size_t)sprintf(out + k, "127.0.0.1 %s.test # SegVault%s", name, nl);
+    }
+    out[k] = '\0';
+    return out;
+}
+
+bool sites_hosts_file_edit(const char* path, const char* name, bool add) {
+    if (!site_name_ok(name) || strlen(name) > 63) return false;
+    char* t = read_cap(path, 64u << 20);                 // i file hosts dei blocchi pubblicitari superano il MB
+    if (!t) return false;
+    char* n = sites_hosts_edit(t, name, add);
+    bool ok = n && (!strcmp(n, t) || write_new(path, n));
+    free(t); free(n);
+    return ok;
+}
+
+const char* sites_hosts_path(void) {
+#ifdef _WIN32
+    static char p[MAX_PATH + 40];
+    const char* r = getenv("SystemRoot");
+    snprintf(p, sizeof(p), "%s\\System32\\drivers\\etc\\hosts", r && r[0] ? r : "C:\\Windows");
+    return p;
+#else
+    return "/etc/hosts";
+#endif
+}
+
+bool sites_hosts_file_has(const char* path, const char* name) {
+    char* t = read_cap(path, 64u << 20);
+    bool r = t && sites_hosts_has(t, name);
+    free(t);
+    return r;
 }

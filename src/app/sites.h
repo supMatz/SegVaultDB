@@ -73,6 +73,12 @@ bool sites_composer_available(void);
 // esegue argv (cercato nel PATH; composer, code e npm su Windows tramite cmd /c) nella cartella cwd, uscita e errori
 // nel file log (NULL = scartati); il codice di uscita, -1 se non parte o supera timeout_s secondi
 int  sites_run_wait(const char* const* argv, const char* cwd, const char* log, int timeout_s);
+// U5: NOME.test punta a 127.0.0.1 con la riga "127.0.0.1 NOME.test # SegVault" del file hosts
+bool  sites_hosts_has(const char* text, const char* name);
+char* sites_hosts_edit(const char* text, const char* name, bool add);   // testo nuovo (malloc); NULL se manca la memoria
+bool  sites_hosts_file_edit(const char* path, const char* name, bool add);   // name validato qui: gira come amministratore
+bool  sites_hosts_file_has(const char* path, const char* name);
+const char* sites_hosts_path(void);                                       // /etc/hosts, %SystemRoot%\System32\drivers\etc\hosts
 // P4.22: porta MySQL cambiata: DB_PORT dei .env (con DB_HOST locale) e DB_HOST di wp-config.php dei siti passano da
 // old_port a new_port. Il numero di file riscritti, -1 se manca la memoria
 int  sites_update_mysql_port(const char* web_dir, const char* ini_path, int old_port, int new_port);

@@ -253,6 +253,27 @@ int main(void) {
         CHECK(r == -1 && (uint64_t)time(NULL) - t0 < 3, "cancelled wait stops the child at once: r=%d", r);
     }
 
+    {   // U5: la riga di SegVault nel file hosts si aggiunge una volta, si toglie solo lei; CRLF resta CRLF
+        const char* h = "127.0.0.1 localhost\n::1 localhost";
+        char* a = sites_hosts_edit(h, "blog", true);
+        char* a2 = a ? sites_hosts_edit(a, "blog", true) : NULL;
+        CHECK(a && !strcmp(a, "127.0.0.1 localhost\n::1 localhost\n127.0.0.1 blog.test # SegVault\n") && a2 && !strcmp(a, a2) &&
+              sites_hosts_has(a, "blog") && !sites_hosts_has(a, "blo") && !sites_hosts_has(h, "blog"), "hosts: added once: %s", a ? a : "");
+        char* r = a ? sites_hosts_edit(a, "blog", false) : NULL;
+        CHECK(r && !strcmp(r, "127.0.0.1 localhost\n::1 localhost\n"), "hosts: removed: %s", r ? r : "");
+        char* u = sites_hosts_edit("127.0.0.1 blog.test\r\n", "blog", true);
+        CHECK(u && !strcmp(u, "127.0.0.1 blog.test\r\n127.0.0.1 blog.test # SegVault\r\n"), "hosts: CRLF kept, other lines untouched");
+        free(a); free(a2); free(r); free(u);
+        FILE* f = fopen("hosts", "w"); fputs(h, f); fclose(f);
+        CHECK(sites_hosts_file_edit("hosts", "shop", true) && !sites_hosts_file_edit("hosts", "x y\n1.2.3.4 bank", true) &&
+              !sites_hosts_file_edit("hosts", "Shop", true), "hosts file: valid name written, bad names refused");
+        char* t2 = slurp("hosts");
+        CHECK(t2 && sites_hosts_has(t2, "shop") && !strstr(t2, "bank"), "hosts file holds the line");
+        CHECK(sites_hosts_file_edit("hosts", "shop", false), "hosts file: line removed");
+        t2 = slurp("hosts");
+        CHECK(t2 && !strcmp(t2, "127.0.0.1 localhost\n::1 localhost\n"), "hosts file back as before: %s", t2 ? t2 : "");
+    }
+
     db_shutdown();
     if (g_fail) { printf("sites tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
     printf("OK: %d/%d sites checks passed\n", g_tests, g_tests);

@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Siti: il menu ⋯ di un sito ha "Usa NOME.test": chiede la password di amministratore (pkexec su Linux, UAC su
+  Windows) e aggiunge al file hosts la riga `127.0.0.1 NOME.test # SegVault`; la stessa voce poi la toglie. Il
+  server serviva già `NOME.test`, mancava solo il nome. Il nome è validato nel processo che gira come
+  amministratore e le altre righe del file restano com'erano (U5).
 - Chiudere la finestra mentre gira uno statement lungo (un dump grande con F5) la toglie subito dallo schermo; lo
   statement finisce dietro e poi l'app esce. Prima la finestra restava ferma e sembrava non chiudersi finché lo
   statement non finiva (B3, riprodotto su Hyprland: 6 s ferma, ora 11 ms). La finestra dichiara anche il suo processo

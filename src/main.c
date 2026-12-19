@@ -8,6 +8,7 @@ SCOPO: Entry point di SegVault.
 */
 
 #include "app/i18n.h"
+#include "app/sites.h"
 #include "widgets/ui_script.h"
 #include "../include/common.h"
 #include "platform/platform.h"
@@ -40,6 +41,9 @@ static void on_quit_signal(int sig) { (void)sig; g_quit_requested = 1; }
 int main(int argc, char** argv) {
     // sendmail_path di PHP quando il server della GUI cattura le email (vedi src/server/mail.h)
     if (argc >= 3 && !strcmp(argv[1], "--sendmail")) return mail_sendmail_main(atoi(argv[2]), argc - 3, argv + 3);
+    // U5: lanciato come amministratore (pkexec / UAC) dal menu del sito; il nome si valida in sites_hosts_file_edit
+    if (argc == 3 && (!strcmp(argv[1], "--hosts-add") || !strcmp(argv[1], "--hosts-remove")))
+        return sites_hosts_file_edit(sites_hosts_path(), argv[2], !strcmp(argv[1], "--hosts-add")) ? 0 : 1;
 
     // -- argomenti: [--server | --editor] [cartella-dati] --
     const char* data_dir = "./data";

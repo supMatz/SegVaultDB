@@ -46,7 +46,7 @@ oltre la soglia è un bug.
       indice delle righe incrementale e punti di ripresa del lessico. Oggi i file più grandi vanno con *Esegui file SQL*.
 - [x] **U4. Scelta della cartella del sito con una finestra** invece di scrivere il percorso (Windows `IFileDialog`,
       Linux `zenity` / `kdialog` se c'è): pulsante "Browse…" nel pannello Web folder e nella creazione del sito.
-- [ ] **U5. Domini `.test`** oltre a `.localhost`: richiede di scrivere il file hosts con i permessi giusti.
+- [x] **U5. Domini `.test`** oltre a `.localhost`: richiede di scrivere il file hosts con i permessi giusti. (2026-12-19: voce "Usa NOME.test" nel menu del sito, `segvault --hosts-add/--hosts-remove` via pkexec / UAC)
 - [x] **U6. Condivisione del sito (tunnel) dalla scheda del sito** — fatto 2026-12-19: voce «Condividi su Internet» nel menu del sito, chip «Pubblico» che copia l'indirizzo; `sv_server_share()` apre e chiude il tunnel a server avviato.
 
 ## 3. Prestazioni
