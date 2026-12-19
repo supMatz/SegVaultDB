@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Un UPDATE o DELETE lungo lascia passare le letture in attesa anche mentre libera le righe che ha scritto: su 500 k
+  righe la lettura peggiore durante `UPDATE t SET v = 1` scende da 75 a 22 ms.
 - Accessibilità su Linux: i lettori di schermo (Orca e gli altri client AT-SPI) vedono la finestra di SegVault con
   pulsanti, schede, campi di testo, griglia e albero, ciascuno col suo nome, e possono premere pulsanti e schede.
   Il ponte carica libdbus solo se c'è; `SEGVAULT_A11Y=0` lo spegne.

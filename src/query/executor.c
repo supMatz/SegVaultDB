@@ -796,7 +796,10 @@ void source_free(Source* s) {
     free(s->pool);
     if (s->lat_plan) plan_free(s->lat_plan);
     free(s->lat_bind);
-    for (int i = 0; !s->arena_rows && i < s->n; i++) tuple_free(s->rows[i]);
+    for (int i = 0; !s->arena_rows && i < s->n; i++) {
+        if (i && !(i & 4095) && g_yield_hook) g_yield_hook();   // (memoria propria dello statement: le letture possono entrare)
+        tuple_free(s->rows[i]);
+    }
     arena_free(&s->arena);
     free(s->rows);
     free(s->rids);
@@ -1412,6 +1415,7 @@ int cs_add(ChangeSet* cs, TableSchema* ts, RID r, Tuple* old, Tuple* nt, bool ow
 
 void cs_free(ChangeSet* cs) {
     for (int i = 0; i < cs->n; i++) {
+        if (i && !(i & 4095) && g_yield_hook && cs->x && !cs->x->trig_depth) g_yield_hook();   // (modifiche già scritte)
         if (cs->v[i].nt) tuple_free(cs->v[i].nt);
         if (cs->v[i].owns_old) tuple_free(cs->v[i].old);
     }

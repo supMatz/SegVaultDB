@@ -813,6 +813,33 @@ static void* lw_reader(void* a) {
     return NULL;
 }
 unsigned long long db_writer_yields(void);
+// la pulizia alla fine di una scrittura lunga (righe vecchie e nuove da liberare) cede il motore come la scrittura:
+// dopo l'ultima riga scritta il punto di cessione torna ancora (prima: ~50 ms ferme su 500 000 righe). In un processo
+// a parte: i due hook del test sostituiscono quelli del motore
+#include "src/query/executor.h"
+static long g_fy_after;
+static void fy_row(const char* db, const TableSchema* ts, uint8_t type, const Tuple* n, const Tuple* o) { g_fy_after = 0; }
+static void fy_yield(void) { g_fy_after++; }
+static void free_yield_test(void) {
+    if (system("rm -rf sv_sess_fy && mkdir -p sv_sess_fy") != 0) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (!db_init("sv_sess_fy")) _exit(2);
+        if (!ok("CREATE DATABASE f") || !ok("USE f") || !ok("CREATE TABLE t (id INT PRIMARY KEY, v INT)") ||
+            !ok("INSERT INTO t SELECT x, 0 FROM GENERATE_SERIES(1, 20000) AS g(x)")) _exit(3);
+        executor_set_row_hook(fy_row);
+        executor_set_yield_hook(fy_yield);
+        if (!ok("UPDATE t SET v = 1")) _exit(4);
+        long upd = g_fy_after;
+        if (!ok("DELETE FROM t WHERE id > 10000")) _exit(5);
+        _exit(upd >= 4 && g_fy_after >= 2 ? 0 : 10 + (int)(upd > 9 ? 9 : upd));
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "UPDATE / DELETE yield while freeing their rows (exit %d)", WEXITSTATUS(st));
+    if (system("rm -rf sv_sess_fy")) {}
+}
+
 static void long_write_test(void) {
     CHECK(ok("CREATE DATABASE lw") && ok("USE lw") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(20))") &&
           ok("INSERT INTO t SELECT x, 0, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 60000) AS g(x)"), "long write table");
@@ -1707,6 +1734,8 @@ int main(void) {
 
     db_shutdown();
     if (system("rm -rf sv_sess_test")) {}
+
+    free_yield_test();
 
     // crash con più transazioni aperte insieme: al riavvio restano solo quelle confermate
     if (system("rm -rf sv_sess_crash && mkdir -p sv_sess_crash") != 0) return 1;

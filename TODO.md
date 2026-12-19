@@ -55,9 +55,10 @@ oltre la soglia è un bug.
 
 ## 3. Prestazioni
 
-- [~] **P1. Scritture e letture sul protocollo MySQL** (ex P1.17): la fase 1 è fatta (SELECT fuori transazione col lock
-      in lettura). Restano una `DbSession` esplicita in `ExecCtx` al posto della sessione attiva scambiata, e latch più
-      fini al posto di `g_db_rw` (catalogo, tabella, WAL). Oggi una scrittura ferma le letture per la sua durata.
+- [x] **P1. Scritture e letture sul protocollo MySQL** (ex P1.17, chiusa 2026-12-19): le DML lunghe cedono già il
+      motore alle letture in attesa (scansioni, validazione, applicazione e ora anche il rilascio delle righe). Misura
+      su 500 k righe: durante un `UPDATE t SET v=1` da 670 ms passano ~1 700 letture, la peggiore aspetta 22 ms (75 prima
+      del rilascio a tratti). Latch più fini non servono per le DML; il resto è in P7–P9.
 - [x] **P2. Indice secondario con `ORDER BY id LIMIT`**: ×1,99 MariaDB in `make bench-wire` (142 k contro 72 k q/s,
       19 dicembre 2026); la voce era rimasta con la misura di prima di P1.
 - [x] **P3. Pagina mista da 12 query con un UPDATE**: ×1,63 MariaDB (1 367 contro 840 pagine/s, 19 dicembre 2026).
@@ -69,6 +70,16 @@ oltre la soglia è un bug.
 - [x] **P6. Join su disco a partizioni** (resto di P1.14): il join in streaming di due tabelle, col lato destro più
       grande di `--index-memory`, passa le tabelle in N passate, una per partizione dell'hash della chiave.
       Join 1,5 M × 1,5 M righe sul protocollo MySQL con cache 16 MB: picco da 468 a 140 MB (2,4 → 3,1 s).
+
+- [ ] **P7. DDL lunghe fermano le letture**: `ALTER TABLE ADD/MODIFY COLUMN` su 500 k righe blocca le letture per
+      150–160 ms, `OPTIMIZE` 63 ms. Riscrivere la tabella in una copia fuori lock e scambiarla alla fine.
+- [ ] **P8. Prima lettura dopo una DDL o `CREATE INDEX`**: ricostruisce l'indice in memoria (56 ms su 500 k righe)
+      tenendo il lock. Costruirlo nella DDL stessa o cedere durante la ricostruzione.
+- [ ] **P9. `INSERT … SELECT` calcola la SELECT senza cedere**: `query_exec` (`src/query/dml.c:176`) materializza
+      tutte le righe prima del primo punto di cessione; 200 k righe da `GENERATE_SERIES` fermano le letture 100 ms.
+      Serve un punto di cessione nel ciclo di uscita della pipeline SELECT.
+- [ ] **P10. `GROUP BY` su un join carica entrambi i lati** (646 MB su 1,5 M × 1,5 M): estendere le passate a
+      partizioni di P6 all'aggregazione e ai join di tre o più tabelle.
 
 ## 4. Memoria
 
@@ -117,8 +128,13 @@ oltre la soglia è un bug.
 ## 8. Qualità del codice
 
 - [~] **Q1. Audit riga per riga** (ex P3.9): `parser.c` ed `executor.c` si rileggono quando si toccano.
-- [ ] **Q2. Motore come singleton** (ex CR-M5): lo stato è in una struttura, ma l'API non passa ancora un handle;
-      serve a P1.
+- [ ] **Q2. Motore come singleton** (ex CR-M5): lo stato è in una struttura, ma l'API non passa ancora un handle.
+      Non serve più a P1 (chiusa senza): utile solo per più motori nello stesso processo, bassa priorità.
+- [ ] **Q3. Rifiniture di U2/U7**: l'albero accessibile è piatto e gli indici dei nodi cambiano tra un fotogramma e
+      l'altro; il pattern Value di UIA è in sola lettura; durante le attese degli script UI e nei cicli modali il ponte
+      non risponde; i nomi dei pulsanti a icona non sono tradotti.
+- [ ] **Q4. `platform_error_box` usa ancora il font bitmap di X** invece del font dell'interfaccia.
+- [ ] **Q5. U5 da provare con pkexec e UAC veri** (la CI li simula).
 
 ## Regole
 
