@@ -17,11 +17,16 @@ void executor_set_stream_sink(ExecRowSink* sink) { g_stream_sink = sink; }
 
 // ordered: ORDER BY senza LIMIT, con l'ordinamento esterno di select_sort.c (le chiavi escono in coda alle righe).
 // Join: tutte le sorgenti nella catena dei JOIN (niente FROM a, b), nessuna laterale né filtro correlato
-static bool plan_streamable(const SelectPlan* p, bool ordered) {
+// P10: GROUP BY su un join (aggregati calcolati nel pozzo del join): i gruppi crescono blocco dopo blocco ed escono tutti
+// dall'ultimo, dove valgono HAVING, ORDER BY e LIMIT come senza blocchi
+static bool plan_streamable(SelectPlan* p, bool ordered) {
     const ASTNode* n = p->n;
     if (p->nsrc < 1 || p->nsrc != n->select_stmt.num_joins + 1 || p->src[0].is_view) return false;
     for (int s = 0; s < p->nsrc; s++)
         if (p->src[s].lateral || p->pre_dyn[s].n) return false;
+    if (p->grouped)
+        return !ordered && n->select_stmt.num_joins > 0 && !p->row_having && !p->compound && !p->next_arm && !p->correlated &&
+               !n->select_stmt.distinct && !p->nwins && !n->select_stmt.calc_found && join_gaggs_ok(p);
     return !p->grouped && !p->compound && !p->next_arm && !p->correlated && (n->select_stmt.num_order > 0) == ordered &&
            !n->select_stmt.distinct && !p->nwins && !n->select_stmt.has_limit && !n->select_stmt.calc_found;
 }
@@ -135,6 +140,7 @@ bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* out) {
     }
     if (out->ncols == 0) out->ncols = p->nout;
     xsort_free(xs);
+    join_agg_free(p);
     p->jparts = 0;                                  // (il piano può rieseguirsi senza streaming)
     return ok;
 }

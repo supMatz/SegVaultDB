@@ -87,6 +87,11 @@ oltre la soglia è un bug.
       200 k righe da `GENERATE_SERIES`: lettura peggiore da 100 a 23 ms (test in `test_sessions`).
 - [ ] **P10. `GROUP BY` su un join carica entrambi i lati** (646 MB su 1,5 M × 1,5 M): estendere le passate a
       partizioni di P6 all'aggregazione e ai join di tre o più tabelle.
+      *Fatto in parte (2026-12-19):* il `GROUP BY` su un join di due tabelle legge la prima a blocchi e passa per le
+      partizioni di P6; gruppi e aggregati restano fra un blocco e l'altro (una riga copiata per gruppo) ed escono
+      dall'ultimo, con HAVING, ORDER BY e LIMIT. 1,5 M × 1,5 M, 997 gruppi: picco da +481 a +305 MB, quanto il join
+      in streaming (il lato hash). Restano i join di tre o più tabelle, `SELECT DISTINCT`, gli aggregati che il pozzo del join non calcola e le
+      funzioni finestra (test in `test_durability`, 13c).
 
 ## 4. Memoria
 

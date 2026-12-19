@@ -1740,7 +1740,23 @@ typedef struct {
     SortKey* gk;
     EvalVal* kv;
     int capg, ng;
+    bool copy;                                            // P10: combinazioni copiate (le righe del blocco si liberano)
 } AggSink;
+
+// P10: GROUP BY su un join a blocchi (p->batch > 0): tabella dei gruppi, chiavi e una combinazione copiata per gruppo
+// restano fra un blocco e l'altro; gli accumulatori sono in p->gaggs. I gruppi escono dopo l'ultimo blocco
+typedef struct JoinAgg { HMap gm; SortKey* gk; int capg, ng; Combos out; } JoinAgg;
+void join_agg_free(SelectPlan* p) {
+    JoinAgg* j = p->jagg;
+    if (!j) return;
+    for (size_t i = 0; i < (size_t)j->out.n * (size_t)j->out.w; i++) tuple_free(j->out.v[i]);
+    free(j->out.v);
+    for (size_t i = 0; j->gk && i < (size_t)j->out.n * (size_t)j->ng; i++) free(j->gk[i].str);
+    free(j->gk);
+    hmap_free(&j->gm);
+    free(j);
+    p->jagg = NULL;
+}
 static int agg_emit(JoinSink* k, Tuple** combo) {
     AggSink* s = (AggSink*)k;
     EvalCtx* ec = s->ec;
@@ -1782,7 +1798,21 @@ static int agg_emit(JoinSink* k, Tuple** combo) {
             if (!g->blocks[g->nblocks]) return -1;
             g->nblocks++;
         }
-        if (!combos_push(s->out, combo, -1, NULL)) { k->fail = combos_full(s->out) ? combos_full_msg(s->out, true) : "Out of memory"; return -1; }
+        Tuple* cp[MAX_SOURCES];
+        Tuple** keep = combo;
+        if (s->copy) {
+            for (int i = 0; i < s->out->w; i++)
+                if (!(cp[i] = combo[i] ? tuple_clone(combo[i], s->p->src[i].ts) : NULL) && combo[i]) {
+                    while (i--) tuple_free(cp[i]);
+                    return -1;
+                }
+            keep = cp;
+        }
+        if (!combos_push(s->out, keep, -1, NULL)) {
+            for (int i = 0; s->copy && i < s->out->w; i++) tuple_free(cp[i]);
+            k->fail = combos_full(s->out) ? combos_full_msg(s->out, true) : "Out of memory";
+            return -1;
+        }
         for (int i = 0; i < ng; i++) key_set(&s->gk[(size_t)ngroups * (size_t)ng + (size_t)i], &s->kv[i]);
         if (!hmap_put(&s->gm, h, ngroups)) return -1;
         for (int i = 0; i < g->nagg; i++) agg_acc_init(gagg_acc(g, ngroups, i), g->agg[i]);
@@ -1864,6 +1894,12 @@ static struct GroupAggs* join_gaggs(SelectPlan* p) {
     if (!okg || (!gg->nagg && !n->select_stmt.num_group)) { free(gg); return NULL; }   // (GROUP BY senza aggregati: sì)
     for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
     return gg;
+}
+bool join_gaggs_ok(SelectPlan* p) {
+    struct GroupAggs* g = join_gaggs(p);
+    if (!g) return false;
+    gaggs_free(g);
+    return true;
 }
 
 // ── ordinamento ──
@@ -1993,7 +2029,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         bool lat = false;
         for (int s = 0; s < p->nsrc; s++) if (p->src[s].lateral) lat = true;
         if (lat) {}
-        else if (p->batch > 0) sink_mode = 5;                  // risultati in streaming: un blocco della sorgente 0
+        else if (p->batch > 0 && !p->grouped) sink_mode = 5;                  // risultati in streaming: un blocco della sorgente 0
         else if (n->select_stmt.distinct) {
             // SELECT DISTINCT senza raggruppamenti: una combinazione per riga d'output (espressioni pure: la firma si
             // ricalcola dopo e deve essere la stessa)
@@ -2013,9 +2049,11 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                    n->select_stmt.limit >= 0 && n->select_stmt.offset >= 0) {
             sink_mode = 1;
             sink_need = (long)n->select_stmt.offset + n->select_stmt.limit;
-        } else if (p->grouped) {
+        } else if (p->grouped && p->batch > 0 && p->jagg) sink_mode = 2;      // P10: blocco successivo, stessi gruppi
+        else if (p->grouped) {
             struct GroupAggs* gg = join_gaggs(p);
             if (gg) { gaggs_free(p->gaggs); p->gaggs = gg; sink_mode = 2; }
+            else if (p->batch > 0) AFAIL("Out of memory");     // (plan_streamable ha già provato join_gaggs)
         } else if (apply_order && n->select_stmt.num_order > 0 && n->select_stmt.has_limit && n->select_stmt.limit > 0 &&
                    n->select_stmt.offset >= 0 && (long)n->select_stmt.offset + n->select_stmt.limit <= (1L << 20)) {
             bool okt = true;                                   // ORDER BY ... LIMIT: espressioni pure (TopGate)
@@ -2070,24 +2108,42 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         if (!cok) AFAIL("Out of memory");
         resid_done = true;
     } else if (sink_mode == 2) {
-        p->gaggs->ngroups = 0;
+        if (!p->jagg) p->gaggs->ngroups = 0;
+        if (p->batch > 0 && !p->jagg) {
+            if (!(p->jagg = sv_try_calloc(1, sizeof(JoinAgg)))) AFAIL("Out of memory");
+            p->jagg->out.w = w;
+            p->jagg->ng = n->select_stmt.num_group;
+        }
+        JoinAgg* ja = p->batch > 0 ? p->jagg : NULL;
         AggSink as;
         memset(&as, 0, sizeof(as));
         as.k.emit = agg_emit;
         as.ec = &ec; as.p = p; as.resid = &p->resid; as.out = &st.combos; as.g = p->gaggs;
         as.ng = n->select_stmt.num_group;
+        if (ja) { as.gm = ja->gm; as.gk = ja->gk; as.capg = ja->capg; as.out = &ja->out; as.copy = true; }
         as.kv = sv_malloc(sizeof(EvalVal) * (size_t)(as.ng ? as.ng : 1));
         ASTExpr** sel0 = ec.sel;                               // GROUP BY alias: le espressioni della SELECT
         int nsel0 = ec.nsel;
         ec.sel = p->sel; ec.nsel = p->nout;
-        const char* f = as.kv ? jpipe_run(p, &ec, st.frows, st.fn, &as.k) : "Out of memory";
+        const char* f = !as.kv ? "Out of memory"
+                      : ja ? jpipe_block(p, &ec, st.frows, st.fn, &as.k, !p->src[0].bmore)
+                      : jpipe_run(p, &ec, st.frows, st.fn, &as.k);
         ec.sel = sel0; ec.nsel = nsel0;
-        for (size_t i = 0; as.gk && i < (size_t)p->gaggs->ngroups * (size_t)as.ng; i++) free(as.gk[i].str);
-        free(as.gk);
         free(as.kv);
-        hmap_free(&as.gm);
+        if (ja) { ja->gm = as.gm; ja->gk = as.gk; ja->capg = as.capg; }       // (liberati da join_agg_free)
+        else {
+            for (size_t i = 0; as.gk && i < (size_t)p->gaggs->ngroups * (size_t)as.ng; i++) free(as.gk[i].str);
+            free(as.gk);
+            hmap_free(&as.gm);
+        }
         if (f) AFAIL("%s", f);
         if (ec.err[0]) AFAIL("%s", ec.err);
+        if (ja && (p->src[0].bmore || p->jpass + 1 < p->jparts)) {           // P10: i gruppi escono dopo l'ultimo blocco
+            arm_state_free(&st, p->nsrc);
+            return true;
+        }
+        for (int i = 0; ja && i < ja->out.n; i++)
+            if (!combos_push(&st.combos, COMBO(&ja->out, i), -1, NULL)) AFAIL("Out of memory");
         ec.gaggs = p->gaggs;
         resid_done = true;
     } else

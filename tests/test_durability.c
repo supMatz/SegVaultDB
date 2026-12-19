@@ -2271,6 +2271,41 @@ int main(void) {
             free(want.buf); free(got.buf);
         }
         executor_set_join_budget(0);
+        // ── 13c. P10: GROUP BY su un join a blocchi e a passate (gruppi tenuti fra le passate): stesse righe del GROUP BY
+        //        normale, verso il client e da una tabella derivata, anche con LEFT JOIN, HAVING, ORDER BY, LIMIT ──
+        static const char* gs[] = {
+            "SELECT t.name, COUNT(*), SUM(s.a), MIN(s.b), MAX(s.b) FROM s JOIN t ON s.a = t.k GROUP BY t.name",
+            "SELECT t.k, COUNT(s.id), MAX(s.b) FROM s LEFT JOIN t ON s.a = t.k GROUP BY t.k HAVING COUNT(s.id) > 1 ORDER BY t.k DESC LIMIT 5",
+            "SELECT s.a % 3 AS g, t.name, AVG(s.id) FROM s JOIN t ON s.a = t.k GROUP BY g, t.name ORDER BY g, t.name",
+            "SELECT COUNT(*), SUM(s.id) FROM s JOIN t ON s.a = t.k",
+            "SELECT COUNT(*), MAX(t.name) FROM s JOIN t ON s.a = t.k WHERE s.id < 0",
+        };
+        for (int bud = 0; bud < 2; bud++) {
+            executor_set_join_budget(bud);
+            for (size_t qi = 0; qi < sizeof(gs) / sizeof(gs[0]); qi++) {
+                executor_set_join_budget(0);
+                QueryResult* mr = db_execute(gs[qi]);
+                executor_set_join_budget(bud);
+                RowText want = { 0 }, got = { 0 }, der = { 0 };
+                if (mr && mr->success) rt_add(&want, mr);
+                DbRowSink sk = { &got, rt_begin, rt_rows };
+                QueryResult* sr = db_execute_stream(gs[qi], &sk);
+                int passes = executor_join_passes();
+                char dq[512];
+                snprintf(dq, sizeof(dq), "SELECT * FROM (%s) AS d", gs[qi]);
+                QueryResult* dr = db_execute(dq);
+                if (dr && dr->success) rt_add(&der, dr);
+                rt_sort(&want); rt_sort(&got); rt_sort(&der);
+                bool same = mr && mr->success && mr->num_rows > 0 && sr && sr->success && sr->streamed &&
+                            sr->streamed_rows == mr->num_rows && want.len == got.len && memcmp(want.buf, got.buf, want.len) == 0 &&
+                            dr && dr->success && der.len == want.len && memcmp(want.buf, der.buf, want.len) == 0 && (passes > 1) == (bud == 1 && !strstr(gs[qi], "< 0"));   // (nessuna riga: una passata)
+                CHECK(same, "GROUP BY over a JOIN streamed (%d passes) matches the normal result: %s (%s)", passes, gs[qi],
+                      sr && !sr->success ? sr->error : dr && !dr->success ? dr->error : "differs");
+                db_result_free(mr); db_result_free(sr); db_result_free(dr);
+                free(want.buf); free(got.buf); free(der.buf);
+            }
+        }
+        executor_set_join_budget(0);
         // ── 14. P1.14: funzioni finestra con l'ordinamento esterno: con run minuscoli (file temporanei, più
         //        passate di fusione) stesso risultato dell'ordinamento in memoria, per ogni tipo di funzione ──
         static const char* ws[] = {

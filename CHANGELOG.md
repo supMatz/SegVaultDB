@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- `GROUP BY` su un join di due tabelle legge a blocchi e a passate come il join semplice, verso il client e nelle
+  tabelle derivate: con 1,5 M × 1,5 M righe il picco di memoria scende da +481 a +305 MB.
 - `ALTER TABLE` con una sola operazione lascia passare le letture di altre tabelle mentre copia le righe: con
   500 k righe la lettura peggiore di un'altra tabella scende da 93 a 4,5 ms.
 - `CREATE INDEX`, `DROP INDEX` e `ALTER TABLE … ALTER/RENAME INDEX` tengono gli indici in memoria già costruiti della
