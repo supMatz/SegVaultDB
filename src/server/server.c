@@ -1675,14 +1675,26 @@ static bool svc_mail_start(SvServer* s, char* err, size_t errsz) {
     return true;
 }
 
-static bool svc_https_start(SvServer* s, char* err, size_t errsz) {
-    if (!s->tls) {
-        char terr[300];
-        s->tls = tls_create(s->cert_dir ? s->cert_dir : "certs", terr, sizeof(terr));
-        if (!s->tls) { snprintf(err, errsz, "HTTPS: %s", terr); return false; }
-        if (!sv_random_token(s->tls_secret, 24)) { snprintf(err, errsz, "HTTPS: no random source"); return false; }
-        snprintf(s->tls_info, sizeof(s->tls_info), "%s, CA %s", tls_library(s->tls), tls_ca_path(s->tls));
+// il contesto TLS condiviso da HTTPS e MySQL, creato alla prima richiesta (M1: OpenSSL e certificati costano 6 MB)
+TlsCtx* sv_tls_ctx(SvServer* s, char* err, size_t errsz) {
+    TlsCtx* t = s->tls;
+    if (t) return t;
+    mx_lock(&s->tls_mx);
+    if (!(t = s->tls)) {
+        t = tls_create(s->cert_dir ? s->cert_dir : "certs", err, errsz);
+        if (t && !sv_random_token(s->tls_secret, 24)) { snprintf(err, errsz, "no random source"); tls_free(t); t = NULL; }
+        if (t) {
+            snprintf(s->tls_info, sizeof(s->tls_info), "%s, CA %s", tls_library(t), tls_ca_path(t));
+            s->tls = t;                       // dopo segreto e info: chi vede il puntatore li vede pronti
+        }
     }
+    mx_unlock(&s->tls_mx);
+    return t;
+}
+
+static bool svc_https_start(SvServer* s, char* err, size_t errsz) {
+    char terr[300];
+    if (!sv_tls_ctx(s, terr, sizeof(terr))) { snprintf(err, errsz, "HTTPS: %s", terr); return false; }
     int port;
     sock_t fd = listen_tcp(s->cfg.bind_addr, s->cfg.https_port, &port);
     if (fd == BAD_SOCK) { svc_port_error(s, s->cfg.https_port, "HTTPS", err, errsz); return false; }
@@ -1693,18 +1705,14 @@ static bool svc_https_start(SvServer* s, char* err, size_t errsz) {
 }
 
 static bool svc_mysql_start(SvServer* s, char* err, size_t errsz) {
-    // TLS per il protocollo MySQL con la CA locale, se OpenSSL c'è (senza: connessioni in chiaro, come prima)
-    if (!s->tls && s->cert_dir) {
-        char terr[300];
-        s->tls = tls_create(s->cert_dir, terr, sizeof(terr));
-        if (s->tls && sv_random_token(s->tls_secret, 24))
-            snprintf(s->tls_info, sizeof(s->tls_info), "%s, CA %s", tls_library(s->tls), tls_ca_path(s->tls));
-    }
+    // TLS per il protocollo MySQL con la CA locale, se OpenSSL c'è (senza: connessioni in chiaro, come prima);
+    // il contesto si crea alla prima richiesta SSL (sv_tls_ctx), qui solo se annunciarlo
+    s->mysql_ssl = s->cert_dir && (s->tls || tls_present());
     int port;
     sock_t fd = listen_tcp(s->cfg.bind_addr, s->cfg.mysql_port, &port);
     if (fd == BAD_SOCK) { svc_port_error(s, s->cfg.mysql_port, "MySQL", err, errsz); return false; }
     s->mysql_port = port;
-    mw_set_config(s->tls != NULL, s->cfg.max_mysql);
+    mw_set_config(s->mysql_ssl, s->cfg.max_mysql);
     svc_publish(s, &s->mysql_fd, fd);
 #ifndef _WIN32
     if (s->cfg.mysql_socket && s->cfg.mysql_socket[0] && s->mysql_unix_fd == BAD_SOCK) {   // socket Unix (solo il proprietario)
@@ -2266,6 +2274,7 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     mx_init(&s->exec_mx);
     mx_init(&s->svc_mx);
     mx_init(&s->pv_mx);
+    mx_init(&s->tls_mx);
     if (!admin_key_load(s)) { snprintf(err, errsz, "cannot create the admin key (random source or %s)", s->cfg.admin_key_file ? s->cfg.admin_key_file : "memory"); sv_server_free(s); return NULL; }
     s->cfg.admin_key_file = NULL;                     // (stringa di chi chiama: serve solo qui)
     #define DUP(x) ((x) && (x)[0] ? strdup(x) : NULL)
@@ -2715,6 +2724,7 @@ void sv_server_free(SvServer* s) {
     mx_destroy(&s->conn_mx);
     mx_destroy(&s->exec_mx);
     mx_destroy(&s->svc_mx);
+    mx_destroy(&s->tls_mx);
     free(s->conns);
     free(s->token);
     if (s->root_pw) { memset(s->root_pw, 0, strlen(s->root_pw)); free(s->root_pw); }

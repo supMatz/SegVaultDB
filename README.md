@@ -1639,22 +1639,22 @@ MariaDB (latenze e memoria: MariaDB / SegVault).
 
 I commit con fsync sono limitati dal disco per entrambi: differenze di pochi punti sono rumore.
 
-**Avvio, memoria e disco** (`python3 -I bench/footprint.py`, 3 dicembre 2026, mediana di 5 esecuzioni, 16 CPU, NVMe;
+**Avvio, memoria e disco** (`python3 -I bench/footprint.py`, 19 dicembre 2026, mediana di 5 esecuzioni, 16 CPU, NVMe;
 MariaDB 10.11 dall'archivio binario con le impostazioni predefinite, cioè il database che XAMPP, Laragon, FlyEnv ed
 EnvKit installano). SegVault, nello stesso processo, serve anche web, PHP, posta e HTTPS.
 
-| | SegVault 1.8.1 | MariaDB 10.11 | rapporto |
+| | SegVault (dopo la 2.0.0) | MariaDB 10.11 | rapporto |
 |---|---:|---:|---:|
-| prima messa in servizio (cartella dati vuota → pronto; MariaDB: `mariadb-install-db` + avvio) | 10,9 ms | 1 791 ms | **×164** |
-| avvio con dati esistenti (→ handshake MySQL; SegVault anche HTTP) | 9,4 ms | 74,3 ms | **×7,9** |
+| prima messa in servizio (cartella dati vuota → pronto; MariaDB: `mariadb-install-db` + avvio) | 5,1 ms | 1 451 ms | **×284** |
+| avvio con dati esistenti (→ handshake MySQL; SegVault anche HTTP) | 3,0 ms | 79,6 ms | **×26** |
 | arresto (SIGTERM → uscita) | 114 ms | 264 ms | **×2,3** |
-| memoria a riposo (RSS) | 11,7 MB | 221 MB | **×18,9 meno** |
+| memoria a riposo (RSS; OpenSSL si carica al primo client che chiede SSL) | 5,1 MB | 221 MB | **×43 meno** |
 | cartella dati appena creata | < 0,1 MB | 113 MB | — |
-| eseguibile (senza simboli di debug) | 1,7 MB | 292 MB (`mariadbd`), 1,1 GB l'archivio | **×170 meno** |
+| eseguibile (senza simboli di debug) | 2,4 MB | 292 MB (`mariadbd`), 1,1 GB l'archivio | **×122 meno** |
 
-Con PHP (php-cgi 8.5, 4 processi): il server resta a 11,8 MB, i processi php-cgi occupano 106 MB (gli stessi di
+Con PHP (php-cgi 8.5, 4 processi): il server resta a 5,3 MB, i processi php-cgi occupano 108 MB (gli stessi di
 php-fpm in uno stack nativo); la prima richiesta PHP risponde in 0,8 ms, la prima di un sito su un'altra versione di
-PHP (processi avviati in quel momento) in 21,9 ms. Non misurati qui: le GUI Electron di FlyEnv ed EnvKit e i web
+PHP (processi avviati in quel momento) in 92,6 ms. Non misurati qui: le GUI Electron di FlyEnv ed EnvKit e i web
 server nginx / Apache (non installati su questa macchina).
 
 **Letture e scritture insieme** (sonda con 1 milione di righe, 2 lettori che scansionano la tabella di continuo e

@@ -287,6 +287,7 @@ int main(void) {
         SvServerConfig cm = { .port = 0, .quiet = true, .mysql = true, .mysql_port = 0, .cert_dir = certs };
         s = sv_server_start(&cm, err, sizeof(err));
         pthread_create(&th, NULL, run_server, s);
+        CHECK(!sv_server_tls_info(s)[0], "MySQL alone loads no TLS context before the first SSL request (M1)");
         char cmd[1200];
         snprintf(cmd, sizeof(cmd), "openssl s_client -starttls mysql -connect 127.0.0.1:%d -CAfile '%s' -verify_return_error </dev/null 2>&1",
                  sv_server_mysql_port(s), g_ca);
@@ -299,6 +300,7 @@ int main(void) {
         const char* vr = strstr(ob, "Verify return code:");
         CHECK(vr && !strncmp(vr, "Verify return code: 0 (ok)", 26) && (strstr(ob, "CN=localhost") || strstr(ob, "CN = localhost")),
               "MySQL protocol over TLS, verified: %.200s", vr ? vr : ob);
+        CHECK(sv_server_tls_info(s)[0], "the first SSL request creates the TLS context");
         // il contesto TLS c'è (per MySQL) ma HTTPS è spento: il cruscotto non lo deve dare acceso (prima: "https://localhost:0")
         char link[400];
         const char* lp = sv_server_admin_link(s, NULL, link, sizeof(link)) ? strstr(link, "/.segvault/login") : NULL;

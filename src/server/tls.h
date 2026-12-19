@@ -1,6 +1,6 @@
 /*
 SCOPO: HTTPS per il server di sviluppo, senza dipendenze di compilazione.
-       - OpenSSL caricato all'avvio (libssl / libcrypto 3 o 4: su Linux e macOS sono già nel
+       - OpenSSL caricato al primo uso (libssl / libcrypto 3 o 4: su Linux e macOS sono già nel
          sistema, su Windows le DLL che PHP per Windows ha nella sua cartella);
        - un'autorità di certificazione locale (DATA/certs/ca.crt, come mkcert) creata al primo avvio:
          installata una volta tra quelle fidate (--trust-ca), i siti https://NOME.localhost
@@ -28,6 +28,7 @@ typedef struct TlsCtx TlsCtx;
 // carica OpenSSL e la CA (creata in cert_dir se manca). NULL + err se non si può
 TlsCtx* tls_create(const char* cert_dir, char* err, size_t errsz);
 void    tls_free(TlsCtx* t);
+bool    tls_present(void);    // OpenSSL si potrebbe caricare? (su Linux senza caricarlo: vedi tls.c)
 const char* tls_ca_path(const TlsCtx* t);     // percorso di ca.crt
 bool        tls_ca_unconstrained(const TlsCtx* t);   // CA di prima della 1.4.3 (senza name constraints)
 // nuova CA limitata ai nomi locali; la vecchia resta come ca.crt.old / ca.key.old. 0 = fatto, messaggio in out

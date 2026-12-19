@@ -165,7 +165,9 @@ struct SvServer {
     char           share_host[160];     // il sito condiviso (NOME.localhost)
     char**         proc_roots;          // cartelle di progetto già guardate per i "procs" (con svc_mx)
     int            n_proc_roots;
-    TlsCtx*        tls;                 // HTTPS (NULL = spento)
+    TlsCtx* _Atomic tls;                // HTTPS e SSL di MySQL (NULL = non ancora creato: vedi sv_tls_ctx)
+    sv_mutex       tls_mx;              // una sola creazione del contesto
+    bool           mysql_ssl;           // il saluto MySQL annuncia SSL (OpenSSL c'è e cert_dir è dato)
     sock_t         https_fd;
     int            https_port;
     char           tls_secret[65];      // prima riga delle connessioni del ponte TLS (vedi tls.h)
@@ -350,6 +352,7 @@ typedef struct {
 typedef struct { uint8_t* p; size_t n; uint8_t seq; } MyPkt;
 
 // ── funzioni condivise fra i file del server ──
+TlsCtx* sv_tls_ctx(SvServer* s, char* err, size_t errsz);   // contesto TLS, creato alla prima richiesta (M1)
 bool basic_login(SvServer* s, const char* b64, const char* client, char* user, size_t un, double* wait);
 void mail_events(SvServer* s, Request* rq, Response* rs);
 bool is_loopback_host(const char* h);

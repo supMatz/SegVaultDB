@@ -1,5 +1,5 @@
 /*
-SCOPO: HTTPS con OpenSSL caricato all'avvio (vedi tls.h).
+SCOPO: HTTPS con OpenSSL caricato al primo uso (vedi tls.h).
 */
 #include "tls.h"
 #include "h2.h"
@@ -319,6 +319,43 @@ static bool openssl_load(char* err, size_t errsz) {
     g_loaded = 1;
     mx_unlock(&g_load_mx);
     return true;
+}
+
+// M1: OpenSSL c'è? Su Linux senza caricarlo (il solo dlopen pesa 2,5 MB di RSS che dlclose non rende): il nome
+// nella cache di ld.so o il file in LD_LIBRARY_PATH e nelle cartelle di sistema, come le cerca dlopen.
+// shortcut: altrove lo carica davvero (il Task Manager di Windows non conta quelle pagine), sonda a file se serve.
+bool tls_present(void) {
+#if defined(_WIN32) || defined(__APPLE__)
+    char e[300];
+    return openssl_load(e, sizeof(e));
+#else
+    static const char* const N[] = { "libssl.so.3", "libssl.so.4" };
+    FILE* f = fopen("/etc/ld.so.cache", "rb");
+    if (f) {
+        size_t cap = 4u << 20;                // la cache di solito è sotto i 200 KB; oltre se ne legge solo l'inizio
+        char* buf = malloc(cap);              // (mmap: free la rende al sistema, niente RSS che resta)
+        size_t n = buf ? fread(buf, 1, cap, f) : 0;
+        fclose(f);
+        bool hit = false;
+        for (size_t k = 0; k < 2 && !hit; k++) {
+            size_t l = strlen(N[k]) + 1;      // con lo 0 finale: "libssl.so.3" e non "libssl.so.30"
+            for (size_t i = 0; i + l <= n && !hit; i++)
+                hit = buf[i] == 'l' && !memcmp(buf + i, N[k], l);
+        }
+        free(buf);
+        if (hit) return true;
+    }
+    char dirs[2048];
+    const char* lp = getenv("LD_LIBRARY_PATH");
+    snprintf(dirs, sizeof(dirs), "%s:/lib:/usr/lib:/lib64:/usr/lib64:/usr/local/lib", lp ? lp : "");
+    for (char* save = NULL, *d = strtok_r(dirs, ":", &save); d; d = strtok_r(NULL, ":", &save))
+        for (size_t k = 0; k < 2; k++) {
+            char path[1100];
+            snprintf(path, sizeof(path), "%s/%s", d, N[k]);
+            if (access(path, R_OK) == 0) return true;
+        }
+    return false;
+#endif
 }
 
 // ── RSA per caching_sha2_password (P2.6) ─────────────────────────

@@ -1256,15 +1256,18 @@ void serve_mysql(Conn* c) {
     mx_lock(&s->conn_mx);
     uint32_t id = ++s->mysql_ids;
     mx_unlock(&s->conn_mx);
-    mw_handshake(&o, id, scramble, s->tls != NULL);
+    mw_handshake(&o, id, scramble, s->mysql_ssl);
     if (!my_send(c, &o)) { free(o.p); return; }
 
     MyPkt pk;
     if (!my_read(s, c, &in, &pk, 65536)) { free(o.p); free(in.data); return; }
     // richiesta SSL (32 byte con CLIENT_SSL): handshake TLS, poi il login arriva cifrato
-    if (s->tls && pk.n == 32 && (((uint32_t)pk.p[0] | (uint32_t)pk.p[1] << 8 | (uint32_t)pk.p[2] << 16 | (uint32_t)pk.p[3] << 24) & MW_CLIENT_SSL)) {
+    if (s->mysql_ssl && pk.n == 32 && (((uint32_t)pk.p[0] | (uint32_t)pk.p[1] << 8 | (uint32_t)pk.p[2] << 16 | (uint32_t)pk.p[3] << 24) & MW_CLIENT_SSL)) {
         free(pk.p);
-        c->mytls = tls_accept(s->tls, c->fd);
+        char terr[300];
+        TlsCtx* t = sv_tls_ctx(s, terr, sizeof(terr));
+        if (!t) fprintf(stderr, "[SegVault] MySQL SSL: %s\n", terr);
+        c->mytls = t ? tls_accept(t, c->fd) : NULL;
         if (!c->mytls) { free(o.p); free(in.data); return; }
         if (!my_read(s, c, &in, &pk, 65536)) { tls_close(c->mytls); c->mytls = NULL; free(o.p); free(in.data); return; }
     }

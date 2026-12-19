@@ -66,12 +66,14 @@ oltre la soglia è un bug.
 
 ## 4. Memoria
 
-- [ ] **M1. OpenSSL caricato all'avvio quando c'è la porta MySQL**: `svc_mysql_start` (`src/server/server.c`) crea il
+- [x] **M1. OpenSSL caricato all'avvio quando c'è la porta MySQL**: `svc_mysql_start` (`src/server/server.c`) crea il
       contesto TLS solo per sapere se annunciare SSL nel saluto MySQL; libcrypto e libssl portano la RSS a riposo da
       4,9 a 11,3 MB (2,5 MB il solo `dlopen`, il resto certificato e contesto). Sono pagine di file condivise (il Task
       Manager di Windows non le conta), ma `top` sì. Un `dlclose` non le rilascia (libcrypto 3 resta caricata), quindi
       una sonda non basta: creare certificato e contesto alla prima richiesta SSL (−3 MB) e, per il resto, sapere se
       OpenSSL c'è senza caricarlo.
+      Fatto 2026-12-19: `sv_tls_ctx` crea il contesto alla prima richiesta SSL, `tls_present` cerca libssl nella cache
+      di ld.so e nelle cartelle senza caricarla (Linux; Windows e macOS la caricano ancora). A riposo 5,1 MB.
 - [ ] **M4. Buffer statici grandi nel server**: `rcpt` in `src/server/mail.c` (51 KB) e `g_ftq` (20 KB) stanno in .bss:
       non pesano sul disco ma restano nella RSS una volta toccati. Allocarli solo quando servono.
 - [ ] **M2. Budget della RSS nella CI**: `bench/footprint.py --json` nella CI con soglia (server 8 MB a riposo), così un
