@@ -19,6 +19,8 @@ SCOPO: Stessa interfaccia di win32.c ma usa Xlib (Linux/X11).
 #include <X11/Xft/Xft.h>  // font antialiasing
 #include <X11/extensions/Xrender.h>
 #include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/un.h>      // socket della finestra unica (B1)
 #include <unistd.h>      // readlink
 #include <sys/syscall.h>  // close_range
 #include <sys/stat.h>
@@ -83,6 +85,8 @@ struct PlatformWindow {
     int    tray_w, tray_h;
     bool   tray_active;
     bool   visible;
+    int    inst_fd;             // socket della finestra unica (B1), valido se inst_path[0]
+    char   inst_path[108];
 
     // metodo di input (tasti morti, compose, IME): testo già composto in UTF-8
     XIM      xim;
@@ -375,13 +379,63 @@ void platform_window_show(PlatformWindow* win) {
 }
 
 void platform_window_set_visible(PlatformWindow* win, bool visible) {
-    if (visible) XMapRaised(win->display, win->window);
+    if (visible) {
+        XMapRaised(win->display, win->window);
+        // XMapRaised non dà il fuoco: lo chiede al window manager (EWMH, sorgente 2 = richiesta dell'utente)
+        XEvent ev = {0};
+        ev.xclient.type = ClientMessage;
+        ev.xclient.window = win->window;
+        ev.xclient.message_type = XInternAtom(win->display, "_NET_ACTIVE_WINDOW", False);
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = 2;
+        ev.xclient.data.l[1] = CurrentTime;
+        XSendEvent(win->display, DefaultRootWindow(win->display), False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+    }
     else XUnmapWindow(win->display, win->window);
     XFlush(win->display);
     win->visible = visible;
 }
 
 bool platform_window_visible(PlatformWindow* win) { return win->visible; }
+
+// ── una sola finestra per cartella dei dati (B1) ──
+
+static bool inst_addr(const char* data_dir, struct sockaddr_un* a) {
+    memset(a, 0, sizeof(*a));
+    a->sun_family = AF_UNIX;
+    // shortcut: una cartella con un percorso oltre ~100 byte non ha il socket (resta il messaggio d'errore)
+    int n = snprintf(a->sun_path, sizeof(a->sun_path), "%s/gui.sock", data_dir);
+    return n > 0 && (size_t)n < sizeof(a->sun_path);
+}
+
+void platform_instance_listen(PlatformWindow* win, const char* data_dir) {
+    struct sockaddr_un a;
+    if (!inst_addr(data_dir, &a)) return;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    unlink(a.sun_path);                     // chi chiama ha il lock della cartella: un socket rimasto è di un'istanza morta
+    if (bind(fd, (struct sockaddr*)&a, sizeof(a)) != 0 || listen(fd, 4) != 0) { close(fd); return; }
+    win->inst_fd = fd;
+    snprintf(win->inst_path, sizeof(win->inst_path), "%s", a.sun_path);
+}
+
+bool platform_instance_activate(const char* data_dir) {
+    struct sockaddr_un a;
+    if (!inst_addr(data_dir, &a)) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    bool ok = connect(fd, (struct sockaddr*)&a, sizeof(a)) == 0;
+    close(fd);
+    return ok;
+}
+
+static bool inst_poll(PlatformWindow* win) {
+    if (!win->inst_path[0]) return false;
+    bool any = false;
+    for (int c; (c = accept4(win->inst_fd, NULL, NULL, SOCK_CLOEXEC)) >= 0; ) { close(c); any = true; }
+    return any;
+}
 
 // ── system tray (protocollo XEmbed di freedesktop.org) ──
 
@@ -582,6 +636,11 @@ bool platform_poll_event(PlatformWindow *win, sEvent *evt) {
         evt->character = win->pending[win->pending_pos++];
         return true;
     }
+    if (inst_poll(win)) {                              // un secondo avvio: mostra questa finestra
+        memset(evt, 0, sizeof(*evt));
+        evt->type = EVT_TRAY_OPEN;
+        return true;
+    }
     while (XPending(win->display)) {
         XEvent xe;
         XNextEvent(win->display, &xe);
@@ -779,8 +838,10 @@ void platform_wait_event(PlatformWindow* win, int timeout_ms) {
     fd_set fds;
     FD_ZERO(&fds);
     FD_SET(fd, &fds);
+    int maxfd = fd;
+    if (win->inst_path[0]) { FD_SET(win->inst_fd, &fds); if (win->inst_fd > maxfd) maxfd = win->inst_fd; }
     struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
-    select(fd + 1, &fds, NULL, NULL, &tv);
+    select(maxfd + 1, &fds, NULL, NULL, &tv);
 }
 
 uint64_t platform_time_ms(void) {
@@ -1304,6 +1365,7 @@ char* platform_get_clipboard(PlatformWindow* win) {
 void platform_window_destroy(PlatformWindow* win) {
     if (!win) return;
     platform_tray_disable(win);
+    if (win->inst_path[0]) { close(win->inst_fd); unlink(win->inst_path); }
     for (int i = 0; i < win->num_fonts; i++)
         XftFontClose(win->display, win->fonts[i].font);
     for (int i = 0; i < CURSOR_COUNT; i++)

@@ -81,8 +81,13 @@ int main(int argc, char** argv) {
         if (t) fclose(t);
     }
     if (!db_init(data_dir)) {
+        // la cartella è di un'altra finestra SegVault: la porta in primo piano ed esce (B1)
+        if (platform_instance_activate(data_dir)) {
+            printf("[SegVault] already open: brought the running window to the front.\n");
+            return 0;
+        }
         char msg[700];
-        snprintf(msg, sizeof(msg), tr("Cannot open the data directory '%.300s': %.300s"), data_dir, db_init_error());
+        snprintf(msg, sizeof(msg), tr("Cannot open the data directory '%.300s': %.300s"), data_dir, tr(db_init_error()));
         platform_error_box(SV_NAME " cannot start", msg);
         return 1;
     }
@@ -126,6 +131,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     app_window_resize(app, INITIAL_W, INITIAL_H);
+    platform_instance_listen(win, data_dir);  // un secondo avvio sulla stessa cartella porta qui (B1)
     app_window_set_data_dir(app, data_dir);   // ripristina l'ultima sessione e la cronologia
     app_window_startup(app, start_tray ? START_SERVER : start_mode);   // editor, server API o la scelta iniziale
 

@@ -986,6 +986,20 @@ void platform_window_set_visible(PlatformWindow* win, bool visible) {
 
 bool platform_window_visible(PlatformWindow* win) { return win->visible; }
 
+// ── una sola finestra (B1): la classe SegVaultApp è il segnale, il messaggio è quello del clic sull'icona ──
+
+void platform_instance_listen(PlatformWindow* win, const char* data_dir) { (void)win; (void)data_dir; }
+
+bool platform_instance_activate(const char* data_dir) {
+    (void)data_dir;   // shortcut: la prima finestra SegVault, anche di un'altra cartella dei dati; un nome per cartella se serve
+    HWND h = FindWindowW(L"SegVaultApp", NULL);
+    if (!h) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    AllowSetForegroundWindow(pid);          // il primo piano passa a lei: chi è appena partito può cederlo
+    return PostMessageW(h, WM_SV_TRAY, 0, WM_LBUTTONUP) != 0;
+}
+
 // ── avvio con il computer: HKCU\Software\Microsoft\Windows\CurrentVersion\Run ──
 
 #define RUN_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\Run"

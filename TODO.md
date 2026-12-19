@@ -21,11 +21,13 @@ oltre la soglia è un bug.
 
 ## 1. Bug
 
-- [ ] **B1. Seconda istanza: messaggio d'errore invece della finestra già aperta.** Aprire SegVault due volte mostra
+- [x] **B1. Seconda istanza: messaggio d'errore invece della finestra già aperta.** Aprire SegVault due volte mostra
       "the data directory is already in use by another SegVault instance" (`src/bridge/db_api.c:371`, finestra di
       `src/main.c:86`) disegnato col font bitmap di X, non con Fira. Fatto quando: il secondo avvio porta in primo
       piano la finestra aperta ed esce (Linux: socket nella cartella dei dati; Windows: mutex con nome +
       `SetForegroundWindow`), e il messaggio, se serve ancora, è in italiano.
+      Fatto il 2026-12-19: socket `gui.sock` su Linux, `FindWindow` + `WM_SV_TRAY` su Windows (la prima finestra
+      SegVault, anche di un'altra cartella: shortcut annotato). Resta il font di X in `platform_error_box`.
 - [x] **B2. README: "pacchetto da 1,8 MB" non era vero** (2026-12-18): misurato con `make dist`, ora dice 3 MB.
 - [ ] **B3. "Non si riesce più a chiudere" dopo un dump grande** (osservato il 2026-12-04 su Hyprland / XWayland, la
       richiesta di chiusura del compositor ignorata; vecchia versione). Da riprovare con la versione attuale; se

@@ -213,6 +213,10 @@ void  platform_tray_disable(PlatformWindow* win);
 // finestra nascosta (resta solo l'icona) o di nuovo visibile e in primo piano
 void  platform_window_set_visible(PlatformWindow* win, bool visible);
 bool  platform_window_visible(PlatformWindow* win);
+// una sola finestra per cartella dei dati (B1): la prima ascolta (Linux: socket <dati>/gui.sock; Windows: la classe
+// della finestra), il secondo avvio chiede di mostrarla (EVT_TRAY_OPEN nella prima) ed esce. activate: true se c'era
+void  platform_instance_listen(PlatformWindow* win, const char* data_dir);
+bool  platform_instance_activate(const char* data_dir);
 
 // avvio con il computer (all'accesso dell'utente): command è la riga di comando completa
 // (Windows: chiave Run dell'utente; Linux: ~/.config/autostart/segvault.desktop). on=false lo toglie
