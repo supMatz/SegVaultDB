@@ -74,8 +74,9 @@ oltre la soglia è un bug.
       OpenSSL c'è senza caricarlo.
       Fatto 2026-12-19: `sv_tls_ctx` crea il contesto alla prima richiesta SSL, `tls_present` cerca libssl nella cache
       di ld.so e nelle cartelle senza caricarla (Linux; Windows e macOS la caricano ancora). A riposo 5,1 MB.
-- [ ] **M4. Buffer statici grandi nel server**: `rcpt` in `src/server/mail.c` (51 KB) e `g_ftq` (20 KB) stanno in .bss:
-      non pesano sul disco ma restano nella RSS una volta toccati. Allocarli solo quando servono.
+- [x] **M4. Buffer statici grandi nel server** (2026-12-19): la cache di `MATCH ... AGAINST` (`g_ftq`, 20 KB) era
+      `_Thread_local`, azzerata (quindi nella RSS) in ogni thread: ora è allocata alla prima MATCH e liberata a fine
+      statement. `rcpt` in `src/server/mail.c` (51 KB) resta: lo tocca solo il comando `sendmail`, che esce subito.
 - [ ] **M2. Budget della RSS nella CI**: `bench/footprint.py --json` nella CI con soglia (server 8 MB a riposo), così un
       aumento si vede nella PR che lo introduce.
 - [ ] **M3. Cache di pagine ridotta a riposo**: misurare la RSS dopo un'ora di uso e rilasciare le pagine fredde

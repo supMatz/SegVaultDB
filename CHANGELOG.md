@@ -6,6 +6,8 @@
   se nascosta nell'area di notifica) invece di mostrare "the data directory is already in use" (B1). Linux: socket
   `gui.sock` nella cartella dei dati; Windows: il messaggio del clic sull'icona alla finestra SegVault. Quando la
   cartella è di `segvault-server` il messaggio resta, ora tradotto.
+- Ogni thread del server ha 20 KB in meno di memoria: la cache di `MATCH ... AGAINST` è allocata alla prima ricerca
+  e liberata a fine statement invece di stare in ogni thread (M4).
 - La scheda iniziale del server dice cosa fa: siti PHP, database MySQL, posta e API in un solo programma (U1).
 - Con la porta MySQL accesa il server a riposo usa 5,1 MB invece di 11,3 (M1): OpenSSL, la CA e il certificato si
   caricano al primo client che chiede SSL (o all'avvio di HTTPS). Su Linux, per annunciare SSL nel saluto, basta

@@ -550,6 +550,7 @@ void ev_set_text(EvalCtx* c, EvalVal* out, const char* s, size_t n);
 bool ev_text_long(EvalVal* out, const char* s, size_t n);
 bool eval_cond(ASTExpr* e, EvalCtx* c);
 void eval_expr(ASTExpr* e, EvalCtx* c, EvalVal* out);
+void eval_ft_release(void);                   // cache di MATCH ... AGAINST del thread (fine statement)
 QueryResult* exec_sequence(ExecCtx* ctx, ASTNode* n);
 bool key_text(char* buf, size_t cap, const char* s);
 bool like_match_cs(const char* s, const char* p, char esc, bool cs);

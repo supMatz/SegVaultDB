@@ -2602,6 +2602,7 @@ QueryResult* executor_run(ExecCtx* ctx, ASTNode* stmt) {
     if (--g_run_depth == 0) {
         if (!show_warnings) executor_warnings_finish();   // (P4.5) SHOW WARNINGS legge quelle dello statement prima
         arena_free(text_arena());
+        eval_ft_release();
         char dm[200];
         if (heap_damage(dm, sizeof(dm)) && (!r || r->success)) {   // pagina danneggiata: mai un risultato parziale
             if (r) db_result_free(r);

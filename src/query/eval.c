@@ -730,7 +730,8 @@ typedef struct {
     int nitems;
     long long n;                                    // righe della tabella (0 = statistiche non disponibili)
 } FtQuery;
-static _Thread_local FtQuery g_ftq;
+static _Thread_local FtQuery* g_ftq;          // (M4) allocata alla prima MATCH, liberata a fine statement
+void eval_ft_release(void) { free(g_ftq); g_ftq = NULL; }
 
 // parola indicizzabile? (lunghezza in caratteri, parole vuote)
 static bool ft_token_ok(const char* w, size_t wl) {
@@ -1710,7 +1711,8 @@ static void eval_match_against(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     }
     if (oom) ctx_error(c, "%s", "Out of memory");
     bool boolean = m.is_int && m.inum == 1;
-    FtQuery* fq = &g_ftq;
+    if (!oom && !g_ftq && !(g_ftq = calloc(1, sizeof(FtQuery)))) { oom = true; ctx_error(c, "%s", "Out of memory"); }
+    FtQuery* fq = g_ftq;
     if (!oom && (!fq->ready || fq->e != e || fq->gen != g_stmt_gen || fq->boolean != boolean || strncmp(fq->q, qs, sizeof(fq->q) - 1))) {
         memset(fq, 0, sizeof(*fq));                // ricerca nuova (o statement nuovo): analisi e statistiche
         fq->e = e; fq->gen = g_stmt_gen; fq->boolean = boolean;
