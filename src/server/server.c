@@ -2119,6 +2119,11 @@ static void proc_logged(void* ud, const char* name, const char* line, bool event
     // vale solo dopo "Registered tunnel connection" (prima Cloudflare risponde 1033)
     bool sh = !event && !strcmp(name, "share");
     const char* u = sh ? strstr(line, "https://") : NULL;
+    if (event && !strcmp(name, "share") && strstr(line, "exited")) {   // l'indirizzo muore con cloudflared: al riavvio ne arriva un altro
+        mx_lock(&s->svc_mx);
+        s->share_url[0] = s->share_pend[0] = '\0';
+        mx_unlock(&s->svc_mx);
+    }
     if (u && strstr(u, ".trycloudflare.com")) {
         size_t ul = strcspn(u, " |\t");
         mx_lock(&s->svc_mx);

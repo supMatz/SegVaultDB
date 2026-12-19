@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Condivisione: se cloudflared esce dopo essersi collegato, l'indirizzo morto sparisce subito dalla scheda del sito
+  ("Apertura del tunnel…"); al riavvio automatico arriva e si copia quello nuovo.
 - MySQL: `SHOW DATABASES` e `information_schema.SCHEMATA` elencano anche `mysql`, `performance_schema` e `sys`, come
   MySQL; un utente senza permessi vede solo `information_schema` e `performance_schema` (B4).
 - Siti: il menu ⋯ di un sito ha "Usa NOME.test": chiede la password di amministratore (pkexec su Linux, UAC su

@@ -807,12 +807,14 @@ int main(int argc, char** argv) {
 
     // ── P4.12: condivisione con un tunnel (cloudflared finto): solo il sito, mai l'API né le pagine di amministrazione ──
     {
-        char cf[400], argsf[400], sc[1200];
+        char cf[400], argsf[400], sc[2400];
         snprintf(cf, sizeof(cf), "%s/cloudflared", tmp);
         snprintf(argsf, sizeof(argsf), "%s/cf.args", tmp);
-        snprintf(sc, sizeof(sc), "#!/bin/sh\necho \"$*\" > '%s'\necho '2026-12-04T10:00:00Z INF +--------------------------------------------+'\n"
-                 "echo '2026-12-04T10:00:00Z INF |  https://fake-share-abc.trycloudflare.com  |'\n"
-                 "echo '2026-12-04T10:00:01Z INF Registered tunnel connection connIndex=0'\nexec sleep 600\n", argsf);
+        // la seconda volta (dopo un'uscita) cloudflared dà un altro indirizzo; $$ resta il pid dopo exec
+        snprintf(sc, sizeof(sc), "#!/bin/sh\necho \"$*\" > '%s'\necho $$ > '%s.pid'\nid=abc; [ -f '%s.ran' ] && id=def; touch '%s.ran'\n"
+                 "echo '2026-12-04T10:00:00Z INF +--------------------------------------------+'\n"
+                 "echo \"2026-12-04T10:00:00Z INF |  https://fake-share-$id.trycloudflare.com  |\"\n"
+                 "echo '2026-12-04T10:00:01Z INF Registered tunnel connection connIndex=0'\nexec sleep 600\n", argsf, argsf, argsf, argsf);
         put(cf, sc);
         chmod(cf, 0755);
         setenv("SEGVAULT_CLOUDFLARED", cf, 1);
@@ -847,6 +849,17 @@ int main(int argc, char** argv) {
         r = get_h(p10, "localhost", "/api/v1/health", "X-Forwarded-For: 127.0.0.1\r\n");
         CHECK(r.status == 200, "a local proxy (X-Forwarded-For: 127.0.0.1) still reaches the API: %d", r.status);
         free(r.body);
+        // cloudflared muore: l'indirizzo vecchio sparisce subito, quello nuovo arriva al riavvio
+        char pidf[420], pids[32] = "";
+        snprintf(pidf, sizeof(pidf), "%s.pid", argsf);
+        FILE* pf = fopen(pidf, "r");
+        if (pf) { if (!fgets(pids, sizeof(pids), pf)) pids[0] = 0; fclose(pf); }
+        if (atoi(pids) > 0) kill(atoi(pids), SIGTERM);
+        bool cleared = false;
+        for (int i = 0; i < 100 && s10 && !cleared; i++) { usleep(50000); sv_server_share_url(s10, url, sizeof(url)); cleared = !url[0]; }
+        CHECK(cleared, "the dead tunnel's address is dropped: '%s'", url);
+        for (int i = 0; i < 100 && s10 && !url[0]; i++) { usleep(100000); sv_server_share_url(s10, url, sizeof(url)); }
+        CHECK(!strcmp(url, "https://fake-share-def.trycloudflare.com"), "the restarted tunnel's new address: '%s'", url);
         if (s10) { sv_server_stop(s10); pthread_join(t10, NULL); sv_server_free(s10); }
         SvServerConfig c11 = { .port = 0, .quiet = true, .static_dir = www, .share = "blog" };
         setenv("SEGVAULT_CLOUDFLARED", "/nonexistent/cloudflared", 1);
