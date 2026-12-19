@@ -2490,6 +2490,24 @@ void db_sync_tick(void) {
         if (g_sync_mode >= 1 && g_db.wal && g_db.wal->unsynced && !g_db.exec_ctx.tx_id && !io_failed() &&
             now - g_last_sync >= SYNC_NORMAL_MS && wal_flush(g_db.wal) == SV_OK) g_last_sync = now;
         pf_process();                                // catene liberate ora che il log è su disco
+        // M3: server fermo da un minuto (nessuna lettura di pagina, nessuna transazione aperta): le pagine fredde e le
+        // lastre libere tornano al sistema, una passata al minuto finché dura (la seconda toglie anche le ultime usate)
+        static uint64_t last_req;
+        static double   quiet_since;
+        BufferStats st;
+        bp_stats(g_db.bp, &st);
+        if (st.requests != last_req || g_open_tx) { last_req = st.requests; quiet_since = now; }
+        else if (now - quiet_since >= 60000) {
+            quiet_since = now;
+            if (bp_has_dirty(g_db.bp)) do_checkpoint();   // le pagine sporche restano in cache fino al checkpoint
+            bp_trim_cold(g_db.bp);
+            page_alloc_release();
+            bp_stats(g_db.bp, &st);
+            last_req = st.requests;                       // le letture del checkpoint non sono attività
+#if defined(__GLIBC__)
+            malloc_trim(0);
+#endif
+        }
     }
     db_unlock();
 }

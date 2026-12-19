@@ -127,6 +127,10 @@ void bp_remove_all(BufferPool* bp);
 // (pinnata) o manca memoria (la cache resta com'era)
 bool bp_resize(BufferPool* bp, int capacity);
 
+// M3, a riposo: via le pagine pulite non in uso con il bit di CLOCK a 0 e i buffer di scorta; alle altre si azzera il
+// bit (due passate senza accessi le tolgono tutte); ritorna le pagine tolte dalla cache
+int bp_trim_cold(BufferPool* bp);
+
 // dealloca il buffer pool (fa flush prima di liberare)
 void bp_destroy(BufferPool* bp);
 

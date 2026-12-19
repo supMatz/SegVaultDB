@@ -79,8 +79,10 @@ oltre la soglia è un bug.
       statement. `rcpt` in `src/server/mail.c` (51 KB) resta: lo tocca solo il comando `sendmail`, che esce subito.
 - [x] **M2. Budget della RSS nella CI** (2026-12-19): `bench/footprint.py --max-rss-mb 8` nella CI esce con 1 se il
       server a riposo supera 8 MB (oggi 5,0 MB), così un aumento si vede nel commit che lo introduce.
-- [ ] **M3. Cache di pagine ridotta a riposo**: misurare la RSS dopo un'ora di uso e rilasciare le pagine fredde
-      (`madvise(MADV_DONTNEED)` / `DiscardVirtualMemory`) quando il server è fermo.
+- [x] **M3. Cache di pagine ridotta a riposo** (2026-12-19): `db_sync_tick`, dopo 60 s senza letture di pagine né
+      transazioni, fa il checkpoint (le pagine sporche non uscirebbero), `bp_trim_cold` toglie le pagine col bit di
+      CLOCK a 0 (alle altre lo azzera) e `page_alloc_release` rende lastre vuote e pagine libere. 60 000 righe: da
+      38,8 a 20,1 MB dopo due minuti; il resto sono gli indici in memoria.
 
 ## 5. Peso (eseguibili e installazione)
 

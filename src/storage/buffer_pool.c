@@ -629,6 +629,25 @@ void bp_remove_all(BufferPool* bp) {
     unlock_all(bp);
 }
 
+int bp_trim_cold(BufferPool* bp) {
+    if (!bp) return 0;
+    int n = 0;
+    for (int k = 0; k < bp->nparts; k++) {
+        BpPart* pt = &bp->parts[k];
+        sv_rw_wr(&pt->latch);
+        for (int i = 0; i < pt->hwm; i++) {
+            Frame* f = &pt->frames[i];
+            if (!f->page || f->dirty || f->pin_count || f->loading) continue;
+            if (f->ref) f->ref = false;                 // seconda possibilità: via alla prossima passata se non toccata
+            else if (frame_release(bp, pt, i)) n++;
+        }
+        for (int i = 0; i < pt->nspare; i++) page_free(pt->spare[i]);
+        pt->nspare = 0;
+        sv_rw_wrunlock(&pt->latch);
+    }
+    return n;
+}
+
 // sposta una partizione costruita altrove, tranne il latch, che resta al suo indirizzo: un pthread_rwlock_t copiato
 // non vale (POSIX: risultato indefinito). glibc lo tollera, macOS no: il primo bp_fetch dopo SET GLOBAL cache_size
 // restava fermo per sempre in __psynch_rw_wrlock

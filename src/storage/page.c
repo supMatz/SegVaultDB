@@ -170,6 +170,51 @@ size_t page_alloc_free_bytes(void) {
     return b;
 }
 
+// M3: a riposo la memoria delle pagine libere torna al sistema. Una lastra con qualche pagina in uso resta, ma le sue
+// pagine libere si scartano (Linux: madvise, Windows: MEM_RESET e via dal working set); il contenuto di page_alloc è
+// comunque indefinito
+static void range_discard(uint8_t* p, size_t n) {
+#if defined(_WIN32)
+    VirtualAlloc(p, n, MEM_RESET, PAGE_READWRITE);
+    VirtualUnlock(p, n);                          // (pagine non bloccate: fallisce, ma le toglie dal working set)
+#else
+    madvise(p, n, MADV_DONTNEED);
+#endif
+}
+size_t page_alloc_release(void) {
+    if (!SV_PAGE_SLABS) return 0;
+    size_t freed = 0;
+    Slab* dead[64];
+    int nd = 0;
+    sv_rw_wr(&g_pa);
+    for (int i = g_nslabs - 1; i >= 0; i--) {
+        Slab* s = g_slabs[i];
+        if (s->nfree == SLAB_PAGES && nd < 64) {
+            g_slab_free_pages -= SLAB_PAGES;
+            g_empty--;
+            slab_unlink(s);
+            memmove(g_slabs + i, g_slabs + i + 1, sizeof(Slab*) * (size_t)(g_nslabs - i - 1));
+            g_nslabs--;
+            dead[nd++] = s;
+            continue;
+        }
+        if (!s->nfree) continue;
+        bool fr[SLAB_PAGES] = {0};
+        for (int k = 0; k < s->nfree; k++) fr[s->free[k]] = true;
+        for (int k = 0; k < SLAB_PAGES; ) {                // a tratti di pagine libere consecutive
+            if (!fr[k]) { k++; continue; }
+            int e = k;
+            while (e < SLAB_PAGES && fr[e]) e++;
+            range_discard(s->base + (size_t)k * sizeof(Page), (size_t)(e - k) * sizeof(Page));
+            freed += (size_t)(e - k) * sizeof(Page);
+            k = e;
+        }
+    }
+    sv_rw_wrunlock(&g_pa);
+    for (int i = 0; i < nd; i++) { slab_unmap(dead[i]->base); free(dead[i]); freed += SLAB_BYTES; }
+    return freed;
+}
+
 // memoria delle lastre di pagine (diagnostica, test)
 size_t page_alloc_bytes(void) {
     sv_rw_wr(&g_pa);

@@ -246,11 +246,53 @@ static void apply_check(void) {
     remove(path);
 }
 
+// M3: a riposo bp_trim_cold toglie le pagine pulite non toccate (seconda possibilità col bit di CLOCK) e
+// page_alloc_release rende la memoria; una pagina tolta si rilegge intatta dal disco
+static void trim_check(void) {
+    const char* path = "sv_bptree_trim.db";
+    remove(path);
+    int fd = sv_open(path, SV_O_RDWR | SV_O_CREAT | SV_O_TRUNC, 0600);
+    if (fd < 0) { check(0, "open trim db", 0); return; }
+    BufferPool* bp = bp_create(4096, fd);
+    enum { NP = 2000, HOT = 100 };
+    static uint32_t ids[NP];
+    for (int i = 0; i < NP; i++) {
+        bp_new_page(bp, &ids[i]);
+        Page* pg = bp_fetch(bp, ids[i]);
+        pg->data[0] = (uint8_t)(i * 7);
+        bp_unpin(bp, ids[i], true);
+        bp_unpin(bp, ids[i], true);
+    }
+    check(bp_flush_all(bp) == SV_OK, "trim: flush", 0);
+    BufferStats st;
+    bp_stats(bp, &st);
+    check(bp->num_used == NP, "trim: all cached", bp->num_used);
+    bp_trim_cold(bp);                                    // prima passata: azzera i bit
+    for (int i = 0; i < HOT; i++) { bp_fetch(bp, ids[i]); bp_unpin(bp, ids[i], false); }
+    size_t before = page_alloc_bytes();
+    int n = bp_trim_cold(bp);
+    page_alloc_release();
+    bp_stats(bp, &st);
+    check(n >= NP - HOT - 50 && bp->num_used <= HOT + 50, "trim: cold pages dropped", bp->num_used);
+    check(before == 0 || page_alloc_bytes() < before, "trim: memory released", (long)(page_alloc_bytes() >> 10));
+    long misses = (long)st.misses;
+    for (int i = 0; i < HOT; i++) { bp_fetch(bp, ids[i]); bp_unpin(bp, ids[i], false); }
+    bp_stats(bp, &st);
+    check((long)st.misses == misses, "trim: hot pages kept", (long)st.misses - misses);
+    Page* pg = bp_fetch(bp, ids[1500]);
+    check(pg && pg->data[0] == (uint8_t)(1500 * 7), "trim: dropped page reread", 0);
+    if (pg) bp_unpin(bp, ids[1500], false);
+    bp_destroy(bp);
+    sv_close(fd);
+    remove(path);
+}
+
 int main(void) {
     if (overwrite_check()) { printf("FAIL: page_overwrite_slot\n"); return 1; }
     if (crc_check()) { printf("FAIL: page CRC differs from the reference CRC-32C\n"); return 1; }
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     apply_check();
+    trim_check();
     const char* path = "sv_bptree_test.db";
     remove(path);
     int fd = sv_open(path, SV_O_RDWR | SV_O_CREAT | SV_O_TRUNC, 0600);

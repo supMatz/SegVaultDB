@@ -71,6 +71,8 @@ static inline void page_set_next(Page* p, uint32_t id) {
 Page* page_create(uint32_t id);
 Page*   page_alloc(void);          // buffer di una pagina senza inizializzarlo (lastre fuori dall'heap); page_free
 size_t  page_alloc_bytes(void);
+// M3: le pagine libere delle lastre tornano al sistema (lastre vuote via, le altre con madvise); byte resi
+size_t  page_alloc_release(void);
 unsigned long page_data_writes(void);   // scritture di pagine del file dei dati finora (fsync evitabile)    // memoria tenuta dalle lastre di pagine
 void    page_free(Page* p);
 

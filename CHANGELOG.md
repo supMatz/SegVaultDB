@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Il server fermo restituisce la memoria della cache delle pagine (M3): dopo un minuto senza letture né transazioni
+  aperte fa un checkpoint, toglie le pagine non toccate dall'ultima passata e rende al sistema le lastre libere
+  (`madvise` su Linux, `MEM_RESET` su Windows); una passata al minuto finché resta fermo. 60 000 righe caricate:
+  da 38,8 a 20,1 MB dopo due minuti. Le pagine tolte si rileggono dal disco alla prima query.
 - Pulsante "Browse…" per scegliere la cartella del sito invece di scriverla, nel pannello Web folder e nella creazione
   di un sito (U4): Windows usa la finestra cartelle di Esplora risorse, Linux `zenity` o `kdialog`. Senza nessuno dei
   due il pannello dice di scrivere il percorso.
