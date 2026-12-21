@@ -63,6 +63,7 @@ typedef struct {
     long long row_count;
     char      sql_mode[256];      // SET sql_mode della sessione (P4.5)
     bool      sql_mode_set;       // false = il valore predefinito
+    bool      no_triggers;        // sessione della replica: i trigger del primario sono già nel binlog (PD1)
     int       nwarnings;          // avvisi dell'ultimo statement (P4.5)
     int       warnings_total;     // anche oltre SV_MAX_WARNINGS
     ExecWarning warnings[SV_MAX_WARNINGS];
@@ -146,6 +147,9 @@ void      executor_set_event_scheduler(bool on);     // SET GLOBAL event_schedul
 bool      executor_event_scheduler(void);
 void executor_set_fk_checks(bool on);
 bool executor_fk_checks(void);
+// solo dal C (la replica): con true i trigger non scattano in questa sessione
+void executor_set_no_triggers(bool on);
+bool executor_no_triggers(void);
 
 // tabella eliminata: la sua catena di pagine (root) non è più riferita dal catalogo (P1.5: il motore la libera)
 void executor_set_drop_hook(void (*hook)(uint32_t root));

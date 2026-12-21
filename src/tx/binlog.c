@@ -10,6 +10,7 @@
 #include "binlog.h"
 #include "wal.h"
 #include "../catalog/schema.h"
+#include "../table/binesc.h"
 #include "platform_compat.h"
 #include "platform_lock.h"
 #include "sv_alloc.h"
@@ -457,9 +458,12 @@ static void put_decimal(Buf* b, const char* s, int prec, int scale) {
 
 static void put_text(Buf* b, const char* s, uint32_t max, int pl) {
     size_t n = strlen(s);
+    char* d = NULL;
+    if (sv_bin_has(s, n)) { d = sv_malloc(n); n = sv_bin_decode(s, n, d); s = d; }   // byte veri, non C0 80
     if (n > max) n = max;                              // più lungo della colonna di MySQL: troncato
     b_le(b, n, pl);
     b_put(b, s, n);
+    free(d);
 }
 
 static void put_value(Buf* b, const Column* c, const Value* v) {
@@ -512,7 +516,7 @@ static void put_value(Buf* b, const Column* c, const Value* v) {
             int64_t f = m.fsp >= 3 ? us / 100 : us / 10000;
             int64_t p = (ip << (m.fsp >= 3 ? 16 : 8)) + f;   // parte intera e frazione come un solo numero
             if (neg) p = -p;
-            b_be(b, (uint64_t)(p + (m.fsp >= 3 ? 0x80000000ll : 0x800000ll << 8)), m.fsp >= 3 ? 5 : 4);
+            b_be(b, (uint64_t)(p + (m.fsp >= 3 ? 0x800000ll << 16 : 0x800000ll << 8)), m.fsp >= 3 ? 5 : 4);
         } else b_be(b, (uint64_t)((neg ? -ip : ip) + 0x800000), 3);
         break;
     }
@@ -1114,6 +1118,12 @@ void bl_event_zero_logpos(uint8_t* ev, uint32_t len) {
     if (len < HDR_LEN + 4) return;
     put_le(ev + 13, 0, 4);
     bl_event_recrc(ev, len);
+}
+
+bool bl_event_crc_ok(const uint8_t* ev, uint32_t len) {
+    if (len < HDR_LEN + 4) return false;
+    uint32_t c = (uint32_t)ev[len - 4] | (uint32_t)ev[len - 3] << 8 | (uint32_t)ev[len - 2] << 16 | (uint32_t)ev[len - 1] << 24;
+    return c == crc32_ieee(0, ev, len - 4);
 }
 
 void bl_event_recrc(uint8_t* ev, uint32_t len) {

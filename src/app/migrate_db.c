@@ -2,8 +2,8 @@
 #ifdef _WIN32
   #include <winsock2.h>
   #include <ws2tcpip.h>
+  #include "../server/mysql_client.h"
   #include <windows.h>
-  typedef SOCKET msock;
   #define BADS INVALID_SOCKET
   #define sclose closesocket
 #else
@@ -15,12 +15,11 @@
   #include <sys/wait.h>
   #include <fcntl.h>
   #include <unistd.h>
-  typedef int msock;
+  #include "../server/mysql_client.h"
   #define BADS (-1)
   #define sclose close
 #endif
 #include "migrate.h"
-#include "../bridge/auth.h"
 #include "../platform_compat.h"
 #include <dirent.h>
 #include <stdint.h>
@@ -29,241 +28,6 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
-
-// ── client MySQL minimo: protocollo 4.1, testo, mysql_native_password e caching_sha2 (via veloce) ──
-typedef struct { msock fd; uint8_t seq; char version[64]; char err[300]; } Mc;
-typedef struct { uint8_t type; uint16_t charset; } McCol;
-
-static bool rd_n(Mc* m, uint8_t* b, size_t n) {
-    for (size_t got = 0; got < n; ) {
-        int r = (int)recv(m->fd, (char*)b + got, (int)(n - got > 1 << 20 ? 1 << 20 : n - got), 0);
-        if (r <= 0) return false;
-        got += (size_t)r;
-    }
-    return true;
-}
-
-// un pacchetto logico (i pezzi da 16 MB - 1 si uniscono); *out da liberare
-static bool mc_rd(Mc* m, uint8_t** out, size_t* n) {
-    uint8_t* b = NULL;
-    size_t len = 0;
-    for (;;) {
-        uint8_t h[4];
-        if (!rd_n(m, h, 4)) { free(b); return false; }
-        size_t l = (size_t)h[0] | (size_t)h[1] << 8 | (size_t)h[2] << 16;
-        m->seq = (uint8_t)(h[3] + 1);
-        uint8_t* nb = realloc(b, len + l + 1);
-        if (!nb || !rd_n(m, nb + len, l)) { free(nb ? nb : b); return false; }
-        b = nb; len += l;
-        if (l < 0xffffff) break;
-    }
-    b[len] = 0;
-    *out = b; *n = len;
-    return true;
-}
-
-static bool wr_all(Mc* m, const uint8_t* p, size_t n) {
-    for (size_t s = 0; s < n; ) {
-        int r = (int)send(m->fd, (const char*)p + s, (int)(n - s), 0);
-        if (r <= 0) return false;
-        s += (size_t)r;
-    }
-    return true;
-}
-
-static bool mc_wr(Mc* m, const uint8_t* p, size_t n) {
-    uint8_t h[4] = { (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), m->seq++ };
-    return n < 0xffffff && wr_all(m, h, 4) && wr_all(m, p, n);
-}
-
-static uint64_t lenenc(const uint8_t* p, size_t n, size_t* pos) {
-    if (*pos >= n) return 0;
-    uint8_t c = p[(*pos)++];
-    if (c < 0xfb) return c;
-    int k = c == 0xfc ? 2 : c == 0xfd ? 3 : 8;
-    uint64_t v = 0;
-    for (int i = 0; i < k && *pos + (size_t)i < n; i++) v |= (uint64_t)p[*pos + i] << (8 * i);
-    *pos += (size_t)k;
-    return v;
-}
-
-static void set_err_pkt(Mc* m, const uint8_t* p, size_t n) {
-    if (n > 9 && p[0] == 0xff) snprintf(m->err, sizeof(m->err), "%u %.*s", (unsigned)(p[1] | p[2] << 8), (int)(n - 9), (const char*)p + 9);
-    else if (n > 3 && p[0] == 0xff) snprintf(m->err, sizeof(m->err), "%u %.*s", (unsigned)(p[1] | p[2] << 8), (int)(n - 3), (const char*)p + 3);
-    else snprintf(m->err, sizeof(m->err), "unexpected reply from the server");
-}
-
-static size_t scramble(const char* plugin, const char* pw, const uint8_t nonce[20], uint8_t out[32]) {
-    if (!pw[0]) return 0;
-    if (!strcmp(plugin, "caching_sha2_password")) {
-        uint8_t s1[32], s2[32], buf[52], x[32];
-        auth_sha256(pw, strlen(pw), s1);
-        auth_sha256(s1, 32, s2);
-        memcpy(buf, s2, 32); memcpy(buf + 32, nonce, 20);
-        auth_sha256(buf, 52, x);
-        for (int i = 0; i < 32; i++) out[i] = s1[i] ^ x[i];
-        return 32;
-    }
-    uint8_t a[20], b[20], buf[40], x[20];
-    auth_sha1(pw, strlen(pw), a);
-    auth_sha1(a, 20, b);
-    memcpy(buf, nonce, 20); memcpy(buf + 20, b, 20);
-    auth_sha1(buf, 40, x);
-    for (int i = 0; i < 20; i++) out[i] = a[i] ^ x[i];
-    return 20;
-}
-
-static void net_init(void) {
-#ifdef _WIN32
-    static bool done;
-    if (!done) { WSADATA w; done = WSAStartup(MAKEWORD(2, 2), &w) == 0; }
-#endif
-}
-
-// connessione a 127.0.0.1:port; refused = nessuno in ascolto
-static bool mc_connect(Mc* m, int port, bool* refused) {
-    net_init();
-    *refused = false;
-    m->fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (m->fd == BADS) { snprintf(m->err, sizeof(m->err), "cannot create a socket"); return false; }
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(m->fd, (struct sockaddr*)&a, sizeof(a)) != 0) {
-        sclose(m->fd); m->fd = BADS;
-        *refused = true;
-        snprintf(m->err, sizeof(m->err), "nothing listens on port %d", port);
-        return false;
-    }
-#ifdef _WIN32
-    DWORD tmo = 600 * 1000;
-#else
-    struct timeval tmo = { 600, 0 };
-#endif
-    // un server che non risponde più non blocca il passaggio per sempre (le query lente dei dump hanno 10 minuti)
-    setsockopt(m->fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof(tmo));
-    return true;
-}
-
-static void mc_close(Mc* m) { if (m->fd != BADS) { sclose(m->fd); m->fd = BADS; } }
-
-static bool mc_login(Mc* m, const char* user, const char* pw) {
-    uint8_t* p; size_t n;
-    if (!mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "no handshake from the server"); return false; }
-    if (p[0] == 0xff) { set_err_pkt(m, p, n); free(p); return false; }
-    size_t vl = strnlen((char*)p + 1, n - 1);
-    snprintf(m->version, sizeof(m->version), "%.*s", (int)vl, (char*)p + 1);
-    size_t pos = 1 + vl + 1 + 4;
-    uint8_t nonce[20] = {0};
-    char plugin[64] = "mysql_native_password";
-    if (pos + 8 + 19 + 12 > n) { free(p); snprintf(m->err, sizeof(m->err), "short handshake"); return false; }
-    memcpy(nonce, p + pos, 8);
-    pos += 8 + 1 + 2 + 1 + 2 + 2 + 1 + 10;
-    memcpy(nonce + 8, p + pos, 12);
-    pos += 13;
-    if (pos < n) snprintf(plugin, sizeof(plugin), "%.*s", (int)strnlen((char*)p + pos, n - pos), (char*)p + pos);
-    free(p);
-    if (strcmp(plugin, "caching_sha2_password")) snprintf(plugin, sizeof(plugin), "mysql_native_password");
-    uint8_t tok[32], lg[600];
-    size_t tl = scramble(plugin, pw, nonce, tok), k = 0, ul = strlen(user);
-    if (ul > 200) { snprintf(m->err, sizeof(m->err), "user name too long"); return false; }
-    uint32_t caps = 0x200 | 0x8000 | 0x80000 | 0x20000;   // PROTOCOL_41, SECURE_CONNECTION, PLUGIN_AUTH, MULTI_RESULTS
-    for (int i = 0; i < 4; i++) lg[k++] = (uint8_t)(caps >> (8 * i));
-    lg[k++] = 0; lg[k++] = 0; lg[k++] = 0; lg[k++] = 1;  // pacchetto massimo: 16 MB
-    lg[k++] = 45;                                          // utf8mb4_general_ci
-    memset(lg + k, 0, 23); k += 23;
-    memcpy(lg + k, user, ul + 1); k += ul + 1;
-    lg[k++] = (uint8_t)tl; memcpy(lg + k, tok, tl); k += tl;
-    memcpy(lg + k, plugin, strlen(plugin) + 1); k += strlen(plugin) + 1;
-    if (!mc_wr(m, lg, k) || !mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "no reply to the login"); return false; }
-    for (int step = 0; step < 4; step++) {
-        if (p[0] == 0xfe && n > 1) {                       // cambio di plugin
-            size_t pl = strnlen((char*)p + 1, n - 1);
-            snprintf(plugin, sizeof(plugin), "%.*s", (int)pl, (char*)p + 1);
-            memset(nonce, 0, 20);
-            if (n >= pl + 2 + 20) memcpy(nonce, p + pl + 2, 20);
-            free(p);
-            tl = scramble(plugin, pw, nonce, tok);
-            if (!mc_wr(m, tok, tl) || !mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "no reply after the auth switch"); return false; }
-            continue;
-        }
-        if (p[0] == 0x01 && n == 2 && p[1] == 0x03) {      // caching_sha2: accesso veloce, segue l'OK
-            free(p);
-            if (!mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "no OK after the login"); return false; }
-            continue;
-        }
-        if (p[0] == 0x01 && n == 2 && p[1] == 0x04) {
-            // shortcut: senza TLS né chiave RSA l'accesso completo di caching_sha2 non si fa; se serve, aggiungere la
-            // richiesta della chiave pubblica (0x02) e la cifratura RSA della password
-            free(p);
-            snprintf(m->err, sizeof(m->err), "the server wants a full caching_sha2_password login: log in once with the mysql client "
-                     "there (it caches the password), or switch the user to mysql_native_password");
-            return false;
-        }
-        break;
-    }
-    bool ok = p[0] == 0;
-    if (!ok) set_err_pkt(m, p, n);
-    free(p);
-    return ok;
-}
-
-// una riga: v[i] NULL per NULL, l[i] la lunghezza; false ferma la lettura (con err già scritto)
-typedef bool (*RowFn)(void* ud, int nc, const McCol* c, const char* const* v, const size_t* l);
-
-// query testuale; le righe vanno a fn (NULL: si scartano)
-static bool mc_query(Mc* m, const char* sql, RowFn fn, void* ud) {
-    size_t sl = strlen(sql);
-    uint8_t* q = malloc(sl + 1);
-    if (!q) { snprintf(m->err, sizeof(m->err), "out of memory"); return false; }
-    q[0] = 3;
-    memcpy(q + 1, sql, sl);
-    m->seq = 0;
-    bool sent = mc_wr(m, q, sl + 1);
-    free(q);
-    uint8_t* p; size_t n;
-    if (!sent || !mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "connection lost"); return false; }
-    if (p[0] == 0) { free(p); return true; }
-    if (p[0] == 0xff) { set_err_pkt(m, p, n); free(p); return false; }
-    size_t pos = 0;
-    int nc = (int)lenenc(p, n, &pos);
-    free(p);
-    if (nc <= 0 || nc > 4096) { snprintf(m->err, sizeof(m->err), "bad column count"); return false; }
-    McCol* c = calloc((size_t)nc, sizeof(*c));
-    const char** v = calloc((size_t)nc, sizeof(*v));
-    size_t* l = calloc((size_t)nc, sizeof(*l));
-    bool ok = c && v && l, stop = false;
-    for (int i = 0; ok && i < nc; i++) {
-        if (!mc_rd(m, &p, &n)) { ok = false; break; }
-        pos = 0;
-        for (int k = 0; k < 6; k++) { uint64_t s = lenenc(p, n, &pos); pos += (size_t)s; }   // catalog ... org_name
-        pos++;                                                                                   // 0x0c
-        if (pos + 7 <= n) { c[i].charset = (uint16_t)(p[pos] | p[pos + 1] << 8); c[i].type = p[pos + 6]; }
-        free(p);
-    }
-    if (ok && mc_rd(m, &p, &n)) free(p); else ok = false;  // EOF dopo le colonne
-    while (ok) {
-        if (!mc_rd(m, &p, &n)) { ok = false; break; }
-        if (p[0] == 0xfe && n < 9) { free(p); break; }
-        if (p[0] == 0xff) { set_err_pkt(m, p, n); free(p); ok = false; stop = true; break; }
-        pos = 0;
-        for (int i = 0; i < nc; i++) {
-            if (pos < n && p[pos] == 0xfb) { pos++; v[i] = NULL; l[i] = 0; continue; }
-            uint64_t s = lenenc(p, n, &pos);
-            if (pos + s > n) s = pos < n ? n - pos : 0;
-            v[i] = (const char*)p + pos; l[i] = (size_t)s;
-            pos += (size_t)s;
-        }
-        // se fn si ferma, le righe che restano si leggono e si scartano (la connessione resta usabile)
-        if (fn && !stop && !fn(ud, nc, c, v, l)) stop = true;
-        free(p);
-    }
-    if (!ok && !stop) snprintf(m->err, sizeof(m->err), "connection lost while reading rows");
-    free(c); free(v); free(l);
-    return ok && !stop;
-}
 
 // ── elenchi di nomi (una colonna di un risultato) ──
 typedef struct { char** v; int n, cap; int col; const char* only; int only_col; Mc* m; } Names;
@@ -565,7 +329,7 @@ static bool find_mysqld(const MigPlan* p, char* exe, char* ini, size_t on, int* 
 }
 
 static int free_port(void) {
-    net_init();
+    mc_net_init();
     msock s = socket(AF_INET, SOCK_STREAM, 0);
     if (s == BADS) return 0;
     struct sockaddr_in a;
@@ -650,7 +414,7 @@ bool migrate_pull_databases(const MigPlan* p, int port, const char* user, const 
         REP("server %s (configuration %s, port %d)\n", exe, ini[0] ? ini : "none", port);
     }
     // il vecchio server può essere acceso (si usa), spento o con la porta presa da SegVault (si avvia a parte)
-    bool up = mc_connect(&m, port, &refused) && mc_login(&m, user, pw);
+    bool up = mc_connect(&m, "127.0.0.1", port, 600, &refused) && mc_login(&m, user, pw);
     if (up && strstr(m.version, "SegVault") && exe[0]) { mc_close(&m); up = false; refused = true; }
     if (!up && refused && exe[0]) {
         mc_close(&m);
@@ -661,7 +425,7 @@ bool migrate_pull_databases(const MigPlan* p, int port, const char* user, const 
         port = fp;
         for (int i = 0; i < 600 && !up && proc_alive(pr); i++) {
             msleep(100);
-            up = mc_connect(&m, port, &refused);
+            up = mc_connect(&m, "127.0.0.1", port, 600, &refused);
             if (up && !mc_login(&m, user, pw)) { up = false; if (!refused) break; }
             if (!up) mc_close(&m);
         }

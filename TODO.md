@@ -169,8 +169,9 @@ il certificato), P7 (ALTER TABLE lungo senza fermare le letture), P10 (GROUP BY 
 Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 
 **Produzione**
-- [ ] **PD1. Replica asincrona via binlog e PITR**: piano già scritto in
-      `docs/superpowers/plans/2026-12-07-p4.4-binlog-replication-pitr-plan.md`, mai chiuso.
+- [x] **PD1. Replica asincrona via binlog e PITR**: `--replica-of HOST[:PORT]` (src/server/replica.c,
+      src/tx/binlog_apply.c) segue il binlog di SegVault, MySQL o MariaDB e salva la posizione in `replica.pos`; il PITR
+      c'era già (`wal_archive`, `RESTORE … UNTIL`). Prova: `tests/replica.sh`; guida in `docs/replication.md`.
 - [x] **PD2. Backup a caldo**: snapshot coerente senza fermare il server, `segvault backup --verify`. `BACKUP TO` e
       `--backup-dir` erano già a caldo; la verifica è `segvault-server --verify-backup DIR`.
 - [x] **PD3. Immagine Docker ufficiale e pacchetti** deb/rpm/AUR/winget/scoop, servizio systemd documentato. Fatto:
@@ -178,8 +179,8 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
       `packaging/linux/segvault.service`; resta da pubblicare su AUR, winget-pkgs e un bucket Scoop (account dell'utente).
 - [x] **PD6. Pronto per i container (Docker, Podman, Kubernetes)**: `Dockerfile` senza root, secret da variabili
       d'ambiente e da file, dati in `/data`, arresto pulito su SIGTERM, `/healthz` e `/readyz`, esempio
-      `docs/kubernetes/segvault.yaml` (StatefulSet con PVC), job `container` in CI. Resta: la replica di PD1 come
-      repliche del set.
+      `docs/kubernetes/segvault.yaml` (StatefulSet con PVC), job `container` in CI. Le repliche del set: un secondo
+      StatefulSet con `--replica-of` (vedi `docs/replication.md`).
 - [x] **PD4. Metriche Prometheus** su `/metrics` e log delle query lente (`--slow-log`, `--long-query-time`).
 - [x] **PD5. Fault injection sul WAL** (o Jepsen), risultati pubblicati come prova di affidabilità. Fatto: `docs/reliability.md`; nuovo scenario 7d con scritture riordinate e strappate (FULL e NORMAL).
 

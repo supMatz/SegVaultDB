@@ -2259,6 +2259,30 @@ unsigned db_column_flags(const char* db, const char* table, const char* column) 
     return fl;
 }
 
+int db_table_cols(const char* db, const char* table, BaCol* out, int max) {
+    if (!g_db.initialized || !db || !db[0] || !table || !table[0]) return -1;
+    bool locked = db_rd_lock();
+    TableSchema* t = catalog_get_table(engine_state_default()->catalog, db, table);
+    int n = -1;
+    if (t) {
+        n = t->num_columns < max ? t->num_columns : max;
+        for (int i = 0; i < n; i++) {
+            const Column* c = &t->columns[i];
+            snprintf(out[i].name, sizeof(out[i].name), "%s", c->name);
+            out[i].skip = (c->flags & (COLF_GENERATED | COLF_HIDDEN)) != 0;
+            out[i].pk = c->primary_key;
+            out[i].uns = (c->flags & COLF_UNSIGNED) != 0;
+        }
+        for (int k = 0; k < t->num_constraints; k++) {
+            const Constraint* cs = &t->constraints[k];
+            if (cs->kind == CONS_PRIMARY)
+                for (int j = 0; j < cs->ncols; j++) if (cs->cols[j] < n) out[cs->cols[j]].pk = true;   // cols è senza segno
+        }
+    }
+    db_rd_unlock(locked);
+    return n;
+}
+
 // nome del database corrente di una sessione non attiva ("" = nessuno)
 void db_session_db(const DbSession* s, char* out, size_t n) {
     if (n) out[0] = '\0';
@@ -2493,6 +2517,16 @@ QueryResult* db_describe(const char* sql) {
     if (pr) parse_result_free(pr);
     if (tk) lexer_free(tk);
     return r;
+}
+
+// PD1: il log su disco adesso, anche con synchronous NORMAL (la replica lo chiama prima di salvare la sua posizione,
+// così la posizione salvata non è mai più avanti dei dati: un DDL in autocommit arriva su disco solo entro 100 ms)
+bool db_log_sync(void) {
+    DB_LOCK_RAW();
+    bool ok = g_db.initialized && g_db.wal && !io_failed() && wal_flush(g_db.wal) == SV_OK;
+    if (ok) g_last_sync = get_time_ms();
+    db_unlock();
+    return ok;
 }
 
 void db_sync_tick(void) {
@@ -2864,3 +2898,4 @@ bool db_init(const char* data_directory) {
 }
 
 void db_set_mysql_mode(bool on) { executor_set_mysql_mode(on); }
+void db_set_no_triggers(bool on) { executor_set_no_triggers(on); }

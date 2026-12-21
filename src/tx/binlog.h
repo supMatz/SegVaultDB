@@ -69,6 +69,7 @@ uint32_t bl_make_rotate(const char* file, int64_t pos, uint8_t* out, size_t cap)
 uint32_t bl_make_heartbeat(const char* file, int64_t pos, uint8_t* out, size_t cap);
 void bl_event_zero_logpos(uint8_t* ev, uint32_t len);  // FDE oltre la posizione 4: log_pos 0, CRC rifatto
 void bl_event_recrc(uint8_t* ev, uint32_t len);
+bool bl_event_crc_ok(const uint8_t* ev, uint32_t len);   // gli ultimi 4 byte sono il CRC32 del resto
 
 // decodifica minima per SHOW BINLOG EVENTS: nome del tipo e info leggibile
 const char* bl_event_name(uint8_t type);

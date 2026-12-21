@@ -2,6 +2,7 @@
 // ROLLBACK e ROLLBACK TO SAVEPOINT, statement falliti, DDL come QUERY, riavvio e rotazione dei file.
 #include "src/bridge/db_api.h"
 #include "src/tx/binlog.h"
+#include "src/tx/binlog_apply.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,6 +78,57 @@ static void first_row(char* out, size_t on) {
 }
 
 static int nfiles(void) { BlFile f[64]; return bl_list(f, 64); }
+
+// PD1: lato replica, rigiocato sullo stesso motore
+static bool rt_exec(void* ud, const char* sql, char* err, size_t errn) {
+    QueryResult* r = db_execute(sql);
+    bool g = r && r->success;
+    if (!g) snprintf(err, errn, "%.300s [%.300s]", r ? r->error : "null", sql);
+    db_result_free(r);
+    return g;
+}
+static int rt_cols(void* ud, const char* db, const char* tbl, BaCol* out, int max) { return db_table_cols(db, tbl, out, max); }
+static void dump(const char* sql, char* out, size_t on) {
+    QueryResult* r = db_execute(sql);
+    size_t n = 0;
+    out[0] = 0;
+    if (!r || !r->success) { snprintf(out, on, "ERR %s", r ? r->error : "null"); db_result_free(r); return; }
+    for (int i = 0; i < r->num_rows; i++)
+        for (int j = 0; j < r->num_cols; j++)
+            n += (size_t)snprintf(out + n, n < on ? on - n : 0, "%s%s", j ? "," : i ? "\n" : "",
+                                  r->rows[i].cells[j].is_null ? "NULL" : r->rows[i].cells[j].value);
+    db_result_free(r);
+}
+// eventi da g_file:g_pos alla fine attuale, copiati (il replay ne scrive altri in coda)
+#define MAXEV 256
+static uint8_t g_evbuf[1 << 17];
+static const uint8_t* g_ev[MAXEV];
+static uint32_t g_evlen[MAXEV];
+static int collect(void) {
+    BlReader* r = bl_reader_open(g_file, g_pos, true);
+    if (!r) return -1;
+    const uint8_t* ev;
+    uint32_t len;
+    size_t used = 0;
+    int n = 0;
+    while (n < MAXEV && bl_reader_next(r, &ev, &len, 0) == 1 && used + len <= sizeof(g_evbuf)) {
+        memcpy(g_evbuf + used, ev, len);
+        g_ev[n] = g_evbuf + used;
+        g_evlen[n++] = len;
+        used += len;
+    }
+    bl_reader_close(r);
+    return n;
+}
+// rigioca g_ev[from, to): -1 = tutto bene, altrimenti l'indice dell'evento fallito (err); *bounds = confini
+static int replay(BinlogApply* a, int from, int to, int* bounds, char* err, size_t errn) {
+    for (int k = from; k < to; k++) {
+        int rc = ba_event(a, g_ev[k], g_evlen[k], err, errn);
+        if (rc < 0) return k;
+        if (bounds) *bounds += rc;
+    }
+    return -1;
+}
 
 int main(void) {
     char t[4096], row[128];
@@ -247,6 +299,89 @@ int main(void) {
         CHECK(ok("INSERT INTO p VALUES (61, 'dopo reset')"), "insert after reset");
         trace(t, sizeof(t));
         CHECK(!strcmp(t, "Query:BEGIN|Table_map|Write_rows|Xid"), "events after reset: %s", t);
+    }
+
+    // PD1: andata e ritorno. Gli eventi scritti qui, rigiocati da binlog_apply dopo aver tolto le tabelle,
+    // le rifanno uguali: DDL come QUERY, righe di molti tipi, chiave composta, tabella senza chiave
+    {
+        static char before[8192], after[8192], e[700];
+        const char* q_rt = "SELECT id,a,b,c,d,e,f,g,HEX(h),i,j,k,l,m,n,o FROM rt ORDER BY id";
+        const char* q_np = "SELECT x,y,z FROM np ORDER BY x, y";
+        const char* q_cp = "SELECT a,b,v FROM cp ORDER BY a, b";
+        mark();
+        CHECK(ok("CREATE TABLE rt (id INT PRIMARY KEY, a BIGINT UNSIGNED, b TINYINT, c SMALLINT, d DECIMAL(12,3), e DOUBLE, "
+                 "f VARCHAR(30), g TEXT, h BLOB, i DATE, j DATETIME(3), k TIME(2), l TIMESTAMP, m CHAR(4), n BOOLEAN, "
+                 "o INT GENERATED ALWAYS AS (id * 2) STORED)"), "rt: %s", g_err);
+        CHECK(ok("CREATE INDEX rt_f ON rt ((LOWER(f)))"), "functional index: %s", g_err);
+        CHECK(ok("CREATE TABLE np (x INT, y VARCHAR(5), z DOUBLE)"), "np: %s", g_err);
+        CHECK(ok("CREATE TABLE cp (a INT, b INT, v TEXT, PRIMARY KEY (a, b))"), "cp: %s", g_err);
+        CHECK(ok("INSERT INTO rt (id,a,b,c,d,e,f,g,h,i,j,k,l,m,n) VALUES "
+                 "(1, 18446744073709551615, -128, -32768, -123456789.125, 1.5e300, 'ciào', 'riga\\nseconda', x'00C0FF41', "
+                 "'2024-02-29', '1999-12-31 23:59:59.123', '-838:59:59.99', '2038-01-19 03:14:07', 'ab', TRUE), "
+                 "(2, 0, 127, 32767, 0.001, -2.25, '', '', x'', '0001-01-01', '9999-12-31 00:00:00.000', '00:00:00.5', "
+                 "'1970-01-01 00:00:01', 'abcd', FALSE), "
+                 "(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"), "rt insert: %s", g_err);
+        CHECK(ok("BEGIN") && ok("UPDATE rt SET f = 'Nuovo', d = -0.5, k = '-00:00:01.07' WHERE id = 2")
+              && ok("DELETE FROM rt WHERE id = 3") && ok("COMMIT"), "rt tx: %s", g_err);
+        CHECK(ok("INSERT INTO np VALUES (1, 'a', 0.5), (1, NULL, 0.25), (2, 'a', NULL)")
+              && ok("UPDATE np SET y = 'b' WHERE y IS NULL") && ok("DELETE FROM np WHERE x = 1 AND y = 'a'"), "np dml: %s", g_err);
+        CHECK(ok("INSERT INTO cp VALUES (1, 1, 'uno'), (1, 2, 'due'), (2, 1, 'tre')")
+              && ok("UPDATE cp SET v = 'DUE' WHERE a = 1 AND b = 2") && ok("DELETE FROM cp WHERE a = 2"), "cp dml: %s", g_err);
+        char rt0[sizeof(before) / 4], np0[sizeof(before) / 4], cp0[sizeof(before) / 4];   // tre pezzi e i separatori stanno in before
+        dump(q_rt, rt0, sizeof(rt0));
+        dump(q_np, np0, sizeof(np0));
+        dump(q_cp, cp0, sizeof(cp0));
+        snprintf(before, sizeof(before), "%s\n--\n%s\n--\n%s", rt0, np0, cp0);
+        char efile[32];
+        int64_t epos;
+        CHECK(bl_status(efile, sizeof(efile), &epos), "status");
+        int nev = collect();
+        CHECK(nev > 20 && nev < MAXEV, "events collected: %d", nev);
+        CHECK(ok("DROP TABLE rt") && ok("DROP TABLE np") && ok("DROP TABLE cp"), "drop: %s", g_err);
+
+        BinlogApply* a = ba_new(rt_exec, rt_cols, NULL);
+        ba_set_pos(a, g_file, (uint64_t)g_pos);
+        int bounds = 0, bad = replay(a, 0, nev, &bounds, e, sizeof(e));
+        CHECK(bad < 0, "replay: event %d (%s): %s", bad, bad >= 0 ? bl_event_name(g_ev[bad][4]) : "", e);
+        CHECK(bounds == 12, "transaction boundaries: %d", bounds);   // 4 DDL e 8 transazioni
+        CHECK(!ba_in_tx(a), "not inside a transaction at the end");
+        CHECK(!strcmp(ba_file(a), efile) && ba_pos(a) == (uint64_t)epos, "position follows the source: %s:%llu vs %s:%lld",
+              ba_file(a), (unsigned long long)ba_pos(a), efile, (long long)epos);
+        dump(q_rt, rt0, sizeof(rt0));
+        dump(q_np, np0, sizeof(np0));
+        dump(q_cp, cp0, sizeof(cp0));
+        snprintf(after, sizeof(after), "%s\n--\n%s\n--\n%s", rt0, np0, cp0);
+        CHECK(!strcmp(before, after), "same rows after replay:\n%s\n=== got ===\n%s", before, after);
+        CHECK(num("SELECT o FROM rt WHERE id = 2") == 4, "generated column recomputed: %s", g_err);
+
+        // di nuovo le sole righe (dopo i 4 DDL): REPLACE e WHERE chiave le rendono idempotenti dove c'è una
+        // chiave; np non ne ha e le sue righe tornano due volte, come su MySQL (lo evita la posizione salvata)
+        bad = replay(a, 4, nev, NULL, e, sizeof(e));
+        CHECK(bad < 0, "second replay: event %d: %s", bad, e);
+        dump(q_rt, rt0, sizeof(rt0));
+        dump(q_np, np0, sizeof(np0));
+        dump(q_cp, cp0, sizeof(cp0));
+        CHECK(!strcmp(np0, "1,b,0.25\n1,b,0.25\n2,a,NULL\n2,a,NULL"), "keyless rows come twice: %s", np0);
+        snprintf(after, sizeof(after), "%s\n--\n%s\n--\n%s", rt0, "1,b,0.25\n2,a,NULL", cp0);
+        CHECK(!strcmp(before, after), "second replay is idempotent on keyed tables:\n%s\n=== got ===\n%s", before, after);
+        ba_free(a);
+
+        // errori: righe senza la loro TABLE_MAP, CRC rotto, evento corto o troncato
+        int wr = -1;
+        for (int k = 0; k < nev && wr < 0; k++) if (g_ev[k][4] == 30) wr = k;
+        CHECK(wr >= 0 && g_evlen[wr] < 4096, "a Write_rows event among the collected ones");
+        if (wr >= 0 && g_evlen[wr] < 4096) {
+            static uint8_t bev[4096];
+            uint32_t bl = g_evlen[wr];
+            memcpy(bev, g_ev[wr], bl);
+            BinlogApply* b = ba_new(rt_exec, rt_cols, NULL);
+            CHECK(ba_event(b, bev, bl, e, sizeof(e)) == -1 && strstr(e, "unknown table id"), "rows without table map: %s", e);
+            bev[19 + 2] ^= 0x40;
+            CHECK(ba_event(b, bev, bl, e, sizeof(e)) == -1 && strstr(e, "checksum"), "corrupted CRC: %s", e);
+            CHECK(ba_event(b, bev, 18, e, sizeof(e)) == -1 && strstr(e, "header"), "short event: %s", e);
+            CHECK(ba_event(b, bev, bl - 1, e, sizeof(e)) == -1 && strstr(e, "header"), "truncated event: %s", e);
+            ba_free(b);
+        }
     }
 
     // spento: niente più eventi, il marcatore sparisce

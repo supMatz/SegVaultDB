@@ -1015,7 +1015,12 @@ void executor_set_named_lock_hook(ExecNamedLockHook h) { g_nlock_hook = h; }
 _Thread_local int g_nl_preset = NL_NONE;
 void executor_named_lock_preset(int r) { g_nl_preset = r; }
 
+static _Thread_local bool g_no_triggers;
+void executor_set_no_triggers(bool on) { g_no_triggers = on; }
+bool executor_no_triggers(void) { return g_no_triggers; }
+
 void executor_session_state(ExecSessionState* out) {
+    out->no_triggers = g_no_triggers;
     out->last_insert_id = g_last_insert_id;
     out->found_rows = g_found_rows;
     out->row_count = g_row_count;
@@ -1032,6 +1037,7 @@ void executor_set_session_state(const ExecSessionState* in) {
     memcpy(g_sql_mode, in->sql_mode, sizeof(g_sql_mode));
     g_sql_mode[sizeof(g_sql_mode) - 1] = '\0';
     g_sql_mode_set = in->sql_mode_set;
+    g_no_triggers = in->no_triggers;
     g_nwarn = in->nwarnings > SV_MAX_WARNINGS ? SV_MAX_WARNINGS : in->nwarnings;
     g_warn_total = in->warnings_total;
     memcpy(g_warn, in->warnings, sizeof(ExecWarning) * (size_t)g_nwarn);

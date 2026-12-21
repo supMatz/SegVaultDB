@@ -1218,11 +1218,18 @@ static bool my_binlog_dump(SvServer* s, Conn* c, MwOut* o, DbSession* ds, const 
     BlReader* r = ok ? bl_reader_open(file, pos, !nonblock) : NULL;
     if (ok && !r) ok = false;
     double idle_since = now_ms();
+    char cur[64];
+    sv_strlcpy(cur, sizeof(cur), file);
     while (ok && !s->stop && !(s->procs && s->procs[c->slot].kill_conn)) {
         const uint8_t* ev; uint32_t el;
         int got = bl_reader_next(r, &ev, &el, nonblock ? 0 : 500);
         if (got < 0) { ok = false; break; }
         if (got == 1) {
+            if (strcmp(bl_reader_file(r), cur)) {            // file nuovo (anche senza ROTATE: il sorgente è ripartito)
+                sv_strlcpy(cur, sizeof(cur), bl_reader_file(r));
+                tl = bl_make_rotate(cur, 4, tmp, sizeof(tmp));   // come MySQL: un Rotate artificiale prima
+                if (!tl || !my_send_event(c, o, tmp, tl)) { ok = false; break; }
+            }
             ok = my_send_event(c, o, ev, el);
             idle_since = now_ms();
             continue;

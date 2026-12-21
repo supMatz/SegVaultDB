@@ -351,6 +351,10 @@ bool db_session_blocked(void);                  // una sessione ha una transazio
 // aperta, il database non esiste, ...: allora va eseguita con db_execute.
 // flag MySQL (NOT_NULL, PRI_KEY, UNIQUE_KEY, MULTIPLE_KEY, UNSIGNED, AUTO_INCREMENT) di una colonna di tabella
 unsigned db_column_flags(const char* db, const char* table, const char* column);
+// PD1: colonne fisiche di db.table in ordine, per la replica (nome; generata o nascosta; chiave primaria; UNSIGNED):
+// al più max; -1 se la tabella non c'è
+struct BaCol;
+int db_table_cols(const char* db, const char* table, struct BaCol* out, int max);
 // P3.13: colonna dichiarata TINYINT / SMALLINT / MEDIUMINT (conservata come INT, con i limiti del tipo dichiarato): 1, 2
 // o 3; 0 per le altre. *display1: TINYINT(1), che i driver (Connector/J, mysql2) leggono come booleano
 int db_column_int_width(const char* db, const char* table, const char* column, bool* display1);
@@ -371,6 +375,8 @@ void db_session_db(const DbSession* s, char* out, size_t n);   // database corre
 
 // modalità MySQL per il thread corrente (connessioni del protocollo MySQL): regole permissive di MySQL
 void db_set_mysql_mode(bool on);
+// PD1: la replica non riesegue i trigger (le righe che producono arrivano già nel binlog)
+void db_set_no_triggers(bool on);
 
 // ── statistiche del motore (pagina Monitor del server; come SHOW STATUS, senza sessione) ──
 typedef struct {
@@ -454,6 +460,7 @@ const char* db_synchronous(void);
 // livello di isolamento della sessione attiva (global: delle sessioni nuove), come @@transaction_isolation
 const char* db_isolation(bool global);
 void        db_sync_tick(void);
+bool        db_log_sync(void);   // il log su disco adesso; false = motore fermo o errore di scrittura
 // byte di log oltre i quali parte un checkpoint (default 16 MB; per i test e i carichi grandi)
 void        db_set_checkpoint_bytes(long long bytes);
 // P1.15: memoria massima degli indici in memoria: oltre, al checkpoint gli indici vanno su disco come alberi e in

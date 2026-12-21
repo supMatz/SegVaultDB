@@ -18,6 +18,7 @@
 #include "../tx/transaction.h"
 #include "../tx/wal.h"
 #include "../tx/binlog.h"
+#include "../tx/binlog_apply.h"
 #include "platform_compat.h"
 #include <stdio.h>
 #include <string.h>

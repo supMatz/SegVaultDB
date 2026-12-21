@@ -7,6 +7,7 @@ SCOPO: segvault-server — il motore SegVault come servizio HTTP/JSON, senza GUI
 #include "mail.h"
 #include "tls.h"
 #include "service.h"
+#include "replica.h"
 #include "../bridge/db_api.h"
 #include "../app/sql_import.h"
 #include "../app/sql_dump.h"
@@ -265,6 +266,11 @@ static void usage(const char* argv0) {
            "                        numbered in the error). Also .sql.gz (gzip). The server must not be running on it\n"
            "      --dump DB FILE    write an SQL dump of database DB (structure, data, foreign keys, views, triggers,\n"
            "                        routines) to FILE and exit; streamed, constant memory\n"
+           "      --replica-of HOST[:PORT]  follow the binlog of a MySQL / MariaDB / SegVault source (port 3306)\n"
+           "                        and apply its changes here; password in SEGVAULT_REPLICA_PASSWORD(_FILE),\n"
+           "                        position kept in DATA_DIR/replica.pos (see docs/replication.md)\n"
+           "      --replica-user U  user on the source (root)\n"
+           "      --replica-from FILE:POS  first binlog position, when there is no replica.pos yet\n"
            "  -q, --quiet           do not log requests\n"
            "  -h, --help            this help\n\n"
            "API: GET /api/v1/health, GET /api/v1/status, POST /api/v1/query,\n"
@@ -298,6 +304,8 @@ typedef struct {
     bool           root_created;                      // password di root appena creata (si mostra una volta)
     bool           root_env;                          // PD6: password di root da SEGVAULT_ROOT_PASSWORD(_FILE)
     char           token_env[256];
+    const char*    replica_of, *replica_user, *replica_from;   // PD1
+    char           replica_pw[256];
 } MainOpts;
 
 // PD6: un secret da NAME o dal file in NAME_FILE (secret di Docker / Kubernetes); 1 c'è, 0 no, -1 illeggibile
@@ -319,6 +327,35 @@ static int env_secret(const char* name, char* out, size_t n) {
 }
 
 
+// PD1: --replica-of HOST[:PORT] ([v6]:PORT) e --replica-from FILE:POS
+static Replica* start_replica(MainOpts* o, char* err, size_t errn) {
+    char host[256], file[256] = "";
+    const char* h = o->replica_of, *c;
+    int port = 3306;
+    size_t hl;
+    if (h[0] == '[' && (c = strchr(h, ']'))) { hl = (size_t)(c - h - 1); h++; c = c[1] == ':' ? c + 1 : NULL; }
+    else { c = strrchr(h, ':'); if (c && strchr(h, ':') != c) c = NULL; hl = c ? (size_t)(c - h) : strlen(h); }
+    if (c && ((port = atoi(c + 1)) < 1 || port > 65535)) { snprintf(err, errn, "--replica-of: bad port in %s", o->replica_of); return NULL; }
+    if (!hl || hl >= sizeof(host)) { snprintf(err, errn, "--replica-of: bad host in %s", o->replica_of); return NULL; }
+    memcpy(host, h, hl);
+    host[hl] = '\0';
+    unsigned long long pos = 0;
+    if (o->replica_from) {
+        const char* p = strrchr(o->replica_from, ':');
+        char* end;
+        size_t fl = p ? (size_t)(p - o->replica_from) : 0;
+        if (p) pos = strtoull(p + 1, &end, 10);
+        if (!p || !fl || fl >= sizeof(file) || *end || pos < 4) {
+            snprintf(err, errn, "--replica-from: expected FILE:POS (as SHOW MASTER STATUS shows them), got %s", o->replica_from);
+            return NULL;
+        }
+        memcpy(file, o->replica_from, fl);
+        file[fl] = '\0';
+    }
+    ReplicaConfig rc = { host, port, o->replica_user, o->replica_pw, o->data_dir, file[0] ? file : NULL, pos };
+    return replica_start(g_server, &rc, err, errn);
+}
+
 // opzioni della riga di comando in o; -1 = si prosegue, altrimenti il codice di uscita (--help, errore, servizio)
 static int parse_args(MainOpts* o, int argc, char** argv) {
     // servizio dell'utente: stessa riga di comando, senza questa opzione
@@ -337,8 +374,10 @@ static int parse_args(MainOpts* o, int argc, char** argv) {
     }
     int te = env_secret("SEGVAULT_TOKEN", o->token_env, sizeof(o->token_env));
     int re = env_secret("SEGVAULT_ROOT_PASSWORD", o->root_pw, sizeof(o->root_pw));
-    if (te < 0 || re < 0) {        // mai ripiegare in silenzio sulla modalità aperta
-        fprintf(stderr, "cannot read %s (or its _FILE), or it is too long\n", te < 0 ? "SEGVAULT_TOKEN" : "SEGVAULT_ROOT_PASSWORD");
+    int pe = env_secret("SEGVAULT_REPLICA_PASSWORD", o->replica_pw, sizeof(o->replica_pw));
+    if (te < 0 || re < 0 || pe < 0) {        // mai ripiegare in silenzio sulla modalità aperta
+        fprintf(stderr, "cannot read %s (or its _FILE), or it is too long\n",
+                te < 0 ? "SEGVAULT_TOKEN" : re < 0 ? "SEGVAULT_ROOT_PASSWORD" : "SEGVAULT_REPLICA_PASSWORD");
         return 2;
     }
     if (te) o->cfg.token = o->token_env;
@@ -374,6 +413,9 @@ static int parse_args(MainOpts* o, int argc, char** argv) {
         else if (ARG("--backup-dir", "--backup-dir")) g_bk_dir = argv[++i];
         else if (ARG("--audit", "--audit")) o->cfg.audit_file = argv[++i];
         else if (ARG("--slow-log", "--slow-log")) o->cfg.slow_log = argv[++i];
+        else if (ARG("--replica-of", "--replica-of")) o->replica_of = argv[++i];
+        else if (ARG("--replica-user", "--replica-user")) o->replica_user = argv[++i];
+        else if (ARG("--replica-from", "--replica-from")) o->replica_from = argv[++i];
         else if (ARG("--long-query-time", "--long-query-time")) { double t = atof(argv[++i]) * 1000.0; o->cfg.long_query_ms = t > 0 ? t : 1e-9; } /* 0 = tutte, come MySQL */
         else if (ARG("--mysql-port", "--mysql-port")) { o->cfg.mysql = true; o->cfg.mysql_port = atoi(argv[++i]); }
         else if (ARG("--mysql-socket", "--mysql-socket")) o->cfg.mysql_socket = argv[++i];
@@ -701,7 +743,7 @@ int main(int argc, char** argv) {
     if ((rc = prepare_dirs(o)) >= 0) return rc;
     if ((rc = open_engine(o)) >= 0) return rc;
 
-    char err[256];
+    char err[1300];
     g_server = sv_server_start(&o->cfg, err, sizeof(err));
     if (!g_server) {
         fprintf(stderr, "%s\n", err);
@@ -726,12 +768,20 @@ int main(int argc, char** argv) {
 #endif
         printf("  backups:  every %d min in %s (last %d kept)\n", g_bk_every, g_bk_dir, g_bk_keep);
     }
+    Replica* rep = NULL;
+    if (o->replica_of && !(rep = start_replica(o, err, sizeof(err)))) {
+        fprintf(stderr, "%s\n", err);
+        sv_server_free(g_server);
+        db_shutdown();
+        return 2;
+    }
     fflush(stdout);
 
     sv_server_run(g_server);
 
     printf("shutting down...\n");
     g_bk_stop = 1;
+    replica_stop(rep);                  // prima del server: usa il suo exec_mx
     sv_server_free(g_server);
     db_shutdown();                      // WAL e catalogo scritti su disco
     return 0;

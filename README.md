@@ -778,6 +778,11 @@ ultimi sette. Il backup si fa a server acceso (aspetta la fine delle transazioni
 `segvault-server --verify-backup DIR` controlla un backup su una copia temporanea, senza cambiarlo: lo apre come
 all'avvio e fa `CHECK TABLE` di ogni tabella; esce con 0 se è integro, 1 se ha problemi, 2 se non si apre.
 
+Una replica in un secondo server: sul sorgente `SET GLOBAL log_bin = ON`, poi
+`segvault-server --mysql-port 3307 --replica-of sorgente:3306 DIR` (password in `SEGVAULT_REPLICA_PASSWORD`) applica le
+sue modifiche e ricorda la posizione in `DIR/replica.pos`. Il ripristino a un istante (`SET GLOBAL wal_archive = ON`,
+`RESTORE FROM 'backup' UNTIL '...'`) e i limiti sono in [docs/replication.md](docs/replication.md).
+
 ### Transazioni
 
 ```sql
@@ -972,6 +977,7 @@ make server                                   # ./segvault-server (make windows:
 | `--backup-dir DIR` | backup automatici in `DIR/segvault-AAAAMMGG-HHMMSS` |
 | `--backup-every M` / `--backup-keep N` | minuti fra due backup (default 60) / quanti tenerne (default 7) |
 | `--verify-backup DIR` | controlla un backup (0 integro, 1 problemi, 2 non si apre) ed esce |
+| `--replica-of HOST[:PORT]` | replica: segue il binlog di un SegVault, MySQL o MariaDB e ne applica le modifiche (password in `SEGVAULT_REPLICA_PASSWORD`; `--replica-user`, `--replica-from FILE:POS`), vedi [docs/replication.md](docs/replication.md) |
 | `--audit FILE` | registro delle modifiche (chi, quando, da dove, cosa) |
 | `--slow-log FILE` | query lente nel formato del slow log di MySQL |
 | `--long-query-time SEC` | soglia delle query lente (predefinito 1, 0 = tutte) |

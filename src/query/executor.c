@@ -1437,6 +1437,7 @@ void value_copy(Value* dst, const Value* src, DataType t) {
 
 // propaga le cancellazioni e le modifiche delle chiavi riferite (azioni delle FOREIGN KEY)
 const char* cs_cascade(ChangeSet* cs, char* msg, size_t mn) {
+    if (!g_fk_checks) return NULL;                 // come MySQL: con FOREIGN_KEY_CHECKS = 0 niente azioni né RESTRICT
     Database* db = cs->db;
     typedef struct { TableSchema* child; RID rid; const Constraint* f; const TableSchema* parent; } Restrict;
     Restrict* rs = NULL;

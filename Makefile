@@ -79,7 +79,7 @@ WIDGET_SRCS = \
 	src/widgets/window_history.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
-NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
+NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/mysql_client.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
 
 # ── DB engine source files ──
 ENGINE_SRCS = \
@@ -127,6 +127,7 @@ ENGINE_SRCS = \
 	src/query/decimal.c \
 	src/tx/wal.c \
 	src/tx/binlog.c \
+	src/tx/binlog_apply.c \
 	src/tx/transaction.c \
 	src/bridge/db_api.c \
 	src/bridge/db_maint.c \
@@ -151,7 +152,7 @@ FULL_OBJS = $(FULL_SRCS:.c=.o)
 all: full server
 
 # ── server HTTP/JSON (nessuna GUI, nessuna libreria X11): segvault-server ──
-SERVER_SRCS = src/server/main.c src/server/service.c $(NET_SRCS) src/app/sql_text.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c $(ENGINE_SRCS)
+SERVER_SRCS = src/server/main.c src/server/service.c src/server/replica.c $(NET_SRCS) src/app/sql_text.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c $(ENGINE_SRCS)
 SERVER_OBJS = $(patsubst %.c,build-server/%.o,$(SERVER_SRCS))
 
 server: segvault-server
@@ -224,6 +225,7 @@ test: test_engine test_btree test_sites test_devtools test_migrate test_i18n tes
 	out=$$(timeout 10 ./segvault-server -d /tmp/x 2>&1); test $$? = 2 && echo "$$out" | grep -q 'did you mean the data directory'
 	tests/container_env.sh ./segvault-server
 	tests/verify_backup.sh ./segvault-server
+	tests/replica.sh ./segvault-server
 
 # piattaforma X11 (metodo di input, scala): senza display si salta da solo
 # l'editor SQL senza finestra (piattaforma finta nel test): dump grandi, limite di 16 MB, annulla, tempo di disegno
@@ -255,7 +257,7 @@ TEST_SVIEW_SRCS = tests/test_schema_view.c src/app/i18n.c src/widgets/theme.c sr
 test_schema_view: $(TEST_SVIEW_SRCS) src/widgets/schema_view.c src/widgets/schema_view.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_schema_view $(TEST_SVIEW_SRCS) libsegvault.a -lm -pthread
 
-TEST_MIGRATE_SRCS = tests/test_migrate.c src/app/migrate.c src/app/migrate_db.c src/app/sites.c src/app/sql_import.c src/app/mysql_import.c src/app/gunzip.c src/app/sql_text.c
+TEST_MIGRATE_SRCS = tests/test_migrate.c src/app/migrate.c src/app/migrate_db.c src/server/mysql_client.c src/app/sites.c src/app/sql_import.c src/app/mysql_import.c src/app/gunzip.c src/app/sql_text.c
 test_migrate: $(TEST_MIGRATE_SRCS) src/app/migrate.h src/app/sites.h libsegvault.a segvault-server
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_migrate $(TEST_MIGRATE_SRCS) libsegvault.a -lm -pthread
 

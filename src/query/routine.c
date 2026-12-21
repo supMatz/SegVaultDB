@@ -514,7 +514,7 @@ static const char* trig_run(ExecCtx* ctx, TrigScope* sc, TableSchema* ts, TrigSt
 // esegue i trigger della tabella per l'evento; NULL se tutto va bene, altrimenti il messaggio
 const char* fire_triggers(ExecCtx* ctx, Database* db, TableSchema* ts, const char* event, bool before, bool row,
                                  Tuple* oldt, Tuple* newt, const int* set_ci, int nset, char* msg, size_t mn) {
-    if (!db || !db->num_triggers) return NULL;
+    if (!db || !db->num_triggers || executor_no_triggers()) return NULL;
     for (int i = 0; i < db->num_triggers; i++) {
         TriggerSchema* tg = &db->triggers[i];
         if (tg->before != before || strcasecmp(tg->table_name, ts->name) || strcasecmp(tg->event, event)) continue;

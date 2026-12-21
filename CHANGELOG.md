@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- Replica (PD1): `segvault-server --replica-of HOST[:PORT]` segue il binlog a righe di un SegVault, un MySQL 8 o un
+  MariaDB e ne applica le modifiche (righe, DDL, trigger e procedure come testo; trigger e cascate non rigirano).
+  Password in `SEGVAULT_REPLICA_PASSWORD(_FILE)`, `--replica-user`, `--replica-from FILE:POS`; la posizione resta in
+  `replica.pos` dopo ogni transazione, la connessione riprova da 1 a 60 s. Il sorgente SegVault manda un Rotate quando
+  cambia file del binlog (prima, dopo un riavvio, una replica restava sul file vecchio). Guida e limiti in
+  `docs/replication.md`; prova in `tests/replica.sh`.
+
 ## 2.1.1 — 2026-12-21
 
 - Pacchetti (PD3): `make packages` fa i deb (`segvault-server`, solo server e servizio systemd; `segvault`, l'app con la

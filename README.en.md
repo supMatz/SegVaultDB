@@ -19,6 +19,10 @@ vs 382 MB; fsync-bound commits level (×0.96-×1.06). In-process against SQLite 
 a million rows, one writer completes 19 197 short transactions in 2 s instead of 9. Full tables in
 [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md) (Italian).
 
+**Not released yet**: `--replica-of HOST[:PORT]` makes a server an asynchronous replica of a SegVault, MySQL or
+MariaDB source (row binlog), with its position kept across restarts. See [docs/replication.md](docs/replication.md)
+(Italian).
+
 **New in 2.1.1**: deb, rpm, Scoop, winget and AUR packages, the `ghcr.io/supmatz/segvault` image for Docker, Podman
 and Kubernetes, `/api/v1/healthz` and `/api/v1/readyz` probes, `--verify-backup`, and a MySQL-format slow query log.
 Same catalog as 2.0.0. Notes in [docs/release-notes-v2.1.1.md](docs/release-notes-v2.1.1.md) (Italian).
