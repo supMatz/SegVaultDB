@@ -1,0 +1,32 @@
+# PD3: pacchetto AUR (segvault), compilato dal tarball del tag. Prima di pubblicarlo: `updpkgsums && makepkg --printsrcinfo > .SRCINFO`
+pkgname=segvault
+pkgver=2.1.0
+pkgrel=1
+pkgdesc='SQL database compatible with the MySQL protocol: server with HTTP/JSON API and desktop app'
+arch=('x86_64')
+url='https://github.com/supMatz/SegVaultDB'
+license=('MIT')
+depends=('glibc' 'libx11' 'libxft' 'libxrender' 'fontconfig')
+optdepends=('openssl: TLS for the MySQL protocol and HTTPS' 'php: PHP sites in the local web server')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # shortcut: il tag si sposta fino alla release, updpkgsums prima di pubblicare su AUR
+
+build() {
+    cd "SegVaultDB-$pkgver"
+    make -j"$(nproc)" all
+}
+
+check() {
+    cd "SegVaultDB-$pkgver"
+    ./segvault-server --help | head -1 | grep -q SegVault
+}
+
+package() {
+    cd "SegVaultDB-$pkgver"
+    install -Dm755 segvault "$pkgdir/usr/bin/segvault"
+    install -Dm755 segvault-server "$pkgdir/usr/bin/segvault-server"
+    install -Dm644 packaging/linux/segvault.service "$pkgdir/usr/lib/systemd/system/segvault.service"
+    install -Dm644 packaging/linux/segvault.desktop "$pkgdir/usr/share/applications/segvault.desktop"
+    install -Dm644 assets/images/segvaultDB-icon.png "$pkgdir/usr/share/pixmaps/segvault.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

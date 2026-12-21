@@ -146,7 +146,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist packages
 
 all: full server
 
@@ -669,3 +669,7 @@ dist: all windows
 	cd build-dist && bsdtar -a -cf ../dist/$(PKG_WIN).zip $(PKG_WIN) && tar -czf ../dist/$(PKG_LIN).tar.gz $(PKG_LIN)
 	cd dist && sha256sum segvault segvault-server segvault-server-static segvault.exe segvault-server.exe $(PKG_WIN).zip $(PKG_LIN).tar.gz > SHA256SUMS
 	@echo "=== dist/: eseguibili, $(PKG_WIN).zip, $(PKG_LIN).tar.gz, SHA256SUMS (da allegare alla release) ==="
+
+# PD3: deb (e rpm se c'è rpmbuild), manifest di Scoop e winget, dagli eseguibili di dist/
+packages: dist
+	sh tools/make_packages.sh $(VERSION)

@@ -40,8 +40,10 @@ jobs:
       - name: Sanitizers and size limits (P3.20, no assets from a commit that fails them)
         run: make check-sizes test-asan test-tsan
 
-      - name: Package (dist/)
-        run: make -j"$(nproc)" dist
+      - name: Package (dist/, then deb, rpm, Scoop and winget, PD3)
+        run: |
+          sudo apt-get install -y --no-install-recommends rpm
+          make -j"$(nproc)" packages
 
       - name: Attach to the release
         env:
@@ -60,3 +62,25 @@ jobs:
             gh release create "$TAG" --title "SegVault ${TAG#v}" --generate-notes
           fi
           gh release upload "$TAG" dist/* --clobber
+
+  image:
+    # PD3: l'immagine del Dockerfile su ghcr.io/<owner>/segvault, con i tag X.Y.Z e latest (solo amd64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          IMG="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr A-Z a-z)/segvault"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=${TAG#v}" -t "$IMG:${TAG#v}" -t "$IMG:latest" .
+          docker push "$IMG:${TAG#v}"
+          docker push "$IMG:latest"

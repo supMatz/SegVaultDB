@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Pacchetti (PD3): `make packages` fa i deb (`segvault-server`, solo server e servizio systemd; `segvault`, l'app con la
+  voce di menu e l'icona), gli rpm, il manifest di Scoop e quelli di winget; la release li allega e pubblica l'immagine
+  `ghcr.io/supmatz/segvault`. `packaging/aur/PKGBUILD` per Arch. Il servizio systemd ora è
+  `packaging/linux/segvault.service` (utente dinamico, dati in `/var/lib/segvault`, MySQL su 3306). La CI installa il
+  deb su Ubuntu e l'rpm su Fedora.
 - Affidabilità (PD5): `docs/reliability.md` raccoglie i guasti iniettati nel log e nei dati, con i risultati. Nuova prova
   in `test_durability`: caduta di corrente con scritture non confermate riordinate e strappate (settori da 512 byte),
   con `synchronous` FULL e NORMAL; 528 giri, 0 errori. `SV_DUR_SEEDS` aumenta i semi.

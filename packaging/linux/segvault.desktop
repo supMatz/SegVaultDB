@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SegVault
+Comment=Database e server web locale
+Exec=segvault
+Icon=segvault
+Terminal=false
+Categories=Development;Database;

@@ -1084,8 +1084,9 @@ foreach ($st->get_result() as $r) echo $r['nome'], "\n";
 Ogni istruzione che modifica dati o schema può essere registrata con `--audit FILE` (una riga con
 ora, client, utente, database, esito e testo; anche i tentativi rifiutati per mancanza di permessi).
 
-**Come servizio.** Su Linux: [docs/service/segvault.service](docs/service/segvault.service) per
-systemd (avvio automatico, riavvio dopo un errore, backup e audit già configurati). Su Windows:
+**Come servizio.** Su Linux: [packaging/linux/segvault.service](packaging/linux/segvault.service) per
+systemd (avvio automatico, riavvio dopo un errore, backup e audit già configurati; i pacchetti deb, rpm
+e AUR lo installano già, poi basta `sudo systemctl enable --now segvault`). Su Windows:
 `schtasks /create /tn SegVault /sc onstart /ru SYSTEM /tr "C:\SegVault\segvault-server.exe --users C:\SegVault\data"`
 avvia il server all'accensione.
 
@@ -1545,6 +1546,20 @@ invece di un errore. Altri limiti:
 | App desktop in C/C++ | `libsegvault.a`, nessun processo in più |
 | Server in rete locale | `segvault-server -b 0.0.0.0 --token ...`, meglio dietro un proxy HTTPS |
 | Container (Docker, Podman, Kubernetes) | il `Dockerfile` del repository, vedi sotto |
+
+### Pacchetti
+
+Ogni release allega, oltre agli archivi, i pacchetti per i gestori dei sistemi (`make packages`, script [tools/make_packages.sh](tools/make_packages.sh)):
+
+| Sistema | File della release | Installazione |
+|---|---|---|
+| Debian, Ubuntu (glibc 2.38+) | `segvault-server_X.Y.Z_amd64.deb` (solo server), `segvault_X.Y.Z_amd64.deb` (app) | `sudo apt install ./segvault-server_*.deb` |
+| Fedora, RHEL, openSUSE | `segvault-server-X.Y.Z-1.x86_64.rpm`, `segvault-X.Y.Z-1.x86_64.rpm` | `sudo dnf install ./segvault-server-*.rpm` |
+| Arch | [packaging/aur/PKGBUILD](packaging/aur/PKGBUILD) (compila dal tag) | `makepkg -si` nella cartella |
+| Windows | `segvault.scoop.json`, `winget-manifests.zip` | `scoop install segvault.scoop.json` |
+| Container | `ghcr.io/supmatz/segvault:X.Y.Z` e `:latest` | `docker pull ghcr.io/supmatz/segvault` |
+
+Il pacchetto del server installa `/usr/bin/segvault-server` e il servizio systemd ma non lo avvia: `sudo systemctl enable --now segvault`, poi `journalctl -u segvault` mostra il token del primo utente. Il servizio gira con un utente dinamico (`DynamicUser`), tiene i dati in `/var/lib/segvault` e ascolta solo su `127.0.0.1` (HTTP 8484, MySQL 3306); per cambiare le opzioni `sudo systemctl edit segvault`. Il pacchetto dell'app aggiunge `segvault`, la voce nel menu e l'icona, e dipende da quello del server. CI installa a ogni push il deb su Ubuntu (avvio con systemd e `/healthz`) e l'rpm su Fedora.
 
 ### Container: Docker, Podman, Kubernetes
 

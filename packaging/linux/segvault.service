@@ -1,0 +1,42 @@
+# segvault-server come servizio systemd (Linux). I pacchetti deb, rpm e AUR lo installano in
+# /usr/lib/systemd/system; a mano:
+#   sudo cp segvault-server /usr/bin/ && sudo cp packaging/linux/segvault.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+# Poi, in tutti e due i casi:
+#   sudo systemctl enable --now segvault
+#   journalctl -u segvault -f            # registro (al primo avvio c'è il token per creare il primo utente)
+#   sudo systemctl edit segvault         # altre opzioni: [Service] ExecStart= vuoto, poi il nuovo ExecStart=
+#
+# Utente di sistema creato da systemd (DynamicUser) e dati in /var/lib/segvault (StateDirectory). All'arresto il
+# server riceve SIGTERM e chiude il database in modo pulito.
+
+[Unit]
+Description=SegVault database server (MySQL protocol and HTTP/JSON API)
+Documentation=https://github.com/supMatz/SegVaultDB
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=segvault
+WorkingDirectory=/var/lib/segvault
+# --users: utenti e permessi (CREATE USER / GRANT); MySQL su 3306 solo in locale; backup ogni ora, gli ultimi 24
+ExecStart=/usr/bin/segvault-server --port 8484 --mysql-port 3306 --users \
+          --backup-dir /var/lib/segvault/backups --backup-every 60 --backup-keep 24 \
+          --audit /var/lib/segvault/audit.log \
+          /var/lib/segvault/data
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=60
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

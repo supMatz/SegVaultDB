@@ -167,6 +167,27 @@ jobs:
         run: "! grep -E 'warning:' dist.log"
       - name: Packages are there
         run: ls -l dist && test -s dist/SHA256SUMS
+      - name: deb, rpm, Scoop and winget (PD3, tools/make_packages.sh)
+        run: |
+          sudo apt-get install -y --no-install-recommends rpm
+          make packages
+          ls -l dist/*.deb dist/*.rpm dist/segvault.scoop.json dist/winget-manifests.zip
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: The deb installs and the server runs from it
+        run: |
+          sudo apt-get install -y ./dist/segvault-server_*_amd64.deb ./dist/segvault_*_amd64.deb
+          segvault-server --help | head -1 | grep -q SegVault
+          test -x /usr/bin/segvault && test -f /usr/share/applications/segvault.desktop
+          systemd-analyze verify /usr/lib/systemd/system/segvault.service
+          sudo systemctl start segvault
+          for i in $(seq 30); do curl -sf http://127.0.0.1:8484/api/v1/healthz >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:8484/api/v1/healthz
+          sudo systemctl stop segvault
+          sudo apt-get remove -y segvault segvault-server
+      - name: The rpm installs on Fedora
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest sh -c \
+            'dnf install -y /dist/segvault-server-*.x86_64.rpm && segvault-server --help | head -1 | grep -q SegVault && test -f /usr/lib/systemd/system/segvault.service'
 
   compat:
     # P3.13: client MySQL veri contro segvault-server (tests/compat/run.sh): Node mysql2 (prepared, pool), PyMySQL,
