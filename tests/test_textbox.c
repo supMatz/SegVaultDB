@@ -230,11 +230,12 @@ int main(void) {
         tb->base.draw((Widget*)tb, win);
     }
     double per_key = ms_since(t0) / 100;
-    CHECK(per_key < 15, "typing in the middle of a %d-line text: %.2f ms per key and frame", tb->num_lines, per_key);
+    // ~4 ms qui, fino a 24 sui runner condivisi della release; la regressione da cogliere è il vecchio ~90 ms
+    CHECK(per_key < 40, "typing in the middle of a %d-line text: %.2f ms per key and frame", tb->num_lines, per_key);
     ev.type = EVT_KEY_DOWN; ev.key = KEY_ENTER;
     t0 = platform_time_ms();
     for (int k = 0; k < 50; k++) { tb->base.handle_event((Widget*)tb, &ev); tb->base.draw((Widget*)tb, win); }
-    CHECK(ms_since(t0) / 50 < 15, "Enter in the middle: %.2f ms per key and frame", ms_since(t0) / 50);
+    CHECK(ms_since(t0) / 50 < 40, "Enter in the middle: %.2f ms per key and frame", ms_since(t0) / 50);
     // una selezione su più righe sostituita da un carattere
     tb->sel_anchor = tb->line_starts[tb->num_lines / 3];
     tb->cursor_pos = tb->line_starts[tb->num_lines / 3 + 4] + 2;
