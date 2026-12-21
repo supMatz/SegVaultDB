@@ -357,6 +357,9 @@ typedef struct { uint8_t* p; size_t n; uint8_t seq; } MyPkt;
 TlsCtx* sv_tls_ctx(SvServer* s, char* err, size_t errsz);   // contesto TLS, creato alla prima richiesta (M1)
 bool basic_login(SvServer* s, const char* b64, const char* client, char* user, size_t un, double* wait);
 void mail_events(SvServer* s, Request* rq, Response* rs);
+void live_events(SvServer* s, Request* rq, Response* rs);   // live.c
+extern const char LIVE_JS[];
+extern const size_t LIVE_JS_LEN;
 bool is_loopback_host(const char* h);
 void admin_route(SvServer* s, Request* rq, Response* rs);
 bool admin_key_load(SvServer* s);
