@@ -6,6 +6,7 @@ SCOPO: pagine di amministrazione (cruscotto, posta catturata) sulla loro origine
 #ifdef _WIN32
   #define _CRT_RAND_S
 #endif
+#include "app_icon_png.h"   // tools/app_icon.sh
 #include "server_int.h"
 #include <fcntl.h>
 
@@ -152,7 +153,7 @@ static void admin_headers(Response* rs) {
 static void admin_page(Response* rs, int status, const char* title, const char* msg) {
     rs->status = status;
     rs->content_type = "text/html; charset=utf-8";
-    jb_lit(&rs->body, "<!doctype html><meta charset=utf-8><title>SegVault</title><style>body{font:15px system-ui,sans-serif;"
+    jb_lit(&rs->body, "<!doctype html><meta charset=utf-8><link rel=\"icon\" href=\"" APP_ICON_PNG "\"><title>SegVault</title><style>body{font:15px system-ui,sans-serif;"
                       "max-width:640px;margin:60px auto;padding:0 20px;color:#222}code{background:#f2f2f2;padding:2px 5px;border-radius:4px}</style><h1>");
     jb_raw(&rs->body, title, strlen(title));
     jb_lit(&rs->body, "</h1><p>");

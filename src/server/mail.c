@@ -13,6 +13,7 @@ SCOPO: cattura delle email di sviluppo (vedi mail.h).
 #include "mail.h"
 #include "h2.h"     // sv_poll
 #include "tls.h"    // tls_connect (inoltro)
+#include "app_icon_png.h"   // tools/app_icon.sh
 
 #include <ctype.h>
 #include <dirent.h>
@@ -787,7 +788,7 @@ void mail_smtp_serve(MailStore* m, ml_sock fd, const char* client, atomic_int* s
 
 static const char MAIL_PAGE[] =
 "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-"<title>SegVault Mail</title><style>"
+"<link rel=\"icon\" href=\"" APP_ICON_PNG "\"><title>SegVault Mail</title><style>"
 ":root{--bg:#f6f7f9;--fg:#1d2330;--mut:#667085;--card:#fff;--line:#e4e7ec;--acc:#2563eb;--sel:#e8effd}"
 "@media(prefers-color-scheme:dark){:root{--bg:#111318;--fg:#e6e8ec;--mut:#98a2b3;--card:#1a1d24;--line:#2a2f3a;--acc:#60a5fa;--sel:#1e2a44}}"
 "*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column}"

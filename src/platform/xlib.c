@@ -35,6 +35,7 @@ SCOPO: Stessa interfaccia di win32.c ma usa Xlib (Linux/X11).
 #include <locale.h>
 #include <math.h>
 #include "platform.h"
+#include "app_icon.h"      // tools/app_icon.sh
 
 // famiglie di font in ordine di preferenza: fontconfig sceglie la prima installata
 // Fira Sans e JetBrains Mono sono inclusi in assets/fonts (stessi font anche su Windows)
@@ -325,6 +326,15 @@ PlatformWindow* platform_window_create(const char* title, int w, int h) {
     long pid = (long)getpid();
     XChangeProperty(win->display, win->window, XInternAtom(win->display, "_NET_WM_PID", False), XA_CARDINAL, 32,
                     PropModeReplace, (const unsigned char*)&pid, 1);
+    // icona della finestra (barra delle applicazioni, Alt+Tab): Xlib vuole i CARDINAL a 32 bit come long
+    enum { ICON_N = sizeof(APP_ICON) / sizeof(APP_ICON[0]) };
+    long* icon = malloc(ICON_N * sizeof(long));
+    if (icon) {
+        for (size_t i = 0; i < ICON_N; i++) icon[i] = (long)APP_ICON[i];
+        XChangeProperty(win->display, win->window, XInternAtom(win->display, "_NET_WM_ICON", False), XA_CARDINAL, 32,
+                        PropModeReplace, (const unsigned char*)icon, ICON_N);
+        free(icon);
+    }
 
     XClassHint* ch = XAllocClassHint();
     if (ch) {
@@ -1076,9 +1086,45 @@ void platform_present(PlatformWindow *win) {
     ax_present();
 }
 
-void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int pw, int ph) {
-    // Stub: da implementare con XPutImage se necessario
-    (void)win; (void)dest; (void)pixels; (void)pw; (void)ph;
+// alfa premoltiplicato: lo vogliono sia XRender sia AlphaBlend
+static uint32_t* premultiply(const uint32_t* px, int n) {
+    uint32_t* o = malloc((size_t)n * sizeof *o);
+    if (!o) return NULL;
+    for (int i = 0; i < n; i++) {
+        uint32_t a = px[i] >> 24, c = px[i];
+        o[i] = (a << 24) | ((((c >> 16) & 255) * a / 255) << 16) | ((((c >> 8) & 255) * a / 255) << 8) | ((c & 255) * a / 255);
+    }
+    return o;
+}
+
+void platform_draw_bitmap(PlatformWindow* win, Rect dest, const uint32_t* pixels, int pw, int ph) {
+    dest = SCR(win, dest);
+    if (pw <= 0 || ph <= 0 || dest.w <= 0 || dest.h <= 0) return;
+    uint32_t* pm = premultiply(pixels, pw * ph);
+    if (!pm) return;
+    Display* d = win->display;
+    XRenderPictFormat* fmt = XRenderFindStandardFormat(d, PictStandardARGB32);
+    Pixmap pix = XCreatePixmap(d, win->window, (unsigned)pw, (unsigned)ph, 32);
+    GC gc = XCreateGC(d, pix, 0, NULL);
+    XImage* img = XCreateImage(d, DefaultVisual(d, DefaultScreen(d)), 32, ZPixmap, 0, (char*)pm,
+                               (unsigned)pw, (unsigned)ph, 32, 0);
+    if (img) {
+        XPutImage(d, pix, gc, img, 0, 0, 0, 0, (unsigned)pw, (unsigned)ph);
+        img->data = NULL;   // pm è nostro
+        XDestroyImage(img);
+        Picture src = XRenderCreatePicture(d, pix, fmt, 0, NULL);
+        XTransform t = {{{XDoubleToFixed((double)pw / dest.w), 0, 0},
+                         {0, XDoubleToFixed((double)ph / dest.h), 0},
+                         {0, 0, XDoubleToFixed(1)}}};
+        XRenderSetPictureTransform(d, src, &t);
+        XRenderSetPictureFilter(d, src, FilterBilinear, NULL, 0);
+        XRenderComposite(d, PictOpOver, src, None, XftDrawPicture(win->xft),
+                         0, 0, 0, 0, dest.x, dest.y, (unsigned)dest.w, (unsigned)dest.h);
+        XRenderFreePicture(d, src);
+    }
+    XFreeGC(d, gc);
+    XFreePixmap(d, pix);
+    free(pm);
 }
 
 // -- scala --

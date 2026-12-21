@@ -4,6 +4,7 @@ SCOPO: primitive grafiche condivise: testo troncato, box arrotondati,
 */
 
 #include "theme.h"
+#include "../platform/app_icon.h"   // tools/app_icon.sh
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -353,21 +354,16 @@ void ui_icon_key(PlatformWindow* win, int cx, int cy, int s, Color c) {
     ui_line(win, cx + s * 0.30f, (float)cy, cx + s * 0.30f, cy + s * 0.20f, 1.6f, c);
 }
 
+// il logo di SegVault (assets/images/segvaultDB-icon.png): la misura di APP_ICON più piccola
+// che copre i pixel fisici, scalata in un quadrato s x s
 void ui_icon_logo(PlatformWindow* win, int cx, int cy, int s) {
-    Rect r = {cx - s / 2, cy - s / 2, s, s};
-    platform_fill_rect_rounded(win, r, TH_ACCENT, s / 4);
-    // leggero riflesso nella metà alta
-    platform_fill_rect_rounded(win, (Rect){r.x + 1, r.y + 1, s - 2, s / 2}, ui_alpha((Color){255, 255, 255, 255}, 22), s / 4);
-    // tre "segmenti" del vault
-    int bw[3] = { (int)(s * 0.56f), (int)(s * 0.40f), (int)(s * 0.50f) };
-    int bh = SV_ICON_DISC_H(s) - 1;
-    if (bh < 2) bh = 2;
-    int total = bh * 3 + 4;
-    int y = cy - total / 2;
-    for (int i = 0; i < 3; i++) {
-        platform_fill_rect_rounded(win, (Rect){r.x + (int)(s * 0.22f), y + i * (bh + 2), bw[i], bh},
-                                   ui_alpha(TH_ON_ACCENT, (uint8_t)(i == 0 ? 245 : 190)), bh / 2);
+    int need = (int)(s * platform_ui_scale(win) + 0.5f);
+    const unsigned int* best = APP_ICON;
+    for (const unsigned int* p = APP_ICON; p < APP_ICON + sizeof APP_ICON / sizeof *APP_ICON; p += 2 + p[0] * p[1]) {
+        best = p;
+        if ((int)p[0] >= need) break;
     }
+    platform_draw_bitmap(win, (Rect){cx - s / 2, cy - s / 2, s, s}, best + 2, (int)best[0], (int)best[1]);
 }
 
 // ═════════════════════════════════════════════════════════════════

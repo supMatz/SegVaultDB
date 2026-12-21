@@ -22,6 +22,7 @@ void platform_reset_clip(PlatformWindow* w) { (void)w; }
 int platform_draw_text_ex(PlatformWindow* w, const char* t, int len, Point p, Color c, int size, FontStyle st) {
     (void)w; (void)c; (void)st; (void)p; if (len < 0) len = (int)strlen(t); return size * len / 2; }
 float platform_ui_scale(PlatformWindow* w) { (void)w; return 1; }
+void platform_draw_bitmap(PlatformWindow* w, Rect r, const uint32_t* px, int pw, int ph) { (void)w; (void)r; (void)px; (void)pw; (void)ph; }
 int platform_measure_text_ex(PlatformWindow* w, const char* t, int len, int size, FontStyle st) {
     (void)w; (void)st; return size * (len < 0 ? (int)strlen(t) : len) / 2; }
 int platform_text_height(PlatformWindow* w, int size, FontStyle st) { (void)w; (void)st; return size + 4; }

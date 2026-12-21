@@ -6,6 +6,7 @@ SCOPO: siti web: file statici, PHP con FastCGI (anche in streaming), siti per no
   #define _CRT_RAND_S
 #endif
 #include "server_int.h"
+#include "app_icon_png.h"   // tools/app_icon.sh
 
 // ── file statici (una web app servita dallo stesso server: niente CORS) ──
 
@@ -699,7 +700,7 @@ static const char* const PAGE_CSS =
     "code,.mono{font:13.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace}"
     "code{background:var(--code);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}"
     ".topbar{background:var(--card);border-bottom:1px solid var(--line)}.topbar .container{display:flex;align-items:center;gap:12px;height:56px}"
-    ".brand{font-weight:700;font-size:1.15rem;color:var(--fg)}.topbar nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}"
+    ".brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:1.15rem;color:var(--fg)}.topbar nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}"
     ".btn{display:inline-block;font-size:.875rem;line-height:1.5;padding:4px 12px;border-radius:6px;border:1px solid var(--line);color:var(--fg);"
     "background:var(--card);white-space:nowrap}.btn:hover{background:var(--head);text-decoration:none}"
     ".btn-primary{background:var(--acc);border-color:var(--acc);color:#fff}.btn-primary:hover{background:var(--acc);filter:brightness(1.1)}"
@@ -727,7 +728,7 @@ static const char* const PAGE_CSS =
 
 void page_start(JsonBuf* b, const char* title) {
     jb_lit(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-              "<meta name=\"color-scheme\" content=\"light dark\"><title>");
+              "<meta name=\"color-scheme\" content=\"light dark\"><link rel=\"icon\" href=\"" APP_ICON_PNG "\"><title>");
     html_esc(b, title);
     jb_lit(b, "</title><style>");
     jb_raw(b, PAGE_CSS, strlen(PAGE_CSS));
@@ -949,9 +950,9 @@ void dashboard(SvServer* s, Response* rs) {
     mx_unlock(&s->svc_mx);
 
     jb_lit(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-              "<meta name=\"color-scheme\" content=\"light dark\"><title>SegVault</title><style>");
+              "<meta name=\"color-scheme\" content=\"light dark\"><link rel=\"icon\" href=\"" APP_ICON_PNG "\"><title>SegVault</title><style>");
     jb_raw(b, PAGE_CSS, strlen(PAGE_CSS));
-    jb_lit(b, "</style></head><body><header class=\"topbar\"><div class=\"container\"><span class=\"brand\">SegVault</span>"
+    jb_lit(b, "</style></head><body><header class=\"topbar\"><div class=\"container\"><span class=\"brand\"><img src=\"" APP_ICON_PNG "\" alt=\"\" width=\"24\" height=\"24\">SegVault</span>"
               "<span class=\"badge\">" SV_VERSION_STR "</span><nav>");
     if (mail_on) jb_lit(b, "<a class=\"btn\" href=\"/.segvault/mail/\">Mail</a>");
     jb_lit(b, "<a class=\"btn\" href=\"/.segvault/\">Sites</a></nav></div></header><main>");

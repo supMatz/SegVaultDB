@@ -167,8 +167,8 @@ int  platform_measure_text_ex(PlatformWindow* win, const char* text, int len, in
 // altezza della riga di testo (ascent + descent) per un font: serve per centrare verticalmente
 int  platform_text_height(PlatformWindow* win, int size, FontStyle style);
 
-// disegna un'immagine bitmap (per icone)
-void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int pw, int ph);
+// disegna un'immagine pw x ph (0xAARRGGBB, alfa non premoltiplicato) scalata in dest, con trasparenza
+void platform_draw_bitmap(PlatformWindow* win, Rect dest, const uint32_t* pixels, int pw, int ph);
 
 // legge i pixel già disegnati (non ancora presentati) del rettangolo r del backbuffer:
 // out = r.w * r.h valori 0x00RRGGBB, riga per riga; false se non riesce

@@ -1,6 +1,6 @@
 ifeq ($(OS), Windows_NT)
     PLATFORM_SRC = src/platform/win32.c src/platform/fonts_embed.c
-    LIBS         = -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -loleaut32
+    LIBS         = -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -loleaut32 -lmsimg32
     OUT          = segvault.exe
     MKDIR        = mkdir
     RM           = del /Q /F
@@ -551,9 +551,13 @@ WIN_SERVER_OBJS = $(patsubst %.c,build-win/%.o,$(SERVER_SRCS))
 # stack del thread principale 16 MB come gli altri thread (P3.9: Windows ne dà 1 MB; segvault-server --import e le prime
 # query della GUI girano lì, e una ricerca regex o una routine annidata profonda lo esauriva)
 WIN_STACK = -Wl,--stack,16777216
-windows: $(WIN_OBJS) $(WIN_SERVER_OBJS)
-	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -loleaut32
-	$(WIN_CC) $(CFLAGS) -o segvault-server.exe $(WIN_SERVER_OBJS) -static $(WIN_STACK) -lws2_32 -liphlpapi -ladvapi32
+WIN_RES ?= $(patsubst %gcc,%windres,$(WIN_CC))
+build-win/app_icon.o: src/platform/app_icon.rc assets/images/segvault.ico
+	@mkdir -p build-win
+	$(WIN_RES) -O coff $< $@
+windows: $(WIN_OBJS) $(WIN_SERVER_OBJS) build-win/app_icon.o
+	$(WIN_CC) $(CFLAGS) -o segvault.exe $(WIN_OBJS) build-win/app_icon.o -static -mwindows $(WIN_STACK) -lgdi32 -luser32 -lkernel32 -lws2_32 -lshell32 -lcomdlg32 -lole32 -luuid -liphlpapi -ladvapi32 -loleaut32 -lmsimg32
+	$(WIN_CC) $(CFLAGS) -o segvault-server.exe $(WIN_SERVER_OBJS) build-win/app_icon.o -static $(WIN_STACK) -lws2_32 -liphlpapi -ladvapi32
 	@echo "=== Windows build: segvault.exe, segvault-server.exe ==="
 
 # printf C99 di MinGW (%zu, %lld anche con la msvcrt di Ubuntu); i "may be truncated" di GCC 13 MinGW sono snprintf

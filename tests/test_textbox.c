@@ -28,6 +28,7 @@ int platform_draw_text_ex(PlatformWindow* w, const char* t, int len, Point p, Co
 }
 static float g_scale = 1.0f;
 float platform_ui_scale(PlatformWindow* w) { (void)w; return g_scale; }
+void platform_draw_bitmap(PlatformWindow* w, Rect r, const uint32_t* px, int pw, int ph) { (void)w; (void)r; (void)px; (void)pw; (void)ph; }
 int platform_measure_text_ex(PlatformWindow* w, const char* t, int len, int size, FontStyle st) {
     (void)w; (void)size; (void)st;
     return 8 * (len < 0 ? (int)strlen(t) : len);

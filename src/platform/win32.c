@@ -432,7 +432,8 @@ PlatformWindow* platform_window_create(const char* title, int w, int h) {
     wc.hInstance     = GetModuleHandleW(NULL);
     wc.lpszClassName = L"SegVaultApp";
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon         = LoadIcon(NULL, IDI_APPLICATION);
+    wc.hIcon         = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));   // src/platform/app_icon.rc
+    if (!wc.hIcon) wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClassW(&wc);
 
     WCHAR wtitle[256];
@@ -782,7 +783,20 @@ void platform_present(PlatformWindow* win) {
     ax_present();
 }
 
-void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int pw, int ph) {
+// alfa premoltiplicato: lo vogliono sia XRender sia AlphaBlend
+static uint32_t* premultiply(const uint32_t* px, int n) {
+    uint32_t* o = malloc((size_t)n * sizeof *o);
+    if (!o) return NULL;
+    for (int i = 0; i < n; i++) {
+        uint32_t a = px[i] >> 24, c = px[i];
+        o[i] = (a << 24) | ((((c >> 16) & 255) * a / 255) << 16) | ((((c >> 8) & 255) * a / 255) << 8) | ((c & 255) * a / 255);
+    }
+    return o;
+}
+
+void platform_draw_bitmap(PlatformWindow* win, Rect dest, const uint32_t* pixels, int pw, int ph) {
+    dest = SCR(win, dest);
+    if (pw <= 0 || ph <= 0 || dest.w <= 0 || dest.h <= 0) return;
     BITMAPINFO bmi = {0};
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth       = pw;
@@ -790,11 +804,20 @@ void platform_draw_bitmap(PlatformWindow* win, Rect dest, uint32_t* pixels, int 
     bmi.bmiHeader.biPlanes      = 1;
     bmi.bmiHeader.biBitCount    = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
-    dest = SCR(win, dest);
-    StretchDIBits(win->hdc_mem,
-        dest.x, dest.y, dest.w, dest.h,
-        0, 0, pw, ph,
-        pixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
+    void* bits = NULL;
+    HBITMAP hb = CreateDIBSection(win->hdc_mem, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    uint32_t* pm = premultiply(pixels, pw * ph);
+    if (hb && bits && pm) {
+        memcpy(bits, pm, (size_t)pw * ph * 4);
+        HDC dc = CreateCompatibleDC(win->hdc_mem);
+        HGDIOBJ old = SelectObject(dc, hb);
+        BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        AlphaBlend(win->hdc_mem, dest.x, dest.y, dest.w, dest.h, dc, 0, 0, pw, ph, bf);
+        SelectObject(dc, old);
+        DeleteDC(dc);
+    }
+    free(pm);
+    if (hb) DeleteObject(hb);
 }
 
 // -- scala --

@@ -496,6 +496,10 @@ int main(int argc, char** argv) {
     CHECK(r.status == 200 && has(&r, "blog.localhost:") && has(&r, "Laravel") && has(&r, "lara/public") &&
           has(&r, "http://127.0.0.1:") && has(&r, ">app.localhost") && has(&r, "Services"), "dashboard: %d %.300s", r.status, r.body);
     free(r.body);
+    r = adm_get(s, port, "/.segvault/");
+    CHECK(has(&r, "<link rel=\"icon\" href=\"data:image/png;base64,") && has(&r, "class=\"brand\"><img src=\"data:image/png"),
+          "dashboard: SegVault icon as favicon and in the top bar");
+    free(r.body);
     r = get(port, SV_ADMIN_HOST, "/.segvault/");
     CHECK(r.status == 401 && !has(&r, "Services"), "dashboard without the session cookie: %d", r.status);
     free(r.body);
