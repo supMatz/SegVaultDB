@@ -161,7 +161,11 @@ oltre la soglia è un bug.
       (la pagina rilegge con le sue query: niente dati che scavalcano i permessi). Stesse regole di accesso di `/query`
       (token, login), tetto di connessioni aperte, battito ogni 25 s contro i proxy. Un piccolo `segvault-live.js`
       servito dal server per iscriversi e richiamare una funzione. Funziona anche per i siti PHP: la pagina si iscrive,
-      il PHP resta com'è. Dopo, se serve: eventi per riga (chiave primaria) dal binlog.
+      il PHP resta com'è. Eventi per riga: il binlog ha già le righe al COMMIT (DELETE/UPDATE/WRITE_ROWS), quindi
+      l'evento porta tabella, operazione e chiave primaria (solo a chi ha SELECT sulla tabella). Il JS cerca gli
+      elementi `data-sv-row="db.tabella:chiave"`: su DELETE aggiunge la classe `sv-removing` (dissolvenza e chiusura,
+      sovrascrivibile dal sito) e poi li toglie; su INSERT/UPDATE richiama la funzione del sito. Eventi raggruppati
+      ogni ~100 ms; senza chiave primaria si manda solo "tabella cambiata"
       Limite da dire nella documentazione: riduce la finestra dei conflitti, non la chiude. Due "elimina" nello stesso
       istante arrivano comunque entrambi al server; il secondo trova 0 righe e il sito deve trattarlo come "già eliminato".
       Misure da rispettare: RSS a riposo e peso dell'eseguibile restano sotto le soglie.
