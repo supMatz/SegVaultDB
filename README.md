@@ -774,7 +774,9 @@ sua cartella `www` o quella di un sito (anche attraverso link simbolici): lì il
 Un backup è una cartella di dati completa: si apre direttamente (`segvault-server /percorso/backup`)
 o si ripristina dall'app (*File → Restore backup*; i dati sostituiti restano in `before-restore`).
 `segvault-server --backup-dir DIR --backup-every 60 --backup-keep 7` ne fa uno ogni ora e tiene gli
-ultimi sette.
+ultimi sette. Il backup si fa a server acceso (aspetta la fine delle transazioni aperte).
+`segvault-server --verify-backup DIR` controlla un backup su una copia temporanea, senza cambiarlo: lo apre come
+all'avvio e fa `CHECK TABLE` di ogni tabella; esce con 0 se è integro, 1 se ha problemi, 2 se non si apre.
 
 ### Transazioni
 
@@ -969,6 +971,7 @@ make server                                   # ./segvault-server (make windows:
 | `--max-body MB` | corpo massimo di una richiesta (default 16) |
 | `--backup-dir DIR` | backup automatici in `DIR/segvault-AAAAMMGG-HHMMSS` |
 | `--backup-every M` / `--backup-keep N` | minuti fra due backup (default 60) / quanti tenerne (default 7) |
+| `--verify-backup DIR` | controlla un backup (0 integro, 1 problemi, 2 non si apre) ed esce |
 | `--audit FILE` | registro delle modifiche (chi, quando, da dove, cosa) |
 | `--slow-log FILE` | query lente nel formato del slow log di MySQL |
 | `--long-query-time SEC` | soglia delle query lente (predefinito 1, 0 = tutte) |

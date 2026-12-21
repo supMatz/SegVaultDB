@@ -171,7 +171,8 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 **Produzione**
 - [ ] **PD1. Replica asincrona via binlog e PITR**: piano già scritto in
       `docs/superpowers/plans/2026-12-07-p4.4-binlog-replication-pitr-plan.md`, mai chiuso.
-- [ ] **PD2. Backup a caldo**: snapshot coerente senza fermare il server, `segvault backup --verify`.
+- [x] **PD2. Backup a caldo**: snapshot coerente senza fermare il server, `segvault backup --verify`. `BACKUP TO` e
+      `--backup-dir` erano già a caldo; la verifica è `segvault-server --verify-backup DIR`.
 - [ ] **PD3. Immagine Docker ufficiale e pacchetti** deb/rpm/AUR/winget/scoop, servizio systemd documentato.
 - [x] **PD6. Pronto per i container (Docker, Podman, Kubernetes)**: `Dockerfile` senza root, secret da variabili
       d'ambiente e da file, dati in `/data`, arresto pulito su SIGTERM, `/healthz` e `/readyz`, esempio

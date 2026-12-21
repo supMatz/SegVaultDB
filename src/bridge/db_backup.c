@@ -484,3 +484,55 @@ bool db_restore_at(const char* dir, const char* when, char* err, size_t errn) {
 }
 
 
+
+// PD2: verifica di un backup senza toccarlo: copia in una cartella temporanea, apertura del motore (che rifà i
+// controlli dell'avvio) e CHECK TABLE di ogni tabella. Il motore non deve essere aperto. Ritorna i problemi trovati,
+// -1 se il backup non si apre; ogni riga del risultato va su out
+int db_verify_backup(const char* dir, FILE* out, char* err, size_t errn) {
+    if (g_db.initialized) { snprintf(err, errn, "The engine is already open"); return -1; }
+    if (!dir || !bk_has_data(dir)) { snprintf(err, errn, "%.300s is not a SegVault backup (segvault.db missing)", dir ? dir : ""); return -1; }
+    const char* td = getenv("TMPDIR");
+    if (!td || !td[0]) td = getenv("TEMP");
+    if (!td || !td[0]) td = "/tmp";
+    char tmp[600];
+    snprintf(tmp, sizeof(tmp), "%.500s" SV_PATH_SEP "segvault-verify-%lld", td, (long long)db_now_us());
+    if (sv_mkdir(tmp) != 0) { snprintf(err, errn, "cannot create %.500s", tmp); return -1; }
+    int problems = -1;
+    if (!bk_copy_dir(dir, tmp, err, errn)) goto done;
+    if (!db_init(tmp)) { snprintf(err, errn, "The backup cannot be opened: %.400s", g_init_error); goto done; }
+    problems = 0;
+    Catalog* cat = engine_state_default()->catalog;
+    for (int d = 0; d < cat->num_databases; d++)
+        for (int t = 0; t < cat->databases[d].num_tables; t++) {
+            char q[3 * SV_MAX_NAME_LEN + 40];
+            snprintf(q, sizeof(q), "USE `%s`", cat->databases[d].name);
+            db_result_free(db_execute(q));
+            snprintf(q, sizeof(q), "CHECK TABLE `%s`", cat->databases[d].tables[t]->name);
+            QueryResult* r = db_execute(q);
+            if (!r || !r->success) {
+                fprintf(out, "%s.%s: error: %s\n", cat->databases[d].name, cat->databases[d].tables[t]->name, r ? r->error : "out of memory");
+                problems++;
+            } else for (int i = 0; i < r->num_rows; i++) {
+                const char* type = r->rows[i].cells[2].value ? r->rows[i].cells[2].value : "";
+                fprintf(out, "%s.%s: %s: %s\n", cat->databases[d].name, r->rows[i].cells[0].value, type,
+                        r->rows[i].cells[3].value ? r->rows[i].cells[3].value : "");
+                if (!strcasecmp(type, "error")) problems++;
+            }
+            db_result_free(r);
+        }
+    db_shutdown();
+done:
+    for (int i = 0; i < 7; i++) {
+        static const char* const LEFT[2] = { "segvault.wal", "auto.cnf" };
+        char p[700];
+        snprintf(p, sizeof(p), "%s" SV_PATH_SEP "%s", tmp, i < 5 ? BK_FILES[i] : LEFT[i - 5]);
+        remove(p);
+    }
+#ifdef _WIN32
+    int rm = _rmdir(tmp);
+#else
+    int rm = rmdir(tmp);
+#endif
+    if (rm != 0) fprintf(out, "warning: %s not removed\n", tmp);
+    return problems;
+}

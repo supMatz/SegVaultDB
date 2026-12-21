@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Backup: `segvault-server --verify-backup DIR` controlla un backup su una copia temporanea (il backup non cambia):
+  apre i dati come all'avvio e fa CHECK TABLE di ogni tabella; esce con 0 integro, 1 problemi, 2 non si apre.
 - Server: `/api/v1/healthz` (come `/health`) e `/api/v1/readyz` per le probe di Kubernetes e dei container; `/readyz`
   risponde 503 se il motore è chiuso, se il listener MySQL richiesto non è su o se il server si sta fermando, senza token.
 - Registro delle query lente: `--slow-log FILE` scrive nel formato del slow log di MySQL (lo leggono `mysqldumpslow` e

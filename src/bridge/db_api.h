@@ -10,6 +10,7 @@ SCOPO: L'unico punto di contatto tra GUI e DB engine.
 #define DB_API_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -286,6 +287,9 @@ bool db_backup(const char* dir, char* err, size_t errn);
 void db_backup_protect(const char* dir, bool on);
 // sostituisce i dati con quelli di un backup; i dati di prima restano in <dati>/before-restore
 bool db_restore(const char* dir, char* err, size_t errn);
+// PD2: controlla un backup su una sua copia (CHECK TABLE di ogni tabella), col motore non ancora aperto;
+// ritorna i problemi trovati, -1 se il backup non si apre (err); il resoconto va su out
+int db_verify_backup(const char* dir, FILE* out, char* err, size_t errn);
 // P4.4: i dati com'erano all'istante when ('YYYY-MM-DD HH:MM:SS[.ffffff]', ora locale): backup in dir fatto con
 // SET GLOBAL wal_archive = ON, più l'archivio del log. Utenti e sequenze restano gli attuali; i dati di prima in <dati>/before-restore
 bool db_restore_at(const char* dir, const char* when, char* err, size_t errn);

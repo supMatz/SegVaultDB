@@ -216,6 +216,8 @@ static void usage(const char* argv0) {
            "      --backup-dir DIR  write a backup of all data to DIR/segvault-DATE-TIME (see --backup-every)\n"
            "      --backup-every M  minutes between backups (default 60 when --backup-dir is given)\n"
            "      --backup-keep N   keep only the last N backups (default 7)\n"
+           "      --verify-backup DIR  check a backup on a copy (CHECK TABLE of every table) and exit:\n"
+           "                        0 = intact, 1 = problems found, 2 = it cannot be opened\n"
            "      --site NAME=TARGET  a site at http://NAME.localhost:PORT (and NAME.test): TARGET is a folder\n"
            "                        or a dev server to proxy to (http://127.0.0.1:5173, WebSockets included).\n"
            "                        Every folder inside --static is a site too (www/blog -> blog.localhost,\n"
@@ -681,6 +683,14 @@ static void print_banner(MainOpts* o) {
 int main(int argc, char** argv) {
     // "segvault-server --sendmail PORTA [-f mittente] [-t] [-i]": il sendmail_path di PHP (vedi mail.h)
     if (argc >= 3 && !strcmp(argv[1], "--sendmail")) return mail_sendmail_main(atoi(argv[2]), argc - 3, argv + 3);
+    if (argc == 3 && !strcmp(argv[1], "--verify-backup")) {   // PD2: 0 = integro, 1 = problemi, 2 = non si apre
+        char err[600];
+        int n = db_verify_backup(argv[2], stdout, err, sizeof(err));
+        if (n < 0) { fprintf(stderr, "backup not verified: %s\n", err); return 2; }
+        if (n) printf("backup %s: %d problem%s found\n", argv[2], n, n == 1 ? "" : "s");
+        else printf("backup %s: OK\n", argv[2]);
+        return n ? 1 : 0;
+    }
     static MainOpts mo;   // in .bss: un inizializzatore la metterebbe tutta (195 KB) dentro l'eseguibile
     MainOpts* o = &mo;
     o->cfg.bind_addr = "127.0.0.1"; o->cfg.port = 8484; o->cfg.timeout_ms = 30000;
