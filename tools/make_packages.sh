@@ -31,7 +31,7 @@ deb() { # nome dipendenze descrizione funzione-albero
     mkdir -p "$r/DEBIAN"
     $4 "$r"
     size=$(du -sk "$r" | cut -f1)
-    cat > "$r/DEBIAN/control" <<EOF
+    sed '/^$/d' > "$r/DEBIAN/control" <<EOF               # senza Recommends resterebbe una riga vuota: due paragrafi
 Package: $1
 Version: $V
 Architecture: amd64
