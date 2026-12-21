@@ -1,13 +1,14 @@
 # Changelog
 
-## Non rilasciato
+## 2.1.0 — 2026-12-21
 
+- 11 temi nuovi, 16 in tutto: Midnight (nero OLED), Ocean, Peony, Ember, Mocha, Nightfall, High contrast,
+  Paper, Mint, Lavender, High contrast light; il menu dei temi ha due colonne, scuri a sinistra e chiari a destra (frecce ←/→ per passare dall'una all'altra).
+  Tutti rispettano il contrasto WCAG per il testo (7:1) e il testo secondario (4,5:1).
 - I nomi dei temi (Sky, Violet, Graphite, Forest, Daylight, chiaro/scuro) si traducono con la lingua dell'app.
 - L'icona dei database (Designer e albero) e il logo di SegVault prendono il colore d'accento del tema.
 - Un solo selettore *● Server | Database* nella barra dei menu, nelle due schermate, passa dal server
   all'editor e viceversa: sostituisce il bottone *Open SQL editor* e la pillola *● Server :8484*.
-
-## 2.1.0 — 2026-12-21
 
 - Narrator e UI Automation su Windows leggono quale scheda è selezionata: le schede offrono il pattern SelectionItem
   (prima `IsSelected` risultava sempre falso e il controllo UIA della CI falliva).

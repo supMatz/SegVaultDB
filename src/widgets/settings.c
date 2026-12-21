@@ -9,7 +9,7 @@
 
 Settings g_settings;
 
-#define MAX_THEMES 16
+#define MAX_THEMES 32
 static const char* g_theme_names[MAX_THEMES];
 
 static const char* const ACCENTS[]   = { "Theme default", "Sky", "Blue", "Indigo", "Violet", "Pink", "Rose",

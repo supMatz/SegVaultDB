@@ -580,7 +580,7 @@ delle richieste al posto dei risultati.
 
 ### Temi
 
-5 temi, dalla pillola nella toolbar (anche con `↑`/`↓` e `Enter`), da `Ctrl+Shift+T` o da Settings. Il colore d'accento si può cambiare per tutti i temi; l'icona dei database e il logo prendono il colore del tema.
+16 temi, dalla pillola nella toolbar (menu su due colonne, temi scuri a sinistra e chiari a destra; anche con le frecce e `Enter`), da `Ctrl+Shift+T` o da Settings. Il colore d'accento si può cambiare per tutti i temi; l'icona dei database e il logo prendono il colore del tema.
 
 | Tema | Tipo | Accento |
 |---|---|---|
@@ -589,6 +589,19 @@ delle richieste al posto dei risultati.
 | **Graphite** | scuro, grigio neutro | ambra `#F5A623` |
 | **Forest** | scuro, verde | smeraldo `#34D399` |
 | **Daylight** | chiaro | blu `#0284C7` |
+| **Midnight** | nero puro (OLED) | pervinca `#8B9CFF` |
+| **Ocean** | scuro, petrolio | turchese `#2DD4BF` |
+| **Peony** | scuro, prugna | rosa `#F472B6` |
+| **Ember** | scuro, caldo | arancio `#F59E0B` |
+| **Mocha** | scuro, poco contrasto | caffellatte `#D4A373` |
+| **Nightfall** | scuro, blu notte | blu `#86A8FF` |
+| **High contrast** | nero, alto contrasto | giallo `#FFD400` |
+| **Paper** | chiaro, carta seppia | terracotta `#A3561A` |
+| **Mint** | chiaro, verde | verde `#047857` |
+| **Lavender** | chiaro, lilla | viola `#7C3AED` |
+| **High contrast light** | bianco, alto contrasto | blu `#0040C0` |
+
+Ogni tema ha il testo ad almeno 7:1 sullo sfondo e quello secondario ad almeno 4,5:1 (WCAG); lo controlla `tests/test_schema_view.c`.
 
 Tutti i colori vivono in una struct `Theme` ([`src/widgets/theme.c`](src/widgets/theme.c)): le macro `TH_*` leggono dal tema attivo, quindi il codice di disegno non cambia; per aggiungere un tema basta una voce nell'array `THEMES[]`.
 

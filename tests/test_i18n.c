@@ -43,8 +43,10 @@ int main(void) {
     CHECK(strcmp(tr("customers"), "customers") == 0, "testo sconosciuto invariato");
     CHECK(tr(NULL) == NULL && strcmp(tr(""), "") == 0, "NULL e vuoto");
     for (int i = 0; i < n; i++) CHECK(tr(i18n_key(i)) == i18n_it(i), "ricerca della voce %d", i);
-    const char* themes[] = { "Sky", "Violet", "Graphite", "Forest", "Daylight", "light", "dark", "Database" };
-    for (int i = 0; i < 6; i++) CHECK(strcmp(tr(themes[i]), themes[i]) != 0, "nome del tema tradotto: %s", themes[i]);
+    const char* themes[] = { "Sky", "Violet", "Graphite", "Forest", "Daylight", "light", "dark", "Midnight", "Ocean",
+                             "Peony", "Ember", "Mocha", "Nightfall", "High contrast", "Paper", "Mint", "Lavender",
+                             "High contrast light" };
+    for (int i = 0; i < (int)(sizeof themes / sizeof *themes); i++) CHECK(strcmp(tr(themes[i]), themes[i]) != 0, "nome del tema tradotto: %s", themes[i]);
     setenv("LANG", "it_IT.UTF-8", 1); unsetenv("LC_ALL"); unsetenv("LC_MESSAGES");
     CHECK(i18n_system_lang() == LANG_IT, "LANG=it_IT");
     setenv("LANG", "en_US.UTF-8", 1);

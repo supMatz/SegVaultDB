@@ -27,6 +27,9 @@ Con la porta MySQL accesa il server a riposo usa 5,1 MB invece di 11,3, e fermo 
 - **Aggiornamento dall'app (U9):** all'avvio l'app controlla l'ultima release su GitHub; *Aiuto > Aggiorna SegVault*
   scarica gli eseguibili, verifica lo SHA-256 e li sostituisce (valgono al riavvio). `SEGVAULT_NO_UPDATE_CHECK=1` lo spegne.
 - **Nuova icona di SegVault** negli eseguibili, nella finestra, nell'app e come favicon delle pagine web.
+- **16 temi** (11 nuovi, fra cui nero OLED e due ad alto contrasto), con il nome tradotto; l'icona dei database e il
+  logo prendono il colore d'accento del tema.
+- **Selettore *Server | Database*** nella barra dei menu per passare dal pannello del server all'editor e ritorno.
 
 ## Correzioni
 

@@ -82,6 +82,9 @@ int          theme_current(void);
 void         theme_apply(int index);            // imposta il tema attivo
 int          theme_find(const char* name);      // indice per nome (senza maiuscole), -1 se non esiste
 void         theme_set_accent(bool custom, Color base);   // accento personalizzato (vale per tutti i temi)
+int          theme_menu_slot(int index, int* col);   // riga del tema nel menu; col 0 = scuri, 1 = chiari
+int          theme_menu_at(int col, int pos);        // tema a quella riga della colonna, -1 se vuota
+int          theme_menu_rows(void);                  // righe della colonna più lunga
 
 #define TH_BG                 (g_theme.bg)
 #define TH_SURFACE            (g_theme.surface)

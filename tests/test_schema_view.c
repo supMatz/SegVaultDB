@@ -7,6 +7,7 @@
 // Piattaforma finta: conta le chiamate, non disegna niente.
 #include "src/widgets/schema_view.c"
 #include "harness.h"
+#include <math.h>
 #include <time.h>
 
 static long n_fill, n_poly;
@@ -109,6 +110,13 @@ static double frame_ms(SchemaView* v, Rect r, int frames) {
     return ((double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6) / frames;
 }
 
+static double lin(int v) { double c = v / 255.0; return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+static double contrast(Color a, Color b) {
+    double la = 0.2126 * lin(a.r) + 0.7152 * lin(a.g) + 0.0722 * lin(a.b);
+    double lb = 0.2126 * lin(b.r) + 0.7152 * lin(b.g) + 0.0722 * lin(b.b);
+    return (la > lb ? la + 0.05 : lb + 0.05) / (la > lb ? lb + 0.05 : la + 0.05);
+}
+
 int main(void) {
     test_enter_tmpdir();
     if (system("rm -rf sv_view_test && mkdir -p sv_view_test") != 0) return 1;
@@ -184,10 +192,27 @@ int main(void) {
     theme_set_accent(true, (Color){245, 120, 20, 255});
     CHECK(TH_ICON_DB.r == 245 && TH_ICON_DB.g == 120 && TH_ICON_DB.b == 20, "db icon follows a custom accent");
     theme_set_accent(false, (Color){0, 0, 0, 255});
+    CHECK(theme_count() == 16, "16 themes (%d)", theme_count());
     for (int i = 0; i < theme_count(); i++) {
         theme_apply(i);
-        CHECK(!memcmp(&TH_ICON_DB, &TH_ACCENT, sizeof(Color)), "db icon = accent in theme %s", theme_get(i)->name);
+        const char* nm = theme_get(i)->name;
+        CHECK(!memcmp(&TH_ICON_DB, &TH_ACCENT, sizeof(Color)), "db icon = accent in theme %s", nm);
+        CHECK(theme_find(nm) == i, "theme %s found by name", nm);
+        // contrasto WCAG: testo 7:1, testo secondario 4.5:1, testo sui bottoni d'accento 3:1
+        CHECK(contrast(TH_TEXT, TH_BG) >= 7, "%s: text contrast %.1f", nm, contrast(TH_TEXT, TH_BG));
+        CHECK(contrast(TH_TEXT_MUTED, TH_BG) >= 4.5, "%s: muted text contrast %.1f", nm, contrast(TH_TEXT_MUTED, TH_BG));
+        CHECK(contrast(TH_ON_ACCENT, TH_ACCENT) >= 3, "%s: on-accent contrast %.1f", nm, contrast(TH_ON_ACCENT, TH_ACCENT));
     }
+    int dark = 0;
+    for (int i = 0; i < theme_count(); i++) {   // menu: scuri a sinistra, chiari a destra, nessun buco
+        int col, pos = theme_menu_slot(i, &col);
+        dark += !theme_get(i)->light;
+        CHECK(col == theme_get(i)->light && theme_menu_at(col, pos) == i, "%s in the %s column, row %d",
+              theme_get(i)->name, col ? "light" : "dark", pos);
+    }
+    CHECK(theme_menu_at(0, dark) == -1 && theme_menu_at(1, theme_count() - dark) == -1, "columns end after the last theme");
+    CHECK(theme_menu_rows() == (dark > theme_count() - dark ? dark : theme_count() - dark), "menu rows = longest column");
+    theme_apply(0);
     uint32_t src[2] = { 0xff38bdf8u, 0x80c0c0c0u }, out[2];       // il blu del logo e un argento semitrasparente
     theme_tint_logo(src, out, 2, (Color){56, 189, 248, 255});
     CHECK(out[0] == src[0] && out[1] == src[1], "Sky accent leaves the logo as it is (%08x)", out[0]);

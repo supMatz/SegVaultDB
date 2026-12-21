@@ -199,29 +199,49 @@ static void draw_theme_swatch(PlatformWindow* win, const Theme* t, int cx, int c
     ui_circle(win, cx + r / 3, cy, r * 2 / 3, t->accent);
 }
 
+#define THEME_HEAD_H 26   // titoli delle colonne: scuri | chiari
+#define THEME_COL_W 230
+
+static Rect theme_row_rect(Rect menu, int index) {
+    int col, pos = theme_menu_slot(index, &col);
+    return (Rect){menu.x + 4 + col * THEME_COL_W, menu.y + THEME_HEAD_H + pos * THEME_ROW_H, THEME_COL_W - 8, THEME_ROW_H};
+}
+
+// tema successivo (dir = +1) o precedente nella stessa colonna, ricominciando dall'altro capo
+static int theme_menu_step(int index, int dir) {
+    int n = theme_count();
+    for (int i = (index + dir + n) % n; i != index; i = (i + dir + n) % n)
+        if (theme_get(i)->light == theme_get(index)->light) return i;
+    return index;
+}
+
 static void draw_theme_menu(AppWindow* app) {
     if (!app->theme_menu_open) return;
     PlatformWindow* win = app->win;
     int n = theme_count();
-    int w = 230, h = n * THEME_ROW_H + 8;
+    int w = 2 * THEME_COL_W, h = THEME_HEAD_H + theme_menu_rows() * THEME_ROW_H + 6;
     Rect b = app->theme_btn;
     Rect r = {SV_MAX(8, b.x + b.w - w), b.y + b.h + 6, w, h};
     app->theme_menu = r;
     platform_fill_rect_rounded(win, (Rect){r.x - 2, r.y + 3, r.w + 4, r.h + 4}, ui_alpha(TH_BG, 170), 10);
     ui_round_box(win, r, TH_SURFACE_2, TH_BORDER_STRONG, 8);
+    const char* heads[2] = { tr("Dark themes"), tr("Light themes") };
+    for (int c = 0; c < 2; c++) {
+        Rect hr = {r.x + 4 + c * THEME_COL_W + 12, r.y + 4, THEME_COL_W - 20, THEME_HEAD_H - 4};
+        platform_a11y_node(win, A11Y_LABEL, heads[c], NULL, hr, 0);
+        platform_draw_text_ex(win, heads[c], -1, (Point){hr.x, ui_text_y(win, hr, TH_FONT_SMALL, FONT_UI_BOLD)},
+                              TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+    }
+    platform_fill_rect(win, (Rect){r.x + THEME_COL_W, r.y + 8, 1, r.h - 16}, TH_BORDER);
     for (int i = 0; i < n; i++) {
         const Theme* t = theme_get(i);
-        Rect row = {r.x + 4, r.y + 4 + i * THEME_ROW_H, r.w - 8, THEME_ROW_H};
+        Rect row = theme_row_rect(r, i);
         if (i == app->theme_hover) platform_fill_rect_rounded(win, row, TH_ELEVATED_HOVER, 6);
         draw_theme_swatch(win, t, row.x + 18, row.y + row.h / 2, 8);
         bool cur = i == theme_current();
         platform_a11y_node(win, A11Y_MENU_ITEM, tr(t->name), NULL, row, cur ? A11Y_SELECTED : 0);
         platform_draw_text_ex(win, tr(t->name), -1, (Point){row.x + 36, ui_text_y(win, row, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI)},
                               TH_TEXT, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI);
-        const char* kind = tr(t->light ? "light" : "dark");
-        int kw = platform_measure_text_ex(win, kind, -1, TH_FONT_SMALL, FONT_UI);
-        platform_draw_text_ex(win, kind, -1, (Point){row.x + row.w - 34 - kw, ui_text_y(win, row, TH_FONT_SMALL, FONT_UI)},
-                              TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
         if (cur) ui_icon_check(win, row.x + row.w - 16, row.y + row.h / 2, 12, TH_ACCENT);
     }
 }
@@ -252,8 +272,9 @@ bool theme_handle_event(AppWindow* app, sEvent* evt) {
     }
     if (!app->theme_menu_open) return false;
     Rect r = app->theme_menu;
-    int row = (evt->mouse_y - r.y - 4) / THEME_ROW_H;
-    bool in = rect_has(r, evt->mouse_x, evt->mouse_y) && row >= 0 && row < theme_count();
+    int dy = evt->mouse_y - r.y - THEME_HEAD_H, col = (evt->mouse_x - r.x - 4) / THEME_COL_W;
+    int row = dy < 0 || col < 0 || col > 1 ? -1 : theme_menu_at(col, dy / THEME_ROW_H);
+    bool in = rect_has(r, evt->mouse_x, evt->mouse_y) && row >= 0;
     switch (evt->type) {
         case EVT_MOUSE_MOVE:
             if (in) app->theme_hover = row;
@@ -266,8 +287,15 @@ bool theme_handle_event(AppWindow* app, sEvent* evt) {
             return true;
         case EVT_KEY_DOWN:
             switch (evt->key) {
-                case KEY_UP:     app->theme_hover = (app->theme_hover + theme_count() - 1) % theme_count(); return true;
-                case KEY_DOWN:   app->theme_hover = (app->theme_hover + 1) % theme_count(); return true;
+                case KEY_UP:     app->theme_hover = theme_menu_step(app->theme_hover, -1); return true;
+                case KEY_DOWN:   app->theme_hover = theme_menu_step(app->theme_hover, +1); return true;
+                case KEY_LEFT:
+                case KEY_RIGHT: {   // l'altra colonna, alla stessa riga o all'ultima se è più corta
+                    int c, pos = theme_menu_slot(app->theme_hover, &c), to = -1;
+                    for (; pos >= 0 && to < 0; pos--) to = theme_menu_at(1 - c, pos);
+                    if (to >= 0) app->theme_hover = to;
+                    return true;
+                }
                 case KEY_ENTER:  set_theme(app, app->theme_hover, true); app->theme_menu_open = false; return true;
                 case KEY_ESCAPE: app->theme_menu_open = false; return true;
                 default: return false;
