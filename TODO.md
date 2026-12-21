@@ -158,6 +158,59 @@ oltre la soglia è un bug.
       (operazione e chiave, mai i dati; solo a chi ha SELECT), `/api/v1/live.js` che anima e toglie gli elementi
       `data-sv-row`, test con due client in `test_server.c`, RSS a riposo 5,1 MB (soglia 8). Uso: README, "Siti in tempo reale".
 
+## 10. Direzioni future (idee del 2026-12-21, da scegliere)
+
+**Orientamento**: SegVault punta a essere il database dei server che tengono siti web (hosting, VPS, server di
+produzione dei siti). A parità di costo, viene prima ciò che serve lì: Produzione, RT1 e Motore; Didattica, App
+desktop ed Ecosistema dopo.
+
+Il debito aperto resta nelle sezioni sopra: D1–D3 (firma e SBOM, aggiornamento del runtime PHP, GUI macOS; aspettano
+il certificato), P7 (ALTER TABLE lungo senza fermare le letture), P10 (GROUP BY su join senza caricare i due lati),
+Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
+
+**Produzione**
+- [ ] **PD1. Replica asincrona via binlog e PITR**: piano già scritto in
+      `docs/superpowers/plans/2026-12-07-p4.4-binlog-replication-pitr-plan.md`, mai chiuso.
+- [ ] **PD2. Backup a caldo**: snapshot coerente senza fermare il server, `segvault backup --verify`.
+- [ ] **PD3. Immagine Docker ufficiale e pacchetti** deb/rpm/AUR/winget/scoop, servizio systemd documentato.
+- [ ] **PD6. Pronto per i container (Docker, Podman, Kubernetes)**: immagine OCI piccola e senza root che gira
+      uguale con Docker e Podman (anche rootless), configurazione da variabili d'ambiente e secret, dati in un volume,
+      arresto pulito su SIGTERM, endpoint di salute `/healthz` e `/readyz` per le probe; per Kubernetes un
+      manifest d'esempio (StatefulSet con PVC) o un chart Helm, e in seguito la replica di PD1 come repliche del set.
+- [ ] **PD4. Metriche Prometheus** su `/metrics` e log delle query lente.
+- [ ] **PD5. Fault injection sul WAL** (o Jepsen), risultati pubblicati come prova di affidabilità.
+
+**Tempo reale (sopra N1)**
+- [ ] **RT1. Query reattive**: la pagina si iscrive a `SELECT … WHERE …` e riceve il risultato aggiornato
+      (solo questo: niente funzioni server, RLS, cache offline o tipi generati).
+
+**Didattica (Basi di Dati 1 e 2)**
+- [ ] **DI1. Modalità docente**: esercizi con query attesa, correzione confrontando i risultati, voto.
+- [ ] **DI2. Visualizzatore del piano passo per passo** (join, indici, B-tree).
+- [ ] **DI3. Diagramma ER dallo schema**, e da diagramma a `CREATE TABLE`.
+- [ ] **DI4. Errori SQL spiegati in italiano semplice**, col punto esatto dell'errore.
+- [ ] **DI5. Database di esempio a un clic** (Sakila, università, e-commerce).
+
+**App desktop**
+- [ ] **AP1. Client verso altri server MySQL/MariaDB** (alla HeidiSQL): invertire il protocollo che c'è già.
+- [ ] **AP2. Diff tra schemi** e generazione delle migrazioni.
+- [ ] **AP3. Query builder visuale** e grafici rapidi sui risultati.
+- [ ] **AP4. Assistente SQL con LLM** (locale o via API): linguaggio naturale → SQL, spiegazioni, consigli sugli indici.
+- [ ] **AP5. Cronologia con preferiti** e snippet condivisibili.
+
+**Motore**
+- [ ] **MO1. Bulk load più veloce** di SQLite: scrivere direttamente le pagine dell'indice durante `LOAD DATA`.
+- [ ] **MO2. Colonne VIRTUAL vere** e indici sulle espressioni.
+- [ ] **MO3. Tipo JSON con indici sui percorsi** (il lato "NoSQL" senza un altro motore).
+- [ ] **MO4. Tipo VECTOR** con ricerca per similarità (RAG, ricerca semantica).
+- [ ] **MO5. Indicizzazione colonnare opzionale** per l'analisi, alla DuckDB.
+
+**Ecosistema**
+- [ ] **EC1. Binding in-process** per Python, Node e .NET, al posto di SQLite.
+- [ ] **EC2. Estensione VS Code** con explorer ed esecuzione delle query.
+- [ ] **EC3. Modelli di "Nuovo sito"** per Laravel, WordPress, Next.js e SvelteKit già collegati al database.
+- [ ] **EC4. Sito con documentazione e playground** del motore in WebAssembly.
+
 ## Regole
 
 - Ogni voce chiusa: test che fallisce senza la correzione, riga nel `CHANGELOG.md` sotto "Non rilasciato".
