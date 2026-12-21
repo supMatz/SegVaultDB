@@ -50,11 +50,13 @@ bool sql_dump_database(const char* dbname, const char* path, SqlDumpStats* st, c
     char qdb[SQL_IDENT_MAX];
     // ogni nome tra backtick: il dump si riesegue, un nome come "x; DROP DATABASE y; --" non deve diventare SQL
     if (!sql_ident(qdb, sizeof(qdb), dbname)) { snprintf(err, errn, "the database name has a backtick or a control character"); return false; }
+    NameList* nl = db_list_tables(dbname);
+    if (!nl) { snprintf(err, errn, "unknown database '%.200s'", dbname); return false; }   // NULL = non esiste
     char tmp[1200], when[32], line[512];
-    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.sv-tmp", path) >= sizeof(tmp)) { snprintf(err, errn, "path too long"); return false; }
+    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.sv-tmp", path) >= sizeof(tmp)) { db_namelist_free(nl); snprintf(err, errn, "path too long"); return false; }
     errno = 0;
     FILE* f = fopen(tmp, "wb" SV_FE);
-    if (!f) { snprintf(err, errn, "cannot write %s: %s", path, strerror(errno ? errno : EIO)); return false; }
+    if (!f) { int e = errno; db_namelist_free(nl); snprintf(err, errn, "cannot write %s: %s", path, strerror(e ? e : EIO)); return false; }
     DumpOut o = { f, false, NULL, &st->rows };
     time_t t = time(NULL);
     struct tm* tm = localtime(&t);
@@ -62,7 +64,6 @@ bool sql_dump_database(const char* dbname, const char* path, SqlDumpStats* st, c
     snprintf(line, sizeof(line), "-- SegVault dump of database %s, %s\n\nCREATE DATABASE %s;\nUSE %s;\n\n", qdb, when, qdb, qdb);
     dout(&o, line);
     bool oom = false;
-    NameList* nl = db_list_tables(dbname);
     for (int i = 0; nl && i < nl->count && !st->failed[0] && !o.err; i++) {
         const char* tn = nl->names[i];
         char qt[SQL_IDENT_MAX];

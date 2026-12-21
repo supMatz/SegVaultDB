@@ -291,7 +291,8 @@ static void streaming_tests(void) {
                   "1 DAY 2030-01-01 03:00:00 DISABLED PRESERVE l'ultimo \\ giro / BEGIN DELETE FROM log WHERE n < 0; DELETE FROM log WHERE n > 1000000000; END"),
           "event restored by the dump: %s", scalar("SELECT CONCAT(STATUS, EVENT_COMMENT, ' / ', EVENT_DEFINITION) FROM information_schema.EVENTS"));
     // un dump che non si può scrivere non tocca il file di prima
-    CHECK(!sql_dump_database("nessuno", "imp_dump.sql", &ds, derr, sizeof(derr)) || ds.tables == 0, "missing database");
+    CHECK(!sql_dump_database("nessuno", "imp_dump.sql", &ds, derr, sizeof(derr)) && !strcmp(derr, "unknown database 'nessuno'"),
+          "missing database: %s", derr);
     remove("imp_dump.sql");
     remove("imp1.sql");
     remove("imp2.sql");

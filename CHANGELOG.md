@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Dump: `segvault-server DIR --dump DB FILE` (e il dump dall'app) di un database che non esiste diceva "out of memory";
+  ora "unknown database".
 - Backup: `segvault-server --verify-backup DIR` controlla un backup su una copia temporanea (il backup non cambia):
   apre i dati come all'avvio e fa CHECK TABLE di ogni tabella; esce con 0 integro, 1 problemi, 2 non si apre.
 - Server: `/api/v1/healthz` (come `/health`) e `/api/v1/readyz` per le probe di Kubernetes e dei container; `/readyz`
