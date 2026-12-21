@@ -611,8 +611,10 @@ QueryResult* exec_table_maint(ASTNode* stmt) {
         if (rows < 0) { snprintf(msg, sizeof(msg), "%.180s", err); maint_row(&m, tn, opl, "error", msg); continue; }
         ts = catalog_get_table(engine_state_default()->catalog, dbname, tn);
         if (ts) ts->num_rows = (uint64_t)rows;
-        if (strcmp(op, "ANALYZE")) executor_invalidate_indexes();          // ricostruiti al primo uso
-        else if (ts && !analyze_columns(dbname, ts, rows, err, sizeof(err))) {
+        // REPAIR: indici in memoria ricostruiti al primo uso. OPTIMIZE no: il VACUUM libera solo pagine che nessuna
+        // tabella raggiunge, le righe restano dove sono (prima la prima lettura dopo rifaceva l'indice, 60 ms su 500 k)
+        if (!strcmp(op, "REPAIR")) executor_invalidate_indexes();
+        else if (!optimize && ts && !analyze_columns(dbname, ts, rows, err, sizeof(err))) {
             snprintf(msg, sizeof(msg), "column statistics: %.170s", err);
             maint_row(&m, tn, opl, "error", msg);
             continue;

@@ -13,6 +13,8 @@
   ogni 100 ms). In `live.js`, `SegVaultLive.query(sql, {params, rows, onResult})`. README, "Siti in tempo reale".
 - `ALTER TABLE` che riscrive le righe (ADD / DROP / MODIFY COLUMN) costruisce gli indici in memoria della tabella
   mentre le copia: la prima lettura dopo non rilegge più la tabella tenendo il lock (P7).
+- `OPTIMIZE TABLE` non butta più gli indici in memoria (il VACUUM non sposta le righe): la prima lettura dopo
+  passa da 60 a 0 ms su 500 k righe. `REPAIR TABLE` li ricostruisce ancora al primo uso.
 
 ## 2.1.1 — 2026-12-21
 

@@ -860,6 +860,10 @@ static void index_keep_test(void) {
     CHECK(ok("INSERT INTO t VALUES (9001, 3)") && ok("DELETE FROM t WHERE id = 50") && num("SELECT COUNT(*) FROM t WHERE v = 3") == 715 &&
           num("SELECT v FROM t WHERE id = 9001") == 3 && num("SELECT COUNT(*) FROM t WHERE id = 50") == 0, "both indexes right after more writes");
     CHECK(ok("DROP INDEX iv2 ON t") && mi_peek("ik", "t", "id") == pk && num("SELECT COUNT(*) FROM t WHERE v = 3") == 715, "DROP INDEX keeps it too");
+    // P7: OPTIMIZE (VACUUM: le righe non si spostano) lo tiene, REPAIR lo butta
+    CHECK(ok("DELETE FROM t WHERE id > 4000") && ok("OPTIMIZE TABLE t") && mi_peek("ik", "t", "id") == pk &&
+          num("SELECT v FROM t WHERE id = 3999") == 3999 % 7 && num("SELECT COUNT(*) FROM t WHERE id = 4001") == 0, "OPTIMIZE keeps it");
+    CHECK(ok("REPAIR TABLE t") && mi_peek("ik", "t", "id") == NULL && num("SELECT v FROM t WHERE id = 3999") == 3999 % 7, "REPAIR rebuilds it");
 }
 
 static void* lw_reader_u(void* a) {
