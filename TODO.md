@@ -179,7 +179,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
       `docs/kubernetes/segvault.yaml` (StatefulSet con PVC), job `container` in CI. Resta: la replica di PD1 come
       repliche del set.
 - [x] **PD4. Metriche Prometheus** su `/metrics` e log delle query lente (`--slow-log`, `--long-query-time`).
-- [ ] **PD5. Fault injection sul WAL** (o Jepsen), risultati pubblicati come prova di affidabilità.
+- [x] **PD5. Fault injection sul WAL** (o Jepsen), risultati pubblicati come prova di affidabilità. Fatto: `docs/reliability.md`; nuovo scenario 7d con scritture riordinate e strappate (FULL e NORMAL).
 
 **Tempo reale (sopra N1)**
 - [ ] **RT1. Query reattive**: la pagina si iscrive a `SELECT … WHERE …` e riceve il risultato aggiornato

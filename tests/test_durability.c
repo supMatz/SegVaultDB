@@ -33,13 +33,13 @@ static bool hit(long* c) { return *c > 0 && --*c == 0; }
 // scritture non definitive in POWER_JOURNAL e muore; power_restore() (nel genitore) le annulla dal fondo: sul
 // disco resta solo quello che un fsync aveva confermato, come dopo un'interruzione di corrente.
 #define POWER_JOURNAL "sv_dur_power.journal"
-typedef struct { int fd; off_t off; size_t n; off_t oldsize; uint8_t* old; } PwEntry;
+typedef struct { int fd; off_t off; size_t n; off_t oldsize; uint8_t* old; uint8_t* nw; } PwEntry;
 static bool g_power;
 static long g_power_at;
 static PwEntry* g_pw;
 static int g_npw, g_cappw;
 
-static void power_note(int fd, off_t off, size_t n) {
+static void power_note(int fd, off_t off, const void* buf, size_t n) {
     if (!g_power) return;
     if (g_npw == g_cappw) { g_cappw = g_cappw ? g_cappw * 2 : 1024; g_pw = realloc(g_pw, sizeof(PwEntry) * (size_t)g_cappw); }
     PwEntry* e = &g_pw[g_npw++];
@@ -49,6 +49,8 @@ static void power_note(int fd, off_t off, size_t n) {
     ssize_t r = pread(fd, e->old, n, off);
     if (r < 0) r = 0;
     if ((size_t)r < n) memset(e->old + r, 0, n - (size_t)r);
+    e->nw = malloc(n ? n : 1);                          // il contenuto nuovo: power_restore_seed() ne rimette una parte
+    memcpy(e->nw, buf, n);
 }
 
 static void power_cut(void) {                           // il diario su file, poi giù la corrente
@@ -72,15 +74,19 @@ static void power_cut(void) {                           // il diario su file, po
         uint64_t n = g_pw[i].n;
         fwrite(&pl, 4, 1, f); fwrite(path, 1, pl, f); fwrite(&off, 8, 1, f); fwrite(&os, 8, 1, f); fwrite(&n, 8, 1, f);
         fwrite(g_pw[i].old, 1, (size_t)n, f);
+        fwrite(g_pw[i].nw, 1, (size_t)n, f);
     }
     if (f) fclose(f);
     _exit(0);
 }
 
-static int power_restore(void) {                        // nel genitore: annulla le scritture non definitive
+// PD5: seed 0 = sul disco restano solo le scritture confermate da un fsync. Altrimenti, come un disco vero che
+// riordina, di quelle non confermate ne resta una parte a caso, nell'ordine in cui sono state fatte, e alcune
+// solo per i primi settori da 512 byte (scrittura strappata)
+static int power_restore_seed(unsigned seed) {
     FILE* f = fopen(POWER_JOURNAL, "rb");
     if (!f) return 0;
-    typedef struct { char path[512]; int64_t off, os; uint64_t n; uint8_t* old; } E;
+    typedef struct { char path[512]; int64_t off, os; uint64_t n; uint8_t* old; uint8_t* nw; } E;
     E* v = NULL;
     int nv = 0, cap = 0;
     for (;;) {
@@ -92,7 +98,8 @@ static int power_restore(void) {                        // nel genitore: annulla
         e->path[pl] = 0;
         if (fread(&e->off, 8, 1, f) != 1 || fread(&e->os, 8, 1, f) != 1 || fread(&e->n, 8, 1, f) != 1) break;
         e->old = malloc(e->n ? e->n : 1);
-        if (fread(e->old, 1, (size_t)e->n, f) != e->n) { free(e->old); break; }
+        e->nw = malloc(e->n ? e->n : 1);
+        if (fread(e->old, 1, (size_t)e->n, f) != e->n || fread(e->nw, 1, (size_t)e->n, f) != e->n) { free(e->old); free(e->nw); break; }
         nv++;
     }
     fclose(f);
@@ -103,17 +110,29 @@ static int power_restore(void) {                        // nel genitore: annulla
             if (ftruncate(fd, v[i].os) != 0) {}
             close(fd);
         }
-        free(v[i].old);
     }
+    unsigned rs = seed;
+    for (int i = 0; seed && i < nv; i++) {              // da S0 (solo il confermato) si riapplica un sottoinsieme
+        if (rand_r(&rs) % 2) continue;
+        uint64_t n = v[i].n;
+        if (n > 512 && rand_r(&rs) % 4 == 0) n = 512 * (1 + (uint64_t)rand_r(&rs) % ((n - 1) / 512));
+        int fd = open(v[i].path, O_RDWR);
+        if (fd >= 0) {
+            if (pwrite(fd, v[i].nw, (size_t)n, v[i].off) < 0) {}
+            close(fd);
+        }
+    }
+    for (int i = 0; i < nv; i++) { free(v[i].old); free(v[i].nw); }
     free(v);
     remove(POWER_JOURNAL);
     return nv;
 }
+static int power_restore(void) { return power_restore_seed(0); }
 
-static void power_write_hook(int fd, off_t off, size_t n) {
+static void power_write_hook(int fd, off_t off, const void* buf, size_t n) {
     if (!g_power) return;
     if (g_power_at > 0 && --g_power_at == 0) power_cut();
-    power_note(fd, off, n);
+    power_note(fd, off, buf, n);
 }
 
 ssize_t sv_fi_write(int fd, const void* buf, size_t count) {
@@ -122,13 +141,13 @@ ssize_t sv_fi_write(int fd, const void* buf, size_t count) {
     if (g_power) {                                       // write(): alla posizione corrente o in fondo (O_APPEND)
         int fl = fcntl(fd, F_GETFL);
         off_t at = (fl >= 0 && (fl & O_APPEND)) ? lseek(fd, 0, SEEK_END) : lseek(fd, 0, SEEK_CUR);
-        power_write_hook(fd, at, count);
+        power_write_hook(fd, at, buf, count);
     }
     return write(fd, buf, count);
 }
 ssize_t sv_fi_pwrite(int fd, const void* buf, size_t count, off_t off) {
     if (hit(&g_exit_pwrite)) _exit(0);
-    power_write_hook(fd, off, count);
+    power_write_hook(fd, off, buf, count);
     return pwrite(fd, buf, count, off);
 }
 ssize_t sv_fi_pread(int fd, void* buf, size_t count, off_t off) {
@@ -142,7 +161,7 @@ int sv_fi_fsync(int fd) {
     if (r == 0 && g_power) {                             // definitive le scritture di questo file
         int k = 0;
         for (int i = 0; i < g_npw; i++) {
-            if (g_pw[i].fd == fd) { free(g_pw[i].old); continue; }
+            if (g_pw[i].fd == fd) { free(g_pw[i].old); free(g_pw[i].nw); continue; }
             g_pw[k++] = g_pw[i];
         }
         g_npw = k;
@@ -341,6 +360,107 @@ static void txk_checks(bool base) {
     CHECK(num("SELECT COUNT(*) FROM txk WHERE u > 9223372036854775807") == 3 && num("SELECT COUNT(*) FROM txk WHERE u BETWEEN 1000 AND 3000") == 3 &&
           num("SELECT COUNT(*) FROM txk WHERE u >= 9223372036854775808 AND u < 18446744073709551615") == 2, "BIGINT UNSIGNED ranges");
 }
+// ── PD5: caduta di corrente con scritture riordinate e strappate ──
+// Carico: 3 sessioni, 24 transazioni interlacciate (ognuna sposta un importo fra due conti della tabella della sua
+// sessione e segna sé stessa con la riga 1000+t; una su sei finisce in ROLLBACK), checkpoint ogni 8 KB di log.
+// Alla k-esima scrittura la corrente cade; resta una parte a caso delle scritture non confermate (seed). Dopo il
+// recupero: il motore parte, ogni tabella ha ancora la somma iniziale (nessun trasferimento a metà), un ROLLBACK
+// non lascia niente; con FULL ogni COMMIT riuscito c'è; con NORMAL le confermate presenti sono un prefisso
+// dell'ordine dei COMMIT. Al più una transazione non riportata (il COMMIT in corso) può esserci.
+#define RO_TX 24
+#define RO_BASE BASE "_ro"
+static void reorder_base(void) {
+    sh("rm -rf " RO_BASE " && mkdir -p " RO_BASE);
+    if (!db_init(RO_BASE)) return;
+    ok("CREATE DATABASE d"); ok("USE d");
+    for (int j = 0; j < 3; j++) {
+        char q[200];
+        snprintf(q, sizeof(q), "CREATE TABLE a%d (id INT PRIMARY KEY, bal INT, pad VARCHAR(200))", j);
+        ok(q);
+        for (int i = 0; i < 20; i++) { snprintf(q, sizeof(q), "INSERT INTO a%d VALUES (%d, 100, REPEAT('x', 150))", j, i); ok(q); }
+    }
+    db_shutdown();
+}
+// 0 = giusto, 1 = sbagliato, 2 = il carico è finito prima della k-esima scrittura
+static int reorder_round(long k, unsigned seed, bool full, char* why, size_t wn) {
+    why[0] = 0;
+    sh("rm -rf " WORK " && cp -r " RO_BASE " " WORK);
+    remove(POWER_JOURNAL);
+    remove("sv_dur_commits");
+    pid_t pp = fork();
+    if (pp == 0) {
+        if (!db_init(WORK)) _exit(2);
+        db_set_checkpoint_bytes(8192);
+        ok("USE d");
+        ok(full ? "SET GLOBAL synchronous = FULL" : "SET GLOBAL synchronous = NORMAL");
+        DbSession* ses[3];
+        for (int j = 0; j < 3; j++) { ses[j] = db_session_new(); db_session_enter(ses[j]); ok("USE d"); db_session_leave(ses[j]); }
+        g_power = true;
+        g_power_at = k;
+        int cur[3] = { -1, -1, -1 }, step[3] = { 0, 0, 0 }, next_tx = 0, done = 0;
+        for (int tick = 0; done < RO_TX && tick < 10000; tick++) {
+            int j = tick % 3;
+            if (cur[j] < 0) { if (next_tx >= RO_TX) continue; cur[j] = next_tx++; step[j] = 0; }
+            int t = cur[j], from = t % 20, to = (t * 7 + 3) % 20;
+            char q[200];
+            db_session_enter(ses[j]);
+            switch (step[j]) {
+                case 0: ok("BEGIN"); break;
+                case 1: snprintf(q, sizeof(q), "UPDATE a%d SET bal = bal - %d WHERE id = %d", j, t + 1, from); ok(q); break;
+                case 2: snprintf(q, sizeof(q), "UPDATE a%d SET bal = bal + %d WHERE id = %d", j, t + 1, to); ok(q); break;
+                case 3: snprintf(q, sizeof(q), "INSERT INTO a%d VALUES (%d, 0, REPEAT('t', 150))", j, 1000 + t); ok(q); break;
+                case 4:
+                    if (t % 6 == 5) ok("ROLLBACK");
+                    else if (ok("COMMIT")) {
+                        FILE* cf = fopen("sv_dur_commits", "a");
+                        if (cf) { fprintf(cf, "%d\n", t); fclose(cf); }
+                    }
+                    break;
+            }
+            db_session_leave(ses[j]);
+            if (++step[j] == 5) { cur[j] = -1; done++; }
+        }
+        g_power = false;
+        _exit(3);
+    }
+    int ps;
+    waitpid(pp, &ps, 0);
+    if (WIFEXITED(ps) && WEXITSTATUS(ps) == 3) { remove(POWER_JOURNAL); return 2; }
+    power_restore_seed(seed);
+    int order[RO_TX], nrep = 0, x;
+    bool reported[RO_TX] = { false };
+    FILE* cf = fopen("sv_dur_commits", "r");
+    while (cf && nrep < RO_TX && fscanf(cf, "%d", &x) == 1) if (x >= 0 && x < RO_TX) { reported[x] = true; order[nrep++] = x; }
+    if (cf) fclose(cf);
+    if (!db_init(WORK)) { snprintf(why, wn, "restart: %.200s", db_init_error()); return 1; }
+    ok("USE d");
+    bool present[RO_TX];
+    int extra = 0;
+    for (int t = 0; t < RO_TX; t++) {
+        char q[200];
+        snprintf(q, sizeof(q), "SELECT COUNT(*) FROM a%d WHERE id = %d", t % 3, 1000 + t);
+        long long c = num(q);
+        present[t] = c == 1;
+        if (c != 0 && c != 1) snprintf(why, wn, "tx %d: marker count %lld", t, c);
+        if (present[t] && t % 6 == 5) snprintf(why, wn, "tx %d was rolled back but is present", t);
+        if (present[t] && !reported[t]) extra++;
+        if (full && reported[t] && !present[t]) snprintf(why, wn, "tx %d committed (FULL) but lost", t);
+    }
+    for (int j = 0; j < 3; j++) {
+        char q[200];
+        snprintf(q, sizeof(q), "SELECT SUM(bal) FROM a%d WHERE id < 1000", j);
+        long long sum = num(q);
+        if (sum != 2000) snprintf(why, wn, "table a%d: sum %lld instead of 2000 (half a transfer)", j, sum);
+    }
+    if (extra > 1) snprintf(why, wn, "%d unreported transactions present", extra);
+    for (int i = 0, gap = 0; !full && i < nrep; i++) {
+        if (!present[order[i]]) gap = 1;
+        else if (gap) snprintf(why, wn, "NORMAL: commit %d present after a lost earlier commit", order[i]);
+    }
+    db_shutdown();
+    return why[0] ? 1 : 0;
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1119,6 +1239,31 @@ int main(void) {
         CHECK(il_done, "the interleaved workload eventually completes before the power cut");
         printf("interleaved power cut (10 transactions, 3 sessions): every one of %d writes checked, %d bad\n", points, bad);
         sh("rm -rf " BASE "_il");
+    }
+
+    // ── 7d. PD5: caduta di corrente con scritture riordinate e strappate, FULL e NORMAL (vedi reorder_round) ──
+    {
+        reorder_base();
+        const char* env = getenv("SV_DUR_SEEDS");             // più giri per le prove lunghe (fuzz/settimanale)
+        int seeds = env && atoi(env) > 0 ? atoi(env) : 3;
+        int rounds = 0, bad = 0;
+        long writes = 0;
+        for (int m = 0; m < 2; m++) {
+            bool finished = false;
+            for (long k = 1; k < 100000 && !finished; k++)
+                for (int sd = 0; sd <= seeds && !finished; sd++) {
+                    char why[300];
+                    int rr = reorder_round(k, sd ? (unsigned)(k * 7919 + sd) : 0, m == 0, why, sizeof(why));
+                    if (rr == 2) { finished = true; if (k - 1 > writes) writes = k - 1; break; }
+                    rounds++;
+                    if (rr) bad++;
+                    CHECK(rr == 0, "%s power cut at write %ld, seed %d: %s", m == 0 ? "FULL" : "NORMAL", k, sd, why);
+                }
+            CHECK(finished, "the reordered workload completes before the power cut");
+        }
+        printf("reordered/torn power cut (%d transactions, 3 sessions, FULL and NORMAL, %d seeds): %d rounds over %ld writes, %d bad\n",
+               RO_TX, seeds, rounds, writes, bad);
+        sh("rm -rf " RO_BASE);
     }
 
     // ── 7b. memoria esaurita (P3.8): l'N-esima allocazione fallisce, per ogni N del carico (avvio compreso).

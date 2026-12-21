@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Affidabilità (PD5): `docs/reliability.md` raccoglie i guasti iniettati nel log e nei dati, con i risultati. Nuova prova
+  in `test_durability`: caduta di corrente con scritture non confermate riordinate e strappate (settori da 512 byte),
+  con `synchronous` FULL e NORMAL; 528 giri, 0 errori. `SV_DUR_SEEDS` aumenta i semi.
 - Dump: `segvault-server DIR --dump DB FILE` (e il dump dall'app) di un database che non esiste diceva "out of memory";
   ora "unknown database".
 - Backup: `segvault-server --verify-backup DIR` controlla un backup su una copia temporanea (il backup non cambia):

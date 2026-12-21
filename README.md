@@ -9,7 +9,7 @@
 ---
 
 > 🇬🇧 English: [README.en.md](README.en.md) · formats and limits: [docs/FORMATS.md](docs/FORMATS.md) ·
-> security model: [SECURITY.md](SECURITY.md) · changes: [CHANGELOG.md](CHANGELOG.md)
+> security model: [SECURITY.md](SECURITY.md) · reliability: [docs/reliability.md](docs/reliability.md) · changes: [CHANGELOG.md](CHANGELOG.md)
 
 ## 📋 Indice
 
