@@ -735,6 +735,42 @@ static void check_packet_split(void) {
     }
 }
 
+// N1: un flusso /live aperto (fd dopo le intestazioni e "retry"), -1 se la risposta non è 200
+static int sse_open(int port, const char* path, const char* hdr, int* status) {
+    int fd = connect_to(port);
+    char req[1024], b[4096];
+    snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n", path, hdr ? hdr : "");
+    send(fd, req, strlen(req), 0);
+    size_t n = 0;
+    *status = 0;
+    while (n < sizeof(b) - 1) {
+        ssize_t k = recv(fd, b + n, sizeof(b) - 1 - n, 0);
+        if (k <= 0) break;
+        n += (size_t)k;
+        b[n] = 0;
+        if (strstr(b, "retry: 2000\n\n") || (strstr(b, "\r\n\r\n") && !strstr(b, " 200 "))) break;
+    }
+    b[n] = 0;
+    sscanf(b, "HTTP/1.1 %d", status);
+    if (*status != 200) { close(fd); return -1; }
+    return fd;
+}
+
+// legge dal flusso finché compare needle (true) o passano ms; out = quanto letto
+static bool sse_wait(int fd, const char* needle, int ms, char* out, size_t on) {
+    size_t n = 0;
+    out[0] = 0;
+    double end = now_ms() + ms;
+    while (now_ms() < end && n < on - 1) {
+        struct timeval tv = { 0, 100000 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ssize_t k = recv(fd, out + n, on - 1 - n, 0);
+        if (k == 0) break;
+        if (k > 0) { n += (size_t)k; out[n] = 0; if (strstr(out, needle)) return true; }
+    }
+    return false;
+}
+
 int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     check_packet_split();
@@ -784,6 +820,56 @@ int main(void) {
                     " CREATE TABLE conc (id INT PRIMARY KEY, w INT)\"}");
     CHECK(r.status == 200 && resp_ok(&r), "create: %s", r.body);
     resp_free(&r);
+
+    {   // N1: siti in tempo reale. Un client ascolta /live su t.p, l'altro cancella e cambia: arrivano le righe con la chiave
+        r = query(port, "{\"sql\":\"USE t; CREATE TABLE lv (id INT PRIMARY KEY, a INT); CREATE TABLE lk (a INT, b INT, PRIMARY KEY (a, b));"
+                        " CREATE TABLE nokey (x INT); INSERT INTO lv VALUES (1,1),(2,2),(3,3),(4,4); INSERT INTO lk VALUES (5,2);"
+                        " INSERT INTO nokey VALUES (1)\"}");
+        CHECK(r.status == 200 && resp_ok(&r), "live tables: %s", r.body);
+        resp_free(&r);
+        int st;
+        int fd = sse_open(port, "/api/v1/live?tables=t.lv,t.lk,t.nokey", NULL, &st);
+        CHECK(fd >= 0, "live stream opens: %d", st);
+        char got[8192];
+        r = query(port, "{\"database\":\"t\",\"sql\":\"DELETE FROM lv WHERE id = 2\"}");
+        resp_free(&r);
+        CHECK(sse_wait(fd, "\"op\":\"D\",\"table\":\"t.lv\",\"key\":\"2\"", 3000, got, sizeof(got)) && strstr(got, "event: rows"),
+              "the other client hears the delete: %s", got);
+        // la seconda eliminazione non trova nulla (0 righe): nessun evento; UPDATE della chiave = D + I, UPDATE semplice = U
+        r = query(port, "{\"database\":\"t\",\"sql\":\"DELETE FROM lv WHERE id = 2; UPDATE lv SET a = 9 WHERE id = 3;"
+                        " UPDATE lv SET id = 40 WHERE id = 4; DELETE FROM lk; BEGIN; UPDATE nokey SET x = 2; UPDATE nokey SET x = 3; COMMIT\"}");
+        CHECK(resp_ok(&r), "changes: %s", r.body);
+        resp_free(&r);
+        CHECK(sse_wait(fd, "\"op\":\"T\",\"table\":\"t.nokey\"}", 3000, got, sizeof(got)), "no key = table changed: %s", got);
+        CHECK(strstr(got, "\"op\":\"U\",\"table\":\"t.lv\",\"key\":\"3\"") && strstr(got, "\"op\":\"D\",\"table\":\"t.lv\",\"key\":\"4\"") &&
+              strstr(got, "\"op\":\"I\",\"table\":\"t.lv\",\"key\":\"40\"") && strstr(got, "\"key\":\"5,2\"") &&
+              !strstr(got, "\"key\":\"2\""),
+              "row events, composite key, one T: %s", got);
+        {   // T non si ripete nella stessa transazione
+            const char* t1 = strstr(got, "t.nokey");
+            CHECK(t1 && !strstr(t1 + 1, "t.nokey"), "one T per table and transaction: %s", got);
+        }
+        // ROLLBACK e ROLLBACK TO SAVEPOINT: solo quello che resta arriva
+        r = query(port, "{\"database\":\"t\",\"sql\":\"BEGIN; DELETE FROM lv WHERE id = 1; ROLLBACK;"
+                        " BEGIN; INSERT INTO lv VALUES (7,7); SAVEPOINT s; INSERT INTO lv VALUES (8,8); ROLLBACK TO SAVEPOINT s; COMMIT\"}");
+        CHECK(resp_ok(&r), "rollbacks: %s", r.body);
+        resp_free(&r);
+        CHECK(sse_wait(fd, "\"key\":\"7\"", 3000, got, sizeof(got)) && !strstr(got, "\"key\":\"1\"") && !strstr(got, "\"key\":\"8\""),
+              "rolled back rows are not sent: %s", got);
+        // una tabella non chiesta non arriva
+        r = query(port, "{\"database\":\"t\",\"sql\":\"INSERT INTO conc VALUES (900, 1); DELETE FROM conc WHERE id = 900\"}");
+        resp_free(&r);
+        CHECK(!sse_wait(fd, "t.conc", 600, got, sizeof(got)), "other tables stay out: %s", got);
+        close(fd);
+        r = request(port, "GET", "/api/v1/live?tables=nodot", NULL, NULL);
+        CHECK(r.status == 400, "table without database: %d %s", r.status, r.body);
+        resp_free(&r);
+        r = request(port, "GET", "/api/v1/live.js", NULL, NULL);
+        CHECK(r.status == 200 && strstr(r.body, "SegVaultLive") && strstr(r.body, "sv-removing"), "live.js: %d", r.status);
+        resp_free(&r);
+        r = query(port, "{\"sql\":\"DROP TABLE t.lv; DROP TABLE t.lk; DROP TABLE t.nokey\"}");
+        resp_free(&r);
+    }
 
     // tutti i tipi, stringhe con apici, backslash, a capo e unicode, via parametri
     r = query(port, "{\"database\":\"t\",\"sql\":\"INSERT INTO p VALUES (?, ?, ?, ?), (?, ?, ?, ?)\","
@@ -1358,6 +1444,15 @@ int main(void) {
         c = cell_at(&r, 0, 0, 0);
         CHECK(resp_ok(&r) && c && c->number == 3, "anna reads p: %s", r.body);
         resp_free(&r);
+        {   // N1: gli eventi live arrivano solo a chi ha SELECT sulla tabella
+            int lst, lfd = sse_open(port3, "/api/v1/live?tables=t.conc", "Authorization: Basic YW5uYTphbm5hLXBhc3M=\r\n", &lst);
+            CHECK(lfd < 0 && lst == 403, "live without SELECT: %d", lst);
+            lfd = sse_open(port3, "/api/v1/live?tables=t.p", "Authorization: Basic YW5uYTphbm5hLXBhc3M=\r\n", &lst);
+            CHECK(lfd >= 0, "live with SELECT: %d", lst);
+            if (lfd >= 0) close(lfd);
+            lfd = sse_open(port3, "/api/v1/live?tables=t.p", NULL, &lst);
+            CHECK(lfd < 0 && lst == 401, "live needs a login: %d", lst);
+        }
         {   // P3.11: con 64 voci, 64 login sbagliati con nomi inventati facevano uscire dalla tabella l'utente bloccato
             // e il suo conto ripartiva da zero (tentativi senza attesa all'infinito)
             q = db_execute("CREATE USER lk IDENTIFIED BY 'lk-pass'"); db_result_free(q);

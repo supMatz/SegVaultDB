@@ -154,26 +154,9 @@ oltre la soglia è un bug.
 
 ## 9. Funzioni nuove
 
-- [ ] **N1. Siti in tempo reale** (idea del 2026-12-21, ispirata alle query reattive di Convex): una pagina si iscrive
-      a delle tabelle e riceve un evento quando un altro client le cambia, senza ricaricare.
-      Primo passo: `GET /api/v1/live?tables=db.t1,db.t2` in SSE (lo streaming c'è già in `web.c`); al commit di una
-      transazione che tocca quelle tabelle il server manda `event: changed` con i nomi delle tabelle, **non i dati**
-      (la pagina rilegge con le sue query: niente dati che scavalcano i permessi). Stesse regole di accesso di `/query`
-      (token, login), tetto di connessioni aperte, battito ogni 25 s contro i proxy. Un piccolo `segvault-live.js`
-      servito dal server per iscriversi e richiamare una funzione. Funziona anche per i siti PHP: la pagina si iscrive,
-      il PHP resta com'è. Eventi per riga: il binlog ha già le righe al COMMIT (DELETE/UPDATE/WRITE_ROWS), quindi
-      l'evento porta tabella, operazione e chiave primaria (solo a chi ha SELECT sulla tabella). Il JS cerca gli
-      elementi `data-sv-row="db.tabella:chiave"`: su DELETE aggiunge la classe `sv-removing` (dissolvenza e chiusura,
-      sovrascrivibile dal sito) e poi li toglie; su INSERT/UPDATE richiama la funzione del sito. Eventi raggruppati
-      ogni ~100 ms; senza chiave primaria si manda solo "tabella cambiata"
-      Limite da dire nella documentazione: riduce la finestra dei conflitti, non la chiude. Due "elimina" nello stesso
-      istante arrivano comunque entrambi al server; il secondo trova 0 righe e il sito deve trattarlo come "già eliminato".
-      Misure da rispettare: RSS a riposo e peso dell'eseguibile restano sotto le soglie.
-      Alla chiusura, sezione nel README "Siti in tempo reale" (richiesta dell'utente): come includere `segvault-live.js`
-      e iscriversi; ogni tabella seguita deve avere una chiave primaria (o una UNIQUE su colonne NOT NULL), altrimenti
-      arriva solo "tabella cambiata"; come scrivere `data-sv-row="db.tabella:chiave"` (esempio PHP con
-      `<?= $row['id'] ?>`, chiave composta `5,2`); come cambiare l'animazione `sv-removing` nel CSS; cosa fare su
-      INSERT/UPDATE; il caso "già eliminato" (0 righe) da gestire nel sito; permessi (solo chi ha SELECT riceve gli eventi).
+- [x] **N1. Siti in tempo reale** (2026-12-21): `GET /api/v1/live?tables=db.t1,db.t2` in SSE con eventi per riga
+      (operazione e chiave, mai i dati; solo a chi ha SELECT), `/api/v1/live.js` che anima e toglie gli elementi
+      `data-sv-row`, test con due client in `test_server.c`, RSS a riposo 5,1 MB (soglia 8). Uso: README, "Siti in tempo reale".
 
 ## Regole
 

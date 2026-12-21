@@ -331,7 +331,7 @@ static QueryResult* exec_one_db(ASTNode* stmt) {
 // ROLLBACK, in tx_end). Le DDL si scrivono come QUERY col loro testo, senza le righe che hanno toccato dentro
 static _Thread_local int g_exec_depth;
 QueryResult* exec_one(ASTNode* stmt) {
-    if (g_exec_depth || !bl_enabled()) {
+    if (g_exec_depth || !bl_collecting()) {
         g_exec_depth++;
         QueryResult* r = exec_one_db(stmt);
         g_exec_depth--;

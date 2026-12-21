@@ -27,6 +27,7 @@
   - [Temi](#temi)
 - [SQL supportato](#sql-supportato)
 - [API: usare SegVault da siti web e app desktop](#api-usare-segvault-da-siti-web-e-app-desktop)
+  - [Siti in tempo reale](#siti-in-tempo-reale)
 - [Architettura](#architettura)
 - [Affidabilità e test](#affidabilità-e-test)
 - [Prestazioni](#prestazioni)
@@ -1422,10 +1423,90 @@ Un'app desktop in C o C++ può linkare direttamente il motore, come si fa con SQ
 `make lib` produce `libsegvault.a`, l'header è [`src/bridge/db_api.h`](src/bridge/db_api.h).
 Esempio in [`docs/API.md`](docs/API.md#incorporare-il-motore-in-unapp-cc-senza-server).
 
-### Quale modalità scegliere
+### Siti in tempo reale
 
-| Scenario | Come |
-|
+Una pagina può seguire delle tabelle. Quando un altro client le cambia (un altro browser, un'app, il PHP del sito,
+la riga di comando), la pagina riceve l'evento senza ricaricare. Se un record viene eliminato su un PC, sugli altri
+schermi aperti sulla pagina la riga sparisce con una breve dissolvenza.
+
+**1. Includere lo script e iscriversi.** Il server stesso serve lo script, all'indirizzo `/api/v1/live.js`:
+
+```html
+<script src="/api/v1/live.js"></script>
+<script>
+  const live = SegVaultLive.subscribe(['shop.prodotto', 'shop.ordine'], {
+    auth: 'Basic ' + btoa('lettore:password-del-lettore'),   // vedi "Permessi" qui sotto
+    onChange(ev) {
+      // ev = { op: 'I' | 'U' | 'D' | 'T', table: 'shop.prodotto', key: '5' }  oppure  { op: 'reset' }
+      if (ev.op !== 'D') ricaricaElenco();     // le righe eliminate le toglie già lo script
+    },
+    onError(status) { console.warn('aggiornamenti in tempo reale fermi:', status); }  // 400, 401 o 403
+  });
+  // live.close() smette di ascoltare
+</script>
+```
+
+Gli eventi portano solo tabella, operazione e chiave, **mai i dati**. Su `I` (inserita), `U` (modificata), `T`
+(tabella cambiata, senza chiave) e `reset`, la pagina rilegge i dati con le sue query, con i soliti permessi.
+`reset` arriva dopo una riconnessione o quando il server ha perso il conto degli eventi (troppi in poco tempo):
+trattalo come "ricarica tutto". Se la connessione cade, lo script si riconnette da solo, aspettando da 1 a 30 s.
+
+**2. Ogni tabella seguita ha bisogno di una chiave.** Serve una `PRIMARY KEY`, oppure una `UNIQUE` su colonne tutte
+`NOT NULL`. Senza chiave arriva solo `T` ("la tabella è cambiata"), una sola volta per transazione, e la pagina deve
+ricaricare tutto. Lo stesso succede con chiavi più lunghe di 127 byte. Un `UPDATE` che cambia la chiave arriva come
+`D` della vecchia più `I` della nuova.
+
+**3. Segnare gli elementi con `data-sv-row`.** Il formato è `db.tabella:chiave`. Su `D` lo script cerca questi
+elementi, li anima e li toglie dalla pagina. Il nome della tabella vale senza distinzione tra maiuscole e minuscole,
+la chiave deve coincidere esattamente. In PHP:
+
+```php
+<?php foreach ($prodotti as $row): ?>
+  <tr data-sv-row="shop.prodotto:<?= $row['id'] ?>">
+    <td><?= htmlspecialchars($row['nome']) ?></td>
+  </tr>
+<?php endforeach; ?>
+```
+
+Con una chiave composta i valori vanno separati da una virgola, nell'ordine delle colonne della chiave:
+`PRIMARY KEY (ordine, riga)` con valori 5 e 2 diventa `data-sv-row="shop.dettaglio:5,2"`. Se i valori della chiave
+contengono a loro volta delle virgole, la chiave è ambigua: in quel caso usa una chiave numerica. Puoi togliere un
+elemento con la stessa animazione anche da codice, con `SegVaultLive.remove(el)`.
+
+**4. Cambiare l'animazione.** Lo script inserisce il suo stile come *primo* foglio della pagina, quindi ogni regola
+del sito lo sovrascrive. Lo script legge la durata dallo stile e toglie l'elemento a transizione (o `animation`)
+finita:
+
+```css
+.sv-removing { transition: opacity .6s, background-color .6s; background: #fdd; opacity: 0; transform: none; }
+/* oppure */
+@keyframes via { to { opacity: 0; height: 0; } }
+.sv-removing { animation: via .3s forwards; transition: none; }
+```
+
+Con "riduci animazioni" attivo nel sistema, l'elemento sparisce subito.
+
+**Permessi.** Ogni tabella riceve eventi solo se l'utente ha `SELECT` su di essa. Una tabella senza permesso
+risponde `403` e la pagina non riceve nulla. Se un permesso viene revocato mentre la pagina ascolta, il flusso si
+chiude (evento `revoked`, poi `onError(403)`). Sull'indirizzo di un sito l'API chiede sempre una credenziale (il
+token del server o un utente). **La password scritta nella pagina è visibile a chiunque la apra.** Crea perciò un
+utente dedicato che abbia solo `SELECT` sulle tabelle seguite:
+
+```sql
+CREATE USER lettore IDENTIFIED BY 'password-del-lettore';
+GRANT SELECT ON shop.prodotto TO lettore;
+GRANT SELECT ON shop.ordine TO lettore;
+```
+
+**Cosa non risolve.** Il tempo reale restringe la finestra dei conflitti, ma non la chiude. Due "elimina" premuti
+nello stesso istante su due PC arrivano comunque entrambi al server. Il secondo `DELETE` trova 0 righe e non genera
+eventi: il sito deve controllare le righe toccate (`affected_rows` / `rowCount()`) e mostrare "già eliminato"
+invece di un errore. Altri limiti:
+- la `ROLLBACK` (anche verso un `SAVEPOINT`) non manda nulla;
+- `CREATE`/`ALTER`/`DROP`/`TRUNCATE` non mandano eventi;
+- il servizio non è raggiungibile da un tunnel pubblico (*Condividi*): lì l'API risponde `403`;
+- un server tiene aperti al massimo 32 flussi alla volta (oltre risponde `503`, e lo script riprova);
+- ogni pagina può seguire al massimo 16 tabelle.
 
 ### Quale modalità scegliere
 

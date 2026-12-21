@@ -431,6 +431,7 @@ bool        db_user_conn_open(const char* user, char* err, size_t errn);
 void        db_user_conn_close(const char* user);
 bool        db_user_has_native(const char* user);   // l'utente ha il verificatore mysql_native_password?
 bool        db_user_can_see(const char* user, const char* db, const char* table);
+bool        db_user_can_select(const char* user, const char* db, const char* table);
 bool        db_has_users(void);
 // durabilità delle conferme: "OFF", "NORMAL" (predefinito), "FULL" (anche SET [GLOBAL] synchronous = ...).
 // db_sync_tick: da chiamare periodicamente (il server lo fa) perché in NORMAL le ultime scritture in

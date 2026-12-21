@@ -20,6 +20,7 @@
 #include "../app/png_write.h"
 #include "../bridge/db_api.h"
 #include "../bridge/auth.h"
+#include "../tx/binlog.h"
 #include "../table/binesc.h"
 #include "../app/sql_text.h"
 #include "../../include/common.h"

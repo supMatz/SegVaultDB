@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Siti in tempo reale: `GET /api/v1/live?tables=db.t1,db.t2` manda in SSE gli eventi per riga (operazione e chiave
+  primaria) quando un altro client conferma una modifica, solo a chi ha SELECT sulla tabella; `/api/v1/live.js` toglie
+  con una dissolvenza gli elementi `data-sv-row` delle righe eliminate. Guida nel README, "Siti in tempo reale".
 - I menu a tendina si allargano fino alla voce più lunga: "Usa prova.test (password di amministratore)" nel menu
   del sito non esce più dal riquadro; i menu contestuali e della barra fanno lo stesso (restando dentro la finestra).
 - Script UI (`SEGVAULT_UI_SCRIPT`): durante un `wait` il lettore di schermo riceve risposta e le sue azioni arrivano

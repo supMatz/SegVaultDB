@@ -335,7 +335,7 @@ QueryResult* db_session_write(DbSession* s, const char* sql, const char* user, b
     const Database* d = idx >= 0 ? &cat->databases[idx] : NULL;
     ok = d && !catalog_get_view(cat, d->name, st->update_stmt.table_name) &&
          lane_table_ok(cat, d, catalog_get_table(cat, d->name, st->update_stmt.table_name)) && stmt_safe(st, tokens) &&
-         g_open_tx == 0 && atomic_load(&g_ry_live) == 0 && g_npf == 0 && !bl_enabled() && !wal_archive_dir() && !io_failed() &&
+         g_open_tx == 0 && atomic_load(&g_ry_live) == 0 && g_npf == 0 && !bl_collecting() && !wal_archive_dir() && !io_failed() &&
          g_sync_mode >= 0 && !checkpoint_due() && (!user || !user[0] || auth_check(user, st, d->name, err, sizeof(err)));
     if (ok && user && user[0] && auth_stmt_limited(user)) ok = false;   // MAX_QUERIES / MAX_UPDATES (P4.29): li conta la via normale
     for (int i = 0; ok && i + 1 < tokens->count; i++)    // funzioni dell'utente (possono scrivere altrove)

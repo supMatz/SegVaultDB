@@ -541,8 +541,11 @@ static void row_image(Buf* b, const TableSchema* ts, const Tuple* t) {
 // record nel buffer: [tipo u8][lunghezza corpo u32][corpo]. Gli offset nel file si conoscono solo al commit.
 #define REC_HDR 5
 typedef struct { char db[SV_MAX_NAME_LEN]; char name[SV_MAX_NAME_LEN]; uint64_t tid; size_t off; } BlMap;
+typedef struct { size_t off; BlLive e; } LvRec;    // off: ev.n prima della riga (per i savepoint)
 struct BlTx {
     Buf      ev;
+    LvRec*   lv;
+    int      nlv, caplv;
     BlMap*   maps;
     int      nmaps, capmaps;
     size_t   last;          // record ROWS aperto a cui accodare righe (SIZE_MAX: nessuno)
@@ -580,8 +583,117 @@ static uint64_t tx_map(BlTx* tx, const char* db, const TableSchema* ts) {
     return m->tid;
 }
 
+// ── N1: eventi per riga ──
+static atomic_int  g_live_n;
+static SvRwLock    g_live_lock = SV_RWLOCK_INIT;   // usato come mutex: l'anello
+#define LIVE_RING 512
+static BlLive      g_ring[LIVE_RING];
+static uint64_t    g_live_last;                    // seq dell'ultimo evento (sotto g_live_lock)
+
+bool bl_collecting(void) { return bl_enabled() || atomic_load_explicit(&g_live_n, memory_order_relaxed) > 0; }
+void bl_live_listen(int delta) { atomic_fetch_add(&g_live_n, delta); }
+uint64_t bl_live_seq(void) { sv_rw_wr(&g_live_lock); uint64_t s = g_live_last; sv_rw_wrunlock(&g_live_lock); return s; }
+
+int bl_live_read(uint64_t* from, BlLive* out, int max) {
+    sv_rw_wr(&g_live_lock);
+    int n = 0;
+    if (g_live_last > *from + LIVE_RING) { *from = g_live_last; n = -1; }
+    else
+        for (; *from < g_live_last && n < max; n++) out[n] = g_ring[++*from % LIVE_RING];
+    sv_rw_wrunlock(&g_live_lock);
+    return n;
+}
+
+// colonne della chiave: PRIMARY KEY, poi le colonne primary_key, poi la prima UNIQUE su colonne tutte NOT NULL
+static int key_cols(const TableSchema* ts, int* cols) {
+    for (int i = 0; i < ts->num_constraints; i++)
+        if (ts->constraints[i].kind == CONS_PRIMARY) {
+            for (int k = 0; k < ts->constraints[i].ncols; k++) cols[k] = ts->constraints[i].cols[k];
+            return ts->constraints[i].ncols;
+        }
+    int n = 0;
+    for (int c = 0; c < ts->num_columns && n < SV_MAX_KEY_COLS; c++) if (ts->columns[c].primary_key) cols[n++] = c;
+    if (n) return n;
+    for (int i = 0; i < ts->num_constraints; i++) {
+        const Constraint* k = &ts->constraints[i];
+        if (k->kind != CONS_UNIQUE || !k->ncols) continue;
+        bool nn = true;
+        for (int j = 0; j < k->ncols; j++) nn = nn && k->cols[j] < ts->num_columns && !ts->columns[k->cols[j]].nullable;
+        if (!nn) continue;
+        for (int j = 0; j < k->ncols; j++) cols[j] = k->cols[j];
+        return k->ncols;
+    }
+    for (int c = 0; c < ts->num_columns; c++)       // UNIQUE di colonna
+        if (ts->columns[c].unique && !ts->columns[c].nullable) { cols[0] = c; return 1; }
+    return 0;
+}
+
+// chiave della riga in out; false se la tabella non ne ha o non entra (allora l'evento è 'T')
+// shortcut: un valore con "," dentro rende ambigua la chiave composta; servirebbe un escape se un sito lo chiede
+static bool row_key(const TableSchema* ts, const Tuple* t, char* out, size_t on) {
+    int cols[SV_MAX_KEY_COLS];
+    int n = t ? key_cols(ts, cols) : 0;
+    if (!n) return false;
+    size_t l = 0;
+    out[0] = '\0';
+    for (int k = 0; k < n; k++) {
+        if (cols[k] >= ts->num_columns || cols[k] >= t->num_values) return false;
+        char v[256];
+        Value* val = &t->values[cols[k]];
+        if (val->is_null) snprintf(v, sizeof(v), "NULL");
+        else value_to_string(val, ts->columns[cols[k]].type, v, sizeof(v));
+        int w = snprintf(out + l, on - l, "%s%s", k ? "," : "", v);
+        if (w < 0 || (size_t)w >= on - l) return false;
+        l += (size_t)w;
+    }
+    return true;
+}
+
+static void lv_add(BlTx* tx, size_t off, char op, const char* db, const TableSchema* ts, const Tuple* t) {
+    if (tx->nlv == tx->caplv) {
+        int nc = tx->caplv ? tx->caplv * 2 : 8;
+        LvRec* nl = realloc(tx->lv, sizeof(LvRec) * (size_t)nc);
+        if (!nl) return;
+        tx->lv = nl; tx->caplv = nc;
+    }
+    LvRec* r = &tx->lv[tx->nlv++];
+    memset(r, 0, sizeof(*r));
+    r->off = off;
+    r->e.op = row_key(ts, t, r->e.key, sizeof(r->e.key)) ? op : 'T';
+    if (r->e.op == 'T') r->e.key[0] = '\0';
+    snprintf(r->e.db, sizeof(r->e.db), "%s", db);
+    snprintf(r->e.table, sizeof(r->e.table), "%s", ts->name);
+}
+
+static void lv_row(BlTx* tx, size_t off, const char* db, const TableSchema* ts, uint8_t type, const Tuple* newt, const Tuple* oldt) {
+    if (type == EV_WRITE_ROWS) { lv_add(tx, off, 'I', db, ts, newt); return; }
+    if (type == EV_DELETE_ROWS) { lv_add(tx, off, 'D', db, ts, oldt); return; }
+    char a[128], b[128];                               // UPDATE che cambia la chiave: via la vecchia, arriva la nuova
+    if (oldt != newt && row_key(ts, oldt, a, sizeof(a)) && row_key(ts, newt, b, sizeof(b)) && strcmp(a, b)) {
+        lv_add(tx, off, 'D', db, ts, oldt);
+        lv_add(tx, off, 'I', db, ts, newt);
+    } else lv_add(tx, off, 'U', db, ts, newt);
+}
+
+// le righe confermate vanno nell'anello (una tabella senza chiave: un solo 'T' per transazione)
+static void lv_publish(BlTx* tx) {
+    if (!tx->nlv) return;
+    sv_rw_wr(&g_live_lock);
+    for (int i = 0; i < tx->nlv; i++) {
+        BlLive* e = &tx->lv[i].e;
+        bool dup = false;
+        for (int j = 0; e->op == 'T' && j < i && !dup; j++)
+            dup = tx->lv[j].e.op == 'T' && !strcmp(tx->lv[j].e.table, e->table) && !strcmp(tx->lv[j].e.db, e->db);
+        if (dup) continue;
+        e->seq = ++g_live_last;
+        g_ring[e->seq % LIVE_RING] = *e;
+    }
+    sv_rw_wrunlock(&g_live_lock);
+    tx->nlv = 0;
+}
+
 void bl_row(BlTx** txp, const char* db, const TableSchema* ts, uint8_t logtype, const Tuple* newt, const Tuple* oldt) {
-    if (!bl_enabled() || !txp || !ts) return;
+    if (!bl_collecting() || !txp || !ts) return;
     uint8_t type;
     if (logtype == LOG_INSERT) { type = EV_WRITE_ROWS; if (!newt) return; }
     else if (logtype == LOG_DELETE) { type = EV_DELETE_ROWS; if (!oldt) oldt = newt; if (!oldt) return; }
@@ -618,6 +730,7 @@ void bl_row(BlTx** txp, const char* db, const TableSchema* ts, uint8_t logtype, 
             tx->ev.n += nb;
         }
     }
+    if (atomic_load_explicit(&g_live_n, memory_order_relaxed) > 0) lv_row(tx, tx->ev.n, db, ts, type, newt, oldt);
     if (type == EV_WRITE_ROWS) row_image(&tx->ev, ts, newt);
     else if (type == EV_DELETE_ROWS) row_image(&tx->ev, ts, oldt);
     else { row_image(&tx->ev, ts, oldt); row_image(&tx->ev, ts, newt); }
@@ -635,6 +748,7 @@ void bl_tx_truncate(BlTx* tx, size_t mark) {
     if (!tx || mark >= tx->ev.n) return;
     tx->ev.n = mark;
     while (tx->nmaps && tx->maps[tx->nmaps - 1].off >= mark) tx->nmaps--;
+    while (tx->nlv && tx->lv[tx->nlv - 1].off >= mark) tx->nlv--;
     tx->last = SIZE_MAX;
 }
 
@@ -642,6 +756,7 @@ void bl_tx_free(BlTx* tx) {
     if (!tx) return;
     b_free(&tx->ev);
     free(tx->maps);
+    free(tx->lv);
     free(tx);
 }
 
@@ -706,6 +821,7 @@ bool bl_tx_commit(BlTx* tx, uint64_t xid) {
         b_free(&out); b_free(&body);
     }
     sv_rw_wrunlock(&g_lock);
+    lv_publish(tx);
     tx->ev.n = 0;
     tx->nmaps = 0;
     tx->last = SIZE_MAX;

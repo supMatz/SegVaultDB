@@ -34,6 +34,17 @@ bool bl_tx_commit(BlTx* tx, uint64_t xid);   // scrive e svuota (NULL o vuota: n
 void bl_tx_free(BlTx* tx);
 bool bl_query(const char* db, const char* sql, size_t len);   // DDL: un QUERY a sé
 
+// ── N1: eventi per riga ai siti iscritti (GET /api/v1/live) ──
+// Con almeno un iscritto le righe si raccolgono anche a binlog spento; al COMMIT vanno in un anello in memoria.
+// op: 'I' / 'U' / 'D', 'T' = tabella cambiata senza chiave (niente chiave primaria o UNIQUE su colonne NOT NULL).
+// key: i valori della chiave separati da "," (chiave composta "5,2")
+typedef struct { uint64_t seq; char op; char db[SV_MAX_NAME_LEN]; char table[SV_MAX_NAME_LEN]; char key[128]; } BlLive;
+bool bl_collecting(void);                    // binlog acceso o qualcuno in ascolto: le righe vanno raccolte
+void bl_live_listen(int delta);              // +1 all'iscrizione, -1 all'uscita
+uint64_t bl_live_seq(void);                  // ultimo evento pubblicato
+// eventi con seq > *from (al più max); ritorna quanti, -1 se *from è uscito dall'anello (eventi persi: *from = l'ultimo)
+int bl_live_read(uint64_t* from, BlLive* out, int max);
+
 // ── lettura ──
 typedef struct { char name[32]; int64_t size; } BlFile;
 int  bl_list(BlFile* out, int max);                  // file in ordine; ritorna quanti

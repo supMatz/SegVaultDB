@@ -62,7 +62,7 @@ static void engine_yield(void);
 // P4.4: ogni riga scritta dall'executor (anche trigger e cascate) va nel buffer binlog della sessione attiva
 BlTx* g_bl_tx;
 static void bl_row_hook(const char* db, const TableSchema* ts, uint8_t type, const Tuple* newt, const Tuple* oldt) {
-    if (bl_enabled()) bl_row(&g_bl_tx, db, ts, type, newt, oldt);
+    if (bl_collecting()) bl_row(&g_bl_tx, db, ts, type, newt, oldt);
 }
 static SvMutex g_phase_mx;
 static SvCond  g_phase_cv;
@@ -2408,6 +2408,14 @@ bool db_user_can_see(const char* user, const char* db, const char* table) {
     if (!user || !user[0]) return true;
     DB_LOCK_SAFE();
     bool r = table ? auth_privs(user, db, table) != 0 : auth_can_see_db(user, db);
+    db_unlock();
+    return r;
+}
+
+bool db_user_can_select(const char* user, const char* db, const char* table) {   // N1: chi riceve gli eventi live
+    if (!user || !user[0]) return true;
+    DB_LOCK_SAFE();
+    bool r = ((auth_privs(user, db, table) | auth_col_any(user, db, table)) & AUTH_SELECT) != 0;
     db_unlock();
     return r;
 }
