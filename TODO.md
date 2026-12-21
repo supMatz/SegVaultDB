@@ -169,6 +169,11 @@ oltre la soglia è un bug.
       Limite da dire nella documentazione: riduce la finestra dei conflitti, non la chiude. Due "elimina" nello stesso
       istante arrivano comunque entrambi al server; il secondo trova 0 righe e il sito deve trattarlo come "già eliminato".
       Misure da rispettare: RSS a riposo e peso dell'eseguibile restano sotto le soglie.
+      Alla chiusura, sezione nel README "Siti in tempo reale" (richiesta dell'utente): come includere `segvault-live.js`
+      e iscriversi; ogni tabella seguita deve avere una chiave primaria (o una UNIQUE su colonne NOT NULL), altrimenti
+      arriva solo "tabella cambiata"; come scrivere `data-sv-row="db.tabella:chiave"` (esempio PHP con
+      `<?= $row['id'] ?>`, chiave composta `5,2`); come cambiare l'animazione `sv-removing` nel CSS; cosa fare su
+      INSERT/UPDATE; il caso "già eliminato" (0 righe) da gestire nel sito; permessi (solo chi ha SELECT riceve gli eventi).
 
 ## Regole
 
