@@ -15,8 +15,8 @@ done
 python3 -c 'import gi; gi.require_version("Atspi", "2.0")' 2> /dev/null || { echo "check_a11y: python3 gi Atspi is missing: skipped"; exit 0; }
 g=$(mktemp -d)
 mkdir -p "$g/ui" "$g/home" "$g/data"
-# niente wait lunghi: il wait dello script non serve gli eventi, quindi neanche le chiamate AT-SPI
-printf 'wait 1000\nmode editor\n' > "$g/ui/cmd"
+# il lettore lavora mentre lo script aspetta: anche il wait deve servire le chiamate AT-SPI
+printf 'wait 1000\nmode editor\nwait 60000\n' > "$g/ui/cmd"
 HOME="$g/home" XDG_CONFIG_HOME="$g/home/.config" SEGVAULT_UI_SCRIPT="$g/ui" timeout 120 $run dbus-run-session -- sh -c '
     # il bus a11y di alcune distribuzioni (dbus-broker) chiede a systemd di avviare il registro: qui non c'\''è
     reg=""

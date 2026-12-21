@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Script UI (`SEGVAULT_UI_SCRIPT`): durante un `wait` il lettore di schermo riceve risposta e le sue azioni arrivano
+  all'app; prima l'albero accessibile restava vuoto fino alla fine dell'attesa.
 - Griglia dei risultati: dopo aver selezionato una cella, un click nell'editor gli passa davvero il fuoco; prima i
   tasti premuti continuavano ad aprire la modifica della cella.
 - Lettori di schermo (Linux e Windows): il lettore può scrivere in un campo di testo (dettatura, "imposta valore"):

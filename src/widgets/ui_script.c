@@ -103,7 +103,16 @@ static bool run_line(AppWindow* app, PlatformWindow* win, char* line, bool* quit
     if (!strcmp(cmd, "resize") && n >= 3) { app_window_resize(app, atoi(a), atoi(b)); return true; }
     if (!strcmp(cmd, "wait") && n >= 2) {
         uint64_t until = platform_time_ms() + (uint64_t)atoi(a);
-        while (platform_time_ms() < until) { app_window_tick(app, platform_time_ms()); platform_wait_event(win, 20); }
+        // come il ciclo principale: il ponte del lettore di schermo risponde e i suoi eventi arrivano all'app
+        while (platform_time_ms() < until && !*quit) {
+            bool dirty = app_window_tick(app, platform_time_ms());
+            for (sEvent ev; platform_poll_event(win, &ev); dirty = true) {
+                if (ev.type == EVT_QUIT) { *quit = true; break; }
+                send(app, ev);
+            }
+            if (dirty) app_window_draw(app);
+            platform_wait_event(win, 20);
+        }
         return true;
     }
     if (!strcmp(cmd, "quit")) { *quit = true; return true; }
