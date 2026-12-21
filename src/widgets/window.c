@@ -982,6 +982,15 @@ static void ctx_open_items(AppWindow* app, int kind, const int* items, int n, in
     app->ctx_x = x;
     app->ctx_y = y;
     int w = kind == CTXK_MENU ? CTX_MENU_W : CTX_W;
+    for (int i = 0; i < app->ctx_count; i++) {      // largo quanto la voce più lunga, come la disegna draw_ctx_menu
+        int a = app->ctx_items[i];
+        if (a == CTX_SEP) continue;
+        const char* keys = CTX_INFO[a].keys;
+        int need = 8 + (kind == CTXK_MENU ? 30 : 12) + platform_measure_text_ex(app->win, ctx_label(app, a), -1, TH_FONT_UI, FONT_UI)
+                 + 12 + (keys ? platform_measure_text_ex(app->win, keys, -1, TH_FONT_SMALL, FONT_UI) + 12 : 0);
+        w = SV_MAX(w, need);
+    }
+    w = SV_MIN(w, SV_MAX(CTX_W, app->win_w - 8));
     int rx = x + w > app->win_w - 4 ? SV_MAX(4, (kind == CTXK_MENU ? app->win_w - 4 : x) - w) : x;
     int ry = y + h > app->win_h - 4 ? SV_MAX(4, app->win_h - 4 - h) : y;
     app->ctx_rect = (Rect){rx, ry, w, h};

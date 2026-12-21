@@ -418,6 +418,8 @@ static void menu_open(SitesView* v, int kind, int site, Rect anchor) {
         if (s->kind != SITE_FOLDER) menu_add(v, MI_REMOVE, "Remove from the list");
     }
     int w = 230, h = v->menu_n * 30 + 8;
+    for (int i = 0; i < v->menu_n; i++)     // la voce più lunga ci sta: testo a +12 dentro la riga, riga a +4 nel menu
+        w = SV_MAX(w, platform_measure_text_ex(v->win, tr(v->menu_label[i]), -1, TH_FONT_UI, FONT_UI) + 32);
     v->menu_rect = (Rect){anchor.x, anchor.y + anchor.h + 4, w, h};
 }
 

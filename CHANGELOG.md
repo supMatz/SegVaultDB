@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- I menu a tendina si allargano fino alla voce più lunga: "Usa prova.test (password di amministratore)" nel menu
+  del sito non esce più dal riquadro; i menu contestuali e della barra fanno lo stesso (restando dentro la finestra).
 - Script UI (`SEGVAULT_UI_SCRIPT`): durante un `wait` il lettore di schermo riceve risposta e le sue azioni arrivano
   all'app; prima l'albero accessibile restava vuoto fino alla fine dell'attesa.
 - Griglia dei risultati: dopo aver selezionato una cella, un click nell'editor gli passa davvero il fuoco; prima i
