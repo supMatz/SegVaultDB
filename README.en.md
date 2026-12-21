@@ -48,6 +48,10 @@ make                        # ./segvault (desktop app) and ./segvault-server
 `segvault-server --help` lists every option: `--token`, `--users` (logins and `GRANT`), `--https`, `--site`,
 `--cache-size`, `--synchronous FULL|NORMAL|OFF`, `--audit`, `--backup-every`, ...
 
+**Updating:** at startup the app checks the latest release and says so in the status bar when a newer one exists;
+*Help > Update SegVault* downloads `segvault` and `segvault-server` (if it sits in the same folder), checks the SHA-256
+and replaces them: just restart. `SEGVAULT_NO_UPDATE_CHECK=1` turns the startup check off.
+
 ## What it does
 
 | Area | Details |

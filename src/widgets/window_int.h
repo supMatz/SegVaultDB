@@ -148,6 +148,8 @@ void refresh_tree(AppWindow* app);
 extern bool g_next_run_import;          // il prossimo run_text viene da un file (dump / script);
 void finish_run(AppWindow* app);
 bool busy_guard(AppWindow* app);
+void update_start(AppWindow* app, bool apply);   // U9, window_exec.c
+bool update_tick(AppWindow* app);
 bool use_database(AppWindow* app, const char* db);
 QueryResult* ui_exec(const char* sql);
 char* win_sql_literal(const Cell* c);

@@ -77,4 +77,15 @@ bool devtools_cloudflared_asset(const char* json, size_t len, const char* want, 
 // (Linux x64/arm64, Windows x64; altrove false con il consiglio). Lento: da un thread
 bool devtools_get_cloudflared(char* err, size_t en);
 
+// U9: confronto di versioni "v2.10.0" / "2.9.1" (la "v" iniziale è facoltativa): <0, 0, >0
+int devtools_version_cmp(const char* a, const char* b);
+
+// tag_name di una risposta releases/latest di GitHub, solo "v" cifre e punti; false se manca o non è pulito
+bool devtools_release_tag(const char* json, size_t len, char* tag, size_t tn);
+
+// legge l'ultima release di supMatz/SegVaultDB (tag in tag). -1 errore in err, 0 già aggiornato, 1 c'è una versione
+// nuova (apply false), 2 apply: segvault e, se è accanto, segvault-server scaricati, verificati con lo SHA-256
+// di GitHub e sostituiti nella cartella dell'eseguibile; valgono dal prossimo avvio. Lento: da un thread
+int devtools_update(bool apply, char* tag, size_t tn, char* err, size_t en);
+
 #endif

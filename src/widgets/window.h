@@ -190,6 +190,8 @@ typedef struct {
     // -- esecuzione in background --
     struct RunJob*  job;            // != NULL mentre una query è in esecuzione
     PlatformThread* job_thread;
+    struct UpdJob*  upd;            // U9: controllo o aggiornamento dalle release di GitHub in corso
+    PlatformThread* upd_thread;
     int             job_base_line;  // riga dell'editor da cui inizia il testo eseguito
     uint64_t        job_started;
     uint64_t        job_last_status;

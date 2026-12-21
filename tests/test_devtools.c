@@ -153,6 +153,15 @@ int main(void) {
     CHECK(!devtools_cloudflared_asset(CF, strlen(CF), "cloudflared-linux-amd64", cu, 20, sha), "an address that does not fit is refused");
     CHECK(!devtools_cloudflared_asset("{\"message\":\"API rate limit exceeded\"}", 38, "cloudflared-linux-amd64", cu, sizeof(cu), sha), "rate limited");
 
+    // U9: l'aggiornamento di SegVault confronta il tag dell'ultima release con la versione in uso
+    CHECK(devtools_version_cmp("v2.10.0", "2.9.9") > 0 && devtools_version_cmp("2.1.0", "v2.1.0") == 0 &&
+          devtools_version_cmp("v2.1.0", "2.1.1") < 0 && devtools_version_cmp("v3", "2.99.99") > 0, "version compare");
+    char tg[32];
+    CHECK(devtools_release_tag("{\"tag_name\":\"v2.2.0\",\"assets\":[]}", 33, tg, sizeof(tg)) && !strcmp(tg, "v2.2.0"), "tag: %s", tg);
+    CHECK(!devtools_release_tag("{\"tag_name\":\"v2;rm\"}", 20, tg, sizeof(tg)) && !tg[0], "a tag with other characters is refused");
+    CHECK(!devtools_release_tag("{\"tag_name\":\"v.\"}", 17, tg, sizeof(tg)), "a tag without digits is refused");
+    CHECK(!devtools_release_tag("{\"message\":\"Not Found\"}", 23, tg, sizeof(tg)), "no release");
+
     // la copia scaricata dall'app si trova anche senza PATH
     char xdg[1100], loc[1200], cf[1200];
     CHECK(getcwd(cwd, sizeof(cwd)) != NULL, "cwd");

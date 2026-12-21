@@ -88,6 +88,10 @@ I link puntano all'ultima [release](https://github.com/supMatz/SegVaultDB/releas
 `SHA256SUMS` (`sha256sum -c SHA256SUMS` verifica i file scaricati); requisiti e dettagli in
 [`bin/README.md`](bin/README.md). Il repository non contiene eseguibili. Per compilare dai sorgenti: sotto.
 
+**Aggiornare:** all'avvio l'app controlla l'ultima release e, se ce n'è una nuova, lo dice nella barra di stato;
+*Aiuto > Aggiorna SegVault* scarica `segvault` e `segvault-server` (se è nella stessa cartella), verifica lo SHA-256
+e li sostituisce: basta riavviare. `SEGVAULT_NO_UPDATE_CHECK=1` spegne il controllo all'avvio.
+
 ## Avvio rapido
 
 ```bash

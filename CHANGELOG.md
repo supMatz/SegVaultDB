@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Aggiornamento dall'app: all'avvio SegVault controlla l'ultima release su GitHub e avvisa nella barra di stato se
+  ce n'è una nuova; *Aiuto > Aggiorna SegVault* scarica gli eseguibili della release (app e, se c'è accanto, server),
+  verifica lo SHA-256 e li sostituisce; il nuovo vale al riavvio. `SEGVAULT_NO_UPDATE_CHECK=1` spegne il controllo.
+
 ## 2.1.0 — 2026-12-21
 
 Release notes: [docs/release-notes-v2.1.0.md](docs/release-notes-v2.1.0.md).

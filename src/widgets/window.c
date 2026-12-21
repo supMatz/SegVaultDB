@@ -619,7 +619,7 @@ typedef enum {
     CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER,
     CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
     // Settings / Help
-    CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_ABOUT,
+    CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_UPDATE, CTX_ABOUT,
     // barra dei menu del pannello server: un comando del pannello per ogni ServerCmd
     CTX_SV_BASE, CTX_SV_LAST = CTX_SV_BASE + SC_COUNT - 1,
     CTX_SV_SQL_EDITOR, CTX_SV_DL_PHP, CTX_SV_DL_COMPOSER, CTX_SV_DL_NODE, CTX_SV_DL_GIT, CTX_SV_DL_VSCODE,
@@ -740,6 +740,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_SHORTCUTS]     = { "Keyboard shortcuts",        "F1" },
     [CTX_SQL_REFERENCE] = { "Supported SQL",             NULL },
     [CTX_DOCS]          = { "Online documentation",      NULL },
+    [CTX_UPDATE]        = { "Update SegVault",           NULL },
     [CTX_ABOUT]         = { "About SegVault",            NULL },
     [CTX_SV_BASE + SC_TOGGLE]      = { "Start server",              NULL },
     [CTX_SV_BASE + SC_RESTART]     = { "Restart server",            NULL },
@@ -807,7 +808,7 @@ static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV,
                                 CTX_DUMP_DB };
 static const int M_SETTINGS[] = { CTX_SETTINGS, CTX_USERS, CTX_SEP, CTX_NEXT_THEME, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER,
                                   CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP, CTX_SETTINGS_RESET };
-static const int M_HELP[] = { CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_SEP, CTX_ABOUT };
+static const int M_HELP[] = { CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_SEP, CTX_UPDATE, CTX_ABOUT };
 
 typedef struct { const char* title; const int* items; int n; char key; } MenuDef;
 #define MENU(t, a, k) { t, a, (int)(sizeof(a) / sizeof(a[0])), k }
@@ -832,7 +833,7 @@ static const int SM_SITES[] = { SV(SC_NEW_SITE), SV(SC_IMPORT) };
 static const int SM_TOOLS[] = { SV(SC_TOOLS), SV(SC_GET_PHP), SV(SC_RECHECK), CTX_SEP,
                                 CTX_SV_DL_PHP, CTX_SV_DL_COMPOSER, CTX_SV_DL_NODE, CTX_SV_DL_GIT, CTX_SV_DL_VSCODE };
 static const int SM_SETTINGS[] = { CTX_SETTINGS, CTX_NEXT_THEME };
-static const int SM_HELP[] = { CTX_DOCS, CTX_SQL_REFERENCE, CTX_SEP, CTX_ABOUT };
+static const int SM_HELP[] = { CTX_DOCS, CTX_SQL_REFERENCE, CTX_SEP, CTX_UPDATE, CTX_ABOUT };
 #undef SV
 static const MenuDef SMENUS[] = {
     MENU("File", SM_FILE, 'f'), MENU("Server", SM_SERVER, 'r'), MENU("View", SM_VIEW, 'v'), MENU("Sites", SM_SITES, 'i'),
@@ -1882,6 +1883,7 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
         }
         case CTX_SHORTCUTS:     app->help_open = true; break;
         case CTX_SQL_REFERENCE: app->info_page = 2; app->info_scroll = 0; break;
+        case CTX_UPDATE:        update_start(app, true); break;
         case CTX_ABOUT:         app->info_page = 1; app->info_scroll = 0; break;
         case CTX_DOCS:
             if (platform_open_url(SV_DOCS_URL)) set_status(app, STATUS_INFO, "Documentation opened in the browser", SV_DOCS_URL);
@@ -2420,6 +2422,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
 
     // applica il layout iniziale
     layout_widgets(app);
+    if (!getenv("SEGVAULT_NO_UPDATE_CHECK") && !getenv("SEGVAULT_UI_SCRIPT")) update_start(app, false);   // U9: solo un avviso, mai un download da solo
 
     return app;
 }
@@ -2773,8 +2776,9 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
 
 bool app_window_tick(AppWindow* app, uint64_t now_ms) {
     if (!app) return false;
-    if (app->mode == APP_MODE_SERVER) return server_panel_tick(app->server, now_ms);
-    if (app->mode == APP_MODE_START) return false;
+    bool u = update_tick(app);
+    if (app->mode == APP_MODE_SERVER) return server_panel_tick(app->server, now_ms) || u;
+    if (app->mode == APP_MODE_START) return u;
     if (file_pick_tick(app)) return true;
     bool a = textbox_tick(app->editor, now_ms);
     bool b = line_edit_tick(app->bar_input, now_ms);
@@ -2808,7 +2812,7 @@ bool app_window_tick(AppWindow* app, uint64_t now_ms) {
         app->tip_visible = true;
         d = true;
     }
-    return a || b || c || d;
+    return a || b || c || d || u;
 }
 
 // ── sessione ─────────────────────────────────────────────────────

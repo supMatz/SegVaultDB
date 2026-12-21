@@ -4,6 +4,8 @@ SCOPO: esecuzione delle query in un thread (RunJob): avvio, avanzamento, fine, c
 */
 #include "../app/i18n.h"
 #include "window_int.h"
+#include "../app/devtools.h"
+#include "../bridge/db_api.h"
 
 // ── esecuzione delle query ───────────────────────────────────────
 
@@ -421,8 +423,52 @@ void finish_run(AppWindow* app) {
     if (changed) refresh_tree(app);
 }
 
+// ── U9: aggiornamento di SegVault dall'ultima release su GitHub ──
+
+typedef struct UpdJob { bool apply; atomic_int done, cancel; int rc; char tag[32], err[400]; } UpdJob;
+
+static void upd_worker(void* arg) {
+    UpdJob* u = arg;
+    db_set_thread_cancel(&u->cancel);                    // run_wait ferma curl se si chiude l'app
+    u->rc = devtools_update(u->apply, u->tag, sizeof(u->tag), u->err, sizeof(u->err));
+    db_set_thread_cancel(NULL);
+    atomic_store(&u->done, 1);
+}
+
+// apply false: solo il controllo all'avvio, che avvisa se c'è una versione nuova
+void update_start(AppWindow* app, bool apply) {
+    if (app->upd) { if (apply) set_status(app, STATUS_INFO, "Checking for updates\xe2\x80\xa6", ""); return; }
+    UpdJob* u = calloc(1, sizeof(*u));
+    if (!u) return;
+    u->apply = apply;
+    app->upd_thread = platform_thread_start(upd_worker, u);
+    if (!app->upd_thread) { free(u); return; }
+    app->upd = u;
+    if (apply) set_status(app, STATUS_INFO, "Checking for updates\xe2\x80\xa6", "");
+}
+
+bool update_tick(AppWindow* app) {
+    UpdJob* u = app->upd;
+    if (!u || !atomic_load(&u->done)) return false;
+    platform_thread_join(app->upd_thread);
+    app->upd_thread = NULL;
+    app->upd = NULL;
+    char msg[160];
+    if (u->rc == 2) {
+        snprintf(msg, sizeof(msg), tr("Updated to %s: restart SegVault to use it"), u->tag);
+        set_status(app, STATUS_OK, msg, "");
+    } else if (u->rc == 1) {
+        snprintf(msg, sizeof(msg), tr("SegVault %s is available: Help > Update SegVault"), u->tag);
+        set_status(app, STATUS_INFO, msg, "");
+    } else if (u->apply && u->rc == 0) set_status(app, STATUS_OK, "SegVault is up to date", SV_VERSION_STR);
+    else if (u->apply) set_status(app, STATUS_ERROR, u->err, "");   // all'avvio un errore (niente rete) non disturba
+    free(u);
+    return true;
+}
+
 void app_window_destroy(AppWindow* app) {
     if (!app) return;
+    if (app->upd) { atomic_store(&app->upd->cancel, 1); platform_thread_join(app->upd_thread); free(app->upd); app->upd = NULL; }
     if (s_ui_app == app) { s_ui_app = NULL; dbt_set_exec(NULL); }
     server_panel_destroy(app->server);      // prima del motore: le richieste in corso finiscono qui
     app->server = NULL;
