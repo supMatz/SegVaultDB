@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+## 2.1.0 — 2026-12-21
+
+Release notes: [docs/release-notes-v2.1.0.md](docs/release-notes-v2.1.0.md).
+
 - Siti in tempo reale: `GET /api/v1/live?tables=db.t1,db.t2` manda in SSE gli eventi per riga (operazione e chiave
   primaria) quando un altro client conferma una modifica, solo a chi ha SELECT sulla tabella; `/api/v1/live.js` toglie
   con una dissolvenza gli elementi `data-sv-row` delle righe eliminate. Guida nel README, "Siti in tempo reale".
