@@ -2750,7 +2750,12 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
     } else {
         // smista l'evento ai widget in ordine di priorità (chi è "in primo piano" riceve prima)
         for (int i = 0; i < count; i++)
-            if (widget_handle_event(order[i], evt)) break;
+            if (widget_handle_event(order[i], evt)) {
+                // l'editor prende il click prima dei risultati: la griglia non lo vede e terrebbe il fuoco (e i tasti)
+                if (evt->type == EVT_MOUSE_DOWN && order[i] == (Widget*)app->editor && app->editor->base.state == WIDGET_STATE_FOCUSED)
+                    app->results->base.state = WIDGET_STATE_NORMAL;
+                break;
+            }
     }
 
     if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP)

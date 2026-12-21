@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Griglia dei risultati: dopo aver selezionato una cella, un click nell'editor gli passa davvero il fuoco; prima i
+  tasti premuti continuavano ad aprire la modifica della cella.
 - Lettori di schermo (Linux e Windows): il lettore può scrivere in un campo di testo (dettatura, "imposta valore"):
   il testo sostituisce tutto il contenuto così com'è, senza parentesi o virgolette chiuse da sole né popup di completamento.
 - Lettori di schermo (Linux e Windows): un pulsante o campo tiene lo stesso oggetto accessibile da un fotogramma
