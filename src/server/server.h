@@ -62,6 +62,9 @@ typedef struct {
                               // pdo_mysql default_socket); NULL = nessuno
     const char* audit_file;   // se non NULL: ogni istruzione che non è una lettura viene aggiunta a questo
                               // file (ora, client, utente, database, esito, testo)
+    const char* slow_log;     // PD4: se non NULL, le query che durano almeno long_query_ms vanno in questo file,
+                              // nel formato del registro delle query lente di MySQL (mysqldumpslow, pt-query-digest)
+    double      long_query_ms;// soglia delle query lente (<= 0: 1000 ms); conta anche Slow_queries senza il file
     // PHP nella cartella del sito (static_dir), via FastCGI (vedi fastcgi.h); senza, un .php non viene servito
     const char* php_cgi;      // percorso di php-cgi: SegVault avvia e sorveglia php_workers processi
     const char* php_fcgi;     // oppure un backend già avviato: "host:porta" o "unix:/percorso.sock" (php-fpm)
@@ -135,6 +138,7 @@ typedef struct {
     long long requests;       // richieste servite
     long long errors;         // risposte 4xx / 5xx
     long long rows_sent;      // righe restituite dalle query
+    long long slow_queries;   // query oltre long_query_ms (Slow_queries)
     int       connections;    // connessioni aperte adesso
     double    uptime_s;
     bool      busy;           // una richiesta sta usando il motore

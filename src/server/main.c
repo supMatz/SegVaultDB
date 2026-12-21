@@ -207,6 +207,10 @@ static void usage(const char* argv0) {
            "                        JDBC, Python and the mysql client connect unchanged (users: CREATE USER)\n"
            "      --audit FILE      append every statement that changes data or schema to FILE\n"
            "                        (time, client, user, database, result, SQL)\n"
+           "      --slow-log FILE   append queries slower than --long-query-time to FILE, in MySQL's slow\n"
+           "                        query log format (mysqldumpslow, pt-query-digest read it)\n"
+           "      --long-query-time SEC  what counts as slow (default 1, 0 = every query;\n"
+           "                        also SHOW STATUS Slow_queries)\n"
            "      --backup-dir DIR  write a backup of all data to DIR/segvault-DATE-TIME (see --backup-every)\n"
            "      --backup-every M  minutes between backups (default 60 when --backup-dir is given)\n"
            "      --backup-keep N   keep only the last N backups (default 7)\n"
@@ -338,6 +342,8 @@ static int parse_args(MainOpts* o, int argc, char** argv) {
         else if (ARG("--index-memory", "--index-memory")) db_set_index_memory(atoll(argv[++i]) << 20);
         else if (ARG("--backup-dir", "--backup-dir")) g_bk_dir = argv[++i];
         else if (ARG("--audit", "--audit")) o->cfg.audit_file = argv[++i];
+        else if (ARG("--slow-log", "--slow-log")) o->cfg.slow_log = argv[++i];
+        else if (ARG("--long-query-time", "--long-query-time")) { double t = atof(argv[++i]) * 1000.0; o->cfg.long_query_ms = t > 0 ? t : 1e-9; } /* 0 = tutte, come MySQL */
         else if (ARG("--mysql-port", "--mysql-port")) { o->cfg.mysql = true; o->cfg.mysql_port = atoi(argv[++i]); }
         else if (ARG("--mysql-socket", "--mysql-socket")) o->cfg.mysql_socket = argv[++i];
         else if (ARG("--backup-every", "--backup-every")) g_bk_every = atoi(argv[++i]);

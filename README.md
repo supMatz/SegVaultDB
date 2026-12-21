@@ -969,6 +969,8 @@ make server                                   # ./segvault-server (make windows:
 | `--backup-dir DIR` | backup automatici in `DIR/segvault-AAAAMMGG-HHMMSS` |
 | `--backup-every M` / `--backup-keep N` | minuti fra due backup (default 60) / quanti tenerne (default 7) |
 | `--audit FILE` | registro delle modifiche (chi, quando, da dove, cosa) |
+| `--slow-log FILE` | query lente nel formato del slow log di MySQL |
+| `--long-query-time SEC` | soglia delle query lente (predefinito 1, 0 = tutte) |
 | `--mysql-port N` | parla anche il protocollo di rete di MySQL sulla porta `N` (vedi sotto) |
 
 **PHP.** Con `--php` la cartella `--static` diventa un sito PHP come la `htdocs` di XAMPP: SegVault

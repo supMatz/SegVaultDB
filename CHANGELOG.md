@@ -1,5 +1,13 @@
 # Changelog
 
+## Non rilasciato
+
+- Server: `/api/v1/healthz` (come `/health`) e `/api/v1/readyz` per le probe di Kubernetes e dei container; `/readyz`
+  risponde 503 se il motore è chiuso, se il listener MySQL richiesto non è su o se il server si sta fermando, senza token.
+- Registro delle query lente: `--slow-log FILE` scrive nel formato del slow log di MySQL (lo leggono `mysqldumpslow` e
+  `pt-query-digest`) le query MySQL e REST che durano almeno `--long-query-time SEC` (predefinito 1, 0 = tutte);
+  `SHOW STATUS LIKE 'Slow_queries'`, `COM_STATISTICS` e `/metrics` (`segvault_slow_queries_total`) le contano.
+
 ## 2.1.0 — 2026-12-21
 
 - 11 temi nuovi, 16 in tutto: Midnight (nero OLED), Ocean, Peony, Ember, Mocha, Nightfall, High contrast,

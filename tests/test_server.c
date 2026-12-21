@@ -806,6 +806,13 @@ int main(void) {
     r = request(port, "GET", "/api/v1/health", NULL, NULL);
     CHECK(r.status == 200 && resp_ok(&r), "health: %d %s", r.status, r.body);
     resp_free(&r);
+    // PD6: le sonde di Kubernetes, senza token anche sul server che lo chiede
+    r = request(port, "GET", "/api/v1/healthz", NULL, NULL);
+    CHECK(r.status == 200 && resp_ok(&r), "healthz: %d %s", r.status, r.body);
+    resp_free(&r);
+    r = request(port2, "GET", "/api/v1/readyz", NULL, NULL);
+    CHECK(r.status == 200 && resp_ok(&r) && strstr(r.body, "\"engine\":true"), "readyz without a token: %d %s", r.status, r.body);
+    resp_free(&r);
     // l'indirizzo base (quello del pannello): un indice, non "unknown endpoint"
     r = request(port, "GET", "/api/v1", NULL, NULL);
     CHECK(r.status == 200 && resp_ok(&r) && strstr(r.body, "\"/api/v1/query\"") && strstr(r.body, "\"/api/v1/databases\""),
@@ -1065,7 +1072,7 @@ int main(void) {
     r = request(port, "GET", "/api/v1/metrics", NULL, NULL);
     {
         bool fmt = r.status == 200 && r.body && strstr(r.body, "segvault_requests_total{service=\"api\",code=\"2xx\"}") &&
-                   strstr(r.body, "segvault_buffer_pool_hits_total ") && strstr(r.body, "segvault_lock_waits_total ") &&
+                   strstr(r.body, "segvault_buffer_pool_hits_total ") && strstr(r.body, "\nsegvault_slow_queries_total ") && strstr(r.body, "segvault_lock_waits_total ") &&
                    strstr(r.body, "# TYPE segvault_request_duration_seconds histogram");
         char bad[200] = "";
         unsigned long long prev = 0, inf = 0, cnt = 0;
@@ -1599,13 +1606,22 @@ int main(void) {
         // P4.6: tabella per LOAD DATA LOCAL INFILE sul protocollo (mia ha INSERT su t.*)
         q = db_execute("CREATE TABLE t.lnet (id INT PRIMARY KEY, nome VARCHAR(20), n INT)"); db_result_free(q);
         db_shutdown();
+        r = request(port, "GET", "/api/v1/readyz", NULL, NULL);   // PD6: motore chiuso, niente traffico
+        CHECK(r.status == 503 && strstr(r.body, "\"engine\":false"), "readyz with the engine closed: %d %s", r.status, r.body);
+        resp_free(&r);
         CHECK(db_init(dir), "restart before the MySQL login tests: %s", db_init_error());
         SvServerConfig cfg4 = { .port = 0, .token = "tok4", .quiet = true, .require_login = true, .mysql = true, .mysql_port = 0,
-                                .mysql_socket = "sv_test_mysql.sock" };
+                                .mysql_socket = "sv_test_mysql.sock", .slow_log = "sv_slow_test.log", .long_query_ms = 1e-6 };
+        remove("sv_slow_test.log");
         SvServer* s4 = sv_server_start(&cfg4, err, sizeof(err));
         int mp = s4 ? sv_server_mysql_port(s4) : 0;
         pthread_t th4;
         if (s4) pthread_create(&th4, NULL, run_server, s4);
+        if (s4) {
+            r = request(sv_server_port(s4), "GET", "/api/v1/readyz", NULL, NULL);
+            CHECK(r.status == 200 && strstr(r.body, "\"mysql\":true"), "readyz with MySQL listening: %d %s", r.status, r.body);
+            resp_free(&r);
+        }
         {   // P2.13: MySQL anche sul socket Unix (handshake del protocollo 10), e HTTP su [::1]
             int uf = socket(AF_UNIX, SOCK_STREAM, 0);
             struct sockaddr_un ua;
@@ -1777,6 +1793,23 @@ int main(void) {
         CHECK(!strcmp(out, "a.id|b.id|.2.50|.example.com|.count(*)"), "column names over the wire: %s", out);
         my_query(&m, "SHOW STATUS LIKE 'Innodb_buffer_pool_read_requests'", out, sizeof(out));
         CHECK(!strncmp(out, "Innodb_buffer_pool_read_requests|", 33) && atoll(out + 33) > 0, "SHOW STATUS has the engine counters: %s", out);
+        {   // PD4: con una soglia minuscola ogni query è lenta: va nel file nel formato di MySQL e conta in Slow_queries
+            my_query(&m, "SELECT 4242 AS slowmark;  ", out, sizeof(out));
+            my_query(&m, "SHOW GLOBAL STATUS LIKE 'Slow_queries'", out, sizeof(out));
+            CHECK(!strncmp(out, "Slow_queries|", 13) && atoll(out + 13) > 0, "Slow_queries counts: %s", out);
+            char hb[200];
+            snprintf(hb, sizeof(hb), "Content-Type: application/json\r\nAuthorization: Bearer tok4\r\n");
+            r = request(sv_server_port(s4), "POST", "/api/v1/query", hb, "{\"sql\":\"SELECT 4343 AS restslow\"}");
+            CHECK(resp_ok(&r), "REST query on the slow-log server: %s", r.body);
+            resp_free(&r);
+            char* lg = NULL;
+            FILE* sf = fopen("sv_slow_test.log", "rb");
+            if (sf) { lg = calloc(1, 1 << 20); if (lg) { size_t got = fread(lg, 1, (1 << 20) - 1, sf); lg[got] = '\0'; } fclose(sf); }
+            CHECK(lg && strstr(lg, "# Time: 20") && strstr(lg, "# User@Host: root[root] @  [") && strstr(lg, "# Query_time: 0.") &&
+                  strstr(lg, "\nSET timestamp=") && strstr(lg, "\nSELECT 4242 AS slowmark;\n") && strstr(lg, "\nSELECT 4343 AS restslow;\n"),
+                  "slow query log in MySQL's format: %.300s", lg ? lg : "(none)");
+            free(lg);
+        }
         // le variabili che la pagina di stato di phpMyAdmin legge (prima: errore interno per Bytes_received mancante)
         my_query(&m, "SHOW GLOBAL STATUS LIKE 'Bytes_received'", out, sizeof(out));
         CHECK(!strncmp(out, "Bytes_received|", 15) && atoll(out + 15) > 100, "Bytes_received counts the protocol: %s", out);
@@ -2510,6 +2543,7 @@ int main(void) {
         close(m2.fd);
         close(m.fd);
         if (s4) { sv_server_stop(s4); pthread_join(th4, NULL); sv_server_free(s4); }
+        remove("sv_slow_test.log");
 
         // P4.21: password di root. Lo stesso utente del sistema entra senza (socket Unix, TCP locale su Linux); un altro
         // utente (finto: SEGVAULT_TEST_OWNER_UID) no, salvo con la password; l'API da un altro utente la vuole come token

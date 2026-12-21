@@ -175,9 +175,9 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [ ] **PD3. Immagine Docker ufficiale e pacchetti** deb/rpm/AUR/winget/scoop, servizio systemd documentato.
 - [ ] **PD6. Pronto per i container (Docker, Podman, Kubernetes)**: immagine OCI piccola e senza root che gira
       uguale con Docker e Podman (anche rootless), configurazione da variabili d'ambiente e secret, dati in un volume,
-      arresto pulito su SIGTERM, endpoint di salute `/healthz` e `/readyz` per le probe; per Kubernetes un
+      arresto pulito su SIGTERM, endpoint di salute `/healthz` e `/readyz` per le probe (fatti); per Kubernetes un
       manifest d'esempio (StatefulSet con PVC) o un chart Helm, e in seguito la replica di PD1 come repliche del set.
-- [ ] **PD4. Metriche Prometheus** su `/metrics` e log delle query lente.
+- [x] **PD4. Metriche Prometheus** su `/metrics` e log delle query lente (`--slow-log`, `--long-query-time`).
 - [ ] **PD5. Fault injection sul WAL** (o Jepsen), risultati pubblicati come prova di affidabilità.
 
 **Tempo reale (sopra N1)**

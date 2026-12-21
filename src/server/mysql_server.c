@@ -779,6 +779,8 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
             snprintf(up, sizeof(up), "%.0f", stt.uptime_s);
             snprintf(th, sizeof(th), "%d", stt.connections);
             snprintf(qs, sizeof(qs), "%lld", stt.requests);
+            char slowq[24];
+            snprintf(slowq, sizeof(slowq), "%lld", stt.slow_queries);
             // gli stessi numeri di /api/v1/metrics, coi nomi di MySQL / MariaDB (P2.12)
             DbEngineStats es;
             if (!db_engine_stats(&es)) memset(&es, 0, sizeof(es));
@@ -806,13 +808,13 @@ static void my_query_ex(SvServer* s, Conn* c, MwOut* o, char* sql, const char* u
                                  "Innodb_buffer_pool_pages_data", "Innodb_buffer_pool_pages_flushed", "Innodb_os_log_written",
                                  "Innodb_row_lock_waits", "Innodb_deadlocks", "Open_transactions", "Opened_tables", "Innodb_checkpoints",
                                  // la pagina di stato di phpMyAdmin le legge tutte (prima: errore interno). Key_*: la key cache
-                                 // di MyISAM, che qui non c'è; Slow_queries: niente registro delle query lente
+                                 // di MyISAM, che qui non c'è; Slow_queries: oltre --long-query-time (PD4)
                                  "Connections", "Bytes_received", "Bytes_sent", "Aborted_connects", "Aborted_clients",
                                  "Threads_created", "Slow_queries", "Com_admin_commands", "Key_blocks_unused", "Key_blocks_used",
                                  "Key_read_requests", "Key_reads", "Key_write_requests", "Key_writes" };
             const char* vv[] = { up, th, "1", qs, qs, c->mytls ? tls_cipher(c->mytls) : "", c->mytls ? tls_version(c->mytls) : "",
                                  th, ev[9], "0", ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7], ev[8], ev[9], ev[10],
-                                 ev[11], ev[12], ev[13], ev[14], "0", ev[11], "0", "0", "0", "0", "0", "0", "0", "0" };
+                                 ev[11], ev[12], ev[13], ev[14], "0", ev[11], slowq, "0", "0", "0", "0", "0", "0", "0" };
             mw_name_values(o, nm, vv, (int)(sizeof(nm) / sizeof(nm[0])), pat, my_status(*autocommit) | more);
             sql[e] = saved;
             continue;
@@ -1355,8 +1357,8 @@ void serve_mysql(Conn* c) {
             SvStats stt;
             sv_server_stats(s, &stt);
             char line[200];
-            int ll = snprintf(line, sizeof(line), "Uptime: %.0f  Threads: %d  Questions: %lld  Slow queries: 0  Opens: 0  Open tables: 0",
-                              stt.uptime_s, stt.connections, stt.requests);
+            int ll = snprintf(line, sizeof(line), "Uptime: %.0f  Threads: %d  Questions: %lld  Slow queries: %lld  Opens: 0  Open tables: 0",
+                              stt.uptime_s, stt.connections, stt.requests, stt.slow_queries);
             mw_begin(&o);
             mw_bytes(&o, line, (size_t)ll);
             mw_end(&o);

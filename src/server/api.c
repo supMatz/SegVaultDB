@@ -430,6 +430,34 @@ static bool reads_only(const char* script, const SqlRange* ranges, int n) {
     return any > 0;
 }
 
+// PD4: una query lenta (almeno long_query_ms) conta in Slow_queries e, con --slow-log, finisce nel file nel formato
+// di MySQL, così mysqldumpslow e pt-query-digest lo leggono:
+//   # Time: 2026-12-21T20:01:02  # User@Host: anna[anna] @  [127.0.0.1]  # Query_time: ...  SET timestamp=...; SQL;
+void slow_stmt(SvServer* s, const char* client, const char* user, const char* stmt, double ms, long long rows) {
+    if (ms < s->cfg.long_query_ms) return;
+    time_t t = time(NULL);
+    struct tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    char when[32];
+    strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S", &tmv);
+    const char* u = user && user[0] ? user : "root";
+    while (isspace((unsigned char)*stmt)) stmt++;
+    size_t n = strlen(stmt);
+    while (n > 0 && (isspace((unsigned char)stmt[n - 1]) || stmt[n - 1] == ';')) n--;
+    mx_lock(&s->conn_mx);
+    s->n_slow++;
+    if (s->slow) {
+        fprintf(s->slow, "# Time: %s\n# User@Host: %s[%s] @  [%s]\n# Query_time: %.6f  Lock_time: 0.000000 Rows_sent: %lld  Rows_examined: 0\n"
+                         "SET timestamp=%lld;\n%.*s;\n", when, u, u, client ? client : "", ms / 1000.0, rows, (long long)t, (int)n, stmt);
+        fflush(s->slow);
+    }
+    mx_unlock(&s->conn_mx);
+}
+
 // registro di audit: una riga per ogni istruzione che può cambiare qualcosa (anche se fallisce)
 //   2026-11-11 17:20:01  127.0.0.1  anna  shop  ok 3 rows  INSERT INTO ...
 void audit_stmt(SvServer* s, const Response* rs, const char* user, const char* stmt, const QueryResult* r) {
@@ -513,7 +541,9 @@ static void run_script(SvServer* s, Response* rs, char* script, const char* sql_
             char saved = script[e];
             script[e] = '\0';
             bool refused = false;
+            double q0 = now_ms();
             QueryResult* r = db_execute_readonly(script + a, dbname, user, s->cfg.timeout_ms, &refused);
+            if (!refused) slow_stmt(s, rs->client, user, script + a, now_ms() - q0, r && r->success ? r->num_rows : 0);
             script[e] = saved;
             if (refused) { parallel = false; break; }   // la via normale rifà tutto (sono solo letture)
             if (!r->success) {
@@ -599,7 +629,9 @@ static void run_script(SvServer* s, Response* rs, char* script, const char* sql_
         int a = ranges[k].code_start, e = ranges[k].end;
         char saved = script[e];
         script[e] = '\0';
+        double q0 = now_ms();
         QueryResult* r = db_execute(script + a);
+        slow_stmt(s, rs->client, user, script + a, now_ms() - q0, r && r->success ? (r->num_cols > 0 ? r->num_rows : r->rows_affected) : 0);
         audit_stmt(s, rs, user, script + a, r);
         script[e] = saved;
         bool timeout = exec_timed_out(s);

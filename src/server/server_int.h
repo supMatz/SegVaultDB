@@ -217,7 +217,8 @@ struct SvServer {
     double         audit_synced_ms;     // ultimo fsync del registro (solo il ciclo di accept)
     // statistiche e registro (protetti da conn_mx)
     double         started_ms;
-    long long      n_requests, n_errors, n_rows;
+    long long      n_requests, n_errors, n_rows, n_slow;
+    FILE*          slow;                // registro delle query lente (PD4, scritto con conn_mx)
     // metriche (GET /api/v1/metrics, P2.12): richieste per servizio e classe di stato, tempi in un istogramma
     unsigned long long m_req[SVC_N][6];        // [servizio][1xx..5xx, altro]
     unsigned long long m_lat[SVC_N][LAT_N + 1]; // conteggi per fascia (non cumulativi; l'ultima = oltre)
@@ -429,6 +430,7 @@ bool in_transaction(void);
 bool exec_timed_out(SvServer* s);
 void exec_end(SvServer* s);
 void exec_begin(SvServer* s);
+void slow_stmt(SvServer* s, const char* client, const char* user, const char* stmt, double ms, long long rows);
 void audit_stmt(SvServer* s, const Response* rs, const char* user, const char* stmt, const QueryResult* r);
 
 #endif

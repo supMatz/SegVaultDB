@@ -310,6 +310,8 @@ static void metrics_text(SvServer* s, JsonBuf* b) {
     }
     jb_lit(b, "# HELP segvault_rows_sent_total Rows returned by queries.\n# TYPE segvault_rows_sent_total counter\n");
     jb_printf(b, "segvault_rows_sent_total %lld\n", st.rows_sent);
+    jb_lit(b, "# HELP segvault_slow_queries_total Queries slower than the long query time.\n# TYPE segvault_slow_queries_total counter\n");
+    jb_printf(b, "segvault_slow_queries_total %lld\n", st.slow_queries);
     if (!eng) return;
     #define MG(name, help, type, fmt, v) jb_printf(b, "# HELP segvault_" name " " help "\n# TYPE segvault_" name " " type "\nsegvault_" name " " fmt "\n", v)
     MG("buffer_pool_frames", "Pages the buffer pool can hold.", "gauge", "%d", es.pool_frames);
@@ -333,7 +335,7 @@ static void metrics_text(SvServer* s, JsonBuf* b) {
 
 // percorsi dell'API di SegVault (dopo il prefisso)
 static bool api_route(const char* sub) {
-    static const char* const R[] = { "/health", "/status", "/metrics", "/query", "/endpoints", "/sessions", "/databases", "/admin-link", "/live", "/live.js" };
+    static const char* const R[] = { "/health", "/healthz", "/readyz", "/status", "/metrics", "/query", "/endpoints", "/sessions", "/databases", "/admin-link", "/live", "/live.js" };
     for (size_t i = 0; i < sizeof(R) / sizeof(R[0]); i++) {
         size_t l = strlen(R[i]);
         if (!strncmp(sub, R[i], l) && (sub[l] == '\0' || sub[l] == '/')) return true;
@@ -438,16 +440,28 @@ static void route(SvServer* s, Request* rq, Response* rs) {
                             "Access-Control-Max-Age: 600\r\n";
         return;
     }
-    if (api && !strcmp(sub, "/health")) {
+    if (api && (!strcmp(sub, "/health") || !strcmp(sub, "/healthz"))) {   // /healthz: il nome delle sonde di Kubernetes
         rs->status = 200;
         jb_lit(&rs->body, "{\"ok\":true,\"server\":\"SegVault\",\"version\":\"" SV_VERSION_STR "\"}");
+        return;
+    }
+    // PD6: sonda di prontezza (readinessProbe, HEALTHCHECK). 503 finché il motore non è aperto, se il MySQL
+    // chiesto non ascolta o mentre il server si ferma: il bilanciatore smette di mandare traffico. Pubblica come /health
+    if (api && !strcmp(sub, "/readyz")) {
+        DbEngineStats es;
+        bool eng = db_engine_stats(&es), my = !s->cfg.mysql || s->mysql_fd != BAD_SOCK, ok = eng && my && !s->stop;
+        rs->status = ok ? 200 : 503;
+        rs->extra_headers = "Cache-Control: no-store\r\n";
+        jb_printf(&rs->body, "{\"ok\":%s,\"engine\":%s,\"mysql\":%s,\"stopping\":%s}", ok ? "true" : "false",
+                  eng ? "true" : "false", my ? "true" : "false", s->stop ? "true" : "false");
         return;
     }
     // l'indirizzo base (quello che il pannello mostra e copia): un indice degli endpoint invece di "unknown endpoint"
     // aprendolo nel browser. Nessun dato, come /health
     if (api && (!sub[0] || !strcmp(sub, "/"))) {
         static const char* const IDX[][3] = {
-            { "GET", "/health", "is the server up" }, { "GET", "/status", "counters and uptime" },
+            { "GET", "/health", "is the server up (also /healthz)" }, { "GET", "/readyz", "ready for traffic: engine open, MySQL listening" },
+            { "GET", "/status", "counters and uptime" },
             { "GET", "/metrics", "Prometheus text format" }, { "POST", "/query", "run SQL: {\"sql\": \"...\"}" },
             { "GET", "/databases", "databases, /databases/DB/tables, /databases/DB/tables/T" },
             { "GET", "/endpoints?database=DB", "saved endpoints; /endpoints/NAME runs one" },
@@ -971,6 +985,7 @@ void log_entry_site(SvServer* s, const char* site, const char* client, const cha
     if (ms > b->max_ms) b->max_ms = ms;
     b->rows += rows;
     mx_unlock(&s->conn_mx);
+    if (!strcmp(method, "SQL")) slow_stmt(s, client, user, path, ms, rows);
     // le richieste HTTP hanno già la loro riga su stderr; query MySQL e messaggi della posta qui
     if (!s->cfg.quiet && (!strcmp(svc, "mysql") || !strcmp(svc, "mail"))) {
         char one[200];
@@ -2246,6 +2261,18 @@ bool sv_server_service_on(const SvServer* s, SvService svc) {
     return false;
 }
 
+// un registro in coda (audit, query lente): contiene le query con i valori, quindi solo per il proprietario
+static FILE* open_log(const char* path) {
+#ifndef _WIN32
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    FILE* f = fd >= 0 ? fdopen(fd, "a") : NULL;
+    if (fd >= 0 && !f) close(fd);
+    return f;
+#else
+    return fopen(path, "a" SV_FE);
+#endif
+}
+
 SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
 #ifdef _WIN32
     WSADATA wsa;
@@ -2334,19 +2361,14 @@ SvServer* sv_server_start(const SvServerConfig* cfg, char* err, size_t errsz) {
     for (int i = 0; i < s->nslots; i++) s->conns[i] = BAD_SOCK;
     s->started_ms = now_ms();
     if (s->default_db && !valid_ident(s->default_db)) { snprintf(err, errsz, "invalid default database name"); sv_server_free(s); return NULL; }
-    if (cfg->audit_file && cfg->audit_file[0]) {
-#ifndef _WIN32
-        {   // le query (con i valori): solo il proprietario
-            int afd = open(cfg->audit_file, O_WRONLY | O_CREAT | O_APPEND, 0600);
-            s->audit = afd >= 0 ? fdopen(afd, "a") : NULL;
-            if (afd >= 0 && !s->audit) close(afd);
-        }
-#else
-        s->audit = fopen(cfg->audit_file, "a" SV_FE);
-#endif
-        if (!s->audit) { snprintf(err, errsz, "cannot open the audit log %.200s: %s", cfg->audit_file, strerror(errno)); sv_server_free(s); return NULL; }
+    if (cfg->audit_file && cfg->audit_file[0] && !(s->audit = open_log(cfg->audit_file))) {
+        snprintf(err, errsz, "cannot open the audit log %.200s: %s", cfg->audit_file, strerror(errno)); sv_server_free(s); return NULL;
     }
-    s->cfg.audit_file = NULL;                              // il file è già aperto: la stringa non serve più
+    if (cfg->slow_log && cfg->slow_log[0] && !(s->slow = open_log(cfg->slow_log))) {
+        snprintf(err, errsz, "cannot open the slow query log %.200s: %s", cfg->slow_log, strerror(errno)); sv_server_free(s); return NULL;
+    }
+    if (s->cfg.long_query_ms <= 0) s->cfg.long_query_ms = 1000;
+    s->cfg.audit_file = s->cfg.slow_log = NULL;            // i file sono già aperti: le stringhe non servono più
     if (cfg->n_sites > 0) {
         s->sites = calloc((size_t)cfg->n_sites, sizeof(Site));
         if (!s->sites) { snprintf(err, errsz, "out of memory"); sv_server_free(s); return NULL; }
@@ -2772,6 +2794,7 @@ void sv_server_free(SvServer* s) {
     resp_store_free(s->redis);                           // P4.11 (le connessioni sono già finite)
     tls_free(s->tls);
     if (s->audit) fclose(s->audit);
+    if (s->slow) fclose(s->slow);
     free(s);
 #ifdef _WIN32
     WSACleanup();
@@ -2783,6 +2806,7 @@ void sv_server_stats(SvServer* s, SvStats* out) {
     out->requests    = s->n_requests;
     out->errors      = s->n_errors;
     out->rows_sent   = s->n_rows;
+    out->slow_queries = s->n_slow;
     out->connections = s->active;
     out->busy        = s->exec_since > 0;
     out->uptime_s    = (now_ms() - s->started_ms) / 1000.0;

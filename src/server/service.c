@@ -20,7 +20,7 @@ SCOPO: segvault-server come servizio dell'utente (vedi service.h).
 
 // opzioni seguite da un percorso (da rendere assoluto: il servizio parte da un'altra cartella)
 static bool path_option(const char* a) {
-    static const char* const P[] = { "--static", "--audit", "--backup-dir", "--mail-dir", "--cert-dir" };
+    static const char* const P[] = { "--static", "--audit", "--slow-log", "--backup-dir", "--mail-dir", "--cert-dir" };
     for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) if (!strcmp(a, P[i])) return true;
     return false;
 }
@@ -29,7 +29,8 @@ static bool path_option(const char* a) {
 static bool value_option(const char* a) {
     static const char* const V[] = { "-p", "--port", "-b", "--bind", "-d", "--database", "--cors",
                                      "--php-fcgi", "--php-workers", "--api-prefix", "--max-body", "--timeout",
-                                     "--mysql-port", "--backup-every", "--backup-keep", "--mail-port", "--https-port", "--site-php" };
+                                     "--mysql-port", "--backup-every", "--backup-keep", "--mail-port", "--https-port", "--site-php",
+                                     "--long-query-time" };
     for (size_t i = 0; i < sizeof(V) / sizeof(V[0]); i++) if (!strcmp(a, V[i])) return true;
     return false;
 }

@@ -72,6 +72,8 @@ Tutti sotto `/api/v1`. Le risposte sono JSON con `"ok": true|false`.
 | Metodo | Percorso | Risposta |
 |---|---|---|
 | `GET` | `/health` | `{"ok":true,"server":"SegVault","version":"2.1.0"}` (senza token) |
+| `GET` | `/healthz` | come `/health`, per le probe di liveness (senza token) |
+| `GET` | `/readyz` | `{"ok","engine","mysql","stopping"}`: 200 se pronto, 503 se no (senza token) |
 | `GET` | `/status` | uptime, richieste, errori, righe inviate, connessioni aperte, `busy`, `timeout_ms` |
 | `GET` | `/metrics` | contatori in formato di testo di Prometheus (sotto) |
 | `POST` | `/query` | esegue SQL (sotto) |
