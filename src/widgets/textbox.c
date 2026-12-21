@@ -1369,6 +1369,12 @@ static bool textbox_handle_event(Widget* self, sEvent* evt) {
 
         case EVT_CHAR: {
             if (!focused) return false;
+            if (evt->text) {               // dal lettore di schermo: sostituisce tutto, senza chiusure automatiche né popup
+                tb->sel_anchor = 0; tb->cursor_pos = tb->text_len; update_cursor_linecol(tb);
+                insert_text(tb, evt->text, EDIT_OTHER);
+                popup_close(tb);
+                return true;
+            }
             uint32_t cp = evt->character;
             handle_char(tb, cp);
             if (!tb->opt_auto_popup && !tb->popup_open) { /* solo con Ctrl+Space */ }

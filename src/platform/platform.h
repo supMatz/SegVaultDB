@@ -80,6 +80,7 @@ typedef struct{
     int new_width, new_height;   // nuove dimensioni se EVT_RESIZE
     uint32_t modifiers;          // SV_MOD_CTRL | SV_MOD_SHIFT | SV_MOD_ALT
     int wheel_delta;             // EVT_MOUSE_WHEEL: +1 su, -1 giù
+    const char* text;            // EVT_CHAR dal lettore di schermo: tutto il nuovo testo del campo (character = 0), valido fino al prossimo platform_poll_event
 } sEvent;
 
 // stili di font disponibili

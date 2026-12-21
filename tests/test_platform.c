@@ -238,9 +238,30 @@ static void test_a11y_ids(void) {
     g_axf.on = false;
 }
 
+// Q3: il lettore scrive in un campo di testo: clic al centro per il fuoco, poi un EVT_CHAR con tutto il testo
+static void test_a11y_set_text(void) {
+    g_axf.on = true;
+    platform_a11y_node(NULL, A11Y_BUTTON, "Run", NULL, (Rect){0, 0, 40, 20}, 0);
+    platform_a11y_node(NULL, A11Y_TEXT, "Query", "old", (Rect){10, 30, 100, 40}, 0);
+    ax_swap();
+    int btn = ax_obj(0), txt = ax_obj(1);
+    CHECK(!ax_set_text(btn, "x") && !ax_pending(), "a button takes no text");
+    CHECK(ax_set_text(txt, "SELECT '\xc3\xa8'"), "the text node takes the value");
+    sEvent e; static const sEventType want[3] = { EVT_MOUSE_MOVE, EVT_MOUSE_DOWN, EVT_MOUSE_UP };
+    for (int k = 0; k < 3; k++)
+        CHECK(ax_pop_event(&e) && e.type == want[k] && e.mouse_x == 60 && e.mouse_y == 50 && !e.text, "click event %d: type %d at %d,%d", k, e.type, e.mouse_x, e.mouse_y);
+    CHECK(ax_pop_event(&e) && e.type == EVT_CHAR && !e.character && e.text && !strcmp(e.text, "SELECT '\xc3\xa8'"), "then the whole text in one EVT_CHAR");
+    CHECK(!ax_pop_event(&e) && !g_axf.given, "the delivered text is freed at the next poll");
+    ax_click(btn); ax_click(btn);                                     // 6 posti su 7 presi: non c'è spazio per clic e testo
+    CHECK(!ax_set_text(txt, "y"), "a full queue refuses the text instead of cutting the click");
+    while (ax_pop_event(&e)) {}
+    g_axf.on = false;
+}
+
 int main(void) {
     test_folder_dialog();
     test_a11y_ids();
+    test_a11y_set_text();
     Display* probe = XOpenDisplay(NULL);
     if (!probe) { printf("test_platform: no X display, %d passed, %d failed\n", g_pass, g_fail); return g_fail ? 1 : 0; }
     XCloseDisplay(probe);

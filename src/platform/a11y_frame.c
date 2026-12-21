@@ -17,6 +17,7 @@ static struct {
     int       next_id;              // ultimo id dato
     sEvent    queue[8];             // clic chiesti dal lettore
     int       qhead, qtail;
+    char*     given;                // testo dell'ultimo evento servito, liberato al prossimo
 } g_axf = { .focus = -1 };
 
 static uint32_t ax_chars(A11yFrame* f, const char* s, int len) {
@@ -124,9 +125,26 @@ static void ax_click(int obj) {
 // clic del lettore in coda: l'attesa non deve dormire (la sveglia può essere già stata consumata)
 static bool ax_pending(void) { return g_axf.qhead != g_axf.qtail; }
 
+// il lettore scrive in un campo: clic per dargli il fuoco, poi tutto il testo in un EVT_CHAR
+static bool ax_set_text(int obj, const char* s) {
+    const A11yNode* n = ax_node(obj);
+    if (!n || n->role != A11Y_TEXT || !s) return false;
+    if ((g_axf.qtail - g_axf.qhead + 8) % 8 > 8 - 1 - 4) return false;   // servono 3 posti per il clic e 1 per il testo
+    char* t = strdup(s);
+    if (!t) return false;
+    ax_click(obj);
+    sEvent* e = &g_axf.queue[g_axf.qtail];
+    memset(e, 0, sizeof(*e));
+    e->type = EVT_CHAR; e->text = t;
+    g_axf.qtail = (g_axf.qtail + 1) % 8;
+    return true;
+}
+
 static bool ax_pop_event(sEvent* out) {
+    free(g_axf.given); g_axf.given = NULL;
     if (g_axf.qhead == g_axf.qtail) return false;
     *out = g_axf.queue[g_axf.qhead];
+    g_axf.given = (char*)out->text;
     g_axf.qhead = (g_axf.qhead + 1) % 8;
     return true;
 }

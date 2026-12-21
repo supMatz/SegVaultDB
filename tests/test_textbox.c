@@ -201,6 +201,18 @@ int main(void) {
     CHECK(!strcmp(SEL(), "pha be"), "a single click still drags by character: '%s'", sel);
     MOUSE(EVT_MOUSE_UP, 8, 0);
 
+    // Q3: il lettore di schermo scrive tutto il campo in un colpo (UIA SetValue / AT-SPI SetTextContents)
+    textbox_set_text(tb, "SELECT 1;\nSELECT 2;");
+    tb->cursor_pos = 3; tb->sel_anchor = -1;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EVT_CHAR; ev.text = "say 'hi' (x";
+    tb->base.handle_event((Widget*)tb, &ev);
+    CHECK(!strcmp(tb->text, "say 'hi' (x") && tb->cursor_pos == tb->text_len && !tb->popup_open,
+          "the reader's text replaces the field as is: '%s', cursor %d", tb->text, tb->cursor_pos);
+    ev.text = "";
+    tb->base.handle_event((Widget*)tb, &ev);
+    CHECK(tb->text_len == 0, "an empty value clears the field: '%s'", tb->text);
+
     // 8. scrivere in mezzo a un dump di quasi 16 MB: indice delle righe e lessico non si rifanno per intero a ogni tasto
     free(dump);
     dump = make_dump(200000, &dl);                      // circa 13 MB

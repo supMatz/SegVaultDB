@@ -240,8 +240,20 @@ static HRESULT STDMETHODCALLTYPE i_invoke(IInvokeProvider* t) {
 
 static IInvokeProviderVtbl i_vt = { i_qi, i_addref, i_release, i_invoke };
 
-// shortcut: testo in sola lettura per il lettore (SetValue rifiutato), finché non serve dettare in un campo
-static HRESULT STDMETHODCALLTYPE v_set(IValueProvider* t, LPCWSTR val) { (void)t; (void)val; return UIA_E_ELEMENTNOTENABLED; }
+static HRESULT STDMETHODCALLTYPE v_set(IValueProvider* t, LPCWSTR val) {
+    int obj = AXP(t, v)->idx;
+    if (!ax_node(obj)) return UIA_E_ELEMENTNOTAVAILABLE;
+    if (!val) return E_INVALIDARG;
+    int len = WideCharToMultiByte(CP_UTF8, 0, val, -1, NULL, 0, NULL, NULL);
+    char* s = len > 0 ? malloc((size_t)len) : NULL;
+    if (!s) return E_OUTOFMEMORY;
+    WideCharToMultiByte(CP_UTF8, 0, val, -1, s, len, NULL, NULL);
+    bool ok = ax_set_text(obj, s);
+    free(s);
+    if (!ok) return UIA_E_ELEMENTNOTENABLED;
+    PostMessageW(g_ax_hwnd, WM_NULL, 0, 0);
+    return S_OK;
+}
 
 static HRESULT STDMETHODCALLTYPE v_get(IValueProvider* t, BSTR* ret) {
     const A11yNode* n = ax_node(AXP(t, v)->idx);
@@ -251,7 +263,7 @@ static HRESULT STDMETHODCALLTYPE v_get(IValueProvider* t, BSTR* ret) {
     return *ret ? S_OK : E_OUTOFMEMORY;
 }
 
-static HRESULT STDMETHODCALLTYPE v_readonly(IValueProvider* t, WINBOOL* ret) { (void)t; *ret = TRUE; return S_OK; }
+static HRESULT STDMETHODCALLTYPE v_readonly(IValueProvider* t, WINBOOL* ret) { (void)t; *ret = FALSE; return S_OK; }
 
 static IValueProviderVtbl v_vt = { v_qi, v_addref, v_release, v_set, v_get, v_readonly };
 

@@ -314,6 +314,7 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
             if (obj < 0) ax_puts(&a, "org.a11y.atspi.Application");
             else ax_puts(&a, "org.a11y.atspi.Component");
             if (n && (n->role == A11Y_TEXT || n->role == A11Y_LABEL)) ax_puts(&a, "org.a11y.atspi.Text");
+            if (n && n->role == A11Y_TEXT) ax_puts(&a, "org.a11y.atspi.EditableText");
             if (n && ax_clickable(n->role)) ax_puts(&a, "org.a11y.atspi.Action");
             p_dbus_message_iter_close_container(&it, &a);
             return r;
@@ -354,6 +355,9 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
             free(out);
             return r;
         }
+    } else if (!strcmp(iface, "org.a11y.atspi.EditableText") && n && n->role == A11Y_TEXT) {
+        const char* s = NULL;
+        if (!strcmp(mem, "SetTextContents") && ax_arg_s(m, 0, &s)) { dbus_bool_t ok = ax_set_text(obj, s); ax_put(&it, 'b', &ok); return r; }
     } else if (!strcmp(iface, "org.a11y.atspi.Action") && n && ax_clickable(n->role)) {
         dbus_bool_t ok = true;
         if (!strcmp(mem, "DoAction")) { ax_click(obj); ax_put(&it, 'b', &ok); return r; }

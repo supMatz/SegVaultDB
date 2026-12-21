@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Lettori di schermo (Linux e Windows): il lettore può scrivere in un campo di testo (dettatura, "imposta valore"):
+  il testo sostituisce tutto il contenuto così com'è, senza parentesi o virgolette chiuse da sole né popup di completamento.
 - Lettori di schermo (Linux e Windows): un pulsante o campo tiene lo stesso oggetto accessibile da un fotogramma
   all'altro anche quando un'etichetta compare o sparisce prima di lui, invece di diventare il nodo vicino; il fuoco
   non viene più annunciato di nuovo solo perché un nodo si è spostato.

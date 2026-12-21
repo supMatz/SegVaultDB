@@ -140,7 +140,7 @@ static bool line_edit_handle_event(Widget* self, sEvent* evt) {
             return false;
 
         case EVT_CHAR: {
-            if (!focused) return false;
+            if (!focused || !evt->character) return false;
             char buf[5] = {0};
             uint32_t cp = evt->character;
             int n;
