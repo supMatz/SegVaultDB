@@ -152,6 +152,20 @@ oltre la soglia è un bug.
       colori dell'interfaccia, il messaggio va a capo (anche nei percorsi senza spazi); test in `test_platform`.
 - [ ] **Q5. U5 da provare con pkexec e UAC veri** (la CI li simula).
 
+## 9. Funzioni nuove
+
+- [ ] **N1. Siti in tempo reale** (idea del 2026-12-21, ispirata alle query reattive di Convex): una pagina si iscrive
+      a delle tabelle e riceve un evento quando un altro client le cambia, senza ricaricare.
+      Primo passo: `GET /api/v1/live?tables=db.t1,db.t2` in SSE (lo streaming c'è già in `web.c`); al commit di una
+      transazione che tocca quelle tabelle il server manda `event: changed` con i nomi delle tabelle, **non i dati**
+      (la pagina rilegge con le sue query: niente dati che scavalcano i permessi). Stesse regole di accesso di `/query`
+      (token, login), tetto di connessioni aperte, battito ogni 25 s contro i proxy. Un piccolo `segvault-live.js`
+      servito dal server per iscriversi e richiamare una funzione. Funziona anche per i siti PHP: la pagina si iscrive,
+      il PHP resta com'è. Dopo, se serve: eventi per riga (chiave primaria) dal binlog.
+      Limite da dire nella documentazione: riduce la finestra dei conflitti, non la chiude. Due "elimina" nello stesso
+      istante arrivano comunque entrambi al server; il secondo trova 0 righe e il sito deve trattarlo come "già eliminato".
+      Misure da rispettare: RSS a riposo e peso dell'eseguibile restano sotto le soglie.
+
 ## Regole
 
 - Ogni voce chiusa: test che fallisce senza la correzione, riga nel `CHANGELOG.md` sotto "Non rilasciato".
