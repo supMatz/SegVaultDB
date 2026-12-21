@@ -2,14 +2,17 @@
 
 ## Non rilasciato
 
+## 2.1.0 — 2026-12-21
+
+- Narrator e UI Automation su Windows leggono quale scheda è selezionata: le schede offrono il pattern SelectionItem
+  (prima `IsSelected` risultava sempre falso e il controllo UIA della CI falliva).
+- `live.c`: array dei filtri inizializzato, l'analisi statica (cppcheck) non segnala più una variabile non inizializzata.
 - Aggiornamento dall'app: all'avvio SegVault controlla l'ultima release su GitHub e avvisa nella barra di stato se
   ce n'è una nuova; *Aiuto > Aggiorna SegVault* scarica gli eseguibili della release (app e, se c'è accanto, server),
   verifica lo SHA-256 e li sostituisce; il nuovo vale al riavvio. `SEGVAULT_NO_UPDATE_CHECK=1` spegne il controllo.
 - Nuova icona di SegVault (`assets/images/segvaultDB-icon.png`): negli eseguibili Windows (Esplora risorse e barra delle
   applicazioni), nella finestra su Linux, al posto del vecchio logo disegnato nella schermata iniziale, nella barra
   degli strumenti e nei pannelli, e come favicon e logo delle pagine web. `tools/app_icon.sh` rigenera i file.
-
-## 2.1.0 — 2026-12-21
 
 Release notes: [docs/release-notes-v2.1.0.md](docs/release-notes-v2.1.0.md).
 

@@ -20,7 +20,7 @@ static const char* live_denied(const char* user, const LiveWant* w, int n) {
 void live_events(SvServer* s, Request* rq, Response* rs) {
     if (strcmp(rq->method, "GET")) { json_error(rs, 405, "use GET"); return; }
     char q[LIVE_TABLES * 2 * SV_MAX_NAME_LEN];
-    LiveWant w[LIVE_TABLES];
+    LiveWant w[LIVE_TABLES] = {0};
     int nw = 0;
     if (!query_param(rq->query, "tables", q, sizeof(q)) || !q[0]) { json_error(rs, 400, "add ?tables=db.table,db.table2"); return; }
     char* save = NULL;

@@ -24,9 +24,13 @@ Con la porta MySQL accesa il server a riposo usa 5,1 MB invece di 11,3, e fermo 
 - **Barra laterale del pannello Server** più larga, ridimensionabile e divisa in gruppi richiudibili.
 - **Icone per i modelli di "Nuovo sito".**
 - **Editor SQL veloce sui dump grandi:** un tasto su 13 MB passa da ~90 a ~4 ms.
+- **Aggiornamento dall'app (U9):** all'avvio l'app controlla l'ultima release su GitHub; *Aiuto > Aggiorna SegVault*
+  scarica gli eseguibili, verifica lo SHA-256 e li sostituisce (valgono al riavvio). `SEGVAULT_NO_UPDATE_CHECK=1` lo spegne.
+- **Nuova icona di SegVault** negli eseguibili, nella finestra, nell'app e come favicon delle pagine web.
 
 ## Correzioni
 
+- Narrator e UI Automation su Windows sanno quale scheda è selezionata (pattern SelectionItem).
 - Dopo aver selezionato una cella della griglia, un click nell'editor gli passa davvero il fuoco.
 - I menu a tendina si allargano fino alla voce più lunga invece di farla uscire.
 - Aprire SegVault una seconda volta sulla stessa cartella porta in primo piano la finestra già aperta.

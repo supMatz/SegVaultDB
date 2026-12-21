@@ -13,6 +13,7 @@ typedef struct {
     IRawElementProviderFragmentRoot r;
     IInvokeProvider                 i;
     IValueProvider                  v;
+    ISelectionItemProvider          si;
     LONG ref;
     int  idx;                       // 0 = finestra, altrimenti l'id del nodo (a11y_frame.c)
 } AxProv;
@@ -28,6 +29,7 @@ static const IID AX_IID_FRAGMENT = {0xf7063da8,0x8359,0x439c,{0x92,0x97,0xbb,0xc
 static const IID AX_IID_ROOT = {0x620ce2a5,0xab8f,0x40a9,{0x86,0xcb,0xde,0x3c,0x75,0x59,0x9b,0x58}};
 static const IID AX_IID_INVOKE = {0x54fcb24b,0xe18e,0x47a2,{0xb4,0xd3,0xec,0xcb,0xe7,0x75,0x99,0xa2}};
 static const IID AX_IID_VALUE = {0xc7935180,0x6fb3,0x4201,{0xb1,0x74,0x7d,0xf7,0x3a,0xdb,0xf6,0x4a}};
+static const IID AX_IID_SELITEM = {0x2acad808,0xb2d4,0x452d,{0xa4,0x07,0x91,0xff,0x1a,0xd1,0x67,0xb2}};
 
 typedef HRESULT (WINAPI *AxHostFn)(HWND, IRawElementProviderSimple**);
 typedef LRESULT (WINAPI *AxReturnFn)(HWND, WPARAM, LPARAM, IRawElementProviderSimple*);
@@ -64,6 +66,7 @@ static HRESULT ax_qi(AxProv* p, REFIID riid, void** out) {
     else if (IsEqualIID(riid, &AX_IID_ROOT) && p->idx == 0) *out = &p->r;
     else if (IsEqualIID(riid, &AX_IID_INVOKE) && n && ax_clickable(n->role)) *out = &p->i;
     else if (IsEqualIID(riid, &AX_IID_VALUE) && n && n->role == A11Y_TEXT) *out = &p->v;
+    else if (IsEqualIID(riid, &AX_IID_SELITEM) && n && n->role == A11Y_TAB) *out = &p->si;
     else { *out = NULL; return E_NOINTERFACE; }
     InterlockedIncrement(&p->ref);
     return S_OK;
@@ -93,6 +96,7 @@ AX_UNK(IRawElementProviderFragment, f)
 AX_UNK(IRawElementProviderFragmentRoot, r)
 AX_UNK(IInvokeProvider, i)
 AX_UNK(IValueProvider, v)
+AX_UNK(ISelectionItemProvider, si)
 
 static HRESULT STDMETHODCALLTYPE s_options(IRawElementProviderSimple* t, enum ProviderOptions* ret) {
     (void)t; *ret = ProviderOptions_ServerSideProvider;
@@ -107,6 +111,8 @@ static HRESULT STDMETHODCALLTYPE s_pattern(IRawElementProviderSimple* t, PATTERN
     if (!n) return S_OK;
     if (id == UIA_InvokePatternId && ax_clickable(n->role)) *ret = (IUnknown*)&p->i;
     else if (id == UIA_ValuePatternId && n->role == A11Y_TEXT) *ret = (IUnknown*)&p->v;
+    // UIA legge IsSelected solo da chi offre SelectionItem: senza, la scheda attiva risulta sempre non selezionata
+    else if (id == UIA_SelectionItemPatternId && n->role == A11Y_TAB) *ret = (IUnknown*)&p->si;
     if (*ret) ax_addref(p);
     return S_OK;
 }
@@ -267,10 +273,36 @@ static HRESULT STDMETHODCALLTYPE v_readonly(IValueProvider* t, WINBOOL* ret) { (
 
 static IValueProviderVtbl v_vt = { v_qi, v_addref, v_release, v_set, v_get, v_readonly };
 
+// -- ISelectionItemProvider (schede) --
+
+static HRESULT STDMETHODCALLTYPE si_select(ISelectionItemProvider* t) {
+    AxProv* p = AXP(t, si);
+    if (!ax_node(p->idx)) return UIA_E_ELEMENTNOTAVAILABLE;
+    ax_click(p->idx);
+    PostMessageW(g_ax_hwnd, WM_NULL, 0, 0);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE si_remove(ISelectionItemProvider* t) { (void)t; return UIA_E_INVALIDOPERATION; }
+
+static HRESULT STDMETHODCALLTYPE si_is(ISelectionItemProvider* t, WINBOOL* ret) {
+    const A11yNode* n = ax_node(AXP(t, si)->idx);
+    *ret = FALSE;
+    if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    *ret = (n->flags & A11Y_SELECTED) ? TRUE : FALSE;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE si_container(ISelectionItemProvider* t, IRawElementProviderSimple** ret) {
+    (void)t; *ret = NULL; return S_OK;
+}
+
+static ISelectionItemProviderVtbl si_vt = { si_qi, si_addref, si_release, si_select, si_select, si_remove, si_is, si_container };
+
 static AxProv* ax_prov(int idx) {
     AxProv* p = calloc(1, sizeof(*p));
     if (!p) return NULL;
-    p->s.lpVtbl = &s_vt; p->f.lpVtbl = &f_vt; p->r.lpVtbl = &r_vt; p->i.lpVtbl = &i_vt; p->v.lpVtbl = &v_vt;
+    p->s.lpVtbl = &s_vt; p->f.lpVtbl = &f_vt; p->r.lpVtbl = &r_vt; p->i.lpVtbl = &i_vt; p->v.lpVtbl = &v_vt; p->si.lpVtbl = &si_vt;
     p->ref = 1; p->idx = idx;
     return p;
 }
