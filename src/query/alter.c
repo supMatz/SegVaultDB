@@ -78,6 +78,14 @@ static bool ident_in_text(const char* text, const char* name) {
 // cmsg riceve l'errore di conversione
 // chiavi PRIMARY / UNIQUE ricontrollate durante un cambio di tipo (definite dopo StrMap e tuple_key)
 
+// tabella che rewrite_rows sta copiando (P7): le letture semplici possono entrare durante le cessioni. Scritta e
+// letta col motore in esclusiva / in lettura; le letture non cedono mentre l'ALTER tiene g_stmt_rw (non sicuro)
+static const char* g_copy_db;
+static const char* g_copy_table;
+bool executor_alter_copying(const char* db, const char* table) {
+    return g_copy_db && db && table && !strcasecmp(db, g_copy_db) && !strcasecmp(table, g_copy_table);
+}
+
 // mr (se non NULL): riceve gli indici in memoria della tabella rifatti sulle righe nuove (P7), o NULL
 static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, const int* map, const char* def,
                                 int conv, char* cmsg, size_t cmsgn, uint32_t* out_root, uint32_t* out_pages,
@@ -96,6 +104,7 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
     KeyChecks* kc = conv >= 0 && !fail ? keychecks_new(ns, conv) : NULL;
     if (conv >= 0 && !fail && !kc) fail = "Out of memory";
     MiRebuild* rb = mr && !fail ? mi_rebuild_begin(ctx, db, ts, ns, map) : NULL;
+    if (db) { g_copy_db = db; g_copy_table = ts->name; }
     for (uint32_t r = 0; !fail && (t = heap_scan_next(scan, &rid)) != NULL; r++) {
         if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (righe nuove fuori dal catalogo) (P7)
         Tuple* nt = tuple_create(ns->num_columns);
@@ -125,6 +134,7 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
         tuple_free(nt);
         tuple_free(t);
     }
+    g_copy_db = g_copy_table = NULL;
     keychecks_free(kc);
     if (scan) heap_scan_close(scan);
     if (nh) { *out_root = nh->root_page_id; *out_pages = nh->num_pages; }

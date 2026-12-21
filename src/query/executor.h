@@ -161,6 +161,8 @@ void executor_set_tree_hook(void (*hook)(void));
 void executor_set_tx_source(uint64_t (*seq)(void), uint64_t (*tx)(void));
 // punti sicuri di uno statement di scrittura (fra una riga e l'altra, nelle scansioni): fn può cedere il motore
 void executor_set_yield_hook(void (*fn)(void));
+// la tabella db.table è quella che un ALTER TABLE sta copiando mentre cede il motore (catalogo e righe vecchie intatti)
+bool executor_alter_copying(const char* db, const char* table);
 // chiave di indice della colonna col di una riga serializzata (versione confermata incrementale, db_api.c)
 bool executor_row_key(const TableSchema* ts, const uint8_t* data, size_t len, int col, char* buf, size_t n);
 void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint32_t root_page_id, uint64_t tx, uint64_t after);

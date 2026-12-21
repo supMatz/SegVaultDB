@@ -111,6 +111,12 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
         for (int i = 0; ok && i < rls->n; i++) {
             const LkReq* q = &rls->r[i];
             if (!lk_conflicts(q, 1)) continue;
+            // P7: tenuta dall'ALTER TABLE che la sta copiando (X sulla tabella e sui suoi metadati: l'unico titolare):
+            // la lettura semplice in autocommit vede la tabella com'era, intatta fino allo scambio. Non cede (l'ALTER
+            // tiene g_stmt_rw): lo scambio arriva dopo la sua fine
+            if (txiso < 0 && q->db >= 0 && !locking_read(tokens) &&
+                executor_alter_copying(engine_state_default()->catalog->databases[q->db].name, q->table + (q->table[0] == '\x1d')))
+                continue;
             const void* hs[16];
             int nh = q->mode == LK_S && q->db >= 0 && !locking_read(tokens) ? lk_holders(q->db, q->table, NULL, LK_S, hs, 16) : 0;
             bool snap_ok = nh > 0 && nh <= 16;

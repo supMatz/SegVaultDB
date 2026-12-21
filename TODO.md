@@ -71,13 +71,14 @@ oltre la soglia è un bug.
       grande di `--index-memory`, passa le tabelle in N passate, una per partizione dell'hash della chiave.
       Join 1,5 M × 1,5 M righe sul protocollo MySQL con cache 16 MB: picco da 468 a 140 MB (2,4 → 3,1 s).
 
-- [ ] **P7. DDL lunghe fermano le letture**: `ALTER TABLE ADD/MODIFY COLUMN` su 500 k righe blocca le letture per
+- [x] **P7. DDL lunghe fermano le letture**: `ALTER TABLE ADD/MODIFY COLUMN` su 500 k righe blocca le letture per
       150–160 ms, `OPTIMIZE` 63 ms. Riscrivere la tabella in una copia fuori lock e scambiarla alla fine; ~56 ms di
       questi sono la prima lettura dopo, che ricostruisce l'indice in memoria della chiave primaria (RID nuovi):
       costruirlo durante la copia.
       Fatto in parte: un `ALTER TABLE` a una sola operazione cede ogni 4096 righe mentre le copia (catalogo e tabella
-      vecchia ancora intatti), così le letture di altre tabelle passano: da 93 a 4,5 ms su 500 k righe. Restano le
-      letture della stessa tabella (lock X dei metadati per tutto l'ALTER), gli ALTER a più operazioni. L'indice in
+      vecchia ancora intatti), così le letture di altre tabelle passano: da 93 a 4,5 ms su 500 k righe; le letture
+      semplici in autocommit della tabella stessa passano anche loro (la vedono com'era fino allo scambio). Gli ALTER
+      a più operazioni tengono ancora il motore (shortcut in `exec_tracked`). L'indice in
       memoria della chiave primaria (e gli altri già costruiti) ora si ricostruisce durante la copia: la prima lettura
       dopo non rilegge la tabella. `OPTIMIZE` tiene gli indici in memoria (il VACUUM non sposta le righe): da 63 a
       2–3 ms su 500 k righe; resta sul lock globale (il VACUUM scorre tutto il file).

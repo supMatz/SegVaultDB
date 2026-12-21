@@ -866,13 +866,20 @@ static void index_keep_test(void) {
     CHECK(ok("REPAIR TABLE t") && mi_peek("ik", "t", "id") == NULL && num("SELECT v FROM t WHERE id = 3999") == 3999 % 7, "REPAIR rebuilds it");
 }
 
+static atomic_int g_lw_alt;
+static atomic_long g_lw_treads;
+// a NULL: letture di u; altrimenti di t stessa (P7: entrano mentre l'ALTER copia, vedono la tabella di prima)
 static void* lw_reader_u(void* a) {
-    (void)a;
     while (!atomic_load(&g_lw_stop)) {
         if (!atomic_load(&g_lw_on)) { usleep(50); continue; }
         bool refused = false;
-        QueryResult* r = db_execute_readonly("SELECT COUNT(*) FROM u", "lw", NULL, 0, &refused);
+        QueryResult* r = db_execute_readonly(a ? "SELECT COUNT(*), SUM(v) FROM t WHERE id > 0" : "SELECT COUNT(*) FROM u", "lw", NULL, 0, &refused);
         if (r && r->success && atomic_load(&g_lw_on)) atomic_fetch_add(&g_lw_reads, 1);
+        if (a && refused) atomic_fetch_add(&g_lw_refused, 1);
+        if (a && r && r->success && r->num_rows == 1) {
+            if (atoll(r->rows[0].cells[0].value) != 30000 || atoll(r->rows[0].cells[1].value) != 30000) atomic_fetch_add(&g_lw_bad, 1);
+            else if (atomic_load(&g_lw_alt)) atomic_fetch_add(&g_lw_treads, 1);
+        }
         db_result_free(r);
     }
     return NULL;
@@ -881,7 +888,7 @@ static void* lw_reader_u(void* a) {
 static void long_write_test(void) {
     CHECK(ok("CREATE DATABASE lw") && ok("USE lw") && ok("CREATE TABLE t (id INT PRIMARY KEY, v INT, s VARCHAR(20))") &&
           ok("INSERT INTO t SELECT x, 0, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 60000) AS g(x)"), "long write table");
-    pthread_t th[3];
+    pthread_t th[5];
     for (int i = 0; i < 3; i++) pthread_create(&th[i], NULL, lw_reader, NULL);
     unsigned long long y0 = db_writer_yields();
     atomic_store(&g_lw_on, 1);
@@ -896,26 +903,34 @@ static void long_write_test(void) {
     CHECK(db_writer_yields() > y0 && atomic_load(&g_lw_reads) > 0, "the UPDATE let readers in (%llu yields, %ld reads)",
           db_writer_yields() - y0, atomic_load(&g_lw_reads));
     CHECK(ok("DELETE FROM t WHERE id > 30000") && num("SELECT COUNT(*) FROM t") == 30000, "long DELETE");
-    // P7: ALTER TABLE lascia entrare le letture delle altre tabelle mentre copia le righe (quelle di t aspettano il
-    // suo lock dei metadati); con più operazioni no
+    // P7: ALTER TABLE lascia entrare le letture mentre copia le righe, delle altre tabelle e di t stessa (com'era
+    // prima dell'ALTER); con più operazioni no
     CHECK(ok("CREATE TABLE u (id INT PRIMARY KEY)") && ok("INSERT INTO u VALUES (5)"), "other table");
     atomic_store(&g_lw_stop, 0);
     atomic_store(&g_lw_reads, 0);
-    for (int i = 0; i < 3; i++) pthread_create(&th[i], NULL, lw_reader_u, NULL);
+    atomic_store(&g_lw_bad, 0);
+    atomic_store(&g_lw_refused, 0);
+    for (int i = 0; i < 5; i++) pthread_create(&th[i], NULL, lw_reader_u, i < 3 ? NULL : (void*)1);
     atomic_store(&g_lw_on, 1);
     usleep(2000);
     y0 = db_writer_yields();
+    atomic_store(&g_lw_alt, 1);
     bool alt = ok("ALTER TABLE t ADD COLUMN w INT DEFAULT 3");
+    atomic_store(&g_lw_alt, 0);
     unsigned long long ya = db_writer_yields() - y0;
-    long ra = atomic_load(&g_lw_reads);
+    long ra = atomic_load(&g_lw_reads), ta = atomic_load(&g_lw_treads);
     y0 = db_writer_yields();
     bool alt2 = ok("ALTER TABLE t ADD COLUMN x INT DEFAULT 4, ADD COLUMN y INT DEFAULT 5");
     unsigned long long yb = db_writer_yields() - y0;
     atomic_store(&g_lw_on, 0);
     atomic_store(&g_lw_stop, 1);
-    for (int i = 0; i < 3; i++) pthread_join(th[i], NULL);
+    for (int i = 0; i < 5; i++) pthread_join(th[i], NULL);
     CHECK(alt && alt2 && num("SELECT SUM(w) + SUM(x) + SUM(y) FROM t") == 30000 * 12, "ALTER during reads: rows copied");
     CHECK(ya > 0 && ra > 0, "the ALTER let readers of another table in (%llu yields, %ld reads)", ya, ra);
+    // (prima: le 2 letture di t aspettavano la fine dell'ALTER, 3 contate qui; ora una o due a cessione, 7 cessioni)
+    CHECK(ta > 4 && atomic_load(&g_lw_bad) == 0 && atomic_load(&g_lw_refused) == 0,
+          "reads of the table itself during the ALTER saw it as before (%ld reads, %ld bad, %ld refused)", ta,
+          atomic_load(&g_lw_bad), atomic_load(&g_lw_refused));
     CHECK(yb == 0, "an ALTER with more operations does not (%llu yields)", yb);
     // P7: l'ALTER costruisce gli indici in memoria mentre copia: la prima lettura dopo non rilegge la tabella
     CHECK(num("SELECT v FROM t WHERE id = 7") == 1 && mi_peek("lw", "t", "id") != NULL, "primary key index before ALTER");

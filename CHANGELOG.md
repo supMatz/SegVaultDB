@@ -15,6 +15,8 @@
   mentre le copia: la prima lettura dopo non rilegge più la tabella tenendo il lock (P7).
 - `OPTIMIZE TABLE` non butta più gli indici in memoria (il VACUUM non sposta le righe): la prima lettura dopo
   passa da 60 a 0 ms su 500 k righe. `REPAIR TABLE` li ricostruisce ancora al primo uso.
+- Durante un `ALTER TABLE` a una sola operazione le letture semplici in autocommit della tabella stessa passano
+  (vedono la tabella com'era fino allo scambio) invece di aspettarne la fine (P7).
 
 ## 2.1.1 — 2026-12-21
 

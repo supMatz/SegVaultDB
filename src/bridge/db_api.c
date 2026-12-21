@@ -860,6 +860,8 @@ QueryResult* exec_tracked(ASTNode* st) {
     bool rows = ty == NODE_INSERT || ty == NODE_UPDATE || ty == NODE_DELETE || ty == NODE_SELECT || ty == NODE_LOAD_DATA;
     // ALTER TABLE a una sola operazione: cede solo mentre copia le righe nella tabella nuova (rewrite_rows: catalogo e
     // tabella vecchia ancora intatti). Con più operazioni no: chi legge vedrebbe le prime già fatte (P7)
+    // shortcut: un ALTER a più operazioni tiene il motore per tutta la durata; farlo cedere durante la prima copia
+    // se qualcuno ne fa di lunghi in produzione
     int yt = (rows || (ty == NODE_ALTER_TABLE && !st->chain)) && g_lock_depth == TOP_DEPTH;
     static uint64_t stmt_tx_next = STMT_TX_BASE;
     bool stx = rows && !g_db.exec_ctx.tx_id && !g_db.exec_ctx.stmt_tx;
