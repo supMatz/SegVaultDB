@@ -1,6 +1,6 @@
 # PD3: pacchetto AUR (segvault), compilato dal tarball del tag. Prima di pubblicarlo: `updpkgsums && makepkg --printsrcinfo > .SRCINFO`
 pkgname=segvault
-pkgver=2.1.0
+pkgver=2.1.1
 pkgrel=1
 pkgdesc='SQL database compatible with the MySQL protocol: server with HTTP/JSON API and desktop app'
 arch=('x86_64')

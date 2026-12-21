@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+## 2.1.1 — 2026-12-21
+
 - Pacchetti (PD3): `make packages` fa i deb (`segvault-server`, solo server e servizio systemd; `segvault`, l'app con la
   voce di menu e l'icona), gli rpm, il manifest di Scoop e quelli di winget; la release li allega e pubblica l'immagine
   `ghcr.io/supmatz/segvault`. `packaging/aur/PKGBUILD` per Arch. Il servizio systemd ora è

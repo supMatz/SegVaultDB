@@ -19,6 +19,10 @@ vs 382 MB; fsync-bound commits level (×0.96-×1.06). In-process against SQLite 
 a million rows, one writer completes 19 197 short transactions in 2 s instead of 9. Full tables in
 [docs/release-notes-v1.8.0.md](docs/release-notes-v1.8.0.md) (Italian).
 
+**New in 2.1.1**: deb, rpm, Scoop, winget and AUR packages, the `ghcr.io/supmatz/segvault` image for Docker, Podman
+and Kubernetes, `/api/v1/healthz` and `/api/v1/readyz` probes, `--verify-backup`, and a MySQL-format slow query log.
+Same catalog as 2.0.0. Notes in [docs/release-notes-v2.1.1.md](docs/release-notes-v2.1.1.md) (Italian).
+
 **New in 2.1.0**: live sites (pages hear rows other clients change, over SSE, and `live.js` fades out deleted
 rows), screen readers on Linux and Windows, joins and `GROUP BY` larger than memory with lower peaks, shorter
 read waits during `ALTER`, `UPDATE` and `INSERT … SELECT`, and sharing a site from its card (cloudflared downloaded
