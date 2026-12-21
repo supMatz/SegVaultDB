@@ -7,6 +7,12 @@
 - Registro delle query lente: `--slow-log FILE` scrive nel formato del slow log di MySQL (lo leggono `mysqldumpslow` e
   `pt-query-digest`) le query MySQL e REST che durano almeno `--long-query-time SEC` (predefinito 1, 0 = tutte);
   `SHOW STATUS LIKE 'Slow_queries'`, `COM_STATISTICS` e `/metrics` (`segvault_slow_queries_total`) le contano.
+- Container: `Dockerfile` (Debian slim, utente 10001, volume `/data`, `HEALTHCHECK` su `/readyz`) per Docker e Podman,
+  esempio per Kubernetes in `docs/kubernetes/segvault.yaml`; `SEGVAULT_ROOT_PASSWORD` imposta la password di root e
+  permette di ascoltare in rete, `SEGVAULT_ROOT_PASSWORD_FILE` e `SEGVAULT_TOKEN_FILE` leggono i secret da un file
+  (uno che manca ferma il server con il codice 2).
+- Sicurezza: con la sola password di root (senza `--token`) l'API HTTP la chiede sempre a un client non locale; con
+  `--no-auth` su un indirizzo di rete un altro computer usava l'API senza credenziali.
 
 ## 2.1.0 — 2026-12-21
 

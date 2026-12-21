@@ -222,6 +222,7 @@ test: test_engine test_btree test_sites test_devtools test_migrate test_i18n tes
 	./test_platform
 	./test_strbuf
 	out=$$(timeout 10 ./segvault-server -d /tmp/x 2>&1); test $$? = 2 && echo "$$out" | grep -q 'did you mean the data directory'
+	tests/container_env.sh ./segvault-server
 
 # piattaforma X11 (metodo di input, scala): senza display si salta da solo
 # l'editor SQL senza finestra (piattaforma finta nel test): dump grandi, limite di 16 MB, annulla, tempo di disegno

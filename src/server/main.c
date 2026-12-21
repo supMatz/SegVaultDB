@@ -171,8 +171,8 @@ static void usage(const char* argv0) {
            "Usage: %s [options] [data-directory]   (default data directory: ./data)\n\n"
            "  -p, --port N          TCP port (default 8484; 0 = any free port)\n"
            "  -b, --bind ADDR       IPv4 address to listen on (default 127.0.0.1 = this machine only)\n"
-           "  -t, --token TOKEN     require \"Authorization: Bearer TOKEN\" on /api (or env SEGVAULT_TOKEN);\n"
-           "                        \"auto\" generates a random token and prints it\n"
+           "  -t, --token TOKEN     require \"Authorization: Bearer TOKEN\" on /api (or env SEGVAULT_TOKEN,\n"
+           "                        or a file named by SEGVAULT_TOKEN_FILE); \"auto\" generates one and prints it\n"
            "  -d, --database NAME   database used when a request does not name one\n"
            "      --cors ORIGIN     allow browser calls from ORIGIN (e.g. http://localhost:5173, or *)\n"
            "      --cache-size MB   page cache (default: 1/8 of the RAM, 4-512 MB)\n"
@@ -201,6 +201,8 @@ static void usage(const char* argv0) {
            "      --open            no root password: any name logs in as root from this computer (a new data\n"
            "                        directory otherwise gets one in DATA_DIR/root-password; the same OS user\n"
            "                        still logs in without it over the Unix socket and, on Linux, local TCP)\n"
+           "                        SEGVAULT_ROOT_PASSWORD (or SEGVAULT_ROOT_PASSWORD_FILE) sets it instead,\n"
+           "                        and lets the server listen on the network (containers)\n"
            "      --mysql-socket P  MySQL also on the Unix socket P (default: DATA_DIR/mysql.sock; PHP's\n"
            "                        mysqli('localhost') and PDO use it)\n"
            "      --mysql-port N    also speak the MySQL protocol on port N (3306 is MySQL's): PHP mysqli / PDO,\n"
@@ -292,7 +294,27 @@ typedef struct {
     bool           import_force;
     long long      import_from;
     bool           root_created;                      // password di root appena creata (si mostra una volta)
+    bool           root_env;                          // PD6: password di root da SEGVAULT_ROOT_PASSWORD(_FILE)
+    char           token_env[256];
 } MainOpts;
+
+// PD6: un secret da NAME o dal file in NAME_FILE (secret di Docker / Kubernetes); 1 c'è, 0 no, -1 illeggibile
+static int env_secret(const char* name, char* out, size_t n) {
+    const char* v = getenv(name);
+    if (v && v[0]) { if (strlen(v) >= n) return -1; snprintf(out, n, "%s", v); return 1; }
+    char fn[64];
+    snprintf(fn, sizeof(fn), "%s_FILE", name);
+    const char* p = getenv(fn);
+    if (!p || !p[0]) return 0;
+    FILE* f = fopen(p, "rb" SV_FE);
+    if (!f) return -1;
+    size_t l = fread(out, 1, n - 1, f);
+    bool more = fgetc(f) != EOF;
+    fclose(f);
+    out[l] = '\0';
+    while (l && (out[l - 1] == '\n' || out[l - 1] == '\r' || out[l - 1] == ' ')) out[--l] = '\0';
+    return l && !more ? 1 : -1;
+}
 
 
 // opzioni della riga di comando in o; -1 = si prosegue, altrimenti il codice di uscita (--help, errore, servizio)
@@ -311,7 +333,14 @@ static int parse_args(MainOpts* o, int argc, char** argv) {
             return r;
         }
     }
-    o->cfg.token = getenv("SEGVAULT_TOKEN");
+    int te = env_secret("SEGVAULT_TOKEN", o->token_env, sizeof(o->token_env));
+    int re = env_secret("SEGVAULT_ROOT_PASSWORD", o->root_pw, sizeof(o->root_pw));
+    if (te < 0 || re < 0) {        // mai ripiegare in silenzio sulla modalità aperta
+        fprintf(stderr, "cannot read %s (or its _FILE), or it is too long\n", te < 0 ? "SEGVAULT_TOKEN" : "SEGVAULT_ROOT_PASSWORD");
+        return 2;
+    }
+    if (te) o->cfg.token = o->token_env;
+    o->root_env = re == 1;
 
     for (int i = 1; i < argc; i++) {
         const char* a = argv[i];
@@ -485,9 +514,9 @@ static int check_args(MainOpts* o) {
 
     // una porta aperta sulla rete senza token = chiunque esegue SQL arbitrario
     bool local = !strncmp(o->cfg.bind_addr, "127.", 4);
-    if (!local && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login && !o->no_auth) {
+    if (!local && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login && !o->no_auth && !o->root_env) {
         fprintf(stderr, "refusing to listen on %s without a token: anyone on the network could run any SQL.\n"
-                        "Use --token TOKEN (or SEGVAULT_TOKEN), --users (logins), or --no-auth if you really mean it.\n", o->cfg.bind_addr);
+                        "Use --token TOKEN (or SEGVAULT_TOKEN), SEGVAULT_ROOT_PASSWORD, --users (logins), or --no-auth if you really mean it.\n", o->cfg.bind_addr);
         return 2;
     }
 
@@ -570,9 +599,9 @@ static int open_engine(MainOpts* o) {
     // P4.21: password di root. Cartella nuova: generata e salvata (DATA_DIR/root-password, solo il proprietario);
     // cartella che ne ha già una: quella; cartella di prima senza file, o --open: modalità aperta come prima
     if (!o->open_root && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login &&
-        sv_root_password(o->data_dir, fresh_data, o->root_pw, sizeof(o->root_pw), &o->root_created))
+        (o->root_env || sv_root_password(o->data_dir, fresh_data, o->root_pw, sizeof(o->root_pw), &o->root_created)))
         o->cfg.root_password = o->root_pw;
-    else if (fresh_data && !o->open_root && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login)
+    else if (fresh_data && !o->root_env && !o->open_root && !(o->cfg.token && o->cfg.token[0]) && !o->cfg.require_login)
         fprintf(stderr, "warning: cannot create %s/root-password: the server runs in open mode\n", o->data_dir);
     if (o->sync_mode && !db_set_synchronous(o->sync_mode)) {
         fprintf(stderr, "--synchronous must be OFF, NORMAL or FULL\n");
@@ -636,6 +665,7 @@ static void print_banner(MainOpts* o) {
                           sv_server_mysql_port(g_server), o->cfg.root_password ? " -p" : "");
     if (o->cfg.root_password && o->root_created)
         printf("  root:     password %s  (new data directory; saved in %s/root-password, readable only by you)\n", o->root_pw, o->data_dir);
+    else if (o->root_env) printf("  root:     password from SEGVAULT_ROOT_PASSWORD\n");
     else if (o->cfg.root_password)
         printf("  root:     password in %s/root-password\n", o->data_dir);
     if (o->cfg.root_password)

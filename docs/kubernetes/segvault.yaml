@@ -1,0 +1,59 @@
+# SegVault su Kubernetes: un solo pod (un solo scrittore sui file dei dati), dati su un PersistentVolume,
+# password di root da un Secret montato come file, probe su /healthz e /readyz.
+#   kubectl create secret generic segvault --from-literal=root-password='...'
+#   kubectl apply -f docs/kubernetes/segvault.yaml
+# L'immagine: docker build -t segvault . (poi push nel registro del cluster e cambia image qui sotto)
+apiVersion: v1
+kind: Service
+metadata:
+  name: segvault
+spec:
+  selector: { app: segvault }
+  ports:
+    - { name: mysql, port: 3306 }
+    - { name: http, port: 8484 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: segvault
+spec:
+  serviceName: segvault
+  replicas: 1                       # non di più: i file dei dati hanno un solo proprietario
+  selector:
+    matchLabels: { app: segvault }
+  template:
+    metadata:
+      labels: { app: segvault }
+    spec:
+      securityContext: { runAsUser: 10001, runAsNonRoot: true, fsGroup: 10001 }
+      terminationGracePeriodSeconds: 30   # SIGTERM: chiude le connessioni e scrive il checkpoint
+      containers:
+        - name: segvault
+          image: segvault:latest
+          ports:
+            - { name: mysql, containerPort: 3306 }
+            - { name: http, containerPort: 8484 }
+          env:
+            - { name: SEGVAULT_ROOT_PASSWORD_FILE, value: /run/secrets/segvault/root-password }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: secret, mountPath: /run/secrets/segvault, readOnly: true }
+          livenessProbe:
+            httpGet: { path: /api/v1/healthz, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /api/v1/readyz, port: http }
+            periodSeconds: 5
+          resources:
+            requests: { memory: 256Mi, cpu: 100m }
+            limits: { memory: 1Gi }
+      volumes:
+        - name: secret
+          secret: { secretName: segvault }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 5Gi }

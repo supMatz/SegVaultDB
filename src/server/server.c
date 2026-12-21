@@ -501,7 +501,8 @@ static void route(SvServer* s, Request* rq, Response* rs) {
         // database con una fetch della stessa origine. I programmi (curl, script, backend) non mandano queste
         // intestazioni: per loro vale ancora il proprietario. Modalità aperta (--open): come prima
         bool browser = rq->origin[0] || (rq->fetch_site[0] && strcasecmp(rq->fetch_site, "none"));
-        if (browser && s->root_pw && !s->token && !bearer) other_user = true;
+        // PD6: da un altro computer (il container: il client arriva dal bridge) non si sa chi è: password sempre
+        if ((browser || !client_is_local(rq)) && s->root_pw && !s->token && !bearer) other_user = true;
         if (!strncasecmp(a, "Basic ", 6)) {
             double wait = 0;
             if (!basic_login(s, a + 6, rq->client, rq->user, sizeof(rq->user), &wait)) {
@@ -533,8 +534,8 @@ static void route(SvServer* s, Request* rq, Response* rs) {
             }
             rs->extra_headers = s->cfg.require_login ? "WWW-Authenticate: Basic realm=\"SegVault\"\r\n" : "WWW-Authenticate: Bearer\r\n";
             json_error(rs, 401, s->cfg.require_login ? "log in: send \"Authorization: Basic base64(user:password)\"%s"
-                                                     : other_user ? "this server has a root password and the request comes from a browser "
-                                                                    "or another user of the computer: send \"Authorization: Bearer <root password>\"%s"
+                                                     : other_user ? "this server has a root password and the request comes from a browser"
+                                                                    ", another user of the computer or another computer: send \"Authorization: Bearer <root password>\"%s"
                                                      : "missing or wrong token (send \"Authorization: Bearer <token>\")%s",
                        s->token && s->cfg.require_login ? " or the token" : "");
             free(ep_sql);

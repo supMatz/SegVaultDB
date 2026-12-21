@@ -1,0 +1,11 @@
+# solo i sorgenti: niente build, binari, dati, test compilati
+.git
+build*/
+data/
+fuzz*/
+dist/
+*.o
+*.exe
+segvault
+segvault-server*
+test_*

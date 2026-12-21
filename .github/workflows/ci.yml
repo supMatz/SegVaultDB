@@ -241,3 +241,27 @@ jobs:
         with:
           name: bench-json
           path: build-bench/run*.json
+  container:
+    # PD6: l'immagine del Dockerfile parte, risponde alle probe, vuole la password dal bridge e si ferma pulita
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the image
+        run: docker build -t segvault:ci .
+      - name: Run it and probe it
+        run: |
+          docker run -d --name sv -p 18484:8484 -p 13306:3306 -e SEGVAULT_ROOT_PASSWORD=ci-pw segvault:ci
+          for i in $(seq 60); do [ "$(docker inspect -f '{{.State.Health.Status}}' sv)" = healthy ] && break; sleep 1; done
+          docker inspect -f '{{.State.Health.Status}}' sv | grep -qx healthy || { docker logs sv; exit 1; }
+          q() { curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"sql":"SELECT 1"}' "$@" http://127.0.0.1:18484/api/v1/query; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18484/api/v1/readyz)" = 200 ]
+          [ "$(q)" = 401 ]
+          [ "$(q -H 'Authorization: Bearer ci-pw')" = 200 ]
+          mysql -h127.0.0.1 -P13306 -uroot -pci-pw --ssl-mode=DISABLED -e 'CREATE DATABASE app; CREATE TABLE app.t (id INT PRIMARY KEY); INSERT INTO app.t VALUES (1)'
+          ! mysql -h127.0.0.1 -P13306 -uroot --ssl-mode=DISABLED -e 'SELECT 1'
+          docker stop -t 20 sv
+          [ "$(docker inspect -f '{{.State.ExitCode}}' sv)" = 0 ] || { docker logs sv; exit 1; }
+          docker logs sv
+          docker start sv
+          for i in $(seq 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18484/api/v1/readyz)" = 200 ] && break; sleep 1; done
+          mysql -h127.0.0.1 -P13306 -uroot -pci-pw --ssl-mode=DISABLED -N -e 'SELECT COUNT(*) FROM app.t' | grep -qx 1

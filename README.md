@@ -28,6 +28,7 @@
 - [SQL supportato](#sql-supportato)
 - [API: usare SegVault da siti web e app desktop](#api-usare-segvault-da-siti-web-e-app-desktop)
   - [Siti in tempo reale](#siti-in-tempo-reale)
+  - [Container: Docker, Podman, Kubernetes](#container-docker-podman-kubernetes)
 - [Architettura](#architettura)
 - [Affidabilità e test](#affidabilità-e-test)
 - [Prestazioni](#prestazioni)
@@ -1540,6 +1541,23 @@ invece di un errore. Altri limiti:
 | App desktop in C#, Java, Python, Electron | il server avviato insieme all'app (porta locale) |
 | App desktop in C/C++ | `libsegvault.a`, nessun processo in più |
 | Server in rete locale | `segvault-server -b 0.0.0.0 --token ...`, meglio dietro un proxy HTTPS |
+| Container (Docker, Podman, Kubernetes) | il `Dockerfile` del repository, vedi sotto |
+
+### Container: Docker, Podman, Kubernetes
+
+Il `Dockerfile` alla radice costruisce un'immagine con il solo `segvault-server` (Debian slim, utente non root 10001, dati nel volume `/data`, MySQL su 3306 e HTTP su 8484). Podman usa lo stesso file.
+
+```bash
+docker build -t segvault .            # oppure: podman build -t segvault .
+docker run -d --name segvault -p 3306:3306 -p 8484:8484 -v segvault:/data \
+  -e SEGVAULT_ROOT_PASSWORD='una-password-lunga' segvault
+mysql -h 127.0.0.1 -uroot -p           # oppure PDO / mysqli / Prisma con mysql://root:...@host:3306/db
+```
+
+- **Il secret.** `SEGVAULT_ROOT_PASSWORD` è la password di `root` (MySQL) e il Bearer dell'API HTTP; `SEGVAULT_TOKEN` un token dell'API. Le varianti `SEGVAULT_ROOT_PASSWORD_FILE` e `SEGVAULT_TOKEN_FILE` lo leggono da un file (Docker secrets, Secret di Kubernetes): l'a capo finale viene tolto, un file che manca o è vuoto ferma il server con il codice 2. Senza nessun secret l'immagine non parte: non ascolta mai in rete senza credenziali. Dall'esterno del container la password è sempre richiesta, anche all'API HTTP.
+- **Le probe.** `GET /api/v1/healthz` (il processo risponde) e `GET /api/v1/readyz` (il motore accetta query, 503 se non è pronto o si sta fermando) non vogliono credenziali; l'immagine ha già un `HEALTHCHECK` su `/readyz`.
+- **L'arresto.** `docker stop` e Kubernetes mandano SIGTERM: il server chiude le connessioni, scrive il checkpoint ed esce con 0.
+- **Kubernetes.** [`docs/kubernetes/segvault.yaml`](docs/kubernetes/segvault.yaml) è un esempio con StatefulSet (una sola replica: i file dei dati hanno un solo scrittore), PersistentVolumeClaim, la password da un Secret montato come file e le probe. La CI costruisce l'immagine a ogni push e ne prova avvio, password, MySQL, arresto e riavvio con i dati.
 
 ---
 
