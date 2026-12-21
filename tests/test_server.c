@@ -736,10 +736,12 @@ static void check_packet_split(void) {
 }
 
 // N1: un flusso /live aperto (fd dopo le intestazioni e "retry"), -1 se la risposta non è 200
-static int sse_open(int port, const char* path, const char* hdr, int* status) {
+static int sse_post(int port, const char* path, const char* hdr, const char* body, int* status) {
     int fd = connect_to(port);
-    char req[1024], b[4096];
-    snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n", path, hdr ? hdr : "");
+    char req[2048], b[4096];
+    if (body) snprintf(req, sizeof(req), "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\n"
+                                         "Connection: close\r\n\r\n%s", path, hdr ? hdr : "", (int)strlen(body), body);
+    else snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n%sConnection: close\r\n\r\n", path, hdr ? hdr : "");
     send(fd, req, strlen(req), 0);
     size_t n = 0;
     *status = 0;
@@ -755,6 +757,7 @@ static int sse_open(int port, const char* path, const char* hdr, int* status) {
     if (*status != 200) { close(fd); return -1; }
     return fd;
 }
+static int sse_open(int port, const char* path, const char* hdr, int* status) { return sse_post(port, path, hdr, NULL, status); }
 
 // legge dal flusso finché compare needle (true) o passano ms; out = quanto letto
 static bool sse_wait(int fd, const char* needle, int ms, char* out, size_t on) {
@@ -875,6 +878,36 @@ int main(void) {
         CHECK(r.status == 200 && strstr(r.body, "SegVaultLive") && strstr(r.body, "sv-removing"), "live.js: %d", r.status);
         resp_free(&r);
         r = query(port, "{\"sql\":\"DROP TABLE t.lv; DROP TABLE t.lk; DROP TABLE t.nokey\"}");
+        resp_free(&r);
+    }
+    {   // RT1: query reattiva. La pagina riceve il risultato e di nuovo solo quando cambia
+        r = query(port, "{\"sql\":\"USE t; CREATE TABLE rq (id INT PRIMARY KEY, room INT, msg VARCHAR(20)); INSERT INTO rq VALUES (1,1,'a'),(2,2,'b')\"}");
+        CHECK(resp_ok(&r), "rq: %s", r.body);
+        resp_free(&r);
+        int st;
+        char got[8192];
+        int fd = sse_post(port, "/api/v1/live", NULL,
+                          "{\"database\":\"t\",\"sql\":\"SELECT id, msg FROM rq WHERE room = ? ORDER BY id\",\"params\":[1],\"rows\":\"objects\"}", &st);
+        CHECK(fd >= 0, "live query opens: %d", st);
+        CHECK(sse_wait(fd, "\n\n", 3000, got, sizeof(got)) && strstr(got, "event: result\ndata: {\"ok\":true") &&
+              strstr(got, "\"msg\":\"a\"") && !strstr(got, "\"b\""), "first result: %s", got);
+        r = query(port, "{\"database\":\"t\",\"sql\":\"INSERT INTO rq VALUES (3,1,'c')\"}");
+        resp_free(&r);
+        CHECK(sse_wait(fd, "\"msg\":\"c\"", 3000, got, sizeof(got)) && strstr(got, "\"msg\":\"a\""), "new row in the result: %s", got);
+        r = query(port, "{\"database\":\"t\",\"sql\":\"INSERT INTO rq VALUES (4,2,'d'); INSERT INTO conc VALUES (901, 1)\"}");
+        resp_free(&r);
+        CHECK(!sse_wait(fd, "event: result", 700, got, sizeof(got)), "same result is not sent again: %s", got);
+        r = query(port, "{\"database\":\"t\",\"sql\":\"DELETE FROM rq WHERE id = 1\"}");
+        resp_free(&r);
+        CHECK(sse_wait(fd, "\n\n", 3000, got, sizeof(got)) && strstr(got, "\"msg\":\"c\"") && !strstr(got, "\"msg\":\"a\""),
+              "deleted row leaves the result: %s", got);
+        close(fd);
+        fd = sse_post(port, "/api/v1/live", NULL, "{\"database\":\"t\",\"sql\":\"DELETE FROM rq\"}", &st);
+        CHECK(fd < 0 && st == 400, "a live query must be a read: %d", st);
+        fd = sse_post(port, "/api/v1/live", NULL, "{\"database\":\"t\",\"sql\":\"SELECT 1; DELETE FROM rq\"}", &st);
+        CHECK(fd < 0 && st == 400, "no write after the read: %d", st);
+        r = query(port, "{\"sql\":\"SELECT COUNT(*) FROM t.rq; DROP TABLE t.rq; DELETE FROM t.conc WHERE id = 901\"}");
+        CHECK(resp_ok(&r) && strstr(r.body, "[[3]]"), "rq untouched: %s", r.body);
         resp_free(&r);
     }
 
@@ -1459,6 +1492,18 @@ int main(void) {
             if (lfd >= 0) close(lfd);
             lfd = sse_open(port3, "/api/v1/live?tables=t.p", NULL, &lst);
             CHECK(lfd < 0 && lst == 401, "live needs a login: %d", lst);
+            // RT1: la query reattiva gira con i permessi dell'utente
+            char lg[8192];
+            const char* AH = "Authorization: Basic YW5uYTphbm5hLXBhc3M=\r\n";
+            lfd = sse_post(port3, "/api/v1/live", AH, "{\"database\":\"t\",\"sql\":\"SELECT * FROM conc\"}", &lst);
+            CHECK(lfd >= 0 && sse_wait(lfd, "\n\n", 3000, lg, sizeof(lg)) && strstr(lg, "\"ok\":false") &&
+                  strstr(lg, "Access denied") && !strstr(lg, "\"rows\""), "live query without SELECT: %d %s", lst, lg);
+            if (lfd >= 0) close(lfd);
+            lfd = sse_post(port3, "/api/v1/live", AH, "{\"database\":\"t\",\"sql\":\"SELECT COUNT(*) FROM p\"}", &lst);
+            CHECK(lfd >= 0 && sse_wait(lfd, "\n\n", 3000, lg, sizeof(lg)) && strstr(lg, "[[3]]"), "live query with SELECT: %d %s", lst, lg);
+            if (lfd >= 0) close(lfd);
+            lfd = sse_post(port3, "/api/v1/live", NULL, "{\"database\":\"t\",\"sql\":\"SELECT COUNT(*) FROM p\"}", &lst);
+            CHECK(lfd < 0 && lst == 401, "live query needs a login: %d", lst);
         }
         {   // P3.11: con 64 voci, 64 login sbagliati con nomi inventati facevano uscire dalla tabella l'utente bloccato
             // e il suo conto ripartiva da zero (tentativi senza attesa all'infinito)

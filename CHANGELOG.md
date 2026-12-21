@@ -8,6 +8,9 @@
   `replica.pos` dopo ogni transazione, la connessione riprova da 1 a 60 s. Il sorgente SegVault manda un Rotate quando
   cambia file del binlog (prima, dopo un riavvio, una replica restava sul file vecchio). Guida e limiti in
   `docs/replication.md`; prova in `tests/replica.sh`.
+- Query reattive (RT1): `POST /api/v1/live` con il corpo di `/query` (solo letture) manda `event: result` con la
+  risposta subito e di nuovo quando il risultato cambia, dopo un `COMMIT` su una tabella nominata nella query (al più
+  ogni 100 ms). In `live.js`, `SegVaultLive.query(sql, {params, rows, onResult})`. README, "Siti in tempo reale".
 
 ## 2.1.1 — 2026-12-21
 

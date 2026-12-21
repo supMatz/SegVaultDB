@@ -9,6 +9,7 @@
 #define LIVE_TABLES 16
 static atomic_int g_live_sse;
 typedef struct { char db[SV_MAX_NAME_LEN], t[SV_MAX_NAME_LEN]; } LiveWant;
+static void live_query_events(SvServer* s, Request* rq, Response* rs);
 
 static const char* live_denied(const char* user, const LiveWant* w, int n) {
     static _Thread_local char m[2 * SV_MAX_NAME_LEN + 8];
@@ -18,7 +19,8 @@ static const char* live_denied(const char* user, const LiveWant* w, int n) {
 }
 
 void live_events(SvServer* s, Request* rq, Response* rs) {
-    if (strcmp(rq->method, "GET")) { json_error(rs, 405, "use GET"); return; }
+    if (!strcmp(rq->method, "POST")) { live_query_events(s, rq, rs); return; }
+    if (strcmp(rq->method, "GET")) { json_error(rs, 405, "use GET (tables) or POST (a query)"); return; }
     char q[LIVE_TABLES * 2 * SV_MAX_NAME_LEN];
     LiveWant w[LIVE_TABLES] = {0};
     int nw = 0;
@@ -98,6 +100,111 @@ void live_events(SvServer* s, Request* rq, Response* rs) {
     atomic_fetch_sub(&g_live_sse, 1);
 }
 
+// RT1, query reattive: POST /live con il corpo di /query (solo SELECT). Manda subito event: result con la risposta
+// di /query, poi di nuovo ogni volta che il risultato cambia: dopo un COMMIT su una tabella nominata nella query (al
+// più ogni LIVE_RERUN_MS), dopo un reset e dopo GRANT/REVOKE. Un risultato uguale al precedente non si rimanda
+#define LIVE_RERUN_MS 100
+#define LIVE_WORDS 64
+// le parole della query che possono essere nomi di tabella (anche dentro stringhe e commenti: al più una lettura in più).
+// shortcut: una vista o una funzione che legge altre tabelle non fa ripartire la query; se servirà, espandere le viste
+static int live_words(const char* q, char w[][SV_MAX_NAME_LEN], int max) {
+    int n = 0;
+    for (const char* p = q; *p && n < max;) {
+        if (!isalnum((unsigned char)*p) && *p != '_' && *p != '$') { p++; continue; }
+        const char* a = p;
+        while (isalnum((unsigned char)*p) || *p == '_' || *p == '$') p++;
+        size_t len = (size_t)(p - a);
+        if (len >= SV_MAX_NAME_LEN || isdigit((unsigned char)*a)) continue;
+        int k = 0;
+        while (k < n && (strncasecmp(w[k], a, len) || w[k][len])) k++;
+        if (k == n) { memcpy(w[n], a, len); w[n++][len] = '\0'; }
+    }
+    return n;
+}
+
+// la risposta senza i valori di "time_ms" (cambiano a ogni giro): due risultati uguali danno la stessa stringa
+static char* live_strip_times(const char* b, size_t n) {
+    if (!b) return NULL;
+    char* o = malloc(n + 1);
+    if (!o) return NULL;
+    size_t k = 0;
+    for (size_t i = 0; i < n;) {
+        if (n - i > 10 && !memcmp(b + i, "\"time_ms\":", 10) && (i == 0 || b[i - 1] != '\\')) {
+            for (i += 10; i < n && (isdigit((unsigned char)b[i]) || b[i] == '.' || b[i] == '-' || b[i] == 'e'); i++) {}
+            continue;
+        }
+        o[k++] = b[i++];
+    }
+    o[k] = '\0';
+    return o;
+}
+
+static void live_query_events(SvServer* s, Request* rq, Response* rs) {
+    char dbname[128] = "";
+    bool objects = false;
+    char* script = live_query_prepare(s, rq, rs, dbname, sizeof(dbname), &objects);
+    if (!script) return;
+    char (*w)[SV_MAX_NAME_LEN] = malloc(sizeof(*w) * LIVE_WORDS);
+    if (!w) { free(script); json_error(rs, 500, "out of memory"); return; }
+    int nw = live_words(script, w, LIVE_WORDS);
+    if (atomic_fetch_add(&g_live_sse, 1) >= LIVE_SSE_MAX) {
+        atomic_fetch_sub(&g_live_sse, 1);
+        free(w);
+        free(script);
+        json_error(rs, 503, "too many live streams");
+        return;
+    }
+    static const char H[] = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+                            "X-Accel-Buffering: no\r\nConnection: close\r\n\r\nretry: 2000\n\n";
+    rs->status = 200;
+    rs->close = true;
+    rs->streamed = true;
+    one_line(rs->detail, sizeof(rs->detail), script);
+    bl_live_listen(+1);
+    uint64_t from = bl_live_seq();
+    unsigned long uv = auth_users_version();
+    bool ok = send_all(rq->fd, H, sizeof(H) - 1), dirty = true;
+    double ping = now_ms(), last = 0;
+    char* prev = NULL;                                  // l'ultimo risultato mandato, senza i "time_ms"
+    BlLive ev[64];
+    while (ok && !s->stop) {
+        int n = bl_live_read(&from, ev, 64);
+        if (n < 0) dirty = true;
+        for (int i = 0; i < n && !dirty; i++)
+            for (int k = 0; k < nw && !dirty; k++) dirty = !strcasecmp(ev[i].table, w[k]);
+        if (n == 64) continue;                          // ce ne sono altri: niente attesa
+        if (auth_users_version() != uv) { uv = auth_users_version(); dirty = true; }
+        if (dirty && now_ms() - last >= LIVE_RERUN_MS) {
+            dirty = false;
+            last = now_ms();
+            Response out = { 0 };
+            snprintf(out.client, sizeof(out.client), "%s", rs->client);
+            live_query_run(s, &out, script, dbname, objects, rq->user);
+            char* key = out.body.oom ? NULL : live_strip_times(out.body.data, out.body.len);
+            if (key && (!prev || strcmp(prev, key))) {
+                ok = send_all(rq->fd, "event: result\ndata: ", 20) && send_all(rq->fd, out.body.data, out.body.len) &&
+                     send_all(rq->fd, "\n\n", 2);
+                ping = now_ms();
+                free(prev);
+                prev = key;
+                key = NULL;
+            }
+            free(key);
+            free(out.body.data);
+        } else if (now_ms() - ping > 25000) {
+            ok = send_all(rq->fd, ": ping\n\n", 8);
+            ping = now_ms();
+        }
+        SvPoll pf = { rq->fd, 1, 0 };                   // il browser ha chiuso: basta
+        if (ok && sv_poll(&pf, 1, dirty ? 20 : 100) > 0) break;
+    }
+    bl_live_listen(-1);
+    atomic_fetch_sub(&g_live_sse, 1);
+    free(prev);
+    free(w);
+    free(script);
+}
+
 // lo script per le pagine (README, "Siti in tempo reale"): <script src="/api/v1/live.js">
 const char LIVE_JS[] =
     "// SegVault live (N1): le pagine sentono le righe cambiate da altri client. Uso: README, Siti in tempo reale\n"
@@ -133,32 +240,26 @@ const char LIVE_JS[] =
     "    });\n"
     "    return out;\n"
     "  }\n"
-    "  function subscribe(tables, opt) {\n"
-    "    opt = opt || {};\n"
-    "    css();\n"
-    "    var stop = false, ctl = null, wait = 1000, again = false, h = {};\n"
-    "    if (opt.auth) h.Authorization = opt.auth;\n"
-    "    function tell(ev) { if (opt.onChange) try { opt.onChange(ev); } catch (e) { console.error(e); } }\n"
-    "    function handle(type, data) {\n"
-    "      if (type === 'rows') {\n"
-    "        var list;\n"
-    "        try { list = JSON.parse(data); } catch (e) { return; }\n"
-    "        list.forEach(function (ev) {\n"
-    "          if (ev.op === 'D') rows(ev.table, ev.key).forEach(remove);\n"
-    "          tell(ev);\n"
-    "        });\n"
-    "      } else if (type === 'reset') tell({ op: 'reset' });\n"
-    "      else if (type === 'revoked') { stop = true; if (opt.onError) opt.onError(403); }\n"
-    "    }\n"
+    "  // una connessione SSE che si riapre da sola (1 s, poi il doppio fino a 30 s). handle(type, data) per ogni evento\n"
+    "  function stream(path, init, opt, handle, reopened) {\n"
+    "    var st = { stop: false }, ctl = null, wait = 1000, again = false;\n"
+    "    init.headers = init.headers || {};\n"
+    "    if (opt.auth) init.headers.Authorization = opt.auth;\n"
+    "    init.cache = 'no-store';\n"
     "    function connect() {\n"
-    "      if (stop) return;\n"
+    "      if (st.stop) return;\n"
     "      ctl = new AbortController();\n"
-    "      fetch(base + '/live?tables=' + encodeURIComponent(tables.join(',')), { headers: h, signal: ctl.signal, cache: 'no-store' })\n"
+    "      init.signal = ctl.signal;\n"
+    "      fetch(base + path, init)\n"
     "        .then(function (r) {\n"
-    "          if (r.status === 400 || r.status === 401 || r.status === 403) { stop = true; if (opt.onError) opt.onError(r.status); return; }\n"
+    "          if (r.status === 400 || r.status === 401 || r.status === 403) {\n"
+    "            st.stop = true;\n"
+    "            if (opt.onError) r.text().then(function (t) { opt.onError(r.status, t); }, function () { opt.onError(r.status); });\n"
+    "            return;\n"
+    "          }\n"
     "          if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);\n"
     "          wait = 1000;\n"
-    "          if (again) tell({ op: 'reset' });\n"
+    "          if (again && reopened) reopened();\n"
     "          again = true;\n"
     "          var rd = r.body.getReader(), dec = new TextDecoder(), buf = '';\n"
     "          return rd.read().then(function pump(x) {\n"
@@ -178,15 +279,48 @@ const char LIVE_JS[] =
     "        })\n"
     "        .catch(function () {})\n"
     "        .then(function () {\n"
-    "          if (stop) return;\n"
+    "          if (st.stop) return;\n"
     "          setTimeout(connect, wait);\n"
     "          wait = Math.min(wait * 2, 30000);\n"
     "        });\n"
     "    }\n"
     "    connect();\n"
-    "    return { close: function () { stop = true; if (ctl) ctl.abort(); } };\n"
+    "    return { close: function () { st.stop = true; if (ctl) ctl.abort(); } };\n"
     "  }\n"
-    "  window.SegVaultLive = { subscribe: subscribe, remove: remove };\n"
+    "  function subscribe(tables, opt) {\n"
+    "    opt = opt || {};\n"
+    "    css();\n"
+    "    function tell(ev) { if (opt.onChange) try { opt.onChange(ev); } catch (e) { console.error(e); } }\n"
+    "    var s = stream('/live?tables=' + encodeURIComponent(tables.join(',')), {}, opt, function (type, data) {\n"
+    "      if (type === 'rows') {\n"
+    "        var list;\n"
+    "        try { list = JSON.parse(data); } catch (e) { return; }\n"
+    "        list.forEach(function (ev) {\n"
+    "          if (ev.op === 'D') rows(ev.table, ev.key).forEach(remove);\n"
+    "          tell(ev);\n"
+    "        });\n"
+    "      } else if (type === 'reset') tell({ op: 'reset' });\n"
+    "      else if (type === 'revoked') { s.close(); if (opt.onError) opt.onError(403); }\n"
+    "    }, function () { tell({ op: 'reset' }); });\n"
+    "    return { close: s.close };\n"
+    "  }\n"
+    "  // RT1: query(sql, {database, params, rows: 'objects', auth, onResult, onError}). onResult riceve la risposta di\n"
+    "  // /query ({ok, results:[{columns, rows, row_count}]}) subito e poi a ogni cambiamento del risultato\n"
+    "  function query(sql, opt) {\n"
+    "    opt = opt || {};\n"
+    "    var body = { sql: sql };\n"
+    "    ['database', 'params', 'rows'].forEach(function (k) { if (opt[k] !== undefined) body[k] = opt[k]; });\n"
+    "    var s = stream('/live', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, opt,\n"
+    "      function (type, data) {\n"
+    "        if (type === 'revoked') { s.close(); if (opt.onError) opt.onError(403); return; }\n"
+    "        if (type !== 'result' || !opt.onResult) return;\n"
+    "        var res;\n"
+    "        try { res = JSON.parse(data); } catch (e) { return; }\n"
+    "        try { opt.onResult(res); } catch (e) { console.error(e); }\n"
+    "      });\n"
+    "    return { close: s.close };\n"
+    "  }\n"
+    "  window.SegVaultLive = { subscribe: subscribe, query: query, remove: remove };\n"
     "})();\n"
 ;
 const size_t LIVE_JS_LEN = sizeof(LIVE_JS) - 1;

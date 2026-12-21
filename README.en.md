@@ -21,7 +21,8 @@ a million rows, one writer completes 19 197 short transactions in 2 s instead of
 
 **Not released yet**: `--replica-of HOST[:PORT]` makes a server an asynchronous replica of a SegVault, MySQL or
 MariaDB source (row binlog), with its position kept across restarts. See [docs/replication.md](docs/replication.md)
-(Italian).
+(Italian). Reactive queries: `POST /api/v1/live` with a `/query` body (reads only), or `SegVaultLive.query(sql, {...})`
+in `live.js`, sends the result at once and again whenever it changes.
 
 **New in 2.1.1**: deb, rpm, Scoop, winget and AUR packages, the `ghcr.io/supmatz/segvault` image for Docker, Podman
 and Kubernetes, `/api/v1/healthz` and `/api/v1/readyz` probes, `--verify-backup`, and a MySQL-format slow query log.

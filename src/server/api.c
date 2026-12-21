@@ -1038,3 +1038,40 @@ void handle_catalog(SvServer* s, const char* user, const char* rest, Response* r
     mx_unlock(&s->exec_mx);
 }
 
+
+// RT1, query reattive: POST /api/v1/live con il corpo di /query (sql, database, params, rows). Controlla che siano
+// solo letture e restituisce lo script con i parametri (lo libera chi chiama); NULL = errore già scritto in rs
+char* live_query_prepare(SvServer* s, Request* rq, Response* rs, char* dbname, size_t dbn, bool* objects) {
+    JsonVal* root = NULL;
+    const char* sql = NULL;
+    const JsonVal* params = NULL;
+    char cursor[64];
+    bool want_tx = false;
+    JsonOpts jo = { .s = s, .user = rq->user };
+    char* script = NULL;
+    if (read_query_request(s, rq, rs, &root, &sql, dbname, dbn, &params, &want_tx, &jo, cursor, sizeof(cursor))) {
+        char err[512];
+        if (cursor[0] || jo.max_rows || want_tx) json_error(rs, 400, "a live query takes no cursor, max_rows or transaction: use LIMIT");
+        else if (!(script = bind_params(sql, params, err, sizeof(err)))) json_error(rs, 400, "%s", err);
+        else {
+            SqlRange rg[8];
+            int n = sql_split(script, (int)strlen(script), rg, 8);
+            if (n >= 8 || !reads_only(script, rg, n)) {
+                free(script);
+                script = NULL;
+                json_error(rs, 400, "a live query must be a SELECT (or WITH ... SELECT)");
+            }
+        }
+        *objects = jo.objects;
+    }
+    json_free(root);
+    return script;
+}
+
+// esegue la query reattiva come /query; la risposta JSON in out->body (status 200 o 400)
+void live_query_run(SvServer* s, Response* out, const char* script, const char* dbname, bool objects, const char* user) {
+    JsonOpts jo = { .objects = objects, .s = s, .user = user };
+    char* copy = strdup(script);
+    if (!copy) { json_error(out, 500, "out of memory"); return; }
+    run_script(s, out, copy, script, dbname, false, &jo, user, NULL);   // libera copy
+}

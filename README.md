@@ -1527,6 +1527,32 @@ GRANT SELECT ON shop.prodotto TO lettore;
 GRANT SELECT ON shop.ordine TO lettore;
 ```
 
+**Query reattive.** Invece di ricaricare a mano dopo ogni evento, la pagina può iscriversi a una `SELECT` e
+ricevere il risultato già aggiornato: subito all'apertura, poi ogni volta che cambia.
+
+```html
+<script src="/api/v1/live.js"></script>
+<script>
+  const chat = SegVaultLive.query('SELECT id, autore, testo FROM chat.messaggio WHERE stanza = ? ORDER BY id', {
+    params: [3], rows: 'objects', auth: 'Basic ' + btoa('lettore:password-del-lettore'),
+    onResult(r) {                  // la stessa risposta di /api/v1/query
+      if (!r.ok) return console.warn(r.error.message);
+      disegna(r.results[0].rows);  // [{ id: 1, autore: 'anna', testo: 'ciao' }, ...]
+    },
+    onError(status, testo) { console.warn(status, testo); }   // 400 (non è una SELECT), 401, 403
+  });
+  // chat.close() smette di ascoltare
+</script>
+```
+
+Il corpo è quello di `/api/v1/query` (`sql`, `database`, `params`, `rows`) mandato con `POST /api/v1/live`, senza
+`cursor`, `max_rows` o `transaction` (per limitare le righe usa `LIMIT`). Il server accetta solo letture (`SELECT` o
+`WITH … SELECT`, anche più di una separate da `;`) e le esegue con i permessi dell'utente, come `/query`. Rilancia la
+query dopo ogni `COMMIT` su una tabella nominata nel testo, al più una volta ogni 100 ms, e manda `event: result`
+solo se il risultato è diverso dal precedente. Limiti: una vista o una funzione che legge altre tabelle non fa
+ripartire la query (nomina le tabelle nella query o segui la vista con `subscribe`); `CREATE`/`ALTER`/`DROP` non la
+fanno ripartire; i flussi contano nei 32 dello stesso server.
+
 **Cosa non risolve.** Il tempo reale restringe la finestra dei conflitti, ma non la chiude. Due "elimina" premuti
 nello stesso istante su due PC arrivano comunque entrambi al server. Il secondo `DELETE` trova 0 righe e non genera
 eventi: il sito deve controllare le righe toccate (`affected_rows` / `rowCount()`) e mostrare "già eliminato"

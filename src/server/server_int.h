@@ -359,6 +359,8 @@ TlsCtx* sv_tls_ctx(SvServer* s, char* err, size_t errsz);   // contesto TLS, cre
 bool basic_login(SvServer* s, const char* b64, const char* client, char* user, size_t un, double* wait);
 void mail_events(SvServer* s, Request* rq, Response* rs);
 void live_events(SvServer* s, Request* rq, Response* rs);   // live.c
+char* live_query_prepare(SvServer* s, Request* rq, Response* rs, char* dbname, size_t dbn, bool* objects);   // api.c
+void live_query_run(SvServer* s, Response* out, const char* script, const char* dbname, bool objects, const char* user);
 extern const char LIVE_JS[];
 extern const size_t LIVE_JS_LEN;
 bool is_loopback_host(const char* h);

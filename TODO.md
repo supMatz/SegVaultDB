@@ -185,7 +185,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [x] **PD5. Fault injection sul WAL** (o Jepsen), risultati pubblicati come prova di affidabilità. Fatto: `docs/reliability.md`; nuovo scenario 7d con scritture riordinate e strappate (FULL e NORMAL).
 
 **Tempo reale (sopra N1)**
-- [ ] **RT1. Query reattive**: la pagina si iscrive a `SELECT … WHERE …` e riceve il risultato aggiornato
+- [x] **RT1. Query reattive**: la pagina si iscrive a `SELECT … WHERE …` e riceve il risultato aggiornato
       (solo questo: niente funzioni server, RLS, cache offline o tipi generati).
 
 **Didattica (Basi di Dati 1 e 2)**

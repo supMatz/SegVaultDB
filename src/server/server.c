@@ -467,7 +467,8 @@ static void route(SvServer* s, Request* rq, Response* rs) {
             { "GET", "/endpoints?database=DB", "saved endpoints; /endpoints/NAME runs one" },
             { "POST", "/sessions", "a session with transactions and cursors" },
             { "POST", "/admin-link", "one-time link to the admin pages (this computer)" },
-            { "GET", "/live?tables=DB.T,...", "server-sent events when rows change; /live.js for pages" } };
+            { "GET", "/live?tables=DB.T,...", "server-sent events when rows change; /live.js for pages" },
+            { "POST", "/live", "a SELECT (body as /query) re-sent as event: result whenever its result changes" } };
         rs->status = 200;
         rs->extra_headers = "Cache-Control: no-store\r\n";
         jb_lit(&rs->body, "{\"ok\":true,\"server\":\"SegVault\",\"version\":\"" SV_VERSION_STR "\",\"endpoints\":[");
