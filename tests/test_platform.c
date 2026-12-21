@@ -210,8 +210,37 @@ static void test_error_wrap(PlatformWindow* w) {
     CHECK(wrap_len(w, "short\nnext", 500) == 5, "newline ends the line");
 }
 
+// Q3: un nodo tiene il suo id (l'oggetto del lettore) quando ne compare un altro prima di lui o ne sparisce uno
+static void ax_frame(const char** names, int n) {
+    for (int k = 0; k < n; k++) platform_a11y_node(NULL, names[k][0] == '#' ? A11Y_LABEL : A11Y_BUTTON, names[k], NULL,
+                                                   (Rect){0, k * 20, 50, 20}, !strcmp(names[k], "B") ? A11Y_FOCUSED : 0);
+    ax_swap();
+}
+
+static int ax_id_of(const char* name) {
+    for (int k = 0; k < g_axf.pub.count; k++) if (!strcmp(ax_str(&g_axf.pub, g_axf.pub.n[k].name), name)) return g_axf.pub.n[k].id;
+    return -1;
+}
+
+static void test_a11y_ids(void) {
+    g_axf.on = true;
+    ax_frame((const char*[]){ "A", "#x", "B" }, 3);
+    int a = ax_id_of("A"), b = ax_id_of("B"), x = ax_id_of("#x");
+    CHECK(a > 0 && b > 0 && x > 0 && a != b && b != x && g_axf.focus == b, "ids %d %d %d, focus %d", a, x, b, g_axf.focus);
+    ax_frame((const char*[]){ "#new", "A", "B" }, 3);           // una etichetta prima, #x sparita
+    int nw = ax_id_of("#new");
+    CHECK(ax_id_of("A") == a && ax_id_of("B") == b, "ids moved: A %d->%d, B %d->%d", a, ax_id_of("A"), b, ax_id_of("B"));
+    CHECK(nw > 0 && nw != a && nw != b && nw != x, "new node id %d", nw);
+    CHECK(!ax_node(x) && ax_node(b) && !strcmp(ax_str(&g_axf.pub, ax_node(b)->name), "B"), "lookup by id");
+    CHECK(ax_index(b) == 2 && ax_obj(2) == b && g_axf.focus == b, "index of B %d, focus %d", ax_index(b), g_axf.focus);
+    ax_frame((const char*[]){ "B", "A" }, 2);                   // ordine cambiato: uno dei due resta, l'altro è nuovo
+    CHECK((ax_id_of("B") == b) != (ax_id_of("A") == a), "swap: A %d B %d", ax_id_of("A"), ax_id_of("B"));
+    g_axf.on = false;
+}
+
 int main(void) {
     test_folder_dialog();
+    test_a11y_ids();
     Display* probe = XOpenDisplay(NULL);
     if (!probe) { printf("test_platform: no X display, %d passed, %d failed\n", g_pass, g_fail); return g_fail ? 1 : 0; }
     XCloseDisplay(probe);

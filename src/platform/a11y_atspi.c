@@ -106,7 +106,7 @@ static int ax_obj_of(const char* path) {                 // -2 = sconosciuto
     if (strncmp(path, ATSPI_PFX, pl)) return -2;
     char* end;
     long v = strtol(path + pl, &end, 10);
-    if (*end || v < 1 || v > g_axf.pub.count + 1) return -2;
+    if (*end || v < 1 || v > INT_MAX || (v > 1 && !ax_node((int)v - 1))) return -2;
     return (int)v - 1;
 }
 
@@ -283,17 +283,17 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
     } else if (!strcmp(iface, "org.a11y.atspi.Accessible")) {
         int nchild = obj < 0 ? 1 : obj == 0 ? g_axf.pub.count : 0;
         if (!strcmp(mem, "GetChildAtIndex") && ax_arg_i(m, 0, &i0)) {
-            if (i0 >= 0 && i0 < nchild) ax_ref_obj(&it, obj < 0 ? 0 : i0 + 1);
+            if (i0 >= 0 && i0 < nchild) ax_ref_obj(&it, obj < 0 ? 0 : ax_obj(i0));
             else ax_ref(&it, g_ax.bus, "/org/a11y/atspi/null");
             return r;
         }
         if (!strcmp(mem, "GetChildren")) {
             p_dbus_message_iter_open_container(&it, 'a', "(so)", &a);
-            for (int k = 0; k < nchild; k++) ax_ref_obj(&a, obj < 0 ? 0 : k + 1);
+            for (int k = 0; k < nchild; k++) ax_ref_obj(&a, obj < 0 ? 0 : ax_obj(k));
             p_dbus_message_iter_close_container(&it, &a);
             return r;
         }
-        if (!strcmp(mem, "GetIndexInParent")) { i0 = obj <= 0 ? 0 : obj - 1; ax_put(&it, 'i', &i0); return r; }
+        if (!strcmp(mem, "GetIndexInParent")) { i0 = obj <= 0 ? 0 : ax_index(obj); ax_put(&it, 'i', &i0); return r; }
         if (!strcmp(mem, "GetRole")) { uint32_t u = ax_role(obj); ax_put(&it, 'u', &u); return r; }
         if (!strcmp(mem, "GetRoleName") || !strcmp(mem, "GetLocalizedRoleName")) { ax_puts(&it, ax_role_name(ax_role(obj))); return r; }
         if (!strcmp(mem, "GetState")) { ax_state(&it, obj); return r; }
@@ -334,9 +334,9 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
             bool in = i0 >= e.x && i0 < e.x + e.w && i1 >= e.y && i1 < e.y + e.h;
             if (mem[0] == 'C') { dbus_bool_t b = in; ax_put(&it, 'b', &b); return r; }
             int hit = -1;                                  // l'ultimo disegnato è quello in primo piano
-            for (int k = g_axf.pub.count; in && obj == 0 && k >= 1 && hit < 0; k--) {
-                Rect q = ax_extents(win, k, (uint32_t)c);
-                if (i0 >= q.x && i0 < q.x + q.w && i1 >= q.y && i1 < q.y + q.h) hit = k;
+            for (int k = g_axf.pub.count - 1; in && obj == 0 && k >= 0 && hit < 0; k--) {
+                Rect q = ax_extents(win, ax_obj(k), (uint32_t)c);
+                if (i0 >= q.x && i0 < q.x + q.w && i1 >= q.y && i1 < q.y + q.h) hit = ax_obj(k);
             }
             if (hit >= 0) ax_ref_obj(&it, hit); else ax_ref(&it, g_ax.bus, "/org/a11y/atspi/null");
             return r;

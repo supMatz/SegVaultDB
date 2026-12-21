@@ -2,16 +2,19 @@
 // Incluso dal ponte della piattaforma (stessa unità di compilazione di xlib.c / win32.c).
 // Durante il disegno i widget dichiarano i nodi (platform_a11y_node; ogni testo disegnato fuori da un
 // nodo è un'etichetta); a platform_present l'elenco costruito diventa quello servito (ax_swap).
-// Un nodo k del fotogramma servito è l'oggetto k + 1; 0 è la finestra.
+// Ogni nodo ha un id (l'oggetto per il lettore; 0 è la finestra) che resta lo stesso da un fotogramma all'altro
+// finché il nodo c'è ancora (stesso ruolo e nome, nello stesso ordine): un riferimento tenuto dal lettore non
+// passa a un altro nodo quando ne compare uno prima.
 
-typedef struct { A11yRole role; int flags; Rect r; uint32_t name, text; } A11yNode;   // name/text: offset in chars
+typedef struct { A11yRole role; int flags; Rect r; uint32_t name, text; int id; } A11yNode;   // name/text: offset in chars
 typedef struct { A11yNode* n; int count, cap; char* chars; uint32_t used, chars_cap; } A11yFrame;
 
 static struct {
     bool      on;                   // un lettore di schermo può chiedere: altrimenti non si raccoglie nulla
     A11yFrame build, pub;           // fotogramma in costruzione / servito
     bool      open;                 // un nodo è già arrivato dopo l'ultimo present
-    int       focus;                // nodo con il fuoco servito (-1)
+    int       focus;                // id del nodo con il fuoco servito (-1)
+    int       next_id;              // ultimo id dato
     sEvent    queue[8];             // clic chiesti dal lettore
     int       qhead, qtail;
 } g_axf = { .focus = -1 };
@@ -50,7 +53,7 @@ static void ax_add(A11yRole role, const char* name, int name_len, const char* te
     }
     // shortcut: testo di un editor limitato a 64 KB per fotogramma, copiato a ogni disegno
     int tl = text ? (int)strnlen(text, 65536) : 0;
-    f->n[f->count++] = (A11yNode){ role, flags, r, ax_chars(f, name, name_len), text ? ax_chars(f, text, tl) : UINT32_MAX };
+    f->n[f->count++] = (A11yNode){ role, flags, r, ax_chars(f, name, name_len), text ? ax_chars(f, text, tl) : UINT32_MAX, 0 };
 }
 
 void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags) {
@@ -75,7 +78,32 @@ static void ax_label(const char* s, int len, Rect r, Rect view) {
     ax_add(A11Y_LABEL, s, len, NULL, r, 0);
 }
 
-static const A11yNode* ax_node(int obj) { return obj >= 1 && obj <= g_axf.pub.count ? &g_axf.pub.n[obj - 1] : NULL; }
+// posizione nel fotogramma servito del nodo con id obj (-1 se non c'è più)
+static int ax_index(int obj) {
+    if (obj < 1) return -1;
+    for (int k = 0; k < g_axf.pub.count; k++) if (g_axf.pub.n[k].id == obj) return k;
+    return -1;
+}
+
+static const A11yNode* ax_node(int obj) { int k = ax_index(obj); return k < 0 ? NULL : &g_axf.pub.n[k]; }
+
+// id del nodo k del fotogramma servito
+static int ax_obj(int k) { return g_axf.pub.n[k].id; }
+
+// dà gli id al fotogramma nuovo: un nodo con lo stesso ruolo e nome di uno del fotogramma vecchio, più avanti
+// dell'ultimo ritrovato, ne tiene l'id; gli altri ne prendono uno nuovo
+static void ax_ids(A11yFrame* nf, const A11yFrame* of) {
+    int j = 0;
+    for (int k = 0; k < nf->count; k++) {
+        A11yNode* n = &nf->n[k];
+        n->id = 0;
+        for (int i = j; i < of->count && i < j + 64; i++)   // shortcut: cerca solo 64 nodi avanti, basta per i fotogrammi veri
+            if (of->n[i].role == n->role && !strcmp(ax_str(of, of->n[i].name), ax_str(nf, n->name))) {
+                n->id = of->n[i].id; j = i + 1; break;
+            }
+        if (!n->id) { if (++g_axf.next_id <= 0) g_axf.next_id = 1; n->id = g_axf.next_id; }
+    }
+}
 
 // il lettore preme un nodo: un clic sintetico al suo centro, servito da platform_poll_event
 static void ax_click(int obj) {
@@ -109,8 +137,9 @@ static bool ax_swap(void) {
     if (!g_axf.open) { g_axf.build.count = 0; g_axf.build.used = 0; }
     A11yFrame t = g_axf.pub; g_axf.pub = g_axf.build; g_axf.build = t;
     g_axf.open = false;
+    ax_ids(&g_axf.pub, &g_axf.build);
     int focus = -1;
-    for (int k = 0; k < g_axf.pub.count; k++) if (g_axf.pub.n[k].flags & A11Y_FOCUSED) focus = k + 1;
+    for (int k = 0; k < g_axf.pub.count; k++) if (g_axf.pub.n[k].flags & A11Y_FOCUSED) focus = g_axf.pub.n[k].id;
     if (focus == g_axf.focus) return false;
     g_axf.focus = focus;
     return focus > 0;

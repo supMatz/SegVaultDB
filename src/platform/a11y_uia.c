@@ -14,7 +14,7 @@ typedef struct {
     IInvokeProvider                 i;
     IValueProvider                  v;
     LONG ref;
-    int  idx;                       // 0 = finestra, k = nodo k - 1 del fotogramma servito
+    int  idx;                       // 0 = finestra, altrimenti l'id del nodo (a11y_frame.c)
 } AxProv;
 
 #define AXP(p, m) ((AxProv*)((char*)(p) - offsetof(AxProv, m)))
@@ -154,11 +154,11 @@ static HRESULT STDMETHODCALLTYPE f_navigate(IRawElementProviderFragment* t, enum
     AxProv* p = AXP(t, f);
     *ret = NULL;
     if (ax_stale(p)) return UIA_E_ELEMENTNOTAVAILABLE;
-    int k = p->idx, count = g_axf.pub.count, to = -1;
-    if (k == 0) { if (count && d == NavigateDirection_FirstChild) to = 1; else if (count && d == NavigateDirection_LastChild) to = count; }
+    int k = ax_index(p->idx), count = g_axf.pub.count, to = -1;
+    if (p->idx == 0) { if (count && d == NavigateDirection_FirstChild) to = ax_obj(0); else if (count && d == NavigateDirection_LastChild) to = ax_obj(count - 1); }
     else if (d == NavigateDirection_Parent) to = 0;
-    else if (d == NavigateDirection_NextSibling && k < count) to = k + 1;
-    else if (d == NavigateDirection_PreviousSibling && k > 1) to = k - 1;
+    else if (d == NavigateDirection_NextSibling && k + 1 < count) to = ax_obj(k + 1);
+    else if (d == NavigateDirection_PreviousSibling && k > 0) to = ax_obj(k - 1);
     if (to >= 0) *ret = ax_frag(to);
     return S_OK;
 }
@@ -215,7 +215,7 @@ static HRESULT STDMETHODCALLTYPE r_from_point(IRawElementProviderFragmentRoot* t
     int lx = UNSC(g_win, pt.x), ly = UNSC(g_win, pt.y);
     for (int k = g_axf.pub.count - 1; k >= 0; k--) {     // l'ultimo disegnato è quello sopra
         Rect r = g_axf.pub.n[k].r;
-        if (lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h) { *ret = ax_frag(k + 1); break; }
+        if (lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h) { *ret = ax_frag(ax_obj(k)); break; }
     }
     return S_OK;
 }

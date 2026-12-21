@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Lettori di schermo (Linux e Windows): un pulsante o campo tiene lo stesso oggetto accessibile da un fotogramma
+  all'altro anche quando un'etichetta compare o sparisce prima di lui, invece di diventare il nodo vicino; il fuoco
+  non viene più annunciato di nuovo solo perché un nodo si è spostato.
 - I lettori di schermo leggono in italiano anche i pulsanti a icona «Conferma» e «Aggiorna» (prima in inglese);
   `tests/i18n_lint.py` controlla anche l'elenco dei nomi delle icone.
 - `GROUP BY` su un join di due tabelle legge a blocchi e a passate come il join semplice, verso il client e nelle
