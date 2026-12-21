@@ -14,7 +14,7 @@ I client pronti sono in [`clients/`](../clients/).
 riga di comando). Aprire la pagina del server non lo avvia: si accende con *Start server* (pulsante o
 menu *Server*), con `segvault --server` o `--tray`, o dall'icona nell'area di notifica. Il pannello del server mostra gli indirizzi da copiare, le statistiche, le
 opzioni (porta, rete locale, token, CORS, limite di tempo: una modifica riavvia il server) e il
-registro delle richieste in tempo reale. *Open SQL editor* ferma il server e torna all'editor;
+registro delle richieste in tempo reale. Il selettore *● Server | Database* nella barra dei menu torna all'editor (il server resta acceso);
 *File › Start API server…* fa il contrario (non con una query in corso o una transazione aperta,
 perché server ed editor usano lo stesso motore). Il token è salvato in `server.token` nella
 cartella dati.

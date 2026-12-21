@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- I nomi dei temi (Sky, Violet, Graphite, Forest, Daylight, chiaro/scuro) si traducono con la lingua dell'app.
+- L'icona dei database (Designer e albero) e il logo di SegVault prendono il colore d'accento del tema.
+- Un solo selettore *● Server | Database* nella barra dei menu, nelle due schermate, passa dal server
+  all'editor e viceversa: sostituisce il bottone *Open SQL editor* e la pillola *● Server :8484*.
+
 ## 2.1.0 — 2026-12-21
 
 - Narrator e UI Automation su Windows leggono quale scheda è selezionata: le schede offrono il pattern SelectionItem

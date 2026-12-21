@@ -187,7 +187,7 @@ void set_theme(AppWindow* app, int index, bool announce) {
     refresh_widget_colors(app);
     if (announce) {
         char msg[96];
-        snprintf(msg, sizeof(msg), tr("Theme: %s"), theme_get(index)->name);
+        snprintf(msg, sizeof(msg), tr("Theme: %s"), tr(theme_get(index)->name));
         set_status(app, STATUS_INFO, msg, "Ctrl+Shift+T next theme");
     }
 }
@@ -215,10 +215,10 @@ static void draw_theme_menu(AppWindow* app) {
         if (i == app->theme_hover) platform_fill_rect_rounded(win, row, TH_ELEVATED_HOVER, 6);
         draw_theme_swatch(win, t, row.x + 18, row.y + row.h / 2, 8);
         bool cur = i == theme_current();
-        platform_a11y_node(win, A11Y_MENU_ITEM, t->name, NULL, row, cur ? A11Y_SELECTED : 0);
-        platform_draw_text_ex(win, t->name, -1, (Point){row.x + 36, ui_text_y(win, row, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI)},
+        platform_a11y_node(win, A11Y_MENU_ITEM, tr(t->name), NULL, row, cur ? A11Y_SELECTED : 0);
+        platform_draw_text_ex(win, tr(t->name), -1, (Point){row.x + 36, ui_text_y(win, row, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI)},
                               TH_TEXT, TH_FONT_UI, cur ? FONT_UI_BOLD : FONT_UI);
-        const char* kind = t->light ? "light" : "dark";
+        const char* kind = tr(t->light ? "light" : "dark");
         int kw = platform_measure_text_ex(win, kind, -1, TH_FONT_SMALL, FONT_UI);
         platform_draw_text_ex(win, kind, -1, (Point){row.x + row.w - 34 - kw, ui_text_y(win, row, TH_FONT_SMALL, FONT_UI)},
                               TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
@@ -233,12 +233,12 @@ static int draw_theme_button(AppWindow* app, int x_right) {
     int pw = theme_pill_w(app);
     Rect b = {x_right - pw, MENUBAR_H + TOOLBAR_H / 2 - 15, pw, 30};
     app->theme_btn = b;
-    platform_a11y_node(win, A11Y_BUTTON, t->name, NULL, b, 0);
+    platform_a11y_node(win, A11Y_BUTTON, tr(t->name), NULL, b, 0);
     bool hover = rect_has(b, app->mouse_x, app->mouse_y) || app->theme_menu_open;
     ui_round_box(win, b, hover ? TH_ELEVATED_HOVER : TH_ELEVATED, TH_BORDER_STRONG, 15);
     draw_theme_swatch(win, t, b.x + 17, b.y + 15, 7);
     if (app->compact < 2)
-        platform_draw_text_ex(win, t->name, -1, (Point){b.x + 32, ui_text_y(win, b, TH_FONT_UI, FONT_UI)}, TH_TEXT, TH_FONT_UI, FONT_UI);
+        platform_draw_text_ex(win, tr(t->name), -1, (Point){b.x + 32, ui_text_y(win, b, TH_FONT_UI, FONT_UI)}, TH_TEXT, TH_FONT_UI, FONT_UI);
     ui_icon_chevron(win, b.x + b.w - 15, b.y + 15, 9, app->theme_menu_open ? CHEVRON_UP : CHEVRON_DOWN, TH_TEXT_MUTED);
     return b.x;
 }

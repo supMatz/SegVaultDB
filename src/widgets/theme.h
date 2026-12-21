@@ -181,5 +181,6 @@ void ui_icon_key     (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_refresh (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_trash   (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_logo    (PlatformWindow* win, int cx, int cy, int s);
+void theme_tint_logo (const uint32_t* src, uint32_t* dst, int n, Color accent);
 
 #endif

@@ -297,10 +297,9 @@ All'avvio SegVault chiede come usarlo:
 ```
 
 `1` / `2` (o frecce e `Enter`) scelgono; *Remember my choice* salva la scelta in Settings › Server ›
-*At startup open*. Da riga di comando `--editor` e `--server` saltano la domanda. Editor e server non
-sono attivi insieme, perché usano lo stesso motore con un solo stato di sessione: *File › Start API
-server…* passa al server (non con una query in corso o una transazione aperta), *Open SQL editor*
-lo ferma e torna all'editor.
+*At startup open*. Da riga di comando `--editor` e `--server` saltano la domanda. Il selettore
+*● Server | Database* a destra nella barra dei menu, uguale nelle due schermate, passa dall'una
+all'altra; il pallino è verde quando il server è acceso, che resta acceso anche nell'editor.
 
 ### Editor SQL
 
@@ -510,7 +509,7 @@ delle richieste al posto dei risultati.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ ◆ SegVault v2.1.0 [■ Stop server F5] [Copy address]  ● Running · port 8484 [Open SQL editor]│
+│ ◆ SegVault v2.1.0 [■ Stop server F5] [Copy address]  ● Running · port 8484 [● Server|Database]│
 ├────────────────┬─────────────────────────────────────────────────────┤
 │ SERVER         │ SITES REQUESTS MONITOR ● 4 requests · up 1m   All Web PHP API MySQL Mail │
 │ ADDRESS        │ time     service client    method path / query     status ms │
@@ -576,12 +575,12 @@ delle richieste al posto dei risultati.
 - **Area di notifica:** con il server acceso, chiudere la finestra lascia SegVault nell'area di
   notifica (icona verde; su Windows con il menu Apri / Siti e servizi / Avvia-Ferma / Esci);
   *Start with the computer* lo avvia all'accesso, nascosto, con il server acceso.
-- **Editor e server insieme:** *Open SQL editor* non ferma il server; l'indicatore *● Server :8484*
-  nella barra dei menu riporta al pannello.
+- **Editor e server insieme:** il selettore *● Server | Database* nella barra dei menu passa
+  dall'editor al pannello e viceversa senza fermare il server.
 
 ### Temi
 
-5 temi, dalla pillola nella toolbar (anche con `↑`/`↓` e `Enter`), da `Ctrl+Shift+T` o da Settings. Il colore d'accento si può cambiare per tutti i temi.
+5 temi, dalla pillola nella toolbar (anche con `↑`/`↓` e `Enter`), da `Ctrl+Shift+T` o da Settings. Il colore d'accento si può cambiare per tutti i temi; l'icona dei database e il logo prendono il colore del tema.
 
 | Tema | Tipo | Accento |
 |---|---|---|

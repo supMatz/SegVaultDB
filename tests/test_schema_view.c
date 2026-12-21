@@ -180,6 +180,22 @@ int main(void) {
     printf("  frame without platform polygons: %.2f ms, %ld rects\n", ms, fill);
     CHECK(fill < 60000, "a frame without platform polygons stays under 60k rects (%ld; before the fix 238k)", fill);
 
+    // l'icona dei database (Designer, albero) e il logo seguono l'accento del tema
+    theme_set_accent(true, (Color){245, 120, 20, 255});
+    CHECK(TH_ICON_DB.r == 245 && TH_ICON_DB.g == 120 && TH_ICON_DB.b == 20, "db icon follows a custom accent");
+    theme_set_accent(false, (Color){0, 0, 0, 255});
+    for (int i = 0; i < theme_count(); i++) {
+        theme_apply(i);
+        CHECK(!memcmp(&TH_ICON_DB, &TH_ACCENT, sizeof(Color)), "db icon = accent in theme %s", theme_get(i)->name);
+    }
+    uint32_t src[2] = { 0xff38bdf8u, 0x80c0c0c0u }, out[2];       // il blu del logo e un argento semitrasparente
+    theme_tint_logo(src, out, 2, (Color){56, 189, 248, 255});
+    CHECK(out[0] == src[0] && out[1] == src[1], "Sky accent leaves the logo as it is (%08x)", out[0]);
+    theme_tint_logo(src, out, 2, (Color){245, 120, 20, 255});
+    int r = out[0] >> 16 & 255, b = out[0] & 255;
+    CHECK(r > 200 && b < 80 && (out[0] >> 24) == 0xff, "orange accent turns the blue orange (%08x)", out[0]);
+    CHECK(out[1] == src[1], "silver and alpha stay (%08x)", out[1]);
+
     schema_view_destroy(v);
     db_shutdown();
     if (system("rm -rf sv_view_test")) {}

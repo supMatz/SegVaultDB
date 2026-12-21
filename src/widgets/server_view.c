@@ -172,7 +172,7 @@ enum {
     HIT_TIME_PLUS, HIT_COPY_EXAMPLE, HIT_CLEAR_LOG, HIT_OPEN_SITE, HIT_CLEAR_WEB, HIT_BROWSE_WEB, HIT_USERS_OFF, HIT_USERS_ON, HIT_TAB_REQ, HIT_TAB_MON, HIT_MYSQL_OFF, HIT_MYSQL_ON, HIT_COPY_MYSQL, HIT_PHP_OFF, HIT_PHP_ON, HIT_MAIL_OFF, HIT_MAIL_ON, HIT_OPEN_MAIL, HIT_OPEN_DASH, HIT_HTTPS_OFF, HIT_HTTPS_ON, HIT_TRUST_CA, HIT_OPEN_HTTPS, HIT_EDIT_PHPINI, HIT_LF0, HIT_LF1, HIT_LF2, HIT_LF3, HIT_LF4, HIT_LF5, HIT_AUTO_OFF, HIT_AUTO_ON, HIT_USE_PORT, HIT_STOP_OTHER, HIT_TAB_SITES, HIT_CLEAR_SITE, HIT_MAIL0, HIT_MAIL_LAST = HIT_MAIL0 + 4, HIT_GROUP0, HIT_GROUP_LAST = HIT_GROUP0 + SP_SIDE_GROUPS - 1, HIT_COUNT
 };
 
-enum { ACT_NONE, ACT_TOGGLE, ACT_EDITOR, ACT_COPY, ACT_ADMIN };
+enum { ACT_NONE, ACT_TOGGLE, ACT_COPY, ACT_ADMIN };
 
 #define MON_SECS 120             // secondi mostrati nei grafici
 
@@ -213,7 +213,6 @@ struct ServerPanel {
     Button*         btn_toggle;      // Start / Stop (F5)
     Button*         btn_copy;        // Copy address
     Button*         btn_admin;       // Admin pages (cruscotto, posta: un link monouso che lascia il cookie di sessione)
-    Button*         btn_editor;      // Open SQL editor
     int             pending;         // azione chiesta da un pulsante (ACT_*)
     Rect            hit[HIT_COUNT];
     int             mx, my;
@@ -257,7 +256,6 @@ struct ServerPanel {
 };
 
 static void on_toggle(void* ud) { ((ServerPanel*)ud)->pending = ACT_TOGGLE; }
-static void on_editor(void* ud) { ((ServerPanel*)ud)->pending = ACT_EDITOR; }
 static void on_copy(void* ud)   { ((ServerPanel*)ud)->pending = ACT_COPY; }
 static void on_admin(void* ud)  { ((ServerPanel*)ud)->pending = ACT_ADMIN; }
 
@@ -277,7 +275,6 @@ ServerPanel* server_panel_create(PlatformWindow* win) {
     p->btn_toggle = button_create(0, 0, 0, 0, "Start server", on_toggle, p);
     p->btn_copy   = button_create(0, 0, 0, 0, "Copy address", on_copy, p);
     p->btn_admin  = button_create(0, 0, 0, 0, "Admin pages", on_admin, p);
-    p->btn_editor = button_create(0, 0, 0, 0, "Open SQL editor", on_editor, p);
     if (p->btn_toggle) button_set_hint(p->btn_toggle, "F5");
     p->flash_hit = -1;
     p->sites_view = sites_view_create(win);
@@ -745,7 +742,6 @@ void server_panel_destroy(ServerPanel* p) {
     if (p->btn_toggle) widget_destroy((Widget*)p->btn_toggle);
     if (p->btn_copy) widget_destroy((Widget*)p->btn_copy);
     if (p->btn_admin) widget_destroy((Widget*)p->btn_admin);
-    if (p->btn_editor) widget_destroy((Widget*)p->btn_editor);
     if (p->web_edit) widget_destroy((Widget*)p->web_edit);
     sites_view_destroy(p->sites_view);
     panel_sites_free(p);
@@ -973,7 +969,6 @@ static void draw_toolbar(ServerPanel* p, int W) {
     // cambio di tema (prima "Copy address" e "Open SQL editor" restavano neri nel tema chiaro)
     if (p->btn_copy) button_set_style(p->btn_copy, p->btn_copy->style);
     if (p->btn_admin) button_set_style(p->btn_admin, p->btn_admin->style);
-    if (p->btn_editor) button_set_style(p->btn_editor, p->btn_editor->style);
     Button* t = p->btn_toggle;
     if (t) {
         button_set_label(t, running ? "Stop server" : "Start server");
@@ -1001,15 +996,8 @@ static void draw_toolbar(ServerPanel* p, int W) {
         x += w;
     }
 
-    // a destra: Open SQL editor e la pillola dello stato (come quella del database)
+    // a destra: la pillola dello stato (come quella del database); Server/Database sta nella barra dei menu
     int right = W - 16;
-    if (p->btn_editor) {
-        int w = button_preferred_width(p->btn_editor, win);
-        right -= w;
-        p->btn_editor->base.bounds = (Rect){right, cy - 16, w, 32};
-        widget_draw((Widget*)p->btn_editor, win);
-        right -= 10;
-    }
     char st[96];
     if (running) snprintf(st, sizeof(st), tr("%s \xc2\xb7 port %d"), tr(p->stats.busy ? "Busy" : "Running"), g_settings.server_port);
     else snprintf(st, sizeof(st), "%s", tr(p->error[0] ? tr("Not running") : "Stopped"));
@@ -2044,15 +2032,14 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
         }
     }
     LineEdit* pe = p->port_edit;
-    Widget* btns[4] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_editor, (Widget*)p->btn_admin };
+    Widget* btns[3] = { (Widget*)p->btn_toggle, (Widget*)p->btn_copy, (Widget*)p->btn_admin };
 
     // pulsanti della toolbar (stesso widget dell'editor: hover, pressione, click al rilascio)
     if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) {
         p->pending = ACT_NONE;
-        for (int i = 0; i < 4; i++) if (btns[i]) widget_handle_event(btns[i], evt);
+        for (int i = 0; i < 3; i++) if (btns[i]) widget_handle_event(btns[i], evt);
         int act = p->pending;
         p->pending = ACT_NONE;
-        if (act == ACT_EDITOR) return VIEW_OPEN_EDITOR;
         if (act == ACT_TOGGLE) { toggle(p); return VIEW_REDRAW; }
         if (act == ACT_COPY && p->srv) { copy_text(p, HIT_COPY_URL, p->url); return VIEW_REDRAW; }
         if (act == ACT_ADMIN && p->srv) { open_admin(p, HIT_OPEN_DASH, NULL); return VIEW_REDRAW; }

@@ -1108,35 +1108,45 @@ void draw_menubar(AppWindow* app) {
                               open ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI);
         x += t.w + 2;
     }
-    app->server_pill = (Rect){0, 0, 0, 0};
+    // a destra: passaggio Server / Database, uguale in entrambe le modalità (il server resta acceso)
+    int right = W - 12;
+    {
+        const char* lbl[2] = { tr("Server"), tr("Database") };
+        int fs = TH_FONT_SMALL + 1, h = MENUBAR_H - 8, w[2];
+        for (int i = 0; i < 2; i++) w[i] = platform_measure_text_ex(win, lbl[i], -1, fs, FONT_UI_BOLD) + (i == 0 ? 34 : 22);
+        Rect all = { right - w[0] - w[1], 4, w[0] + w[1], h };
+        app->mode_tabs[0] = app->mode_tabs[1] = (Rect){0, 0, 0, 0};
+        if (all.x > x + 20) {
+            ui_round_box(win, all, TH_ELEVATED, TH_BORDER, h / 2);
+            int tx = all.x;
+            for (int i = 0; i < 2; i++) {
+                Rect r = { tx, all.y, w[i], h };
+                bool on = (app->mode == APP_MODE_SERVER) == (i == 0), hov = rect_has(r, app->mouse_x, app->mouse_y);
+                if (on) platform_fill_rect_rounded(win, (Rect){r.x + 2, r.y + 2, r.w - 4, r.h - 4}, TH_ACCENT_SOFT, (h - 4) / 2);
+                else if (hov) platform_fill_rect_rounded(win, (Rect){r.x + 2, r.y + 2, r.w - 4, r.h - 4}, TH_HOVER, (h - 4) / 2);
+                int lx = r.x + 11;
+                if (i == 0) {
+                    ui_circle(win, r.x + 14, r.y + h / 2, 4, server_panel_running(app->server) ? TH_SUCCESS : TH_TEXT_FAINT);
+                    lx = r.x + 23;
+                }
+                platform_a11y_node(win, A11Y_TAB, lbl[i], NULL, r, on ? A11Y_SELECTED : 0);
+                platform_draw_text_ex(win, lbl[i], -1, (Point){lx, ui_text_y(win, r, fs, FONT_UI_BOLD)},
+                                      on ? TH_ACCENT_TEXT : TH_TEXT_MUTED, fs, FONT_UI_BOLD);
+                app->mode_tabs[i] = r;
+                tx += w[i];
+            }
+            right = all.x - 14;
+        }
+    }
     if (app->mode == APP_MODE_SERVER) return;      // il pannello server mostra già stato e indirizzi
-    // a destra: file aperto e modifiche non salvate
+    // file aperto e modifiche non salvate
     char name[300];
     snprintf(name, sizeof(name), "%.200s%s", app->file_path[0] ? base_name(app->file_path) : "untitled.sql",
              app->modified ? "  \xe2\x97\x8f" : "");
     int nw = platform_measure_text_ex(win, name, -1, TH_FONT_SMALL + 1, FONT_UI);
-    int right = W - 16;
-    if (right - nw > x + 20) {
+    if (right - nw > x + 20)
         platform_draw_text_ex(win, name, -1, (Point){right - nw, ui_text_y(win, (Rect){0, 0, 0, MENUBAR_H}, TH_FONT_SMALL + 1, FONT_UI)},
                               TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
-        right -= nw + 14;
-    }
-    // il server continua a girare mentre si lavora nell'editor: indicatore cliccabile
-    app->server_pill = (Rect){0, 0, 0, 0};
-    if (server_panel_running(app->server)) {
-        char lbl[48];
-        snprintf(lbl, sizeof(lbl), "Server :%d", g_settings.server_port);
-        int lw = platform_measure_text_ex(win, lbl, -1, TH_FONT_SMALL + 1, FONT_UI_BOLD);
-        Rect pill = { right - (lw + 30), 4, lw + 30, MENUBAR_H - 8 };
-        if (pill.x > x + 20) {
-            bool hov = rect_has(pill, app->mouse_x, app->mouse_y);
-            ui_round_box(win, pill, hov ? TH_ELEVATED_HOVER : TH_ELEVATED, TH_BORDER, pill.h / 2);
-            ui_circle(win, pill.x + 12, pill.y + pill.h / 2, 4, TH_SUCCESS);
-            platform_draw_text_ex(win, lbl, -1, (Point){pill.x + 22, ui_text_y(win, pill, TH_FONT_SMALL + 1, FONT_UI_BOLD)},
-                                  TH_TEXT, TH_FONT_SMALL + 1, FONT_UI_BOLD);
-            app->server_pill = pill;
-        }
-    }
 }
 
 // ── azioni ───────────────────────────────────────────────────────
@@ -1996,16 +2006,19 @@ static bool menubar_handle_event(AppWindow* app, sEvent* evt) {
     }
     if (evt->type != EVT_MOUSE_DOWN && evt->type != EVT_MOUSE_MOVE) return false;
     if (evt->mouse_y >= MENUBAR_H) return false;
-    if (evt->type == EVT_MOUSE_DOWN && app->menu_open < 0 && app->mode != APP_MODE_SERVER && rect_has(app->server_pill, evt->mouse_x, evt->mouse_y)) {
-        app_window_set_mode(app, APP_MODE_SERVER);          // la pagina del server (che resta acceso)
-        return true;
-    }
+    for (int i = 0; i < 2 && evt->type == EVT_MOUSE_DOWN && app->menu_open < 0; i++)
+        if (rect_has(app->mode_tabs[i], evt->mouse_x, evt->mouse_y)) {
+            AppMode m = i == 0 ? APP_MODE_SERVER : APP_MODE_EDITOR;
+            if (app->mode != m) app_window_set_mode(app, m);   // il server resta acceso
+            return true;
+        }
     int hit = -1;
     for (int i = 0; i < MENU_COUNT; i++) if (rect_has(app->menu_rects[i], evt->mouse_x, evt->mouse_y)) hit = i;
     if (evt->type == EVT_MOUSE_MOVE) {
         app->mouse_x = evt->mouse_x;
         app->mouse_y = evt->mouse_y;
-        platform_set_cursor(app->win, hit >= 0 ? CURSOR_HAND : CURSOR_ARROW);
+        bool on_mode = rect_has(app->mode_tabs[0], evt->mouse_x, evt->mouse_y) || rect_has(app->mode_tabs[1], evt->mouse_x, evt->mouse_y);
+        platform_set_cursor(app->win, hit >= 0 || on_mode ? CURSOR_HAND : CURSOR_ARROW);
         if (hit >= 0 && app->menu_open >= 0 && hit != app->menu_open) menu_open_at(app, hit);   // scorre tra i menu
         return true;
     }
@@ -2087,7 +2100,7 @@ int db_pill_text_w(AppWindow* app) {
 int theme_pill_w(AppWindow* app) {
     if (app->compact >= 2) return 44;   // solo campione + freccia
     const Theme* t = theme_get(theme_current());
-    return platform_measure_text_ex(app->win, t->name, -1, TH_FONT_UI, FONT_UI) + 58;
+    return platform_measure_text_ex(app->win, tr(t->name), -1, TH_FONT_UI, FONT_UI) + 58;
 }
 
 // spazio occupato a destra (tema, transazione, database) con il livello corrente

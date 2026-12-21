@@ -354,8 +354,47 @@ void ui_icon_key(PlatformWindow* win, int cx, int cy, int s, Color c) {
     ui_line(win, cx + s * 0.30f, (float)cy, cx + s * 0.30f, cy + s * 0.20f, 1.6f, c);
 }
 
+static float hue_of(float r, float g, float b, float* sat, float* val) {
+    float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b)), d = mx - mn, h = 0;
+    *val = mx;
+    *sat = mx > 0 ? d / mx : 0;
+    if (d > 0) {
+        if (mx == r)      h = fmodf((g - b) / d, 6.0f);
+        else if (mx == g) h = (b - r) / d + 2;
+        else              h = (r - g) / d + 4;
+        h *= 60;
+        if (h < 0) h += 360;
+    }
+    return h;
+}
+
+#define LOGO_HUE 199.0f   // tonalità del cilindro di segvaultDB-icon.png (il blu del tema Sky)
+
+// il logo nel colore dell'accento: ruota la tonalità dei pixel colorati, lascia com'è l'argento
+void theme_tint_logo(const uint32_t* src, uint32_t* dst, int n, Color accent) {
+    float s0, v0, shift = hue_of(accent.r, accent.g, accent.b, &s0, &v0) - LOGO_HUE;
+    for (int i = 0; i < n; i++) {
+        uint32_t p = src[i];
+        float r = (p >> 16 & 255) / 255.0f, g = (p >> 8 & 255) / 255.0f, b = (p & 255) / 255.0f, sat, val;
+        float h = hue_of(r, g, b, &sat, &val);
+        if (sat < 0.15f || s0 < 0.15f || fabsf(shift) < 3) { dst[i] = p; continue; }   // 3°: il blu di Sky resta quello del PNG
+        h = fmodf(h + shift + 720, 360) / 60;
+        float c = val * sat, x = c * (1 - fabsf(fmodf(h, 2) - 1)), m = val - c, rr, gg, bb;
+        switch ((int)h % 6) {
+            case 0:  rr = c; gg = x; bb = 0; break;
+            case 1:  rr = x; gg = c; bb = 0; break;
+            case 2:  rr = 0; gg = c; bb = x; break;
+            case 3:  rr = 0; gg = x; bb = c; break;
+            case 4:  rr = x; gg = 0; bb = c; break;
+            default: rr = c; gg = 0; bb = x; break;
+        }
+        dst[i] = (p & 0xff000000u) | (uint32_t)lroundf((rr + m) * 255) << 16 |
+                 (uint32_t)lroundf((gg + m) * 255) << 8 | (uint32_t)lroundf((bb + m) * 255);
+    }
+}
+
 // il logo di SegVault (assets/images/segvaultDB-icon.png): la misura di APP_ICON più piccola
-// che copre i pixel fisici, scalata in un quadrato s x s
+// che copre i pixel fisici, scalata in un quadrato s x s e tinta con l'accento del tema
 void ui_icon_logo(PlatformWindow* win, int cx, int cy, int s) {
     int need = (int)(s * platform_ui_scale(win) + 0.5f);
     const unsigned int* best = APP_ICON;
@@ -363,7 +402,17 @@ void ui_icon_logo(PlatformWindow* win, int cx, int cy, int s) {
         best = p;
         if ((int)p[0] >= need) break;
     }
-    platform_draw_bitmap(win, (Rect){cx - s / 2, cy - s / 2, s, s}, best + 2, (int)best[0], (int)best[1]);
+    static const unsigned int* c_src;          // una sola copia tinta, rifatta se cambiano misura o accento
+    static Color c_acc;
+    static uint32_t* c_px;
+    Color a = TH_ACCENT;
+    int n = (int)(best[0] * best[1]);
+    if (c_src != best || memcmp(&c_acc, &a, sizeof a) != 0) {
+        uint32_t* px = realloc(c_px, (size_t)n * sizeof *px);
+        if (px) { c_px = px; theme_tint_logo(best + 2, px, n, a); c_src = best; c_acc = a; }
+    }
+    const uint32_t* pix = c_src == best && c_px ? c_px : best + 2;
+    platform_draw_bitmap(win, (Rect){cx - s / 2, cy - s / 2, s, s}, pix, (int)best[0], (int)best[1]);
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -426,7 +475,6 @@ static const Theme THEMES[] = {
         .gutter_active = RGB(170, 184, 205),
         .scroll_thumb = RGB(48, 60, 80),
         .scroll_thumb_hover = RGB(84, 100, 128),
-        .icon_db = RGB(56, 189, 248),
         .icon_table = RGB(52, 211, 153),
         .icon_view = RGB(251, 191, 36),
         .icon_proc = RGB(165, 180, 252),
@@ -485,7 +533,6 @@ static const Theme THEMES[] = {
         .gutter_active = RGB(170, 178, 205),
         .scroll_thumb = RGB(58, 64, 86),
         .scroll_thumb_hover = RGB(96, 104, 136),
-        .icon_db = RGB(76, 194, 255),
         .icon_table = RGB(61, 214, 140),
         .icon_view = RGB(255, 181, 71),
         .icon_proc = RGB(199, 146, 255),
@@ -544,7 +591,6 @@ static const Theme THEMES[] = {
         .gutter_active = RGB(190, 190, 196),
         .scroll_thumb = RGB(60, 60, 66),
         .scroll_thumb_hover = RGB(100, 100, 108),
-        .icon_db = RGB(96, 165, 250),
         .icon_table = RGB(74, 222, 128),
         .icon_view = RGB(245, 166, 35),
         .icon_proc = RGB(216, 180, 254),
@@ -603,7 +649,6 @@ static const Theme THEMES[] = {
         .gutter_active = RGB(176, 200, 186),
         .scroll_thumb = RGB(48, 66, 58),
         .scroll_thumb_hover = RGB(86, 110, 98),
-        .icon_db = RGB(103, 232, 249),
         .icon_table = RGB(52, 211, 153),
         .icon_view = RGB(251, 191, 36),
         .icon_proc = RGB(190, 242, 100),
@@ -662,7 +707,6 @@ static const Theme THEMES[] = {
         .gutter_active = RGB(51, 65, 85),
         .scroll_thumb = RGB(203, 211, 222),
         .scroll_thumb_hover = RGB(148, 163, 184),
-        .icon_db = RGB(2, 132, 199),
         .icon_table = RGB(22, 163, 74),
         .icon_view = RGB(202, 138, 4),
         .icon_proc = RGB(124, 58, 237),
@@ -712,6 +756,7 @@ void theme_apply(int index) {
     g_theme_index = index;
     g_theme = THEMES[index];
     if (g_accent_custom) apply_accent(&g_theme, g_accent_base);
+    g_theme.icon_db = g_theme.accent;     // l'icona dei database segue il colore del tema
 }
 
 void theme_set_accent(bool custom, Color base) {
