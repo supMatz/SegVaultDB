@@ -78,8 +78,10 @@ static bool ident_in_text(const char* text, const char* name) {
 // cmsg riceve l'errore di conversione
 // chiavi PRIMARY / UNIQUE ricontrollate durante un cambio di tipo (definite dopo StrMap e tuple_key)
 
+// mr (se non NULL): riceve gli indici in memoria della tabella rifatti sulle righe nuove (P7), o NULL
 static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, const int* map, const char* def,
-                                int conv, char* cmsg, size_t cmsgn, uint32_t* out_root, uint32_t* out_pages) {
+                                int conv, char* cmsg, size_t cmsgn, uint32_t* out_root, uint32_t* out_pages,
+                                const char* db, MiRebuild** mr) {
     uint32_t root;
     if (new_root_page(ctx, &root) != SV_OK) return "Cannot allocate a page";
     HeapFile* nh = heap_open(ctx->bp, root, 1);
@@ -93,6 +95,7 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
     // l'ALTER riusciva e lasciava doppioni nella chiave primaria (AUD-1)
     KeyChecks* kc = conv >= 0 && !fail ? keychecks_new(ns, conv) : NULL;
     if (conv >= 0 && !fail && !kc) fail = "Out of memory";
+    MiRebuild* rb = mr && !fail ? mi_rebuild_begin(ctx, db, ts, ns, map) : NULL;
     for (uint32_t r = 0; !fail && (t = heap_scan_next(scan, &rid)) != NULL; r++) {
         if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (righe nuove fuori dal catalogo) (P7)
         Tuple* nt = tuple_create(ns->num_columns);
@@ -118,6 +121,7 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
         if (fail) { tuple_free(nt); tuple_free(t); break; }
         RID nr;
         if (heap_insert(nh, nt, ns, &nr) != SV_OK) fail = "Cannot write the new rows (disk full?)";
+        else if (rb) mi_rebuild_add(&rb, ns, nt, nr);
         tuple_free(nt);
         tuple_free(t);
     }
@@ -126,7 +130,8 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
     if (nh) { *out_root = nh->root_page_id; *out_pages = nh->num_pages; }
     free(nh);
     free(oh);
-    if (fail) heap_cache_forget(ctx->bp, root);
+    if (fail) { heap_cache_forget(ctx->bp, root); mi_rebuild_free(rb); rb = NULL; }
+    if (mr) *mr = rb;
     return fail;
 }
 
@@ -137,7 +142,7 @@ const char* executor_rebuild_table(ExecCtx* ctx, TableSchema* ts, uint32_t* out_
     if (!map) return "Out of memory";
     for (int i = 0; i < ts->num_columns; i++) map[i] = i;
     char msg[300] = "";
-    const char* f = rewrite_rows(ctx, ts, ts, map, "", -1, msg, sizeof(msg), out_root, out_pages);
+    const char* f = rewrite_rows(ctx, ts, ts, map, "", -1, msg, sizeof(msg), out_root, out_pages, NULL, NULL);
     free(map);
     return f;
 }
@@ -298,12 +303,14 @@ static QueryResult* alter_column_attr(ExecCtx* ctx, Database* db, TableSchema* t
     for (int k = 0; k < ns->num_constraints; k++)
         for (int q = 0; q < ns->constraints[k].ncols; q++) ns->constraints[k].cols[q] = old2new[ns->constraints[k].cols[q]];
     uint32_t root = 0, pages = 0, old_root = ts->root_page_id;
-    const char* fail = rewrite_rows(ctx, ts, ns, map, NULL, pos, msg, sizeof(msg), &root, &pages);
+    MiRebuild* mr = NULL;
+    const char* fail = rewrite_rows(ctx, ts, ns, map, NULL, pos, msg, sizeof(msg), &root, &pages, db->name, &mr);
     if (!fail) {
         ns->root_page_id = root;
         ns->num_pages = pages;
         schema_assign(ts, ns);
         mi_invalidate_table(db->name, ts->name);
+        mi_rebuild_publish(mr);
         heap_cache_forget(ctx->bp, old_root);
         bp_flush_all(ctx->bp);                                     // le righe nuove su disco prima del catalogo
     }
@@ -478,7 +485,8 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
         }
     }
     uint32_t root = 0, pages = 0;
-    if (!fail) fail = rewrite_rows(ctx, ts, ns, map, def, -1, msg, sizeof(msg), &root, &pages);
+    MiRebuild* mr = NULL;
+    if (!fail) fail = rewrite_rows(ctx, ts, ns, map, def, -1, msg, sizeof(msg), &root, &pages, db->name, &mr);
     if (!fail) {
         uint32_t old_root = ts->root_page_id;
         ns->root_page_id = root;
@@ -492,7 +500,9 @@ static QueryResult* alter_column(ExecCtx* ctx, Database* db, TableSchema* ts, AS
             heap_cache_forget(ctx->bp, root);
             schema_assign(ts, backup);                             // le pagine di prima sono intatte
             mi_invalidate_table(db->name, ts->name);
+            mi_rebuild_free(mr);
         } else {
+            mi_rebuild_publish(mr);
             heap_cache_forget(ctx->bp, old_root);
             bp_flush_all(ctx->bp);                                 // le righe nuove su disco prima del catalogo
         }

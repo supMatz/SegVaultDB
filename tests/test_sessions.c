@@ -913,6 +913,15 @@ static void long_write_test(void) {
     CHECK(alt && alt2 && num("SELECT SUM(w) + SUM(x) + SUM(y) FROM t") == 30000 * 12, "ALTER during reads: rows copied");
     CHECK(ya > 0 && ra > 0, "the ALTER let readers of another table in (%llu yields, %ld reads)", ya, ra);
     CHECK(yb == 0, "an ALTER with more operations does not (%llu yields)", yb);
+    // P7: l'ALTER costruisce gli indici in memoria mentre copia: la prima lettura dopo non rilegge la tabella
+    CHECK(num("SELECT v FROM t WHERE id = 7") == 1 && mi_peek("lw", "t", "id") != NULL, "primary key index before ALTER");
+    bool alt3 = ok("ALTER TABLE t ADD COLUMN z INT DEFAULT 6");
+    struct MemIndex* pk = mi_peek("lw", "t", "id");
+    CHECK(alt3 && pk != NULL, "ALTER rebuilt the primary key index while copying");
+    CHECK(num("SELECT z FROM t WHERE id = 29999") == 6 && num("SELECT COUNT(*) FROM t WHERE id = 30001") == 0 &&
+          mi_peek("lw", "t", "id") == pk && num("SELECT w + x + y + z FROM t WHERE id = 1") == 18, "lookups right after the ALTER use it");
+    CHECK(ok("ALTER TABLE t DROP COLUMN s") && mi_peek("lw", "t", "id") != NULL && num("SELECT z FROM t WHERE id = 3") == 6,
+          "DROP COLUMN keeps it too");
 }
 
 // P1.23: corsie di scrittura. 8 thread, ognuno con la sua sessione e la sua tabella, UPDATE di una riga in

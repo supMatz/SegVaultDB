@@ -760,6 +760,11 @@ MemIndex* mi_get(ExecCtx* ctx, const char* db, TableSchema* ts, int ci);
 MemIndex* mi_get_cols(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int ncols);
 void mi_invalidate_table(const char* db, const char* table);
 void mi_index_changed(const char* db, const char* table);
+typedef struct MiRebuild MiRebuild;            // indici rifatti durante la riscrittura di una tabella (P7)
+MiRebuild* mi_rebuild_begin(ExecCtx* ctx, const char* db, const TableSchema* ts, const TableSchema* ns, const int* map);
+void mi_rebuild_add(MiRebuild** mr, const TableSchema* ns, const Tuple* nt, RID rid);
+void mi_rebuild_publish(MiRebuild* mr);
+void mi_rebuild_free(MiRebuild* mr);
 const RidList* mi_lookup(MemIndex* ix, const char* key);
 void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid);
 void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid);

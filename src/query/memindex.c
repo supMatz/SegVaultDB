@@ -576,17 +576,44 @@ MemIndex* mi_get_cols(ExecCtx* ctx, const char* db, TableSchema* ts, const int* 
     return ix;
 }
 
-static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int ncols) {
-    if (ncols < 1 || ncols > SV_MAX_KEY_COLS) return NULL;
-    char name[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];
+// nome dell'indice: la colonna, o "a,b" per una chiave composta
+static bool mi_name(const TableSchema* ts, const int* cols, int ncols, char* name, size_t cap) {
+    if (ncols < 1 || ncols > SV_MAX_KEY_COLS) return false;
     size_t len = 0;
     name[0] = '\0';
     for (int k = 0; k < ncols; k++) {
-        if (cols[k] < 0 || cols[k] >= ts->num_columns) return NULL;
-        int w = snprintf(name + len, sizeof(name) - len, "%s%s", k ? "," : "", ts->columns[cols[k]].name);
-        if (w < 0 || (size_t)w >= sizeof(name) - len) return NULL;
+        if (cols[k] < 0 || cols[k] >= ts->num_columns) return false;
+        int w = snprintf(name + len, cap - len, "%s%s", k ? "," : "", ts->columns[cols[k]].name);
+        if (w < 0 || (size_t)w >= cap - len) return false;
         len += (size_t)w;
     }
+    return true;
+}
+
+// indice vuoto, non ancora nella lista
+static MemIndex* mi_alloc(ExecCtx* ctx, const char* db, const TableSchema* ts, const int* cols, int ncols, const char* name) {
+    MemIndex* ix = sv_calloc(1, sizeof(MemIndex));
+    if (!ix) return NULL;
+    ix->map.borrowed = true;                       // testi delle chiavi nell'arena dell'indice
+    sv_strlcpy(ix->db, sizeof(ix->db), db);
+    sv_strlcpy(ix->table, sizeof(ix->table), ts->name);
+    sv_strlcpy(ix->col, sizeof(ix->col), name);
+    memcpy(ix->cols, cols, sizeof(int) * (size_t)ncols);
+    ix->ncols = ncols;
+    ix->bp = ctx->bp;
+    ix->built_seq = g_ij_seq ? g_ij_seq() : 0;
+    ix->pkcol = -1;
+    int pk = -1, npk = 0;
+    for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
+    for (int k = 0; k < ts->num_constraints; k++)
+        if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; pk = npk == 1 ? ts->constraints[k].cols[0] : -1; }
+    if (npk == 1 && pk >= 0 && (ts->columns[pk].type == SV_TYPE_INT || ts->columns[pk].type == SV_TYPE_BIGINT)) ix->pkcol = pk;
+    return ix;
+}
+
+static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* ts, const int* cols, int ncols) {
+    char name[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];
+    if (!mi_name(ts, cols, ncols, name, sizeof(name))) return NULL;
     for (MemIndex** pp = &g_mem_indexes; *pp; pp = &(*pp)->next) {
         MemIndex* ix = *pp;
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name) || strcasecmp(ix->col, name)) continue;
@@ -598,24 +625,8 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
         }
         return ix;
     }
-    MemIndex* ix = sv_calloc(1, sizeof(MemIndex));
-    if (ix) ix->map.borrowed = true;               // testi delle chiavi nell'arena dell'indice
+    MemIndex* ix = mi_alloc(ctx, db, ts, cols, ncols, name);
     if (!ix) return NULL;
-    sv_strlcpy(ix->db, sizeof(ix->db), db);
-    sv_strlcpy(ix->table, sizeof(ix->table), ts->name);
-    sv_strlcpy(ix->col, sizeof(ix->col), name);
-    memcpy(ix->cols, cols, sizeof(int) * (size_t)ncols);
-    ix->ncols = ncols;
-    ix->bp = ctx->bp;
-    ix->built_seq = g_ij_seq ? g_ij_seq() : 0;
-    ix->pkcol = -1;
-    {
-        int pk = -1, npk = 0;
-        for (int c = 0; c < ts->num_columns; c++) if (ts->columns[c].primary_key) { pk = c; npk++; }
-        for (int k = 0; k < ts->num_constraints; k++)
-            if (ts->constraints[k].kind == CONS_PRIMARY) { npk = ts->constraints[k].ncols; pk = npk == 1 ? ts->constraints[k].cols[0] : -1; }
-        if (npk == 1 && pk >= 0 && (ts->columns[pk].type == SV_TYPE_INT || ts->columns[pk].type == SV_TYPE_BIGINT)) ix->pkcol = pk;
-    }
     int ti = ncols == 1 ? tree_for(ts, cols[0]) : -1;
     if (ti >= 0) {                                              // P1.15: l'albero su disco fa da base, niente lettura
         ix->base_root = ts->tree_root[ti];
@@ -641,6 +652,65 @@ static MemIndex* mi_get_cols_locked(ExecCtx* ctx, const char* db, TableSchema* t
     ix->next = g_mem_indexes;
     g_mem_indexes = ix;
     return ix;
+}
+
+// P7: gli indici in memoria che la tabella ha già, rifatti durante la sua riscrittura (ALTER) con le colonne del
+// nuovo schema e i RID nuovi, e pubblicati dopo lo scambio. Prima la prima lettura dopo un ALTER rileggeva tutta la
+// tabella per ricostruire l'indice della chiave primaria (56 ms su 500 000 righe, col motore fermo)
+#define MI_REBUILD_MAX 16
+struct MiRebuild { int n; MemIndex* ix[MI_REBUILD_MAX]; };
+
+void mi_rebuild_free(MiRebuild* mr) {
+    if (!mr) return;
+    for (int i = 0; i < mr->n; i++) mi_free(mr->ix[i]);
+    free(mr);
+}
+
+MiRebuild* mi_rebuild_begin(ExecCtx* ctx, const char* db, const TableSchema* ts, const TableSchema* ns, const int* map) {
+    MiRebuild* mr = sv_calloc(1, sizeof(MiRebuild));
+    if (!mr) return NULL;
+    sv_rw_rd(&g_mi_lock);
+    for (MemIndex* ix = g_mem_indexes; ix && mr->n < MI_REBUILD_MAX; ix = ix->next) {
+        if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
+        int nc[SV_MAX_KEY_COLS];
+        bool ok = ix->ncols >= 1 && ix->ncols <= SV_MAX_KEY_COLS;
+        for (int k = 0; ok && k < ix->ncols; k++) {            // la colonna vecchia nel nuovo schema (tolta: niente)
+            nc[k] = -1;
+            for (int j = 0; j < ns->num_columns; j++) if (map[j] == ix->cols[k]) nc[k] = j;
+            ok = nc[k] >= 0;
+        }
+        char name[SV_MAX_NAME_LEN * SV_MAX_KEY_COLS];
+        if (!ok || !mi_name(ns, nc, ix->ncols, name, sizeof(name))) continue;
+        MemIndex* n = mi_alloc(ctx, db, ns, nc, ix->ncols, name);
+        if (n) mr->ix[mr->n++] = n;
+    }
+    sv_rw_rdunlock(&g_mi_lock);
+    if (!mr->n) { free(mr); return NULL; }
+    return mr;
+}
+
+// una riga nuova: se manca la memoria si rinuncia (il primo uso dopo li ricostruisce come prima)
+void mi_rebuild_add(MiRebuild** mr, const TableSchema* ns, const Tuple* nt, RID rid) {
+    for (int i = 0; *mr && i < (*mr)->n; i++)
+        if (!mi_add_tuple((*mr)->ix[i], ns, nt, rid)) { mi_rebuild_free(*mr); *mr = NULL; }
+}
+
+// dopo lo scambio (e mi_invalidate_table): gli indici nella lista; uno già costruito nel frattempo resta quello
+void mi_rebuild_publish(MiRebuild* mr) {
+    if (!mr) return;
+    sv_rw_wr(&g_mi_lock);
+    for (int i = 0; i < mr->n; i++) {
+        MemIndex* n = mr->ix[i];
+        bool dup = false;
+        for (MemIndex* ix = g_mem_indexes; ix && !dup; ix = ix->next)
+            dup = !strcasecmp(ix->db, n->db) && !strcasecmp(ix->table, n->table) && !strcasecmp(ix->col, n->col);
+        if (dup) { mi_free(n); continue; }
+        n->built_seq = g_ij_seq ? g_ij_seq() : 0;
+        n->next = g_mem_indexes;
+        g_mem_indexes = n;
+    }
+    sv_rw_wrunlock(&g_mi_lock);
+    free(mr);
 }
 
 // indice di una colonna (solo se la colonna è indicizzata)
