@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Nuovo: **estensione VS Code** in `editors/vscode/`: explorer di database, tabelle, viste e colonne;
+  `Ctrl+Enter` esegue la selezione (o il file) e mostra i risultati in una tabella accanto all'editor, con
+  l'errore segnato sulla riga del file; *Select top 100* e *New query* dal menu dell'explorer. Il token sta nel
+  portachiavi di VS Code. Non ancora sul marketplace. Prove in `make test-vscode` (anche nella CI).
+
 - Corretto: `` `` `` dentro un nome tra backtick ora vale un backtick, come in MySQL (prima il nome finiva al
   primo backtick e l'errore era un incomprensibile "Expected '('"); i nomi di tabelle e colonne con un backtick
   restano rifiutati con un messaggio chiaro. `CREATE VIEW db.vista` e `DROP VIEW db.vista` accettano il nome

@@ -58,7 +58,7 @@ transazioni, trigger).
 | **Server di sviluppo** | Web + **PHP** (FastCGI, senza configurazione), un sito per cartella su `NOME.localhost`, **HTTPS + HTTP/2** con una CA locale, **reverse proxy** con WebSocket (Vite, Next.js, Django, Rails), `.htaccess` (`mod_rewrite`), **CGI** (Perl, Python, Ruby), **cattura delle email** (SMTP + pagina web + API), cruscotto, servizi accesi e spenti uno per uno, icona nell'area di notifica, servizio all'avvio |
 | **App desktop** | Win32 / GDI (Windows) · Xlib/X11 + Xft (Linux); all'avvio si sceglie **editor SQL** o **server API** |
 | **Server API** | `segvault-server` (o il pannello dell'app): HTTP/JSON, parametri `?` contro la SQL injection, sessioni con transazioni su più richieste, utenti e permessi (`GRANT`), token, CORS, limite di tempo, registro e monitor delle richieste, audit, backup pianificati; anche il **protocollo di rete MySQL** (PHP, Python, Java senza modifiche) |
-| **Client** | TypeScript/JavaScript e Python pronti in [`clients/`](clients/); esempi per C# e Java; `libsegvault.a` per incorporare il motore in C/C++; motore **in-process** per Python, Node e .NET in [`bindings/`](bindings/) |
+| **Client** | TypeScript/JavaScript e Python pronti in [`clients/`](clients/); esempi per C# e Java; `libsegvault.a` per incorporare il motore in C/C++; motore **in-process** per Python, Node e .NET in [`bindings/`](bindings/); estensione **VS Code** in [`editors/vscode/`](editors/vscode/) |
 | **SQL** | Lexer e parser a discesa ricorsiva scritti a mano; subquery anche correlate, `UNION` / `INTERSECT` / `EXCEPT`, `WITH [RECURSIVE]`, funzioni finestra con frame, `FULL` / `NATURAL` / `USING` join, `CASE`, viste, vincoli, trigger, `ALTER TABLE ... COLUMN` |
 | **Vincoli** | `PRIMARY KEY` (anche composta), `UNIQUE`, `NOT NULL`, `CHECK`, `FOREIGN KEY` con `ON DELETE` / `ON UPDATE` `CASCADE`, `SET NULL`, `SET DEFAULT`, `RESTRICT` |
 | **Storage** | Heap file a pagine da 4 KB con slot directory e free-space map; indici in memoria (anche su più colonne): tabella hash per le uguaglianze, chiavi ordinate per gli intervalli |
@@ -1469,6 +1469,12 @@ print(db.execute("SELECT * FROM nota").dicts())
 
 Una cartella di dati per processo, una connessione, una chiamata alla volta (vedi [`bindings/README.md`](bindings/README.md)).
 
+### Estensione VS Code
+
+[`editors/vscode/`](editors/vscode/) aggiunge a VS Code un explorer dei database (tabelle, viste, colonne) e
+`Ctrl+Enter` per eseguire la query selezionata, con i risultati in una tabella e gli errori segnati sulla riga.
+Parla con `segvault-server` via HTTP; il token resta nel portachiavi di VS Code. Installazione nel suo README.
+
 ### Siti in tempo reale
 
 Una pagina può seguire delle tabelle. Quando un altro client le cambia (un altro browser, un'app, il PHP del sito,
@@ -1958,6 +1964,7 @@ make               # ./segvault (app desktop) e ./segvault-server
 make server        # solo ./segvault-server (senza GUI e senza X11)
 make lib           # libsegvault.a: il motore da incorporare in un'app C/C++ (header: src/bridge/db_api.h)
 make so            # libsegvault.so per i binding in-process di bindings/ (make test-embed li prova)
+make test-vscode   # estensione VS Code contro un segvault-server vero
 make windows       # segvault.exe e segvault-server.exe (cross-compilazione con MinGW-w64)
 make test          # test (vedi Affidabilità e test)
 make test-asan     # test con AddressSanitizer + UndefinedBehaviorSanitizer

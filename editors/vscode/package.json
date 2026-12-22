@@ -1,0 +1,52 @@
+{
+  "name": "segvault",
+  "displayName": "SegVault",
+  "description": "Explorer ed esecuzione delle query per SegVault (database compatibile con MySQL)",
+  "version": "2.1.1",
+  "publisher": "segvault",
+  "license": "MIT",
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages", "Other"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "views": {
+      "explorer": [{ "id": "segvaultExplorer", "name": "SegVault" }]
+    },
+    "commands": [
+      { "command": "segvault.runQuery", "title": "SegVault: Run query", "icon": "$(play)" },
+      { "command": "segvault.refresh", "title": "SegVault: Refresh", "icon": "$(refresh)" },
+      { "command": "segvault.selectTop", "title": "SegVault: Select top 100", "icon": "$(list-flat)" },
+      { "command": "segvault.newQuery", "title": "SegVault: New query" },
+      { "command": "segvault.setToken", "title": "SegVault: Set token" }
+    ],
+    "keybindings": [
+      { "command": "segvault.runQuery", "key": "ctrl+enter", "mac": "cmd+enter", "when": "editorLangId == sql" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "segvault.refresh", "when": "view == segvaultExplorer", "group": "navigation" },
+        { "command": "segvault.newQuery", "when": "view == segvaultExplorer" },
+        { "command": "segvault.setToken", "when": "view == segvaultExplorer" }
+      ],
+      "view/item/context": [
+        { "command": "segvault.selectTop", "when": "view == segvaultExplorer && viewItem == table", "group": "inline" },
+        { "command": "segvault.newQuery", "when": "view == segvaultExplorer && viewItem == database" }
+      ],
+      "editor/title": [
+        { "command": "segvault.runQuery", "when": "editorLangId == sql", "group": "navigation" }
+      ],
+      "commandPalette": [
+        { "command": "segvault.selectTop", "when": "false" }
+      ]
+    },
+    "configuration": {
+      "title": "SegVault",
+      "properties": {
+        "segvault.url": { "type": "string", "default": "http://127.0.0.1:8484", "description": "Indirizzo di segvault-server (o del server API dell'app)." },
+        "segvault.apiPrefix": { "type": "string", "default": "/api/v1", "description": "Percorso dell'API (quello di --api-prefix)." },
+        "segvault.database": { "type": "string", "default": "", "description": "Database usato quando la query non ne nomina uno." }
+      }
+    }
+  }
+}

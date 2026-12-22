@@ -148,7 +148,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed dist packages
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed test-vscode dist packages
 
 all: full server
 
@@ -198,6 +198,10 @@ test-embed: libsegvault.so
 	(ulimit -v 4000000; SEGVAULT_LIB=$(CURDIR)/libsegvault.so timeout 300 python3 -I bindings/python/test_segvault_local.py)
 	@if [ -n "$(NODE_INC)" ] && command -v node >/dev/null; then $(MAKE) bindings/node/segvault.node && \
 		(ulimit -v 8000000; timeout 300 node bindings/node/test.js); else echo "(Node/node_api.h assenti: prova Node saltata)"; fi
+
+# estensione VS Code (editors/vscode): lib.js e comandi contro un segvault-server vero, vscode finto
+test-vscode: segvault-server
+	(ulimit -v 8000000; timeout 300 node editors/vscode/test.js $(CURDIR)/segvault-server)
 
 full: $(FULL_OBJS)
 	$(CC) $(CFLAGS) $(HARDEN_LDFLAGS) -o $(OUT) $(FULL_OBJS) $(LIBS)

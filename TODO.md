@@ -233,7 +233,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 **Ecosistema**
 - [x] **EC1. Binding in-process** per Python, Node e .NET, al posto di SQLite.
   `make so` + `bindings/` (ctypes, N-API, P/Invoke); una connessione per processo; .NET non provato (niente SDK).
-- [ ] **EC2. Estensione VS Code** con explorer ed esecuzione delle query.
+- [x] **EC2. Estensione VS Code** con explorer ed esecuzione delle query. — `editors/vscode/` (HTTP API, token in SecretStorage, errori sulla riga); prove con un `vscode` finto in `make test-vscode`; non pubblicata sul marketplace.
 - [x] **EC3. Modelli di "Nuovo sito"** per Laravel, WordPress, Next.js e SvelteKit già collegati al database.
   Laravel e WordPress c'erano già; Next.js e SvelteKit con npx, `npm run dev` tenuto acceso e `DATABASE_URL`.
 - [ ] **EC4. Sito con documentazione e playground** del motore in WebAssembly.

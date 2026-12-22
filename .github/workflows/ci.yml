@@ -47,6 +47,9 @@ jobs:
           ! grep -E 'warning:' so.log
           make test-embed
 
+      - name: VS Code extension against a real server (EC2)
+        run: make test-vscode
+
       - name: Server memory at rest under 8 MB (M2)
         run: python3 -I bench/footprint.py --mariadb /nonexistent --php '' --runs 3 --max-rss-mb 8
 
