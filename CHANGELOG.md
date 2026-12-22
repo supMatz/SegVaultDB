@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- La prima ricerca per chiave dopo aver riaperto il database non passa più da `snprintf` per costruire la chiave
+  dell'albero su disco: da 86k a 90k ricerche al secondo (0,89× -> 0,93× SQLite, 200 riaperture). Il bench
+  `cold_start` / `cold_lookup` ora fa 200 riaperture invece di 5: con 5 la prima del processo, col codice mai
+  eseguito, pesava un quinto del totale e il dato oscillava del 10%.
 - Le letture allocano molta meno memoria: i buffer dei risultati e le arene partono piccoli e raddoppiano invece di
   nascere da 16-64 KB, e un SELECT non crea più il nodo del comando da 3 KB. Da 179 KB a 40 KB per lettura; 16
   lettori in parallelo: da 2,51M a 2,70M letture al secondo, una lettura per chiave da 240k a 257k al secondo.

@@ -3395,6 +3395,8 @@ int main(void) {
         t("SELECT COUNT(*), SUM(id) FROM ext WHERE c = 'k5'", "58|172271");
         t("SELECT id FROM ext WHERE g = 1 ORDER BY id DESC LIMIT 3", "5998;5993;5988");
         t("SELECT COUNT(*) FROM ext WHERE c IS NULL", "461");
+        t("SELECT COUNT(*), MIN(g), MAX(g) FROM ext WHERE g BETWEEN -1 AND 1", "3600|-1|1");   // chiavi negative e positive in ordine
+        t("SELECT COUNT(*) FROM ext WHERE g < 0", "2400");
         {
             QueryResult* e = db_execute("EXPLAIN SELECT id FROM ext WHERE c = 'k5'");
             char buf[4096] = "";

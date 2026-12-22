@@ -358,7 +358,9 @@ static const char* tkey_enc(const char* dec, char* out) {           // NULL: non
     errno = 0;
     long long x = strtoll(dec, &end, 10);
     if (end == dec || *end || errno) return NULL;
-    snprintf(out, 17, "%016llx", (unsigned long long)x ^ 0x8000000000000000ULL);
+    unsigned long long u = (unsigned long long)x ^ 0x8000000000000000ULL;  // "%016llx" senza snprintf (a ogni ricerca)
+    for (int i = 15; i >= 0; i--, u >>= 4) out[i] = "0123456789abcdef"[u & 15];
+    out[16] = 0;
     return out;
 }
 static void tkey_dec(const char* tk, char* out, size_t n) {

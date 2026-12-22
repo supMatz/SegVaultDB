@@ -305,7 +305,9 @@ static void rollbacks(Eng* e, int id) {
 }
 
 static void cold(Eng* e, int id, int rows) {
-    int n = 5;
+    // R7: con 5 riaperture la prima del processo (codice mai eseguito, page fault) pesava un quinto e il dato
+    // oscillava del 10%; 200 riaperture costano ~0,1 s per motore
+    int n = 200;
     // a regime: la prima chiusura dopo gli scenari precedenti scrive una volta gli indici su disco (SegVault 1.4.3,
     // P1.6: ~20 ms per un indice di 130 000 righe), costo che la ricerca dopo la riapertura ripaga (cold_lookup)
     e->reopen(e);

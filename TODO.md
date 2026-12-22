@@ -112,7 +112,13 @@ Richiesta dell'utente (2026-12-22): migliorare gli scenari di `make bench` dove 
       azzerato per ogni SELECT): ora i buffer partono da 1 KB e raddoppiano, l'arena da 1 KB fino a 64 KB, il SELECT
       salta il nodo. 40 KB per lettura; A/B: `readers_16` 2,51M -> 2,70M (0,94× -> 1,02×), `point_lookup`
       240k -> 257k. Resta la LockSet da 22 KB allocata per lettura (un `_Thread_local` dava solo +1-2%).
-- [ ] **R7. `cold_lookup`** (67k contro 88k/s, 0,76×): prima ricerca per chiave dopo aver riaperto il database.
+- [x] **R7. `cold_lookup`** (67k contro 88k/s, 0,76×): prima ricerca per chiave dopo aver riaperto il database.
+      Il bench ne faceva 5: la prima del processo (codice mai eseguito, page fault) costava 20-33 µs contro 12 µs
+      a regime e il dato oscillava del 10%, ora sono 200. A regime il divario è 12,3 contro 11,1 µs, sparso fra
+      molte funzioni (`plan_load` e `tree_probe` le più grandi). Fatto: `tkey_enc` costruisce la chiave dell'albero
+      senza `snprintf`. A/B su 200 riaperture: 86k -> 90k (0,89× -> 0,93×). Restano: caricare la radice della PK
+      all'apertura della tabella; scartati il prefetch di tutto l'albero, un riscaldamento sincrono e il salvataggio
+      del buffer pool.
 
 ## 4. Designer dello schema (`src/widgets/schema_view.c`, `sm_auto_layout`)
 
@@ -142,7 +148,38 @@ Richiesta dell'utente (2026-12-22): con schemi più grandi di qualche tabella i 
       che restino a 0 dopo `Arrange` in ER e in UML, senza far peggiorare i tempi di disegno. Se servono, si
       aggiungono un filtro "evidenzia le relazioni della tabella selezionata" e una mini-mappa.
 
-## 5. Bloccate o rimandate (dal piano precedente)
+## 5. Pagina "Impara" per gli esercizi (`src/app/db_tools.c`, `dbt_grade`, `dbt_seal`)
+
+Richiesta dell'utente (2026-12-22): rivedere la correzione degli esercizi, in un fork o in una pagina dell'app
+fatta per imparare. Scelta: una pagina nell'app, non un fork. Un fork copia motore e GUI, e ogni correzione del
+motore o di sicurezza andrebbe portata due volte, con due rilasci. La parte didattica è qualche centinaio di
+righe sopra lo stesso motore; un'impostazione la nasconde a chi usa SegVault come server. Se un giorno serve un
+nome a parte, basta un secondo eseguibile dallo stesso repository (`segvault-learn`), senza fork.
+
+Oggi: *Grade exercises* e *Copy exercises for students* sono voci del menu Query che lavorano sullo script
+nell'editor (`-- @exercise`, `-- @expect`, `-- @hash`). Si corregge solo un SELECT per esercizio, confrontando
+l'impronta del risultato. L'esito dice solo quante righe o colonne non tornano. Un compito sigillato funziona solo
+sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non usano i marcatori.
+
+- [ ] **IM1. La pagina.** Una nuova pagina accanto a Server e Database. A sinistra gli esercizi del corso (fatto,
+      sbagliato, da fare). A destra il testo, l'editor della risposta e *Verifica*, con il proprio risultato
+      accanto a quello atteso. *Spiega passo passo* (`dbt_plan_steps`) e *Chiedi all'assistente* stanno sulla
+      risposta. L'avanzamento si salva per corso nella cartella dei dati.
+- [ ] **IM2. Correzione che spiega.** Invece della sola impronta, si confrontano i risultati e si mostrano le
+      righe mancanti e quelle in più (le prime 20). Si dicono anche le colonne mancanti o con il nome diverso, e
+      l'ordine sbagliato solo se l'atteso ha `ORDER BY`. Un suggerimento (`-- @hint`) compare dopo il secondo
+      tentativo sbagliato.
+- [ ] **IM3. Esercizi su INSERT, UPDATE, DELETE e DDL.** Ogni tentativo gira su una copia del database che poi si
+      butta, e si corregge con una query sullo stato finale (`-- @check SELECT …`).
+- [ ] **IM4. Compiti sigillati più robusti.** Il sigillo salva anche un'impronta dei dati di partenza: se i dati
+      dello studente sono diversi, l'esito dice "dati diversi da quelli del compito" e non "sbagliato".
+- [ ] **IM5. Primo corso.** Si portano i 36 esercizi di `examples/02_query_bd1.sql` ai marcatori, poi quelli su
+      vincoli (`03_vincoli.sql`) e transazioni (`05_bd2_transazioni_trigger.sql`). Il formato resta lo script di
+      oggi, senza un formato nuovo.
+- [ ] **IM6. Test.** `test_db_tools` copre le righe mancanti e in più, i suggerimenti, la copia che si butta, il
+      sigillo con dati diversi e l'avanzamento salvato. Un test della pagina è fatto come quelli dei widget.
+
+## 6. Bloccate o rimandate (dal piano precedente)
 
 - [~] **P5. Prova di scala da 8 ore con 100 milioni di righe**: serve una macchina dedicata (30 minuti con 22 SIGKILL
       e 0 violazioni già fatti con `bench/soak.c`).
