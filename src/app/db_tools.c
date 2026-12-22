@@ -14,7 +14,9 @@
 #include <strings.h>
 #include <time.h>
 #ifdef _WIN32
+#define TokenType WinTokenType                       // winnt.h ha un TokenType suo, il lexer anche
 #include <windows.h>
+#undef TokenType
 #else
 #include <unistd.h>
 #endif

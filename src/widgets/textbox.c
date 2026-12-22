@@ -1949,8 +1949,10 @@ void textbox_sync_typed(TextBox* tb, const char* text) {
     // i tagli cadono tra un carattere UTF-8 e l'altro, così il cursore non resta a metà di una lettera
     while (p > 0 && ((p < el && is_cont(e[p])) || (p < sl && is_cont(text[p])))) p--;
     while (q > 0 && is_cont(e[el - q])) q--;
-    char* mid = strndup(text + p, sl - p - q);
+    char* mid = malloc(sl - p - q + 1);                                   // (strndup non c'è su MinGW)
     if (!mid) return;
+    memcpy(mid, text + p, sl - p - q);
+    mid[sl - p - q] = '\0';
     replace_as(tb, (int)p, (int)(el - q), mid, false, EDIT_TYPE);
     free(mid);
 }
