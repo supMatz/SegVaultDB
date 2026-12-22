@@ -107,7 +107,11 @@ Richiesta dell'utente (2026-12-22): migliorare gli scenari di `make bench` dove 
       1,25M, A/B sulla stessa macchina). Restano: il memset di 784 byte per letterale (~4%), `tuple_key` calcolata
       tre volte per riga (`validate_inserts`, `mi_add_tuple`, `ij_note`, ~6%), il lexer (per token, non si toglie)
       e il checkpoint dentro la transazione (I/O).
-- [ ] **R6. `readers_16`** (2,35M contro 2,54M op/s, 0,92×): 16 lettori per chiave, ognuno con la sua connessione.
+- [x] **R6. `readers_16`** (2,35M contro 2,54M op/s, 0,92×): 16 lettori per chiave, ognuno con la sua connessione.
+      Fatto: ogni lettura allocava 179 KB (buffer di testo da 4-16 KB, blocchi d'arena da 64 KB, il nodo da 3 KB
+      azzerato per ogni SELECT): ora i buffer partono da 1 KB e raddoppiano, l'arena da 1 KB fino a 64 KB, il SELECT
+      salta il nodo. 40 KB per lettura; A/B: `readers_16` 2,51M -> 2,70M (0,94× -> 1,02×), `point_lookup`
+      240k -> 257k. Resta la LockSet da 22 KB allocata per lettura (un `_Thread_local` dava solo +1-2%).
 - [ ] **R7. `cold_lookup`** (67k contro 88k/s, 0,76×): prima ricerca per chiave dopo aver riaperto il database.
 
 ## 4. Designer dello schema (`src/widgets/schema_view.c`, `sm_auto_layout`)

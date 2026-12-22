@@ -65,7 +65,7 @@ static bool plan_using_set(SelectPlan* p, int s, int c, int v) {
 static OutCol* plan_out_new(SelectPlan* p) {
     if (p->nout >= SV_MAX_COLUMNS) return NULL;
     if (p->nout >= p->cap_out) {
-        int nc = p->cap_out ? p->cap_out * 2 : 16;
+        int nc = p->cap_out ? p->cap_out * 2 : 2;
         OutCol* no = sv_try_realloc(p->out, sizeof(OutCol) * (size_t)nc);
         if (!no) return NULL;
         p->out = no;

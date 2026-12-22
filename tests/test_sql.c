@@ -1719,6 +1719,45 @@ int main(void) {
     }
     t("SELECT COUNT(*), SUM(id), MAX(u), SUM(n) FROM blk", "1500|1124250|u999|74250");
     t("INSERT INTO blk VALUES (2000, 'z', 128)", "ERR:Value 128 is out of range for column 'n' (tinyint)");
+    // buffer per query piccoli all'inizio (R6): crescono con testi oltre 1 KB, 4 KB e 64 KB (arena), molte righe e
+    // colonne, join, UNION, WITH, EXPLAIN
+    t("CREATE TABLE r6 (id INT PRIMARY KEY, s LONGTEXT, a INT, b INT)", "OK:0");
+    t("INSERT INTO r6 VALUES (1, REPEAT('a', 1500), 1, 2), (2, REPEAT('b', 5000), 3, 4), (3, REPEAT('c', 70000), 5, 6)", "OK:3");
+    for (int i = 4; i <= 40; i++) {
+        char q[96];
+        snprintf(q, sizeof q, "INSERT INTO r6 VALUES (%d, 'x%d', %d, %d)", i, i, i, i * 2);
+        t(q, "OK:1");
+    }
+    {
+        const char* qs[] = { "SELECT s, id FROM r6 WHERE id <= 3 ORDER BY id", "SELECT s, id FROM r6 WHERE id = 3",
+                             "SELECT r6.s, x.id FROM r6 JOIN r6 x ON x.id = r6.id WHERE r6.id <= 3 ORDER BY 2",
+                             "SELECT s, id FROM r6 WHERE id <= 2 UNION ALL SELECT s, id FROM r6 WHERE id = 3",
+                             "WITH w AS (SELECT s, id FROM r6 WHERE id <= 3) SELECT s, id FROM w ORDER BY id",
+                             "SELECT s, id FROM r6 ORDER BY id LIMIT 3" };
+        const int lens[] = { 1500, 5000, 70000 };
+        for (size_t k = 0; k < sizeof qs / sizeof *qs; k++) {
+            QueryResult* r = db_execute(qs[k]);
+            int one = k == 1;
+            bool ok = r && r->success && r->num_rows == (one ? 1 : 3);
+            for (int i = 0; ok && i < r->num_rows; i++) {
+                const char* v = r->rows[i].cells[0].value;
+                int want = lens[one ? 2 : i];
+                ok = v && (int)strlen(v) == want && v[0] == "abc"[one ? 2 : i] && v[want - 1] == v[0] &&
+                     atoi(r->rows[i].cells[1].value) == (one ? 3 : i + 1);
+            }
+            CHECK_SQL(ok, "R6 testi lunghi: %s", qs[k]);
+            db_result_free(r);
+        }
+    }
+    t("SELECT COUNT(*), SUM(LENGTH(s)) FROM r6", "40|76605");
+    t("SELECT id, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, id FROM r6 WHERE id IN (39, 40) ORDER BY id DESC",
+      "40|40|80|40|80|40|80|40|80|40|80|40|80|40|80|40|80|40|80|40;39|39|78|39|78|39|78|39|78|39|78|39|78|39|78|39|78|39|78|39");
+    t("SELECT GROUP_CONCAT(s ORDER BY id SEPARATOR '') FROM r6 WHERE id BETWEEN 4 AND 40",
+      "x4x5x6x7x8x9x10x11x12x13x14x15x16x17x18x19x20x21x22x23x24x25x26x27x28x29x30x31x32x33x34x35x36x37x38x39x40");
+    t("SELECT x.s, y.s FROM r6 x JOIN r6 y ON y.a = x.b WHERE x.id BETWEEN 4 AND 20 ORDER BY x.id",
+      "x4|x8;x5|x10;x6|x12;x7|x14;x8|x16;x9|x18;x10|x20;x11|x22;x12|x24;x13|x26;x14|x28;x15|x30;x16|x32;x17|x34;x18|x36;x19|x38;x20|x40");
+    t("(SELECT s FROM r6 WHERE id = 4)", "x4");
+    t("EXPLAIN SELECT s FROM r6 WHERE id = 4", "#3");
     // DISTINCT + ORDER BY: solo colonne restituite (posizione, alias, stessa colonna o espressione)
     t("SELECT DISTINCT v FROM c ORDER BY v", "30;50;100");
     t("SELECT DISTINCT v AS w FROM c ORDER BY w DESC", "100;50;30");

@@ -359,7 +359,10 @@ typedef struct { ArenaBlk* head; } Arena;
 static inline void* arena_alloc(Arena* a, size_t n) {
     n = (n + 7) & ~(size_t)7;
     if (!a->head || a->head->used + n > a->head->cap) {
-        size_t cap = n > 65536 - sizeof(ArenaBlk) ? n : 65536 - sizeof(ArenaBlk);
+        // blocchi che raddoppiano da 1 KB a 64 KB: una SELECT di una riga non chiede (e libera) 64 KB a ogni query (R6)
+        size_t step = a->head ? (a->head->cap + sizeof(ArenaBlk)) * 2 : 1024;
+        if (step > 65536) step = 65536;
+        size_t cap = n > step - sizeof(ArenaBlk) ? n : step - sizeof(ArenaBlk);
         ArenaBlk* b = sv_malloc(sizeof(ArenaBlk) + cap);
         if (!b) return NULL;
         b->next = a->head; b->used = 0; b->cap = cap;

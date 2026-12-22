@@ -2480,6 +2480,7 @@ static ASTNode* ps_restore(ParserState* ps, ASTNode* n) {
 
 // ── statement ──
 ASTNode* parse_statement(ParserState* ps) {
+    if (peek(ps).type == TOK_SELECT) return parse_query(ps);   // senza il nodo da 3 KB azzerato e liberato subito (R6)
     ASTNode* n = sv_calloc(1, sizeof(ASTNode));
     if (!n) return NULL;
     Token t = peek(ps);
@@ -2518,9 +2519,6 @@ ASTNode* parse_statement(ParserState* ps) {
     if (ident_is(ps, "LOAD") && peek2_ident(ps, "DATA")) return ps_load_data(ps, n);   // P4.6
 
     switch (t.type) {
-        case TOK_SELECT:
-            free(n);
-            return parse_query(ps);
         case TOK_INSERT:
             consume(ps);
             parse_insert(ps, n);

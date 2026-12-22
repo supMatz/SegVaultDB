@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Le letture allocano molta meno memoria: i buffer dei risultati e le arene partono piccoli e raddoppiano invece di
+  nascere da 16-64 KB, e un SELECT non crea più il nodo del comando da 3 KB. Da 179 KB a 40 KB per lettura; 16
+  lettori in parallelo: da 2,51M a 2,70M letture al secondo, una lettura per chiave da 240k a 257k al secondo.
 - INSERT con molte righe in VALUES: i letterali vengono allocati a blocchi insieme al comando invece che uno per
   volta, e il controllo dei duplicati nel lotto non ricostruisce più la sua tabella mentre cresce. Blocchi di 500
   righe in una transazione: da 711k a 830k righe al secondo.

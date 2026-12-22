@@ -264,7 +264,7 @@ void orows_free(ORows* r) {
 OVal* orows_add(ORows* r) {
     int w = r->ncols > 0 ? r->ncols : 1;
     if (r->nrows >= r->cap) {
-        int nc = r->cap ? r->cap * 2 : 64;
+        int nc = r->cap ? r->cap * 2 : 8;
         OVal* nv = sv_realloc(r->v, sizeof(OVal) * (size_t)nc * (size_t)w);
         if (!nv) return NULL;
         r->v = nv;
@@ -412,6 +412,9 @@ static int fast_pass(const FastPreds* fp, const TableSchema* ts, const uint8_t* 
     return 1;
 }
 
+// buffer delle stringhe di una riga letta: parte entro la tcache di glibc (<= 1032 B) e raddoppia con le righe grandi (R6)
+#define SBUF0 1024
+#define SBUF_GROW(c, len) ((len) + 64 > (c) * 2 ? (len) + 64 : (c) * 2)
 struct TopGate;
 static int topg_check(SelectPlan* p, struct TopGate* g, EvalCtx* ec);
 static bool topg_add(struct TopGate* g, int row);
@@ -420,10 +423,11 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
     Source* S = &p->src[s];
     ExprVec* f = S->fview ? (ExprVec*)S->fview : &p->pre_static[s];   // (intervallo esatto: senza le sue condizioni)
     if (len + 64 > *scap) {                     // riga grande (pagine di overflow): buffer più grande
-        char* nb = sv_realloc(*sbuf, len + 64);
+        size_t nc = SBUF_GROW(*scap, len);
+        char* nb = sv_realloc(*sbuf, nc);
         if (!nb) return -1;
         *sbuf = nb;
-        *scap = len + 64;
+        *scap = nc;
     }
     int fast = S->fast && f == &p->pre_static[s] ? fast_pass((const FastPreds*)S->fast, S->ts, data, len) : -1;
     if (fast == 0) { p->st_scanned[s]++; return 0; }       // scartata senza decodificarla
@@ -490,7 +494,7 @@ static bool rids_rows(SelectPlan* p, int s, HeapFile* hf, const RID* rids, int n
     Source* S = &p->src[s];
     uint8_t* used = used_after_read(p, s);
     Tuple* view = tuple_create(S->ts->num_columns);
-    size_t scap = SV_PAGE_SIZE + 64;
+    size_t scap = SBUF0;
     char* sbuf = sv_malloc(scap);
     bool ok = used && view && sbuf;
     HeapKeep hk = {0};
@@ -533,7 +537,7 @@ static bool rids_rows_ordered(SelectPlan* p, int s, HeapFile* hf, const RID* rid
     Source* S = &p->src[s];
     uint8_t* used = used_after_read(p, s);
     Tuple* view = tuple_create(S->ts->num_columns);
-    size_t scap = SV_PAGE_SIZE + 64;
+    size_t scap = SBUF0;
     char* sbuf = sv_malloc(scap);
     bool ok = used && view && sbuf;
     HeapKeep hk = {0};
@@ -558,7 +562,7 @@ static bool rids_rows_top(SelectPlan* p, int s, HeapFile* hf, const RID* rids, i
     Source* S = &p->src[s];
     PTop* v = sv_try_malloc(sizeof(PTop) * (size_t)(n ? n : 1));
     Tuple* view = tuple_create(S->ts->num_columns);
-    size_t scap = SV_PAGE_SIZE + 64;
+    size_t scap = SBUF0;
     char* sbuf = sv_malloc(scap);
     if (!v || !view || !sbuf) {
         free(v); free(sbuf);
@@ -573,10 +577,11 @@ static bool rids_rows_top(SelectPlan* p, int s, HeapFile* hf, const RID* rids, i
         const uint8_t* data = heap_row_kept(hf, rids[i], &hk, &len, &own);
         if (!data) continue;
         if (len + 64 > scap) {
-            char* nb = realloc(sbuf, len + 64);
+            size_t nc = SBUF_GROW(scap, len);
+            char* nb = realloc(sbuf, nc);
             if (!nb) { free(own); continue; }
             sbuf = nb;
-            scap = len + 64;
+            scap = nc;
         }
         if (tuple_view(view, data, len, S->ts, sbuf, scap)) {
             Value* cv = &view->values[col];
@@ -845,7 +850,7 @@ static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalC
                 uint8_t* used = used_after_read(p, s);
                 // scansione: le righe vengono lette senza allocare e copiate solo se passano i filtri
                 Tuple* view = tuple_create(S->ts->num_columns);
-                size_t scap = SV_PAGE_SIZE + 64;
+                size_t scap = SBUF0;
                 char* sbuf = sv_malloc(scap);
                 bool ok = view && sbuf;
                 *ended = false;
@@ -926,7 +931,7 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
     int ng = n->select_stmt.num_group;
     uint8_t* used = used_after_read(p, s);
     Tuple* view = tuple_create(S->ts->num_columns);
-    size_t scap = SV_PAGE_SIZE + 64;
+    size_t scap = SBUF0;
     char* sbuf = sv_malloc(scap);
     EvalVal* kv = sv_malloc(sizeof(EvalVal) * (size_t)(ng ? ng : 1));
     HeapScan* scan = heap_scan_open(hf, S->ts);
@@ -950,10 +955,11 @@ static bool gagg_scan(SelectPlan* p, int s, HeapFile* hf, struct GroupAggs* g, E
         int fr = fast ? fast_pass(&fp, S->ts, data, len) : -1;
         if (fr == 0) continue;                                 // scartata senza decodificarla
         if (len + 64 > scap) {
-            char* nb = sv_realloc(sbuf, len + 64);
+            size_t nc = SBUF_GROW(scap, len);
+            char* nb = sv_realloc(sbuf, nc);
             if (!nb) { ok = false; break; }
             sbuf = nb;
-            scap = len + 64;
+            scap = nc;
         }
         if (!tuple_view(view, data, len, S->ts, sbuf, scap)) continue;
         cur[s] = view;
@@ -1208,7 +1214,7 @@ static bool plan_load(SelectPlan* p) {
                 bool lazy = have && have->base_root && (have->base_fl & (TREE_ORD | TREE_TXT));   // dopo una scrittura: base + memoria
                 if ((lazy || (!have && ti >= 0 && (S->ts->tree_ci[ti] & (TREE_ORD | TREE_TXT)))) && !heap_snapshot_active(S->ts->root_page_id)) {
                     OlimCtx oc = { p, s, hf, &ec, cur, &cap, {0}, used_after_read(p, s), tuple_create(S->ts->num_columns),
-                                   NULL, SV_PAGE_SIZE + 64, olim_need, true };
+                                   NULL, SBUF0, olim_need, true };
                     oc.sbuf = sv_malloc(oc.scap);
                     if (oc.used && oc.view && oc.sbuf) {
                         bool read = lazy ? mi_tree_walk(have, NULL, NULL, olim_desc, olim_cb, &oc)
@@ -1451,7 +1457,7 @@ bool combos_push(Combos* c, Tuple** base, int k, Tuple* row) {
     if (combos_full(c)) return false;
     if (c->n >= c->cap) {
         int mx = combos_max(c);
-        int nc = c->cap ? (c->cap > mx / 2 ? mx : c->cap * 2) : 256;
+        int nc = c->cap ? (c->cap > mx / 2 ? mx : c->cap * 2) : 8;
         Tuple** nv = sv_realloc(c->v, sizeof(Tuple*) * (size_t)nc * (size_t)c->w);
         if (!nv) return false;
         c->v = nv;
@@ -2780,7 +2786,7 @@ QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, 
         if (p->out[j].qualified && r->col_qualified) r->col_qualified[j] = true;
     }
     // ogni riga è un solo blocco: le celle seguite dai testi, scritti prima in un buffer di appoggio
-    size_t tcap = one_block ? (size_t)rows->nrows * (size_t)(nout ? nout : 1) * 12 + 4096 : 4096;   // (a blocco: tutte le righe)
+    size_t tcap = one_block ? (size_t)rows->nrows * (size_t)(nout ? nout : 1) * 12 + 256 : 256;   // (a blocco: tutte le righe)
     size_t* toff = sv_malloc(sizeof(size_t) * (size_t)(nout ? nout : 1));
     char* tbuf = sv_malloc(tcap);
     CellType* ttype = sv_malloc(sizeof(CellType) * (size_t)(nout ? nout : 1));
@@ -2871,7 +2877,7 @@ static bool count_scan(SelectPlan* p, long long* out) {
     HeapScan* scan = hf ? heap_scan_open(hf, S->ts) : NULL;
     if (p->may_yield) heap_scan_allow_yield(scan);
     Tuple* view = f->n ? tuple_create(S->ts->num_columns) : NULL;
-    size_t scap = SV_PAGE_SIZE + 64;
+    size_t scap = SBUF0;
     char* sbuf = f->n ? sv_malloc(scap) : NULL;
     bool ok = scan && (!f->n || (view && sbuf));
     Tuple* cur[MAX_SOURCES] = {0};
@@ -2896,10 +2902,11 @@ static bool count_scan(SelectPlan* p, long long* out) {
         if (fr == 0) continue;
         if (f->n && fr != 1) {
             if (len + 64 > scap) {
-                char* nb = sv_realloc(sbuf, len + 64);
+                size_t nc = SBUF_GROW(scap, len);
+            char* nb = sv_realloc(sbuf, nc);
                 if (!nb) { ok = false; break; }
                 sbuf = nb;
-                scap = len + 64;
+                scap = nc;
             }
             if (!tuple_view(view, data, len, S->ts, sbuf, scap)) continue;
             cur[0] = view;
