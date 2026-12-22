@@ -118,7 +118,6 @@ static double contrast(Color a, Color b) {
     return (la > lb ? la + 0.05 : lb + 0.05) / (la > lb ? lb + 0.05 : la + 0.05);
 }
 
-// relazioni instradate dal router e quante passano sopra una tabella che non è un loro estremo
 static int box_overlaps(const SchemaView* v) {   // DS3: riquadri interi che si toccano
     int n = 0;
     for (int i = 0; i < v->m.nt; i++)
@@ -138,14 +137,15 @@ static int parents_right(const SchemaView* v) {   // figli a sinistra del genito
     return n;
 }
 
-static int er_crossings(SchemaView* v, int* routed) {
+// relazioni instradate dal router e quante passano sopra una tabella che non è un loro estremo
+static int er_crossings_all(SchemaView* v, int* routed, bool all) {
     int bad = 0;
     *routed = 0;
     for (int k = 0; k < v->m.nr; k++) {
         RelGeo g;
         rel_geo(v, k, &g);
-        if (v->rc[k].ok != 1) continue;
-        (*routed)++;
+        if (v->rc[k].ok == 1) (*routed)++;
+        else if (!all) continue;
         for (int i = 0; i < v->m.nt; i++) {
             int s0 = i == v->m.r[k].child ? 1 : 0, s1 = i == v->m.r[k].parent ? g.n - 2 : g.n - 1;
             ErBox b[2];
@@ -156,6 +156,51 @@ static int er_crossings(SchemaView* v, int* routed) {
     next:;
     }
     return bad;
+}
+static int er_crossings(SchemaView* v, int* routed) { return er_crossings_all(v, routed, false); }
+
+// DS4: uno schema da righe "tabella genitore1 genitore2 ...", Arrange in ER e in UML, poi conti
+static void ds4_schema(const char* db, const char* const* spec, int n) {
+    char q[600];
+    snprintf(q, sizeof q, "CREATE DATABASE %s", db); run(q);
+    snprintf(q, sizeof q, "USE %s", db); run(q);
+    for (int i = 0; i < n; i++) {
+        char w[8][40]; int nw = 0;
+        for (const char* c = spec[i]; *c && nw < 8; ) {
+            int l = 0;
+            while (*c && *c != ' ' && l < 39) w[nw][l++] = *c++;
+            w[nw++][l] = 0;
+            while (*c == ' ') c++;
+        }
+        int o = snprintf(q, sizeof q, "CREATE TABLE %s (id INT PRIMARY KEY, nome VARCHAR(40)", w[0]);
+        for (int j = 1; j < nw; j++) o += snprintf(q + o, sizeof q - (size_t)o, ", f%d INT", j);
+        for (int j = 1; j < nw; j++) o += snprintf(q + o, sizeof q - (size_t)o, ", FOREIGN KEY (f%d) REFERENCES %s(id)", j, w[j]);
+        snprintf(q + o, sizeof q - (size_t)o, ")");
+        run(q);
+    }
+    SchemaView* v = schema_view_create((PlatformWindow*)1);
+    schema_view_set_data_dir(v, "sv_view_test");
+    schema_view_show_db(v, db, NULL);
+    schema_view_sync(v);
+    Rect area = { 0, 0, 1600, 900 };
+    schema_view_draw(v, area);
+    for (int pass = 0; pass < 2; pass++) {
+        const char* nm = pass ? "UML" : "ER";
+        v->notation = pass ? NOT_UML : NOT_ER;
+        v->sizes_dirty = true;
+        schema_view_draw(v, area);
+        sm_auto_layout(&v->m, true, GAP_X(v), GAP_Y(v));
+        for (int k = 0; k < v->m.nr; k++) v->rc[k].ok = 0;
+        int frames = 0;
+        do { schema_view_draw(v, area); } while (schema_view_tick(v, platform_time_ms()) && ++frames < 2000);
+        int routed = 0, hits = er_crossings_all(v, &routed, true);
+        double ms = frame_ms(v, area, 10);
+        printf("  %s %s: %d tables, %d relations, %d routed, %.2f ms a frame\n", db, nm, v->m.nt, v->m.nr, routed, ms);
+        CHECK(box_overlaps(v) == 0, "%s %s: no block overlaps another (%d)", db, nm, box_overlaps(v));
+        CHECK(hits == 0, "%s %s: no line passes over a table (%d do)", db, nm, hits);
+        CHECK(ms < 16, "%s %s: a frame stays under 16 ms (%.2f)", db, nm, ms);
+    }
+    schema_view_destroy(v);
 }
 
 int main(void) {
@@ -352,6 +397,48 @@ int main(void) {
         CHECK(tb->x == ta->x && box_overlaps(v) == 0 && ta->y > tb->y, "a table dropped on another pushes the one below down");
     }
     schema_view_destroy(v);
+
+    // ── DS4: schemi da 12 a 50 tabelle ──
+    static const char* const wp[] = {   // WordPress con le chiavi che il codice sottintende
+        "wp_users", "wp_usermeta wp_users", "wp_posts wp_users", "wp_postmeta wp_posts",
+        "wp_comments wp_posts wp_users", "wp_commentmeta wp_comments", "wp_terms", "wp_termmeta wp_terms",
+        "wp_term_taxonomy wp_terms", "wp_term_relationships wp_posts wp_term_taxonomy", "wp_options", "wp_links wp_users" };
+    static const char* const mg[] = {   // un pezzo di Magento 2
+        "store_website", "store_group store_website", "store store_group store_website", "directory_country",
+        "eav_entity_type", "eav_attribute eav_entity_type", "eav_attribute_set eav_entity_type",
+        "eav_attribute_group eav_attribute_set", "eav_entity_attribute eav_attribute eav_attribute_group",
+        "eav_attribute_option eav_attribute", "customer_group", "customer_entity store_website store customer_group",
+        "customer_address_entity customer_entity directory_country", "customer_entity_varchar customer_entity eav_attribute",
+        "catalog_category_entity eav_attribute_set", "catalog_category_entity_varchar catalog_category_entity eav_attribute store",
+        "catalog_product_entity eav_attribute_set", "catalog_product_entity_int catalog_product_entity eav_attribute store",
+        "catalog_product_entity_varchar catalog_product_entity eav_attribute store",
+        "catalog_product_entity_decimal catalog_product_entity eav_attribute store",
+        "catalog_product_entity_text catalog_product_entity eav_attribute store",
+        "catalog_product_entity_datetime catalog_product_entity eav_attribute store",
+        "catalog_category_product catalog_category_entity catalog_product_entity",
+        "catalog_product_website catalog_product_entity store_website", "catalog_product_link catalog_product_entity",
+        "cataloginventory_stock store_website", "cataloginventory_stock_item catalog_product_entity cataloginventory_stock",
+        "quote store customer_entity", "quote_address quote customer_address_entity", "quote_item quote catalog_product_entity store",
+        "quote_payment quote", "sales_order store customer_entity quote", "sales_order_address sales_order customer_address_entity",
+        "sales_order_item sales_order catalog_product_entity store", "sales_order_payment sales_order",
+        "sales_order_status_history sales_order", "sales_invoice sales_order store", "sales_invoice_item sales_invoice",
+        "sales_shipment sales_order store customer_entity", "sales_shipment_item sales_shipment", "sales_creditmemo sales_order store",
+        "cms_page", "cms_page_store cms_page store", "cms_block", "cms_block_store cms_block store" };
+    ds4_schema("wp", wp, (int)(sizeof wp / sizeof *wp));
+    ds4_schema("magento", mg, (int)(sizeof mg / sizeof *mg));
+    {
+        static char buf[60][40];
+        const char* sp[60];
+        snprintf(buf[0], sizeof buf[0], "centro");
+        for (int i = 1; i < 40; i++) snprintf(buf[i], sizeof buf[i], "s%02d centro", i);   // stella: 39 figlie dello stesso genitore
+        snprintf(buf[40], sizeof buf[40], "fatti s01 s02 s03 s04 s05 s06");
+        for (int i = 0; i < 41; i++) sp[i] = buf[i];
+        ds4_schema("stella", sp, 41);
+        snprintf(buf[0], sizeof buf[0], "c00");
+        for (int i = 1; i < 50; i++) snprintf(buf[i], sizeof buf[i], "c%02d c%02d", i, i - 1);   // catena
+        for (int i = 0; i < 50; i++) sp[i] = buf[i];
+        ds4_schema("catena", sp, 50);
+    }
     db_shutdown();
     if (system("rm -rf sv_view_test")) {}
     return test_summary("schema_view");

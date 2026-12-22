@@ -576,6 +576,7 @@ static int er_gen = 100;   // ri->mode di un percorso nuovo: mai 1 o 2, le modal
 static int er_boxes(const SchemaView* v, int i, float pad, ErBox* b) {
     const SmTable* t = &v->m.t[i];
     float x = (float)t->x, y = (float)t->y, eh = (float)EH(t);
+    if (v->notation != NOT_ER) { b[0] = (ErBox){ x - pad, y - pad, x + (float)t->w + pad, y + (float)t->h + pad }; return 1; }
     b[0] = (ErBox){ x - pad, y - pad, x + (float)v->entw[i] + pad, y + eh + pad };
     if ((float)t->h <= eh + 1) return 1;
     b[1] = (ErBox){ x - pad, y + eh - 2, x + (float)t->w + pad, y + (float)t->h + pad };
@@ -645,13 +646,17 @@ static bool er_stretch(const SchemaView* v, int k, float (*q)[2]) {
     return true;
 }
 
-// porte di una tabella: lati sinistro e destro, le parallele tra le stesse tabelle a 6 px l'una dall'altra
+static float col_y(const SchemaView* v, int i, const char* col);
+
+// porte di una tabella: lati sinistro e destro (in UML alla riga della colonna), le parallele tra le stesse tabelle a 6 px l'una dall'altra
 static void er_ports(const SchemaView* v, int k, int i, ErPort* pp) {
     const RelInfo* ri = &v->ri[k];
     float ax, ay, aw, ah;
     anchor(v, i, &ax, &ay, &aw, &ah);
     float c = (float)ri->idx - (float)(SV_MAX(1, ri->same) - 1) / 2;
-    float y = er_link(v, i) ? ay + ah / 2 : fmaxf(ay + 4, fminf(ay + ah - 4, ay + ah / 2 + c * 6));
+    const SmRel* r = &v->m.r[k];
+    float y = v->notation != NOT_ER ? col_y(v, i, i == r->child ? r->cols[0] : r->pcols[0])
+            : er_link(v, i) ? ay + ah / 2 : fmaxf(ay + 4, fminf(ay + ah - 4, ay + ah / 2 + c * 6));
     pp[0] = (ErPort){ ax, y, -1 };
     pp[1] = (ErPort){ ax + aw, y, 1 };
 }
@@ -683,19 +688,31 @@ static bool er_reroute(const SchemaView* v, int k) {
     c->px = (float)v->m.t[r->parent].x; c->py = (float)v->m.t[r->parent].y;
     c->ok = 2;
     if (!ob || !sg) { free(ob); free(sg); return false; }
+    ErPort a[2], b[2];
+    er_ports(v, k, r->child, a);
+    er_ports(v, k, r->parent, b);
     for (int i = 0; i < nt; i++) no += er_boxes(v, i, ER_PAD, ob + no);
+    int ntb = no;
     for (int j = 0; j < nr; j++) {
         const ErCache* o = &v->rc[j];
         if (j == k || o->ok != 1) continue;
         for (int s = 0; s + 1 < o->n; s++) sg[ns++] = (ErSeg){ o->q[s][0], o->q[s][1], o->q[s + 1][0], o->q[s + 1][1] };
         float hw = v->ri[j].hw;
-        if (hw > 0) ob[no++] = (ErBox){ o->mx - hw - 4, o->my - E_DIAM - 4, o->mx + hw + 4, o->my + E_DIAM + 4 };
+        if (hw <= 0) continue;
+        ErBox d = { o->mx - hw - 4, o->my - E_DIAM - 4, o->mx + hw + 4, o->my + E_DIAM + 4 };
+        // un rombo sopra l'uscita di una porta la chiuderebbe: la linea gli passa sopra
+        bool cover = false;
+        for (int e = 0; e < 4 && !cover; e++) {
+            const ErPort* P = e < 2 ? &a[e] : &b[e - 2];
+            float sx = P->x + (float)P->dir * 20;
+            cover = sx >= d.x0 && sx <= d.x1 && P->y >= d.y0 && P->y <= d.y1;
+        }
+        if (!cover) ob[no++] = d;
     }
-    ErPort a[2], b[2];
-    er_ports(v, k, r->child, a);
-    er_ports(v, k, r->parent, b);
     float pts[ER_ROUTE_MAX][2];
     int n = er_route(ob, no, sg, ns, a, 2, b, 2, 20, pts, ER_ROUTE_MAX);
+    // rombi vicini possono murare una tabella molto referenziata: meglio passare sopra un rombo che sopra una tabella
+    if (!n && no > ntb) n = er_route(ob, ntb, sg, ns, a, 2, b, 2, 20, pts, ER_ROUTE_MAX);
     free(ob); free(sg);
     if (!n) return false;
     memcpy(c->p, pts, sizeof(pts));
@@ -708,10 +725,10 @@ static bool er_reroute(const SchemaView* v, int k) {
     return true;
 }
 
-// ER: percorso del router, tenuto finché stirarlo con le tabelle resta valido e non costa troppo di più
-// shortcut: se il router fallisce si usa la Z/C che non vede gli ostacoli, finché una delle due
-// tabelle non si allontana di 16 px; rivedere se nei test con schemi grandi (DS4) capita spesso
-static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
+// ER e UML: percorso del router, tenuto finché stirarlo con le tabelle resta valido e non costa troppo di più;
+// false se non c'è (rimandato o fallito): chi chiama usa la Z/C, che non vede gli ostacoli
+// shortcut: un fallimento resta a Z/C finché una delle due tabelle non si allontana di 16 px; in DS4 non capita
+static bool rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
     er_sync(v);
     ErCache* c = &v->rc[k];
     const SmRel* r = &v->m.r[k];
@@ -728,12 +745,13 @@ static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
         c->ok = 0;
     if (c->ok == 0 && er_deadline && platform_time_ms() > er_deadline) er_pending = true;
     else if (c->ok == 0) er_reroute(v, k);
-    if (c->ok != 1) { rel_geo_zc(v, k, g); return; }
+    if (c->ok != 1) return false;
     g->n = c->n;
     memcpy(g->p, c->q, sizeof(g->p));
     int d = c->dseg;
     g->mx = c->mx = (c->q[d][0] + c->q[d + 1][0]) / 2;
     g->my = c->my = (c->q[d][1] + c->q[d + 1][1]) / 2;
+    return true;
 }
 
 // UML: y del centro della riga di una colonna (l'intestazione se la colonna non c'è)
@@ -758,7 +776,8 @@ static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
         g->my = yt;
         return;
     }
-    if (v->notation == NOT_ER && v->ri) { rel_geo_er(v, k, g); return; }
+    if (v->ri && v->rc && rel_geo_er(v, k, g)) return;
+    if (v->notation == NOT_ER && v->ri) { rel_geo_zc(v, k, g); return; }
     // UML: dalla riga della colonna FK della figlia alla riga della colonna riferita del genitore,
     // a Z nel corridoio tra le due classi, a C sul lato destro se sono una sopra l'altra
     RelInfo* ri = v->ri ? &v->ri[k] : NULL;
@@ -1075,7 +1094,7 @@ static void draw_rel(SchemaView* v, int k) {
     bool sel = k == v->sel_rel, hov = k == v->hover_rel;
     Color c = sel ? TH_ACCENT : hov ? TH_TEXT : TH_TEXT_DIM;
     float th = fmaxf(1.0f, v->zoom * (sel ? 2.2f : 1.4f));
-    bool br = v->notation == NOT_ER && v->zoom >= 0.5f && v->rc[k].ok == 1;
+    bool br = v->zoom >= 0.5f && v->rc[k].ok == 1;
     for (int s = 0; s + 1 < g.n; s++) {
         if (br && g.p[s][1] == g.p[s + 1][1] && fabsf(g.p[s + 1][0] - g.p[s][0]) > 20)
             er_bridged(v, k, g.p[s][0], g.p[s][1], g.p[s + 1][0], th, c);

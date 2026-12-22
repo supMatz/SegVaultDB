@@ -156,10 +156,17 @@ Richiesta dell'utente (2026-12-22): con schemi più grandi di qualche tabella i 
       a ogni cambio di misure (ER/UML, colonne nuove). Prove in test_schema_model e, sullo schema da 302
       tabelle, in test_schema_view: 0 sovrapposizioni e genitori a sinistra dopo Arrange in ER e in UML.
       shortcut: un solo giro di baricentri, più giri se DS4 mostra troppi incroci.
-- [ ] **DS4. Schemi grandi.** Ci vuole una prova con 30–60 tabelle (WordPress, Magento, uno schema finto a stella e
+- [x] **DS4. Schemi grandi.** Ci vuole una prova con 30–60 tabelle (WordPress, Magento, uno schema finto a stella e
       uno a catena). Il test deve contare le sovrapposizioni tra blocchi e gli incroci linea/blocco, e controllare
       che restino a 0 dopo `Arrange` in ER e in UML, senza far peggiorare i tempi di disegno. Se servono, si
       aggiungono un filtro "evidenzia le relazioni della tabella selezionata" e una mini-mappa.
+      Fatto: test_schema_view prova WordPress (12 tabelle), Magento (45), stella (41) e catena (50) in ER e
+      UML dopo `Arrange`: 0 sovrapposizioni, 0 linee sopra una tabella, tutte le relazioni dal router,
+      0,13–0,68 ms a fotogramma. In UML le linee ora passano dal router (porte alla riga della colonna, ponti
+      sugli incroci) invece della Z che ignorava le tabelle; in ER un rombo sopra l'uscita di una porta non fa
+      più da ostacolo, e se il router fallisce si riprova senza rombi. ER_ROUTE_MAX da 16 a 32 punti.
+      Costo: l'instradamento a freddo delle 601 relazioni del test da 302 tabelle sale da ~2,7 s a ~4,1 s
+      (ripetizioni sui fallimenti; resta spalmato a 10 ms per fotogramma). Filtro e mini-mappa non servivano.
 
 ## 5. Pagina "Impara" per gli esercizi (`src/app/db_tools.c`, `dbt_grade`, `dbt_seal`)
 

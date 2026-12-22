@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Designer (DS4): in UML le relazioni girano attorno alle tabelle come in ER, con i ponti sugli incroci;
+  in ER le tabelle molto referenziate non restano più murate dai rombi. Provato su schemi da 12 a 50 tabelle
+  (WordPress, Magento, stella, catena): nessun blocco sovrapposto e nessuna linea sopra una tabella.
 - Designer (DS3): Arrange affianca le parti scollegate dello schema dalla più grande, con le tabelle isolate
   in fondo, e nessun blocco ne copre un altro: lasciando una tabella sopra un'altra, quella sotto scende, e
   lo stesso accade quando il passaggio ER/UML cambia le misure dei blocchi.

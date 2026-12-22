@@ -7,7 +7,7 @@ typedef struct { float x0, y0, x1, y1; } ErBox;   // ostacolo già allargato: l'
 typedef struct { float x0, y0, x1, y1; } ErSeg;   // tratto ortogonale di un altro percorso (orizzontale o verticale)
 typedef struct { float x, y; int dir; } ErPort;   // porta sul lato di un blocco: dir -1 esce a sinistra, +1 a destra
 
-#define ER_ROUTE_MAX 16
+#define ER_ROUTE_MAX 32
 
 // Cerca il percorso meno caro da una delle porte src a una delle porte dst. Ogni porta esce per
 // `stub` in orizzontale prima di poter girare. Scrive in pts al più max punti (porta, uscita, …,
