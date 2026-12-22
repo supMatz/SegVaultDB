@@ -58,7 +58,7 @@ transazioni, trigger).
 | **Server di sviluppo** | Web + **PHP** (FastCGI, senza configurazione), un sito per cartella su `NOME.localhost`, **HTTPS + HTTP/2** con una CA locale, **reverse proxy** con WebSocket (Vite, Next.js, Django, Rails), `.htaccess` (`mod_rewrite`), **CGI** (Perl, Python, Ruby), **cattura delle email** (SMTP + pagina web + API), cruscotto, servizi accesi e spenti uno per uno, icona nell'area di notifica, servizio all'avvio |
 | **App desktop** | Win32 / GDI (Windows) · Xlib/X11 + Xft (Linux); all'avvio si sceglie **editor SQL** o **server API** |
 | **Server API** | `segvault-server` (o il pannello dell'app): HTTP/JSON, parametri `?` contro la SQL injection, sessioni con transazioni su più richieste, utenti e permessi (`GRANT`), token, CORS, limite di tempo, registro e monitor delle richieste, audit, backup pianificati; anche il **protocollo di rete MySQL** (PHP, Python, Java senza modifiche) |
-| **Client** | TypeScript/JavaScript e Python pronti in [`clients/`](clients/); esempi per C# e Java; `libsegvault.a` per incorporare il motore in C/C++ |
+| **Client** | TypeScript/JavaScript e Python pronti in [`clients/`](clients/); esempi per C# e Java; `libsegvault.a` per incorporare il motore in C/C++; motore **in-process** per Python, Node e .NET in [`bindings/`](bindings/) |
 | **SQL** | Lexer e parser a discesa ricorsiva scritti a mano; subquery anche correlate, `UNION` / `INTERSECT` / `EXCEPT`, `WITH [RECURSIVE]`, funzioni finestra con frame, `FULL` / `NATURAL` / `USING` join, `CASE`, viste, vincoli, trigger, `ALTER TABLE ... COLUMN` |
 | **Vincoli** | `PRIMARY KEY` (anche composta), `UNIQUE`, `NOT NULL`, `CHECK`, `FOREIGN KEY` con `ON DELETE` / `ON UPDATE` `CASCADE`, `SET NULL`, `SET DEFAULT`, `RESTRICT` |
 | **Storage** | Heap file a pagine da 4 KB con slot directory e free-space map; indici in memoria (anche su più colonne): tabella hash per le uguaglianze, chiavi ordinate per gli intervalli |
@@ -1454,6 +1454,21 @@ Un'app desktop in C o C++ può linkare direttamente il motore, come si fa con SQ
 `make lib` produce `libsegvault.a`, l'header è [`src/bridge/db_api.h`](src/bridge/db_api.h).
 Esempio in [`docs/API.md`](docs/API.md#incorporare-il-motore-in-unapp-cc-senza-server).
 
+### Python, Node e .NET (motore in-process, al posto di SQLite)
+
+`make so` produce `libsegvault.so`: il motore dentro il processo, senza server e senza porta. Le API sono in
+[`bindings/`](bindings/) (Python con ctypes, Node con un addon N-API, .NET con P/Invoke):
+
+```python
+from segvault_local import connect
+db = connect("dati/")
+db.execute("CREATE TABLE IF NOT EXISTS nota (id INT PRIMARY KEY AUTO_INCREMENT, testo TEXT)")
+db.execute("INSERT INTO nota (testo) VALUES (?)", ["ciao"])
+print(db.execute("SELECT * FROM nota").dicts())
+```
+
+Una cartella di dati per processo, una connessione, una chiamata alla volta (vedi [`bindings/README.md`](bindings/README.md)).
+
 ### Siti in tempo reale
 
 Una pagina può seguire delle tabelle. Quando un altro client le cambia (un altro browser, un'app, il PHP del sito,
@@ -1578,6 +1593,7 @@ invece di un errore. Altri limiti:
 | Sito pubblico | browser → tuo backend → `segvault-server` su `127.0.0.1` |
 | App desktop in C#, Java, Python, Electron | il server avviato insieme all'app (porta locale) |
 | App desktop in C/C++ | `libsegvault.a`, nessun processo in più |
+| Script o app in Python, Node, .NET | `libsegvault.so` + [`bindings/`](bindings/), nessun processo in più |
 | Server in rete locale | `segvault-server -b 0.0.0.0 --token ...`, meglio dietro un proxy HTTPS |
 | Container (Docker, Podman, Kubernetes) | il `Dockerfile` del repository, vedi sotto |
 
@@ -1879,10 +1895,12 @@ SegVaultDB/
 │   ├── bridge/
 │   │   ├── db_api.h / .c      # Unico punto di contatto con il motore (app, server, libsegvault.a);
 │   │   │                      # sessioni, lock per statement, letture MVCC
+│   │   ├── embed.h / .c       # API C per libsegvault.so (risultati in JSON, per i binding)
 │   │   ├── locks.h / .c       # Lock delle tabelle (S / X), attese, rilevamento dei deadlock
 │   │   └── auth.h / .c        # Utenti, password, GRANT
 │   ├── server/                # Server di sviluppo
 │   │   ├── server.h / .c      # Socket, HTTP/1.1, API, siti, cruscotto, servizi, registro
+│   │   ├── sql_json.h / .c    # Parametri ? e :nome, risultati in JSON (API e libsegvault.so)
 │   │   ├── fastcgi.h / .c     # PHP (php-cgi / php-fpm), PHP senza configurazione
 │   │   ├── proxy.h / .c       # Reverse proxy per i dev server (streaming, WebSocket)
 │   │   ├── rewrite.h / .c     # .htaccess: mod_rewrite, Require, Options
@@ -1939,6 +1957,7 @@ SegVaultDB/
 make               # ./segvault (app desktop) e ./segvault-server
 make server        # solo ./segvault-server (senza GUI e senza X11)
 make lib           # libsegvault.a: il motore da incorporare in un'app C/C++ (header: src/bridge/db_api.h)
+make so            # libsegvault.so per i binding in-process di bindings/ (make test-embed li prova)
 make windows       # segvault.exe e segvault-server.exe (cross-compilazione con MinGW-w64)
 make test          # test (vedi Affidabilità e test)
 make test-asan     # test con AddressSanitizer + UndefinedBehaviorSanitizer

@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Nuovo: **motore in-process** per Python, Node e .NET, al posto di SQLite. `make so` produce `libsegvault.so`
+  (solo sei simboli `svdb_*` esportati); in `bindings/` ci sono `segvault_local.py` (ctypes, senza dipendenze),
+  un addon N-API per Node e `SegVaultLocal.cs` per .NET. Parametri `?` e `:nome`, più statement per chiamata,
+  errori con statement e riga, interi oltre 2^53 come stringhe. Una connessione per processo; la cartella è
+  bloccata per gli altri processi. Prove in `make test-embed` (anche nella CI); il binding .NET non è provato.
+
 - Nuovo: modelli **Next.js** e **SvelteKit** in *New site*. Con Node.js e npm installati, creano il progetto con
   `npx create-next-app` o `npx sv create`, tengono acceso `npm run dev` sulla porta scelta (servito a
   `nome.localhost`) e, a richiesta, creano database e utente con `DATABASE_URL` (password codificata per l'URL) e le

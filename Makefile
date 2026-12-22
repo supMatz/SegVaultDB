@@ -79,7 +79,7 @@ WIDGET_SRCS = \
 	src/widgets/window_history.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
-NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/mysql_client.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
+NET_SRCS = src/server/server.c src/server/mysql_server.c src/server/mysql_client.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c
 
 # ── DB engine source files ──
 ENGINE_SRCS = \
@@ -148,7 +148,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib dist packages
+.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed dist packages
 
 all: full server
 
@@ -174,6 +174,30 @@ lib: libsegvault.a
 libsegvault.a: $(LIB_OBJS)
 	ar rcs $@ $(LIB_OBJS)
 	@echo "=== Library: libsegvault.a (header: src/bridge/db_api.h) ==="
+
+# ── libreria condivisa per i binding in-process (EC1): Python, Node, .NET (header: src/bridge/embed.h) ──
+SO_SRCS = $(ENGINE_SRCS) src/server/json.c src/server/sql_json.c src/app/sql_text.c src/bridge/embed.c
+SO_OBJS = $(patsubst %.c,build-so/%.o,$(SO_SRCS))
+
+so: libsegvault.so
+
+libsegvault.so: $(SO_OBJS)
+	$(CC) $(CFLAGS) -shared -Wl,-z,relro,-z,now -Wl,--gc-sections -o $@ $(SO_OBJS) -lm -pthread
+	@echo "=== Library: libsegvault.so (header: src/bridge/embed.h) ==="
+
+build-so/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -fvisibility=hidden -fstack-protector-strong -ffunction-sections -fdata-sections $(DEPFLAGS) $(BASE_INCLUDES) -c $< -o $@
+
+# binding Python (ctypes) e Node (N-API, se c'è node_api.h) contro la .so appena costruita
+NODE_INC ?= $(firstword $(wildcard /usr/include/node /usr/local/include/node))
+bindings/node/segvault.node: bindings/node/addon.c src/bridge/embed.h libsegvault.so
+	$(CC) $(CFLAGS) -shared -fPIC -I$(NODE_INC) -Isrc/bridge -o $@ bindings/node/addon.c -L. -lsegvault -Wl,-rpath,'$$ORIGIN/../..'
+
+test-embed: libsegvault.so
+	(ulimit -v 4000000; SEGVAULT_LIB=$(CURDIR)/libsegvault.so timeout 300 python3 -I bindings/python/test_segvault_local.py)
+	@if [ -n "$(NODE_INC)" ] && command -v node >/dev/null; then $(MAKE) bindings/node/segvault.node && \
+		(ulimit -v 8000000; timeout 300 node bindings/node/test.js); else echo "(Node/node_api.h assenti: prova Node saltata)"; fi
 
 full: $(FULL_OBJS)
 	$(CC) $(CFLAGS) $(HARDEN_LDFLAGS) -o $(OUT) $(FULL_OBJS) $(LIBS)
@@ -366,7 +390,7 @@ test-uia: tests/check_uia.c windows
 # fuzzer mutazionale sotto ASan + UBSan: make fuzz [FUZZ_TARGET=sql|json|...|vhosts|all, elenco in tests/fuzz/fuzz.c] [FUZZ_SECS=60]
 FUZZ_TARGET ?= all
 FUZZ_SECS ?= 60
-FUZZ_SRCS = tests/fuzz/fuzz.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c \
+FUZZ_SRCS = tests/fuzz/fuzz.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c \
             src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c \
             src/app/sql_text.c src/app/csv_import.c src/app/migrate.c src/app/sites.c $(ENGINE_SRCS)
 fuzz_sv: $(FUZZ_SRCS)
@@ -404,19 +428,19 @@ TEST_GRID_SRCS = tests/test_grid_edit.c src/app/grid_edit.c $(ENGINE_SRCS)
 test_grid_edit: $(TEST_GRID_SRCS) src/app/grid_edit.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_grid_edit $(filter-out $(ENGINE_SRCS),$(TEST_GRID_SRCS)) libsegvault.a -lm -pthread
 
-TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # il server HTTP: richieste reali su un socket locale
 test_server: $(TEST_SERVER_SRCS) src/server/server.h src/server/json.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_server $(filter-out $(ENGINE_SRCS),$(TEST_SERVER_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_WEB_SRCS = tests/test_web.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_WEB_SRCS = tests/test_web.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # siti per nome, cruscotto, elenco dei file, reverse proxy (anche WebSocket)
 test_web: $(TEST_WEB_SRCS) src/server/server.h src/server/proxy.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_web $(filter-out $(ENGINE_SRCS),$(TEST_WEB_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_MAIL_SRCS = tests/test_mail.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_MAIL_SRCS = tests/test_mail.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # Redis compatibile (P4.11): tipi, scadenze, pipeline, BLPOP, MULTI / WATCH, pub/sub, tetto di memoria
 TEST_REDIS_SRCS = $(subst tests/test_mail.c,tests/test_redis.c,$(TEST_MAIL_SRCS))
@@ -427,13 +451,13 @@ test_redis: $(TEST_REDIS_SRCS) src/server/server.h src/server/resp.h libsegvault
 test_mail: $(TEST_MAIL_SRCS) src/server/server.h src/server/mail.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_mail $(filter-out $(ENGINE_SRCS),$(TEST_MAIL_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_TLS_SRCS = tests/test_tls.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_TLS_SRCS = tests/test_tls.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # HTTPS e HTTP/2 (client: curl; saltato senza curl o OpenSSL)
 test_tls: $(TEST_TLS_SRCS) src/server/server.h src/server/tls.h src/server/h2.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_tls $(filter-out $(ENGINE_SRCS),$(TEST_TLS_SRCS)) libsegvault.a -lm -pthread -ldl
 
-TEST_PHP_SRCS = tests/test_php.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_PHP_SRCS = tests/test_php.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # PHP via FastCGI: il test fa anche da php-cgi finto (e prova quello vero se è installato)
 test_php: $(TEST_PHP_SRCS) src/server/server.h src/server/fastcgi.h src/server/json.h libsegvault.a
@@ -576,9 +600,10 @@ build-win/%.o: %.c
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
 	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_schema_view test_db_tools test_db_tools_asan test_sites test_devtools test_migrate test_i18n test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_binlog_rows test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_mysql_tsan test_h2_tsan test_durability_tsan test_binlog_rows_tsan test_win.exe test_platform fuzz_sv libnetguard.so
-	$(RM) -r obj build-win build-server build-dist dist
+	$(RM) -r obj build-win build-server build-so build-dist dist
+	$(RM) libsegvault.so bindings/node/segvault.node
 
--include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d)
+-include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d) $(SO_OBJS:.o=.d)
 
 # ── benchmark del motore (schema universitario, righe configurabili: ./bench_sql 100000) ──
 bench_sql: bench/bench.c $(ENGINE_SRCS)

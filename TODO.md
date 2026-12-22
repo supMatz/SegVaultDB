@@ -231,7 +231,8 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
   di righe diventa un uso vero.
 
 **Ecosistema**
-- [ ] **EC1. Binding in-process** per Python, Node e .NET, al posto di SQLite.
+- [x] **EC1. Binding in-process** per Python, Node e .NET, al posto di SQLite.
+  `make so` + `bindings/` (ctypes, N-API, P/Invoke); una connessione per processo; .NET non provato (niente SDK).
 - [ ] **EC2. Estensione VS Code** con explorer ed esecuzione delle query.
 - [x] **EC3. Modelli di "Nuovo sito"** per Laravel, WordPress, Next.js e SvelteKit già collegati al database.
   Laravel e WordPress c'erano già; Next.js e SvelteKit con npx, `npm run dev` tenuto acceso e `DATABASE_URL`.

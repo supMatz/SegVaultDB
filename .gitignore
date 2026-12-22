@@ -31,6 +31,10 @@ test_examples_asan
 segvault-server
 segvault-server.exe
 libsegvault.a
+libsegvault.so
+build-so/
+bindings/node/segvault.node
+__pycache__/
 build-server/
 test_server
 test_server_asan

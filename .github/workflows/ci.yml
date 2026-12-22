@@ -41,6 +41,12 @@ jobs:
       - name: Engine tests
         run: make test
 
+      - name: In-process bindings, Python and Node (EC1)
+        run: |
+          make -j"$(nproc)" so 2>&1 | tee so.log
+          ! grep -E 'warning:' so.log
+          make test-embed
+
       - name: Server memory at rest under 8 MB (M2)
         run: python3 -I bench/footprint.py --mariadb /nonexistent --php '' --runs 3 --max-rss-mb 8
 
