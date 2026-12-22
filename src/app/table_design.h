@@ -49,4 +49,8 @@ char* design_sql(const DesignTable* orig, const DesignTable* cur, char* err, siz
 // malloc'd; NULL + messaggio in err se un database non esiste o non ci sono differenze.
 char* design_diff_sql(const char* src, const char* dst, char* err, size_t errn);
 
+// lo schema di db per l'assistente (AP4): SHOW CREATE TABLE di ogni tabella, fino a max byte circa.
+// malloc'd ("" se non ci sono tabelle); NULL se il database non esiste.
+char* design_schema_sql(const char* db, size_t max);
+
 #endif

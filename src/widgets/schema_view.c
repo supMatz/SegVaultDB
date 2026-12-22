@@ -1530,6 +1530,22 @@ static void update_hover(SchemaView* v) {
     v->hover_rel = v->hover_table < 0 ? rel_at(v, v->mx, v->my) : -1;
 }
 
+// in primo piano: la tabella t va in fondo all'array (disegnata per ultima); ritorna il suo nuovo indice
+static int bring_to_front(SchemaView* v, int t) {
+    SmTable tmp = v->m.t[t];
+    int ew = v->entw[t];
+    memmove(&v->m.t[t], &v->m.t[t + 1], sizeof(SmTable) * (size_t)(v->m.nt - t - 1));
+    memmove(&v->entw[t], &v->entw[t + 1], sizeof(int) * (size_t)(v->m.nt - t - 1));
+    v->m.t[v->m.nt - 1] = tmp;
+    v->entw[v->m.nt - 1] = ew;
+    for (int r = 0; r < v->m.nr; r++) {
+        SmRel* q = &v->m.r[r];
+        q->child = q->child == t ? v->m.nt - 1 : q->child > t ? q->child - 1 : q->child;
+        q->parent = q->parent == t ? v->m.nt - 1 : q->parent > t ? q->parent - 1 : q->parent;
+    }
+    return v->m.nt - 1;
+}
+
 SchemaViewAction schema_view_event(SchemaView* v, sEvent* evt) {
     if (!v) return SCV_NONE;
     if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_UP) { v->mx = evt->mouse_x; v->my = evt->mouse_y; }
@@ -1802,23 +1818,7 @@ SchemaViewAction schema_view_event(SchemaView* v, sEvent* evt) {
     if (t >= 0) {
         v->sel_table = t; v->sel_rel = -1;
         if (dbl) { snprintf(v->table, sizeof(v->table), "%s", v->m.t[t].name); return SCV_EDIT_TABLE; }
-        // in primo piano: in fondo all'array (disegnata per ultima)
-        if (t != v->m.nt - 1) {
-            SmTable tmp = v->m.t[t];
-            int ew = v->entw[t];
-            memmove(&v->m.t[t], &v->m.t[t + 1], sizeof(SmTable) * (size_t)(v->m.nt - t - 1));
-            memmove(&v->entw[t], &v->entw[t + 1], sizeof(int) * (size_t)(v->m.nt - t - 1));
-            v->m.t[v->m.nt - 1] = tmp;
-            v->entw[v->m.nt - 1] = ew;
-            for (int r = 0; r < v->m.nr; r++) {
-                SmRel* q = &v->m.r[r];
-                q->child = q->child == t ? v->m.nt - 1 : q->child > t ? q->child - 1 : q->child;
-                q->parent = q->parent == t ? v->m.nt - 1 : q->parent > t ? q->parent - 1 : q->parent;
-            }
-            t = v->m.nt - 1;
-            v->sel_table = t;
-            v->last_click_target = t;
-        }
+        if (t != v->m.nt - 1) t = v->sel_table = v->last_click_target = bring_to_front(v, t);
         v->drag = DRAG_MOVE; v->drag_table = t; v->drag_moved = false;
         v->drag_dx = (int)(WX(v, x) - (float)v->m.t[t].x);
         v->drag_dy = (int)(WY(v, y) - (float)v->m.t[t].y);

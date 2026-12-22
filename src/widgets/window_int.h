@@ -110,6 +110,8 @@ void apply_settings(AppWindow* app);
 bool write_text_file(const char* path, const char* text);
 char* ui_read_file(const char* path, size_t* out_len);
 void ui_call(void (*fn)(void* arg), void* arg);
+typedef struct { const char* db; bool drop, ok; char err[400]; } DbNameJob;   // window_wait.c: USE o DROP DATABASE
+void db_name_job(void* a);
 bool save_to(AppWindow* app, const char* path);
 extern atomic_int*  s_ui_cancel;
 extern atomic_llong s_prog_done, s_prog_total;

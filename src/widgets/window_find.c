@@ -5,9 +5,17 @@ SCOPO: barra comandi: trova, sostituisci, vai alla riga e le altre richieste di 
 #include "../app/i18n.h"
 #include "window_int.h"
 #include "../app/table_design.h"
+#include "../app/assistant.h"
 
 // ── barra comandi: trova / sostituisci / vai alla riga ───────────
 
+
+typedef struct { const char* db; char* schema; const char* stmt; const char* question; char* out; char* err; size_t errn; } AssistJob;
+
+static void assist_job(void* a) {
+    AssistJob* j = a;
+    j->out = assistant_ask(j->db, j->schema, j->stmt, j->question, j->err, j->errn);
+}
 
 bool bar_visible(const AppWindow* app) { return app->bar_mode != BAR_NONE; }
 
@@ -25,6 +33,7 @@ const char* bar_label(const AppWindow* app) {
         case BAR_SEARCH_DB: return "Search in database";
         case BAR_SCHEMA_DIFF: return "Compare schema";
         case BAR_REMOTE: return "Connect to server";
+        case BAR_ASSIST: return "Ask the assistant";
         case BAR_SAVE_QUERY: return "Save query as";
         case BAR_SAVED_EXPORT: return "Export saved queries";
         case BAR_SAVED_IMPORT: return "Import saved queries";
@@ -125,6 +134,10 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
     } else if (mode == BAR_REMOTE) {
         line_edit_set_text(app->bar_input, "");
         app->bar_input->placeholder = tr("user:password@host:port/database (the password is not saved)");
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_ASSIST) {
+        line_edit_set_text(app->bar_input, "");
+        app->bar_input->placeholder = tr("Question in plain words: the SQL is written into the editor, never run");
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_SCHEMA_DIFF) {
         line_edit_set_text(app->bar_input, "");
@@ -301,6 +314,23 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             editor_append(app, sql);
             free(sql);
             set_status(app, STATUS_OK, "Migration script inserted into the editor: review it, then run it", in->text);
+            bar_close(app);
+            break;
+        }
+        case BAR_ASSIST: {                               // AP4: la risposta va nell'editor da rivedere, mai eseguita
+            if (!in->text[0]) { in->error = true; return; }
+            if (busy_guard(app)) return;
+            char err[400] = "";
+            char* stmt = NULL;
+            if (textbox_get_run_text(app->editor, &stmt) < 0) stmt = NULL;
+            AssistJob aj = { app->search_db, design_schema_sql(app->search_db, 200u << 10), stmt, in->text, NULL, err, sizeof(err) };
+            ui_call(assist_job, &aj);                    // fino a 5 minuti: fuori dal thread dell'interfaccia
+            free(aj.schema);
+            free(stmt);
+            if (!aj.out) { set_status(app, STATUS_ERROR, err[0] ? err : "The assistant did not answer", ""); in->error = true; return; }
+            editor_append(app, aj.out);
+            free(aj.out);
+            set_status(app, STATUS_OK, "Assistant's answer inserted into the editor: review it, then run it", "");
             bar_close(app);
             break;
         }

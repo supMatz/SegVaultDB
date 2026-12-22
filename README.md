@@ -431,6 +431,14 @@ Designer restano sul motore locale.
   riga per passo (lettura della tabella, uso di un indice o del B+tree, filtro, join con tabella hash,
   ordinamento, …) con una frase semplice su cosa succede, le righe stimate e quelle contate davvero
   (la query viene eseguita). Accetta solo letture: un `EXPLAIN DELETE` viene rifiutato;
+- *Ask the assistant…* (menu Query): una domanda a parole ("i 10 clienti che hanno speso di più nel 2026")
+  diventa SQL scritto nell'editor, con la spiegazione in commenti `--`; **non viene mai eseguito**, va
+  controllato e lanciato a mano. Usa Claude (`claude-opus-5-5`, con i fallback lato server attivi: se il
+  modello è sovraccarico risponde un altro modello Claude). Accesso: `ant auth login` (consigliato, niente
+  chiave da creare) oppure la variabile `ANTHROPIC_API_KEY`; poi riavviare SegVault. Serve `curl`.
+  All'API vengono mandati lo schema del database scelto (`SHOW CREATE TABLE`, al più 200 KB), l'istruzione
+  sotto il cursore e la domanda, **mai i dati delle tabelle**. Variabili: `SEGVAULT_ASSIST_MODEL` (altro
+  modello), `ANTHROPIC_BASE_URL` (proxy);
 - *Database overview*: una riga per tabella con righe, colonne, chiave primaria, indici, chiavi esterne,
   tabelle che la riferiscono e spazio su disco, più i totali (oltre ~1,5 s di conteggi le righe
   delle tabelle restanti vengono dal catalogo, segnate con `~`);

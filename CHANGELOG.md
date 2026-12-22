@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Nuovo: **assistente SQL**. Menu Query › *Ask the assistant…*: una domanda a parole diventa SQL scritto
+  nell'editor (spiegazione nei commenti), mai eseguito. Usa l'API di Claude (`claude-opus-5-5`, fallback lato
+  server attivi) via `curl`; accesso con `ant auth login` o `ANTHROPIC_API_KEY`. Manda schema, istruzione sotto
+  il cursore e domanda, non i dati; la chiave non finisce mai sulla riga di comando (file temporaneo privato,
+  svuotato e cancellato).
 - Nuovo: **client verso altri server MySQL/MariaDB**. Menu Query › *Connect to a MySQL/MariaDB server…* con
   `utente:password@host:porta/database`: l'editor esegue le istruzioni su quel server e la griglia ne mostra i
   risultati; *Disconnect from the server* torna al motore locale. Si ricollega da solo se la connessione cade.

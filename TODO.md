@@ -207,7 +207,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [x] **AP2. Diff tra schemi** e generazione delle migrazioni. *(Fatto: Query › Compare schema with…, script nell'editor da rivedere; `design_diff_sql` in table_design.c. Mancano rinomine, FK su tabelle esistenti, viste/trigger/routine.)*
 - [x] **AP3. Query builder visuale** e grafici rapidi sui risultati. *(Fatto: Ctrl+click sulle tabelle nel
   Designer › Write SELECT con i JOIN sulle chiavi esterne; i grafici sui risultati c'erano già, tasto Chart.)*
-- [ ] **AP4. Assistente SQL con LLM** (locale o via API): linguaggio naturale → SQL, spiegazioni, consigli sugli indici.
+- [x] **AP4. Assistente SQL con LLM** (locale o via API): linguaggio naturale → SQL, spiegazioni, consigli sugli indici. *(Fatto: Query › Ask the assistant…, src/app/assistant.c, API di Claude via curl; solo via API, niente modello locale.)*
 - [x] **AP5. Cronologia con preferiti** e snippet condivisibili. *(fatto: Query › Esporta/Importa query salvate, stesso nome sostituito)*
 
 **Motore**

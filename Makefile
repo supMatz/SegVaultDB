@@ -64,6 +64,7 @@ WIDGET_SRCS = \
 	src/app/migrate.c \
 	src/app/migrate_db.c \
 	src/app/remote_db.c \
+	src/app/assistant.c \
 	src/app/i18n.c \
 	src/widgets/users_view.c \
 	src/widgets/ui_script.c \
@@ -75,6 +76,7 @@ WIDGET_SRCS = \
 	src/widgets/window.c \
 	src/widgets/window_grid.c \
 	src/widgets/window_exec.c \
+	src/widgets/window_wait.c \
 	src/widgets/window_files.c \
 	src/widgets/window_panels.c \
 	src/widgets/window_find.c \
@@ -302,8 +304,8 @@ test_sites: $(TEST_SITES_SRCS) src/app/sites.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_sites $(filter-out $(ENGINE_SRCS),$(TEST_SITES_SRCS)) libsegvault.a -lm -pthread
 
 # strumenti di sviluppo: versioni, gestore di pacchetti, comandi d'installazione
-test_devtools: tests/test_devtools.c src/app/devtools.c src/app/devtools.h src/app/sites.c src/app/sites.h src/server/json.c src/server/procs.c libsegvault.a
-	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_devtools tests/test_devtools.c src/app/devtools.c src/app/sites.c src/server/json.c src/server/procs.c libsegvault.a -lm -pthread
+test_devtools: tests/test_devtools.c src/app/devtools.c src/app/assistant.c src/app/devtools.h src/app/assistant.h src/app/sites.c src/app/sites.h src/server/json.c src/server/procs.c libsegvault.a
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_devtools tests/test_devtools.c src/app/devtools.c src/app/assistant.c src/app/sites.c src/server/json.c src/server/procs.c libsegvault.a -lm -pthread
 
 TEST_TOOLS_SRCS = tests/test_db_tools.c src/app/db_tools.c $(ENGINE_SRCS)
 

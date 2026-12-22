@@ -323,6 +323,16 @@ static bool show_create(SvStrBuf* b, const char* db, const char* table) {
     return ok;
 }
 
+char* design_schema_sql(const char* db, size_t max) {
+    NameList* l = db_list_tables(db);
+    if (!l) return NULL;
+    SvStrBuf b = {0};
+    for (int i = 0; i < l->count && b.n < max; i++) show_create(&b, db, l->names[i]);
+    db_namelist_free(l);
+    if (b.oom) { free(b.p); return NULL; }
+    return b.p ? b.p : strdup("");
+}
+
 // i tipi come li dà il catalogo: il designer ne conosce solo alcuni (gli altri diventano TEXT)
 static void raw_type(const ColumnInfo* c, int n, const char* name, char* out, size_t on) {
     out[0] = '\0';

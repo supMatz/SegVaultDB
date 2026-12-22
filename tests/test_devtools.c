@@ -2,6 +2,9 @@
 // os-release, comandi d'installazione, tabella delle pagine di download, ricerca nel PATH e prova di un programma vero.
 #include "src/app/devtools.h"
 #include "src/server/procs.h"
+#include "src/app/assistant.h"
+#include "src/server/json.h"
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -193,6 +196,83 @@ int main(void) {
     CHECK(stat("dl.zip", &st) != 0, "and deleted, so it is never extracted");
     put("dl.zip", "abc", 0644);
     CHECK(!devtools_verify_file("dl.zip", "", err, sizeof(err)) && stat("dl.zip", &st) != 0, "no hash: refused too");
+
+    // AP4: assistente SQL (richiesta, risposta, chiamata con un curl finto)
+    {
+        char* rq = assistant_request_json(NULL, "shop", "CREATE TABLE `t` (\n  `a` int\n);\n", "SELECT \"x\"\nFROM t", "Quanti \"ordini\"?");
+        JsonVal* j = rq ? json_parse(rq, strlen(rq), err, sizeof(err)) : NULL;
+        const JsonVal* m = j ? json_get(j, "model") : NULL;
+        const JsonVal* sy = j ? json_get(j, "system") : NULL;
+        const JsonVal* mx = j ? json_get(j, "max_tokens") : NULL;
+        const JsonVal* ms = j ? json_get(j, "messages") : NULL;
+        const JsonVal* ct = ms && ms->count == 1 ? json_get(&ms->items[0], "content") : NULL;
+        CHECK(m && !strcmp(m->str, "claude-opus-5-5") && mx && mx->type == JSON_NUMBER, "request: default model and max_tokens");
+        CHECK(sy && strstr(sy->str, "`shop`") && strstr(sy->str, "CREATE TABLE `t` (\n  `a` int"), "request: schema in system");
+        CHECK(ct && strstr(ct->str, "SELECT \"x\"\nFROM t") && strstr(ct->str, "Quanti \"ordini\"?"), "request: statement and question escaped");
+        CHECK(j && !json_get(j, "temperature") && !json_get(j, "thinking"), "request: no sampling or thinking fields");
+        json_free(j); free(rq);
+        rq = assistant_request_json("claude-sonnet-5-5", "", NULL, NULL, "q");
+        CHECK(rq && strstr(rq, "\"claude-sonnet-5-5\"") && strstr(rq, "(no tables)") && !strstr(rq, "Statement in the editor"), "request: model override, no schema, no stmt");
+        free(rq);
+
+        const char* ok = "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"secret plan\"},"
+                         "{\"type\":\"text\",\"text\":\"Conta gli ordini.\\nUn indice aiuta.\\n\\n```sql\\nSELECT COUNT(*)\\n  FROM ordini;\\n```\\nFatto.\"}],"
+                         "\"stop_reason\":\"end_turn\"}";
+        char* out = assistant_parse_reply(ok, strlen(ok), err, sizeof(err));
+        CHECK(out && !strcmp(out, "-- Conta gli ordini.\n-- Un indice aiuta.\n\nSELECT COUNT(*)\n  FROM ordini;\n-- Fatto."), "reply: text as comments, sql as is: [%s]", out ? out : err);
+        CHECK(out && !strstr(out, "secret"), "reply: thinking ignored");
+        free(out);
+        const char* bad[] = { "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
+                              "{\"content\":[],\"stop_reason\":\"refusal\"}", "{\"content\":[]}", "<html>", "" };
+        const char* want[] = { "invalid x-api-key", "declined", "no text", "not JSON", "not JSON" };
+        for (int i = 0; i < 5; i++) {
+            out = assistant_parse_reply(bad[i], strlen(bad[i]), err, sizeof(err));
+            CHECK(!out && strstr(err, want[i]), "reply error %d: %s", i, err);
+            free(out);
+        }
+
+        char cwd2[1024], p2[1200], tmpd[1200];
+        CHECK(getcwd(cwd2, sizeof(cwd2)) != NULL, "cwd");
+        mkdir("ab", 0700); mkdir("atmp", 0700);
+        put("ab/curl", "#!/bin/sh\necho \"$@\" > argv.txt\n"
+                       "while [ $# -gt 0 ]; do case \"$1\" in -o) out=$2; shift;; -K) cp \"$2\" cfg.txt; shift;;"
+                       " --data-binary) cp \"${2#@}\" body.txt; shift;; esac; shift; done\ncat reply.json > \"$out\"\n", 0700);
+        put("reply.json", ok, 0600);
+        snprintf(p2, sizeof(p2), "%s/ab:/usr/bin:/bin", cwd2);
+        snprintf(tmpd, sizeof(tmpd), "%s/atmp", cwd2);
+        char* sp = strdup(getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
+        setenv("PATH", p2, 1); setenv("TMPDIR", tmpd, 1);
+        setenv("ANTHROPIC_API_KEY", "sk-test-\"key", 1); setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/", 1);
+        out = assistant_ask("shop", "CREATE TABLE t (a int);\n", "", "Quanti?", err, sizeof(err));
+        CHECK(out && strstr(out, "SELECT COUNT(*)"), "ask: answer through curl: %s", out ? "ok" : err);
+        free(out);
+        size_t n = 0;
+        FILE* f = fopen("argv.txt", "rb"); char av[2000] = ""; if (f) { n = fread(av, 1, sizeof(av) - 1, f); av[n] = 0; fclose(f); }
+        CHECK(strstr(av, "http://127.0.0.1:9/v1/messages") && !strstr(av, "sk-test"), "ask: url joined, key not in argv: %s", av);
+        f = fopen("cfg.txt", "rb"); char cf2[2000] = ""; if (f) { n = fread(cf2, 1, sizeof(cf2) - 1, f); cf2[n] = 0; fclose(f); }
+        CHECK(strstr(cf2, "header = \"x-api-key: sk-test-\\\"key\"") && strstr(cf2, "anthropic-version: 2026-10-21"), "ask: key in the -K file, quoted: %s", cf2);
+        f = fopen("body.txt", "rb"); char bd[4000] = ""; if (f) { n = fread(bd, 1, sizeof(bd) - 1, f); bd[n] = 0; fclose(f); }
+        CHECK(strstr(bd, "CREATE TABLE t (a int)") && strstr(bd, "\"fallbacks\":\"default\""), "ask: body sent");
+        DIR* d = opendir("atmp"); int left = 0; struct dirent* e;
+        while (d && (e = readdir(d))) if (e->d_name[0] != '.') left++;
+        if (d) closedir(d);
+        CHECK(left == 0, "ask: temp files removed (%d left)", left);
+        put("reply.json", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", 0600);
+        out = assistant_ask("shop", "", "", "q", err, sizeof(err));
+        CHECK(!out && strstr(err, "Overloaded"), "ask: API error shown: %s", err);
+        unsetenv("ANTHROPIC_API_KEY");
+        put("ab/ant", "#!/bin/sh\necho tok-123\n", 0700);
+        put("reply.json", ok, 0600);
+        out = assistant_ask("shop", "", "", "q", err, sizeof(err));
+        f = fopen("cfg.txt", "rb"); cf2[0] = 0; if (f) { n = fread(cf2, 1, sizeof(cf2) - 1, f); cf2[n] = 0; fclose(f); }
+        CHECK(out && strstr(cf2, "Authorization: Bearer tok-123") && !strstr(cf2, "x-api-key"), "ask: ant login token: %s", cf2);
+        free(out);
+        put("ab/ant", "#!/bin/sh\nexit 1\n", 0700);
+        out = assistant_ask("shop", "", "", "q", err, sizeof(err));
+        CHECK(!out && strstr(err, "ant auth login"), "ask: no login: %s", err);
+        setenv("PATH", sp, 1); free(sp);
+        unsetenv("TMPDIR"); unsetenv("ANTHROPIC_BASE_URL");
+    }
 
     if (g_fail) { printf("devtools tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }
     printf("OK: %d/%d devtools checks passed\n", g_tests, g_tests);
