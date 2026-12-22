@@ -10,13 +10,6 @@ SCOPO: barra comandi: trova, sostituisci, vai alla riga e le altre richieste di 
 // ── barra comandi: trova / sostituisci / vai alla riga ───────────
 
 
-typedef struct { AssistConfig cfg; const char* db; char* schema; const char* stmt; const char* question; char* out; char* err; size_t errn; } AssistJob;
-
-static void assist_job(void* a) {
-    AssistJob* j = a;
-    j->out = assistant_ask(&j->cfg, j->db, j->schema, j->stmt, j->question, j->err, j->errn);
-}
-
 bool bar_visible(const AppWindow* app) { return app->bar_mode != BAR_NONE; }
 
 const char* bar_label(const AppWindow* app) {
@@ -151,7 +144,7 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_ASSIST) {
         line_edit_set_text(app->bar_input, "");
-        app->bar_input->placeholder = tr("Question in plain words: the SQL is written into the editor, never run");
+        app->bar_input->placeholder = tr("Question in plain words: the answer appears in the assistant chat, SQL is never run");
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_SCHEMA_DIFF) {
         line_edit_set_text(app->bar_input, "");
@@ -333,29 +326,9 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             bar_close(app);
             break;
         }
-        case BAR_ASSIST: {                               // AP4: la risposta va nell'editor da rivedere, mai eseguita
+        case BAR_ASSIST: {                               // AP4: l'SQL va nell'editor solo con "Inserisci", mai eseguito
             if (!in->text[0]) { in->error = true; return; }
-            if (busy_guard(app)) return;
-            char err[400] = "";
-            char* stmt = NULL;
-            if (textbox_get_run_text(app->editor, &stmt) < 0) stmt = NULL;
-            int ap = g_settings.assist_provider;        // AS1: AP_CLAUDE_LOGIN usa il token di ant auth login
-            if (ap == AP_CLAUDE_KEY && !g_settings.assist_key[0]) {
-                set_status(app, STATUS_ERROR, "Write the API key in Settings > Assistant", "");
-                in->error = true;
-                return;
-            }
-            AssistJob aj = { .cfg = { ap == AP_LOCAL ? ASSIST_OPENAI : ASSIST_CLAUDE, g_settings.assist_url,
-                                      g_settings.assist_model, ap == AP_CLAUDE_LOGIN ? "" : g_settings.assist_key },
-                             .db = app->search_db, .schema = design_schema_sql(app->search_db, 200u << 10),
-                             .stmt = stmt, .question = in->text, .err = err, .errn = sizeof(err) };
-            ui_call(assist_job, &aj);                    // fino a 5 minuti: fuori dal thread dell'interfaccia
-            free(aj.schema);
-            free(stmt);
-            if (!aj.out) { set_status(app, STATUS_ERROR, err[0] ? err : "The assistant did not answer", ""); in->error = true; return; }
-            editor_append(app, aj.out);
-            free(aj.out);
-            set_status(app, STATUS_OK, "Assistant's answer inserted into the editor: review it, then run it", "");
+            chat_ask(app, in->text);                     // risposta nella chat laterale, l'app resta usabile
             bar_close(app);
             break;
         }

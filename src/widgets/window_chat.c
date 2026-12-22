@@ -8,11 +8,14 @@ SCOPO: AS2, chat laterale dell'assistente: conversazione a più turni in un pann
 #include "../app/assistant.h"
 #include "schema_view.h"
 #include "learn_view.h"
+#include "../app/sql_text.h"
+#include <ctype.h>
 
 #define CHAT_W     400
 #define CHAT_TURNS 40        // domande e risposte tenute; oltre si scartano le più vecchie a coppie
 #define CHAT_HEAD  38
 #define CHAT_FOOT  56
+#define CHAT_LABEL 18        // "Tu" / "Assistente" sopra la bolla
 
 struct ChatPanel {
     bool      open;
@@ -21,14 +24,27 @@ struct ChatPanel {
     int       h[CHAT_TURNS];       // altezza del testo a capo, per la larghezza hw
     int       hw, n, scroll, content_h;
     LineEdit* input;
+    struct ChatJob* job;           // risposta in arrivo: l'app resta usabile, Invia e Clear aspettano
+    PlatformThread* th;
+    uint64_t  typing_ms;
     Rect      r, list, btn_clear, btn_close, btn_ins[CHAT_TURNS];
 };
 
-typedef struct { AssistConfig cfg; const char* ctx; const char* const* turns; int n; char* out; char err[400]; } ChatJob;
+typedef struct ChatJob { AssistConfig cfg; char url[512], model[128], key[512];   // copie: le Impostazioni restano modificabili
+                         char* ctx; const char* const* turns; int n; char* out; char err[400]; atomic_int done; } ChatJob;
 
 static void chat_job(void* a) {
     ChatJob* j = a;
     j->out = assistant_chat(&j->cfg, j->ctx, j->turns, j->n, j->err, sizeof(j->err));
+    atomic_store(&j->done, 1);
+}
+
+// shortcut: chiudere l'app durante una risposta attende curl (fino al suo timeout), poi si libera tutto
+static void chat_join(ChatPanel* c) {
+    if (!c->job) return;
+    if (c->th) platform_thread_join(c->th);
+    free(c->job->ctx);
+    c->th = NULL;
 }
 
 static bool chat_visible(const AppWindow* app) {
@@ -57,9 +73,21 @@ void chat_toggle(AppWindow* app) {
     line_edit_focus(c->input, c->open);
 }
 
+static void chat_send(AppWindow* app);
+
+void chat_ask(AppWindow* app, const char* question) {
+    if (!app->chat || !app->chat->open) chat_toggle(app);
+    ChatPanel* c = app->chat;
+    if (!c || !c->open || c->job) return;        // senza modello si apre la configurazione; con una risposta in corso si aspetta
+    line_edit_set_text(c->input, question);
+    chat_send(app);
+}
+
 void chat_free(AppWindow* app) {
     ChatPanel* c = app->chat;
     if (!c) return;
+    chat_join(c);
+    if (c->job) { free(c->job->out); free(c->job); }
     for (int i = 0; i < c->n; i++) free(c->turns[i]);
     widget_destroy((Widget*)c->input);
     free(c);
@@ -112,7 +140,7 @@ static void chat_send(AppWindow* app) {
     ChatPanel* c = app->chat;
     LineEdit* in = c->input;
     if (!in->text[0]) { in->error = true; return; }
-    if (chat_need_model(app) || busy_guard(app)) return;
+    if (c->job || chat_need_model(app) || busy_guard(app)) return;
     int ap = g_settings.assist_provider;        // AS1: AP_CLAUDE_LOGIN usa il token di ant auth login
     if (ap == AP_CLAUDE_KEY && !g_settings.assist_key[0]) {
         set_status(app, STATUS_ERROR, "Write the API key in Settings > Assistant", "");
@@ -126,31 +154,48 @@ static void chat_send(AppWindow* app) {
         c->n -= 2;
     }
     char* q = strdup(in->text);
-    char* ctx = chat_context(app);
-    if (!q || !ctx) { free(q); free(ctx); return; }
+    ChatJob* j = calloc(1, sizeof(*j));
+    char* ctx = q && j ? chat_context(app) : NULL;
+    if (!ctx) { free(q); free(j); return; }
     c->turns[c->n] = q;
     c->has_sql[c->n] = false;
     c->h[c->n] = -1;
-    ChatJob j = { .cfg = { ap == AP_LOCAL ? ASSIST_OPENAI : ASSIST_CLAUDE, g_settings.assist_url,
-                           g_settings.assist_model, ap == AP_CLAUDE_LOGIN ? "" : g_settings.assist_key },
-                  .ctx = ctx, .turns = (const char* const*)c->turns, .n = c->n + 1 };
-    ui_call(chat_job, &j);                       // fino a 5 minuti: fuori dal thread dell'interfaccia
-    free(ctx);
-    if (!j.out) {                                // la domanda resta nella riga per riprovare
-        free(q);
-        set_status(app, STATUS_ERROR, j.err[0] ? j.err : "The assistant did not answer", "");
-        in->error = true;
-        return;
-    }
-    char* sql = assistant_sql_block(j.out);
-    c->has_sql[c->n + 1] = sql != NULL;
-    free(sql);
-    c->turns[c->n + 1] = j.out;
-    c->h[c->n + 1] = -1;
-    c->n += 2;
-    c->scroll = 1 << 28;                         // in fondo: draw_chat lo riporta nei limiti
+    c->n++;                                      // la domanda si vede subito, sotto i puntini dell'assistente
+    *j = (ChatJob){ .ctx = ctx, .turns = (const char* const*)c->turns, .n = c->n };
+    snprintf(j->url, sizeof(j->url), "%s", g_settings.assist_url);
+    snprintf(j->model, sizeof(j->model), "%s", g_settings.assist_model);
+    snprintf(j->key, sizeof(j->key), "%s", ap == AP_CLAUDE_LOGIN ? "" : g_settings.assist_key);
+    j->cfg = (AssistConfig){ .provider = ap == AP_LOCAL ? ASSIST_OPENAI : ASSIST_CLAUDE, .url = j->url, .model = j->model, .key = j->key };
+    c->th = platform_thread_start(chat_job, j);  // fino a 5 minuti: l'interfaccia resta libera
+    c->job = j;
+    if (!c->th) chat_job(j);
     line_edit_set_text(in, "");
-    set_status(app, STATUS_OK, "The assistant answered", "");
+    c->scroll = 1 << 28;
+}
+
+// risposta arrivata (chat_tick): nella conversazione, o la domanda torna nella riga per riprovare
+static void chat_done(AppWindow* app) {
+    ChatPanel* c = app->chat;
+    ChatJob* j = c->job;
+    chat_join(c);
+    c->job = NULL;
+    if (!j->out) {
+        c->n--;
+        line_edit_set_text(c->input, c->turns[c->n]);
+        free(c->turns[c->n]);
+        set_status(app, STATUS_ERROR, j->err[0] ? j->err : "The assistant did not answer", "");
+        c->input->error = true;
+    } else {
+        char* sql = assistant_sql_block(j->out);
+        c->has_sql[c->n] = sql != NULL;
+        free(sql);
+        c->turns[c->n] = j->out;
+        c->h[c->n] = -1;
+        c->n++;
+        c->scroll = 1 << 28;                     // in fondo: draw_chat lo riporta nei limiti
+        set_status(app, STATUS_OK, "The assistant answered", "");
+    }
+    free(j);
 }
 
 static void chat_insert(AppWindow* app, int i) {   // l'SQL va nell'editor da rivedere, mai eseguito
@@ -172,7 +217,7 @@ bool chat_event(AppWindow* app, sEvent* evt) {
         case EVT_MOUSE_DOWN:
             if (!inside) { line_edit_focus(c->input, false); return false; }
             if (rect_has(c->btn_close, evt->mouse_x, evt->mouse_y)) { chat_toggle(app); return true; }
-            if (rect_has(c->btn_clear, evt->mouse_x, evt->mouse_y)) { chat_clear(c); return true; }
+            if (rect_has(c->btn_clear, evt->mouse_x, evt->mouse_y)) { if (!c->job) chat_clear(c); return true; }
             for (int i = 1; i < c->n; i += 2)
                 if (c->has_sql[i] && rect_has(c->btn_ins[i], evt->mouse_x, evt->mouse_y)) { chat_insert(app, i); return true; }
             line_edit_focus(c->input, widget_contains_point((Widget*)c->input, evt->mouse_x, evt->mouse_y));
@@ -200,7 +245,85 @@ bool chat_event(AppWindow* app, sEvent* evt) {
 }
 
 bool chat_tick(AppWindow* app, uint64_t now_ms) {
-    return chat_visible(app) && line_edit_tick(app->chat->input, now_ms);
+    ChatPanel* c = app->chat;
+    if (c && c->job && atomic_load(&c->job->done)) { chat_done(app); return true; }
+    if (!chat_visible(app)) return false;
+    bool r = line_edit_tick(c->input, now_ms);
+    if (c->job && now_ms - c->typing_ms >= 120) { c->typing_ms = now_ms; r = true; }   // puntini animati
+    return r;
+}
+
+// blocchi di codice sempre scuri, anche col tema chiaro
+static const Color CODE_BG = { 0x1b, 0x1e, 0x26, 0xff }, CODE_EDGE = { 0x2e, 0x33, 0x40, 0xff }, CODE_FG = { 0xd6, 0xdb, 0xe5, 0xff },
+                   CODE_KW = { 0xc6, 0x92, 0xf0, 0xff }, CODE_TYPE = { 0x6c, 0xc4, 0xe0, 0xff }, CODE_FN = { 0x82, 0xaa, 0xff, 0xff },
+                   CODE_STR = { 0xa8, 0xd6, 0x7e, 0xff }, CODE_NUM = { 0xf7, 0x9b, 0x6a, 0xff }, CODE_CMT = { 0x6b, 0x73, 0x86, 0xff };
+
+// una riga SQL a colori, tagliata a xmax
+static void code_line(PlatformWindow* win, const char* s, int n, int x, int y, int xmax, int px) {
+    for (int i = 0, j; i < n && x < xmax; i = j) {
+        Color col = CODE_FG; FontStyle fs = FONT_MONO;
+        unsigned char ch = (unsigned char)s[i];
+        j = i + 1;
+        if (ch == '-' && j < n && s[j] == '-') { j = n; col = CODE_CMT; }
+        else if (ch == '\'' || ch == '"') { while (j < n && s[j] != (char)ch) j++; j += j < n; col = CODE_STR; }
+        else if (isdigit(ch)) { while (j < n && (isalnum((unsigned char)s[j]) || s[j] == '.')) j++; col = CODE_NUM; }
+        else if (isalpha(ch) || ch == '_') {
+            while (j < n && (isalnum((unsigned char)s[j]) || s[j] == '_')) j++;
+            SqlWordKind k = sql_classify_word(s + i, j - i);
+            if (k == SQL_WORD_KEYWORD) { col = CODE_KW; fs = FONT_MONO_BOLD; }
+            else if (k == SQL_WORD_TYPE) col = CODE_TYPE;
+            else if (k == SQL_WORD_FUNC || (j < n && s[j] == '(')) col = CODE_FN;
+            else if (k == SQL_WORD_LITERAL) col = CODE_NUM;
+        } else while (j < n && (s[j] & 0xc0) == 0x80) j++;     // resto del carattere UTF-8
+        x += platform_draw_text_ex(win, s + i, j - i, (Point){ x, y }, col, px, fs);
+    }
+}
+
+// markdown minimo delle risposte: ```blocchi``` scuri, # titoli, - elenchi, ** e ` tolti; draw=false misura soltanto
+static int chat_md(PlatformWindow* win, const char* t, int x, int y, int w, Color fg, bool draw) {
+    int y0 = y, px = TH_FONT_UI - 1, ch = platform_text_height(win, px, FONT_MONO) + 3;
+    Color none = { 0, 0, 0, 0 }, c = draw ? fg : none;
+    while (*t) {
+        size_t n = strcspn(t, "\n");
+        const char* p = t[n] ? t + n + 1 : t + n;
+        if (!strncmp(t, "```", 3)) {
+            int lines = 0, lab = n > 3 ? 16 : 0;
+            for (const char* q = p; *q && strncmp(q, "```", 3); q += *q == '\n') { lines++; q += strcspn(q, "\n"); }
+            int bh = lines * ch + 16 + lab;
+            if (draw) {
+                ui_round_box(win, (Rect){ x, y, w, bh }, CODE_BG, CODE_EDGE, 6);
+                if (lab) platform_draw_text_ex(win, t + 3, (int)n - 3, (Point){ x + 10, y + 5 }, CODE_CMT, TH_FONT_SMALL, FONT_MONO);
+            }
+            for (int ly = y + 8 + lab; *p && strncmp(p, "```", 3); ly += ch) {
+                size_t m = strcspn(p, "\n");
+                if (draw) code_line(win, p, (int)m, x + 10, ly, x + w - 10, px);   // shortcut: righe lunghe tagliate, non a capo
+                p += m + (p[m] == '\n');
+            }
+            if (*p) { p += strcspn(p, "\n"); p += *p == '\n'; }
+            y += bh + 6; t = p;
+            continue;
+        }
+        char line[1600];
+        const char* q = t;
+        int h = 0, ind = 0, k = 0;
+        bool head = *q == '#';
+        while (*q == '#') q++;
+        while (*q == ' ' && q < t + n) q++;
+        if (!head && (q[0] == '-' || q[0] == '*') && q[1] == ' ') { q += 2; ind = 16; }
+        for (; q < t + n && k < (int)sizeof(line) - 1; q++)
+            if (*q != '`' && !(q[0] == '*' && q[1] == '*' && q++)) line[k++] = *q;
+        line[k] = 0;
+        if (!k) h = 6;
+        else if (head) {
+            if (draw) platform_draw_text_ex(win, line, k, (Point){ x, y + 2 }, fg, TH_FONT_UI, FONT_UI_BOLD);
+            h = platform_text_height(win, TH_FONT_UI, FONT_UI_BOLD) + 6;
+        } else {
+            if (ind && draw) platform_draw_text_ex(win, "\xe2\x80\xa2", -1, (Point){ x + 3, y }, fg, TH_FONT_UI, FONT_UI);
+            h = ui_text_wrap(win, line, x + ind, y, w - ind, c, TH_FONT_UI) + 2;
+        }
+        y += h; t = p;
+    }
+    return y - y0;
 }
 
 static void chat_layout(AppWindow* app) {
@@ -231,9 +354,10 @@ void draw_chat(AppWindow* app) {
     if (c->hw != tw) { c->hw = tw; for (int i = 0; i < c->n; i++) c->h[i] = -1; }
     c->content_h = 10;
     for (int i = 0; i < c->n; i++) {                           // shortcut: altezze rifatte solo al cambio di larghezza
-        if (c->h[i] < 0) c->h[i] = ui_text_wrap(win, c->turns[i], 0, 0, tw, (Color){ 0, 0, 0, 0 }, TH_FONT_UI);
-        c->content_h += c->h[i] + 20 + (c->has_sql[i] ? 32 : 0) + 10;
+        if (c->h[i] < 0) c->h[i] = chat_md(win, c->turns[i], 0, 0, tw, TH_TEXT, false);
+        c->content_h += CHAT_LABEL + c->h[i] + 20 + (c->has_sql[i] ? 32 : 0) + 10;
     }
+    if (c->job) c->content_h += CHAT_LABEL + 34 + 10;
     int max_scroll = c->content_h - c->list.h > 0 ? c->content_h - c->list.h : 0;
     if (c->scroll > max_scroll) c->scroll = max_scroll;
     if (c->scroll < 0) c->scroll = 0;
@@ -246,17 +370,29 @@ void draw_chat(AppWindow* app) {
     for (int i = 0; i < c->n; i++) {
         int bh = c->h[i] + 20 + (c->has_sql[i] ? 32 : 0);
         bool q = !(i & 1);
-        Rect b = { q ? c->list.x + 30 : c->list.x + 10, y, c->list.w - 40, bh };
+        Rect b = { q ? c->list.x + 30 : c->list.x + 10, y + CHAT_LABEL, c->list.w - 40, bh };
         c->btn_ins[i] = (Rect){ 0, 0, 0, 0 };
-        if (y + bh >= c->list.y && y <= c->list.y + c->list.h) {
-            ui_round_box(win, b, q ? TH_ACCENT_SOFT : TH_ELEVATED, q ? TH_ACCENT : TH_BORDER, 6);
-            ui_text_wrap(win, c->turns[i], b.x + 12, b.y + 10, tw, q ? TH_ACCENT_TEXT : TH_TEXT, TH_FONT_UI);
+        if (y + CHAT_LABEL + bh >= c->list.y && y <= c->list.y + c->list.h) {
+            platform_draw_text_ex(win, q ? tr("You") : tr("Assistant"), -1, (Point){ b.x + 4, y + 1 }, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+            ui_round_box(win, b, q ? TH_ACCENT_SOFT : TH_ELEVATED, q ? TH_ACCENT : TH_BORDER, 8);
+            chat_md(win, c->turns[i], b.x + 12, b.y + 10, tw, q ? TH_ACCENT_TEXT : TH_TEXT, true);
             if (c->has_sql[i]) {
                 c->btn_ins[i] = (Rect){ b.x + 10, b.y + bh - 32, 150, 24 };
                 draw_bar_button(app, c->btn_ins[i], "Insert into editor", false);
             }
         }
-        y += bh + 10;
+        y += CHAT_LABEL + bh + 10;
+    }
+    if (c->job) {                                              // l'assistente sta scrivendo: tre puntini che pulsano
+        Rect b = { c->list.x + 10, y + CHAT_LABEL, 70, 34 };
+        platform_draw_text_ex(win, tr("Assistant"), -1, (Point){ b.x + 4, y + 1 }, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        ui_round_box(win, b, TH_ELEVATED, TH_BORDER, 8);
+        int ph = (int)(platform_time_ms() / 120 % 9);
+        for (int k = 0; k < 3; k++) {
+            bool up = ph / 3 == k;
+            ui_round_box(win, (Rect){ b.x + 17 + k * 14, b.y + (up ? 11 : 14), 8, 8 }, up ? TH_ACCENT : TH_TEXT_DIM,
+                         up ? TH_ACCENT : TH_TEXT_DIM, 4);
+        }
     }
     platform_reset_clip(win);
     platform_fill_rect(win, (Rect){ c->r.x, c->list.y + c->list.h, c->r.w, 1 }, TH_BORDER);

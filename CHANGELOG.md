@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Chat dell'assistente: risposte più leggibili (blocchi di codice scuri con l'SQL colorato e l'etichetta del
+  linguaggio, titoli, elenchi puntati, nomi "Tu"/"Assistente" sopra i fumetti). La risposta arriva in un thread:
+  l'app resta usabile, al posto dell'attesa "un'altra sessione potrebbe tenere un lock" compaiono tre puntini
+  animati. "Ask the assistant" e "Spiega la query" di Learn rispondono nella chat laterale (l'SQL entra nell'editor
+  con "Inserisci nell'editor", mai eseguito).
+
 - Assistente: un server compatibile OpenAI indicato solo come host:porta (es. `http://127.0.0.1:8000`) riceve
   le richieste su `/v1`. Se il modello non esiste, l'errore elenca i modelli che il server offre.
 - Chat dell'assistente (AS2): pannello a destra con Ctrl+Shift+A o dai menu Query e Learn, conversazione a più
