@@ -31,3 +31,7 @@ EmbeddedFont sv_embedded_font(int i) {
         default: return (EmbeddedFont){ "JetBrainsMono-Bold.ttf", sv_font_mono_bold, (size_t)(sv_font_mono_bold_end - sv_font_mono_bold) };
     }
 }
+
+// l'icona dell'app (tools/app_icon.sh): definita qui, una volta, per xlib.c e theme.c
+#define APP_ICON_DEFINE
+#include "app_icon.h"

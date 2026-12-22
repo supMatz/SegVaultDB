@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Peso: l'icona dell'app era copiata due volte nell'eseguibile grafico (theme.c e xlib.c); ora una sola
+  copia, 86 KB in meno (GUI Linux strip 4,54 -> 4,45 MB).
 - Accessibilità: l'albero degli oggetti non è più piatto. Righe e celle di alberi e tabelle sono figlie del
   loro contenitore per i lettori di schermo (AT-SPI su Linux, UI Automation su Windows); menu e dialoghi disegnati
   sopra restano figli della finestra.

@@ -1,5 +1,10 @@
 // Generato da tools/app_icon.sh: icona per _NET_WM_ICON (larghezza, altezza, pixel ARGB) per ogni misura
-static const unsigned int APP_ICON[] = {
+// una sola copia nell'eseguibile: la definisce fonts_embed.c (APP_ICON_DEFINE), gli altri la dichiarano
+#define APP_ICON_N 21510
+#ifndef APP_ICON_DEFINE
+extern const unsigned int APP_ICON[APP_ICON_N];
+#else
+const unsigned int APP_ICON[APP_ICON_N] = {
 32, 32,
 0x00908d84u,0x008c8782u,0x008a8781u,0x008a8781u,0x008f8d85u,0x006f6470u,0x009d9b91u,0x00abb590u,
 0x0097938bu,0x009b978cu,0x009a998au,0x009a9b8du,0x009a938bu,0x00b47a6du,0x0000a8c2u,0x00619ba1u,
@@ -2692,3 +2697,4 @@ static const unsigned int APP_ICON[] = {
 0x00898683u,0x00898583u,0x00898683u,0x008b8782u,0x00000000u,0x00000000u,0x008d8983u,0x008d8983u,
 0x008d8883u,0x008c8783u,0x008b8684u,0x008b8784u,0x008b8684u,0x00858180u,0x00858180u,0x00858080u,
 };
+#endif

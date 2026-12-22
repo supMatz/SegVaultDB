@@ -398,7 +398,7 @@ void theme_tint_logo(const uint32_t* src, uint32_t* dst, int n, Color accent) {
 void ui_icon_logo(PlatformWindow* win, int cx, int cy, int s) {
     int need = (int)(s * platform_ui_scale(win) + 0.5f);
     const unsigned int* best = APP_ICON;
-    for (const unsigned int* p = APP_ICON; p < APP_ICON + sizeof APP_ICON / sizeof *APP_ICON; p += 2 + p[0] * p[1]) {
+    for (const unsigned int* p = APP_ICON; p < APP_ICON + APP_ICON_N; p += 2 + p[0] * p[1]) {
         best = p;
         if ((int)p[0] >= need) break;
     }

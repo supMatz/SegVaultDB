@@ -327,7 +327,7 @@ PlatformWindow* platform_window_create(const char* title, int w, int h) {
     XChangeProperty(win->display, win->window, XInternAtom(win->display, "_NET_WM_PID", False), XA_CARDINAL, 32,
                     PropModeReplace, (const unsigned char*)&pid, 1);
     // icona della finestra (barra delle applicazioni, Alt+Tab): Xlib vuole i CARDINAL a 32 bit come long
-    enum { ICON_N = sizeof(APP_ICON) / sizeof(APP_ICON[0]) };
+    enum { ICON_N = APP_ICON_N };
     long* icon = malloc(ICON_N * sizeof(long));
     if (icon) {
         for (size_t i = 0; i < ICON_N; i++) icon[i] = (long)APP_ICON[i];
