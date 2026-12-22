@@ -1126,11 +1126,13 @@ const void* lock_owner(void);
 // righe di ogni tabella dopo l'annullamento (P1.13: num_rows esatto, non più gonfiato da un ROLLBACK di
 // INSERT o calato da uno di DELETE): ogni modifica annullata conta al contrario
 static void rows_after_undo(uint64_t tx, uint64_t after) {
+    TableSchema* ts = NULL;                            // modifiche di fila sulla stessa tabella: una sola ricerca
+    int last = -1;
     for (int i = 0; i < g_nchg; i++) {
         const TxChange* c = &g_chg[i];
         if (c->ended || c->tx != tx || c->seq <= after || c->tid >= g_nctab) continue;
         if (c->type != LOG_INSERT && c->type != LOG_DELETE) continue;
-        TableSchema* ts = catalog_get_table(engine_state_default()->catalog, g_ctab[c->tid].db, g_ctab[c->tid].table);
+        if (c->tid != last) { last = c->tid; ts = catalog_get_table(engine_state_default()->catalog, g_ctab[c->tid].db, g_ctab[c->tid].table); }
         if (!ts) continue;
         if (c->type == LOG_INSERT) { if (ts->num_rows > 0) ts->num_rows--; }
         else ts->num_rows++;
