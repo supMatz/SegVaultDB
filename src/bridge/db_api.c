@@ -931,6 +931,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
 
     if (!parsed->success) {
         QueryResult* r = result_error(parsed->error);
+        if (r) { r->error_line = parsed->error_line; r->error_col = parsed->error_col; }
         parse_result_free(parsed);
         lexer_free(tokens);
         return r;

@@ -539,6 +539,7 @@ typedef struct {
     int       capacity;
     bool      success;
     char      error[256];
+    int       error_line, error_col;   // punto dell'errore nello statement (1-based), 0 se non noto
 } ParseResult;
 
 ParseResult* parser_parse(TokenList* tokens);

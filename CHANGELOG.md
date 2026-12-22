@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- Nuovo: **errori SQL col punto esatto e una spiegazione semplice**. Gli errori di sintassi hanno riga e
+  colonna giuste anche nel secondo o terzo statement di uno script (prima la colonna contava solo gli spazi);
+  l'editor porta il cursore lì e la barra dei risultati scrive "Riga 3, colonna 21: ...". Sotto il messaggio
+  del motore il pannello spiega in poche parole cosa non va e cosa fare (colonna o tabella inesistente,
+  chiave duplicata, vincolo violato, valore troppo lungo, ...), in italiano se l'app è in italiano. L'API HTTP
+  e il motore in-process restituiscono la stessa riga e colonna. Prove in test_i18n, test_server e test_sql.
+
 - Nuovo: **estensione VS Code** in `editors/vscode/`: explorer di database, tabelle, viste e colonne;
   `Ctrl+Enter` esegue la selezione (o il file) e mostra i risultati in una tabella accanto all'editor, con
   l'errore segnato sulla riga del file; *Select top 100* e *New query* dal menu dell'explorer. Il token sta nel

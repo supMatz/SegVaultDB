@@ -5,6 +5,7 @@ SCOPO: esecuzione delle query in un thread (RunJob): avvio, avanzamento, fine, c
 #include "../app/i18n.h"
 #include "window_int.h"
 #include "../app/devtools.h"
+#include "../app/sql_explain.h"
 #include "../bridge/db_api.h"
 
 // ── esecuzione delle query ───────────────────────────────────────
@@ -267,6 +268,7 @@ void run_text(AppWindow* app, char* text, int base, bool from_editor, const char
     db_clear_cancel();
     app->job = j;
     app->job_base_line = from_editor ? textbox_line_of_offset(tb, base) : -1;
+    app->job_base_off = from_editor ? base : -1;
     app->job_started = app->job_last_status = platform_time_ms();
     app->job_thread = platform_thread_start(run_worker, j);
     if (!app->job_thread) {          // impossibile creare il thread: esecuzione diretta
@@ -337,6 +339,17 @@ void finish_run(AppWindow* app) {
                 break;
             }
         }
+        // DI4: il motore dà anche riga e colonna esatte nello statement: cursore sul punto
+        int col = 0;
+        const QueryResult* fr = j->failed;
+        if (fr && fr->error_line > 0 && app->job_base_off >= 0) {
+            int p = j->failed_offset;
+            line = SV_MAX(0, app->job_base_line);
+            for (int k = 0; k < p && j->text[k]; k++) if (j->text[k] == '\n') line++;
+            for (int l = 1; l < fr->error_line && j->text[p]; p++) if (j->text[p] == '\n') { l++; line++; }
+            for (int c = 1; c < fr->error_col && j->text[p] && j->text[p] != '\n'; c++) p++;
+            col = textbox_goto_offset(tb, app->job_base_off + p);
+        }
         if (app->job_base_line >= 0) {
             textbox_set_error_line(tb, line);
             textbox_scroll_to_line(tb, line);
@@ -345,12 +358,14 @@ void finish_run(AppWindow* app) {
         char title[128];
         if (j->total_code > 1) snprintf(title, sizeof(title), tr("Statement %d of %d failed"), j->failed_idx, j->total_code);
         else                   snprintf(title, sizeof(title), tr("Query failed"));
-        if (app->job_base_line >= 0) snprintf(msg, sizeof(msg), tr("Line %d: %s"), line + 1, err);
+        if (app->job_base_line >= 0 && col > 0) snprintf(msg, sizeof(msg), tr("Line %d, column %d: %s"), line + 1, col, err);
+        else if (app->job_base_line >= 0) snprintf(msg, sizeof(msg), tr("Line %d: %s"), line + 1, err);
         else snprintf(msg, sizeof(msg), tr("%s%sstatement %d: %s"), j->label, j->label[0] ? tr(" failed at ") : tr("Failed at "),
                       j->failed_idx, err);
         snprintf(meta, sizeof(meta), tr("%d of %d executed"), j->failed_idx - 1, j->total_code);
         show_result(app, NULL);
         table_view_set_message(app->results, TABLE_MSG_ERROR, title, err);
+        table_view_set_hint(app->results, sql_error_explain(err));
         set_status(app, STATUS_ERROR, msg, meta);
     } else if (j->cancelled || cancelled_select) {
         int done_ok = j->executed - (cancelled_select ? 1 : 0);

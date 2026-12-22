@@ -188,5 +188,6 @@ int   textbox_replace_all(TextBox* tb, const char* repl);     // ritorna quante 
 char* textbox_word_or_selection(TextBox* tb);                 // malloc'd: selezione su una riga o parola sotto il cursore
 
 void  textbox_goto_line(TextBox* tb, int line);               // 0-based, porta il cursore all'inizio della riga
+int   textbox_goto_offset(TextBox* tb, int off);              // cursore sul byte off; ritorna la colonna (1-based)
 
 #endif

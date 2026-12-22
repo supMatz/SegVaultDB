@@ -199,7 +199,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [ ] **DI1. Modalità docente**: esercizi con query attesa, correzione confrontando i risultati, voto.
 - [ ] **DI2. Visualizzatore del piano passo per passo** (join, indici, B-tree).
 - [ ] **DI3. Diagramma ER dallo schema**, e da diagramma a `CREATE TABLE`.
-- [ ] **DI4. Errori SQL spiegati in italiano semplice**, col punto esatto dell'errore.
+- [x] **DI4. Errori SQL spiegati in italiano semplice**, col punto esatto dell'errore.
 - [ ] **DI5. Database di esempio a un clic** (Sakila, università, e-commerce).
 
 **App desktop**

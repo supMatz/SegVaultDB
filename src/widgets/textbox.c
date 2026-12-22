@@ -2143,6 +2143,13 @@ char* textbox_word_or_selection(TextBox* tb) {
     return s;
 }
 
+int textbox_goto_offset(TextBox* tb, int off) {
+    if (!tb) return 0;
+    off = SV_CLAMP(off, 0, tb->text_len);
+    move_cursor(tb, off, false, false);
+    return col_of(tb, off) + 1;
+}
+
 void textbox_goto_line(TextBox* tb, int line) {
     if (!tb) return;
     line = SV_CLAMP(line, 0, tb->num_lines - 1);

@@ -233,7 +233,9 @@ static void draw_message(TableView* tv, PlatformWindow* win) {
         int max_w = SV_MIN(b.w - 48, 640);
         FontStyle fs = tv->msg_kind == TABLE_MSG_ERROR ? FONT_MONO : FONT_UI;
         Color dc = tv->msg_kind == TABLE_MSG_ERROR ? TH_ERROR_TEXT : TH_TEXT_DIM;
-        draw_wrapped(win, detail, cx - max_w / 2, y, max_w, 6, dc, TH_FONT_UI, fs, true, max_w);
+        y += draw_wrapped(win, detail, cx - max_w / 2, y, max_w, 6, dc, TH_FONT_UI, fs, true, max_w) + 12;
+        if (tv->msg_kind == TABLE_MSG_ERROR && tv->msg_hint[0])
+            draw_wrapped(win, tv->msg_hint, cx - max_w / 2, y, max_w, 4, TH_TEXT_DIM, TH_FONT_UI, FONT_UI, true, max_w);
     }
 }
 
@@ -642,6 +644,11 @@ void table_view_set_message(TableView* tv, TableMessageKind kind, const char* ti
     tv->msg_kind = kind;
     snprintf(tv->msg_title, sizeof(tv->msg_title), "%s", title ? title : "");
     snprintf(tv->msg_detail, sizeof(tv->msg_detail), "%s", detail ? detail : "");
+    tv->msg_hint[0] = 0;
+}
+
+void table_view_set_hint(TableView* tv, const char* hint) {
+    if (tv) snprintf(tv->msg_hint, sizeof(tv->msg_hint), "%s", hint ? hint : "");
 }
 
 void table_view_clear(TableView* tv) {

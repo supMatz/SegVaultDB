@@ -46,6 +46,12 @@ try:
 except sv.SegVaultError as e:
     check(e.statement == 1 and e.line == 2 and "nessuna" in str(e), "errore: %s st=%r line=%r" % (e, e.statement, e.line))
 try:
+    db.run("SELECT 1; SELECT 1 +* 2")
+    check(False, "errore di sintassi atteso")
+except sv.SegVaultError as e:
+    # la colonna conta dall'inizio della riga dello script, non dello statement
+    check(e.line == 1 and e.column == 21, "colonna: line=%r column=%r %s" % (e.line, e.column, e))
+try:
     db.execute("SELECT ?", [1, 2])
     check(False, "troppi parametri")
 except sv.SegVaultError as e:

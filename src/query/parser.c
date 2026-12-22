@@ -23,10 +23,13 @@ static const char* token_name(TokenType tt) {
     return (tt >= 0 && tt <= TOK_ERROR) ? NAMES[tt] : "?";
 }
 
+static void err_at(ParseResult* r, Token t) { r->error_line = t.line; r->error_col = t.col; }
+
 bool expect(ParserState* ps, TokenType tt) {
     if (match(ps, tt)) return true;
     if (!ps->result->success) return false;   // vale il primo errore (il più preciso)
     Token t = peek(ps);
+    err_at(ps->result, t);
     if (t.type == TOK_ERROR && strchr(t.text, ' '))      // messaggio del lexer (stringa troppo lunga, ...)
         snprintf(ps->result->error, sizeof(ps->result->error), "%.200s (line %d)", t.text, t.line);
     else if (t.type == TOK_ERROR)
@@ -134,6 +137,7 @@ void parse_fail(ParserState* ps, const char* msg, Token at);
 
 void parse_fail(ParserState* ps, const char* msg, Token at) {
     if (!ps->result->success) return;
+    err_at(ps->result, at);
     if (at.type == TOK_EOF)
         snprintf(ps->result->error, sizeof(ps->result->error), "%s, but the statement ended (line %d)", msg, at.line);
     else
@@ -2424,6 +2428,7 @@ static bool pst_default(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
         if (ps_refused(ps)) { free(n); *ret = NULL; return true; }
         snprintf(ps->result->error, sizeof(ps->result->error),
                  "Unexpected token: %.200s at line %d", t.text, t.line);
+        err_at(ps->result, t);
         ps->result->success = false;
         free(n);
         { *ret = NULL; return true; }
@@ -2672,6 +2677,7 @@ ParseResult* parser_parse(TokenList* tokens) {
         if (t->type == TOK_ERROR && strchr(t->text, ' ')) {
             snprintf(r->error, sizeof(r->error), "%.200s (line %d)", t->text, t->line);
             r->success = false;
+            err_at(r, *t);
             return r;
         }
     }

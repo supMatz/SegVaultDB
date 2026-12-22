@@ -456,6 +456,7 @@ int main(void) {
     t("SELECT doc->'$[1]', JSON_LENGTH(doc), JSON_TYPE(doc->'$[0]') FROM js WHERE id = 2", "2|3|INTEGER");
     t("SELECT id FROM js WHERE doc->>'$.nome' = 'Ada'", "1");
     t("SELECT id FROM js WHERE JSON_VALID(doc) AND doc->'$[0]' = 1", "2");
+    t("SELECT doc- >'$.nome' FROM js WHERE id = 1", "ERR:Expected a value or a column");   // - > staccati non sono ->
     t("SELECT JSON_TYPE(doc) FROM js WHERE id = 3", "ERR:Invalid JSON");
     t("SELECT JSON_OBJECT('a', 1, 'b', 'x\"y', 'c', NULL, 'd', JSON_ARRAY(1, 'z')) FROM js WHERE id = 1",
       "{\"a\": 1, \"b\": \"x\\\"y\", \"c\": null, \"d\": [1, \"z\"]}");

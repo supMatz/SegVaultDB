@@ -973,6 +973,12 @@ int main(void) {
     CHECK(r.status == 400 && st && st->number == 1 && ln && ln->number == 2 && json_get(r.json, "results")->count == 1,
           "sql error position: %s", r.body);
     resp_free(&r);
+    // DI4: un errore di sintassi dà riga e colonna del punto esatto, non l'inizio dello statement
+    r = query(port, "{\"database\":\"t\",\"sql\":\"SELECT 1;\\nSELECT id\\n  FROM p WHERE id = = 2\"}");
+    ln = json_get(json_get(r.json, "error"), "line");
+    const JsonVal* col = json_get(json_get(r.json, "error"), "column");
+    CHECK(r.status == 400 && ln && ln->number == 3 && col && col->number == 21, "syntax error line/column: %s", r.body);
+    resp_free(&r);
 
     // ── transazioni ──
     r = query(port, "{\"database\":\"t\",\"transaction\":true,\"sql\":\"INSERT INTO p VALUES (3,'a',1,TRUE); INSERT INTO p VALUES (3,'b',1,TRUE)\"}");

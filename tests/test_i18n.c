@@ -1,6 +1,7 @@
 // Catalogo italiano (src/app/i18n_it.inc): niente chiavi doppie, stesse specifiche printf nello stesso ordine,
 // ricerca in inglese / italiano, pseudo-localizzazione.
 #include "src/app/i18n.h"
+#include "src/app/sql_explain.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,26 @@ int main(void) {
     CHECK(i18n_system_lang() == LANG_IT, "LANG=it_IT");
     setenv("LANG", "en_US.UTF-8", 1);
     CHECK(i18n_system_lang() == LANG_EN, "LANG=en_US");
+    // spiegazioni degli errori: il messaggio vero del motore trova la sua, tradotta; gli sconosciuti nessuna
+    const char* errs[][2] = {
+        { "Unknown column 'nme' in field list", "colonna" },
+        { "Table or view 'clienti' not found", "tabella o vista" },
+        { "Table not found", "tabella o vista" },
+        { "Database not found", "database" },
+        { "database 'x' not found", "database" },
+        { "Table or view 'p' already exists", "Esiste gi\xc3\xa0" },
+        { "Duplicate entry '5' for primary key 'id'", "unica" },
+        { "Column 'nome' cannot be NULL", "DEFAULT" },
+        { "Expected ')' after the column list", "parentesi" },
+        { "Unterminated string literal", "apice" },
+        { "Column 'id' is ambiguous: qualify it with the table name", "tabella.colonna" },
+        { "Function 'f' not found", "CREATE FUNCTION" },
+    };
+    for (int i = 0; i < (int)(sizeof errs / sizeof *errs); i++) {
+        const char* e = sql_error_explain(errs[i][0]);
+        CHECK(e && strstr(e, errs[i][1]), "spiegazione di \"%s\": %s", errs[i][0], e ? e : "(nessuna)");
+    }
+    CHECK(sql_error_explain("Procedure 'p' not found") == NULL && sql_error_explain(NULL) == NULL, "errore senza spiegazione");
     i18n_set(LANG_AUTO);
     CHECK(i18n_lang() == LANG_EN, "automatica = sistema");
     return test_summary("i18n");

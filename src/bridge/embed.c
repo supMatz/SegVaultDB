@@ -43,6 +43,14 @@ static int line_of(const char* s, int pos) {
     for (int i = 0; i < pos && s[i]; i++) if (s[i] == '\n') line++;
     return line;
 }
+// colonna (1-based, in byte) nello script dell'errore di uno statement che comincia a pos: sulla sua prima riga
+// la colonna del parser conta dall'inizio dello statement
+static int col_of(const char* s, int pos, int err_line, int err_col) {
+    if (err_line != 1) return err_col;
+    int ls = pos;
+    while (ls > 0 && s[ls - 1] != '\n') ls--;
+    return err_col + pos - ls;
+}
 
 static char* error_json(const char* msg) {
     JsonBuf b = {0};
@@ -96,7 +104,7 @@ char* svdb_query(const char* sql, const char* params_json) {
             int line = r && r->error_line > 0 ? line_of(script, a) + r->error_line - 1 : line_of(script, a);
             jb_lit(&b, "],\"error\":{\"message\":");
             jb_str(&b, r ? r->error : "out of memory");
-            jb_printf(&b, ",\"statement\":%d,\"line\":%d,\"column\":%d}", idx, line, r && r->error_line > 0 ? r->error_col : 0);
+            jb_printf(&b, ",\"statement\":%d,\"line\":%d,\"column\":%d}", idx, line, r && r->error_line > 0 ? col_of(script, a, r->error_line, r->error_col) : 0);
         } else {
             if (!first) jb_lit(&b, ",");
             first = false;

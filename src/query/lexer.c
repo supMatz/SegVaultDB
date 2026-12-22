@@ -15,6 +15,7 @@ typedef struct {
     int col;
     const char* base;       // inizio del testo (offset dei token)
     const char* tok;        // inizio del token in corso
+    const char* bol;        // inizio della riga in corso (colonna dei token)
 } Lexer;
 
 // token in costruzione, con il testo in un buffer (diventa un Token con il testo nel pool)
@@ -79,8 +80,8 @@ static int add_token(TokenList* list, const LexTok* t, Lexer* lx) {
 
 static void skip_whitespace(Lexer* lx) {
     while (*lx->pos) {
-        if (*lx->pos == ' ' || *lx->pos == '\t') { lx->pos++; lx->col++; }
-        else if (*lx->pos == '\n') { lx->pos++; lx->line++; lx->col = 1; }
+        if (*lx->pos == ' ' || *lx->pos == '\t') lx->pos++;
+        else if (*lx->pos == '\n') { lx->pos++; lx->line++; lx->bol = lx->pos; }
         else if (*lx->pos == '\r') { lx->pos++; }
         else break;
     }
@@ -165,7 +166,7 @@ TokenList* lexer_tokenize(const char* sql) {
     char*  sbuf = NULL;               // testo dei letterali stringa (cresce a richiesta)
     size_t scap = 0;
     lx.start = lx.pos = lx.base = lx.tok = sql;
-    lx.line = 1; lx.col = 1;
+    lx.line = 1; lx.col = 1; lx.bol = sql;
     list->src = sql;
     bool in_exec = false;             // dentro un commento eseguibile di MySQL /*!40014 ... */
 
@@ -175,6 +176,7 @@ TokenList* lexer_tokenize(const char* sql) {
         if (!*lx.pos) break;
 
         lx.start = lx.tok = lx.pos;
+        lx.col = (int)(lx.pos - lx.bol) + 1;   // in byte, dall'inizio della riga
 
         // fine del commento eseguibile: il contenuto era SQL normale
         if (in_exec && *lx.pos == '*' && *(lx.pos+1) == '/') { lx.pos += 2; in_exec = false; continue; }
@@ -196,7 +198,7 @@ TokenList* lexer_tokenize(const char* sql) {
         if (*lx.pos == '/' && *(lx.pos+1) == '*') {
             lx.pos += 2;
             while (*lx.pos && !(*lx.pos == '*' && *(lx.pos+1) == '/')) {
-                if (*lx.pos == '\n') { lx.line++; lx.col = 1; }
+                if (*lx.pos == '\n') { lx.line++; lx.bol = lx.pos + 1; }
                 lx.pos++;
             }
             if (*lx.pos) lx.pos += 2;
@@ -263,7 +265,7 @@ TokenList* lexer_tokenize(const char* sql) {
                             break;
                     }
                 } else {
-                    if (ch == '\n') lx.line++;
+                    if (ch == '\n') { lx.line++; lx.bol = lx.pos + 1; }
                     lx.pos++;
                 }
                 // (un byte C0 grezzo resta com'è: i valori in forma interna rimessi in un testo SQL dai

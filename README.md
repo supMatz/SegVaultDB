@@ -324,7 +324,7 @@ all'altra; il pallino è verde quando il server è acceso, che resta acceso anch
 - **Run statement** (`Ctrl+Enter`) esegue solo lo statement sotto il cursore (evidenziato da una barra colorata nel margine).
 - Le query girano in un thread separato: l'interfaccia resta reattiva e `Esc` (o *Stop*) le interrompe, anche quelle con subquery correlate.
 
-Gli statement separati da `;` vengono eseguiti in sequenza (i `;` dentro stringhe e commenti sono ignorati). In caso di errore l'esecuzione si ferma (o prosegue, in Settings › Execution), la riga dello statement fallito viene evidenziata in rosso e il messaggio compare nel pannello dei risultati. Un'esecuzione con più `SELECT` mostra un risultato per scheda (`Ctrl+Tab`).
+Gli statement separati da `;` vengono eseguiti in sequenza (i `;` dentro stringhe e commenti sono ignorati). In caso di errore l'esecuzione si ferma (o prosegue, in Settings › Execution), la riga dello statement fallito viene evidenziata in rosso, il cursore va al punto esatto dell'errore (riga e colonna anche nella barra dei risultati) e il messaggio compare nel pannello dei risultati, con sotto una spiegazione semplice di cosa non va e di cosa fare (in italiano se l'app è in italiano). Un'esecuzione con più `SELECT` mostra un risultato per scheda (`Ctrl+Tab`).
 
 #### Scorciatoie
 

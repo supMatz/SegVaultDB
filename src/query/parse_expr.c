@@ -1078,7 +1078,7 @@ static bool adjacent(ParserState* ps, int ahead) {           // token ahead subi
     int i = ps->pos + ahead;
     if (i <= 0 || i >= ps->tokens->count) return false;
     const Token* a = &ps->tokens->tokens[i - 1], *b = &ps->tokens->tokens[i];
-    return a->line == b->line && b->col == a->col;      // col del lexer conta solo gli spazi
+    return b->off == a->end;
 }
 
 static ASTExpr* parse_additive(ParserState* ps) {

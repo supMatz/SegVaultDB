@@ -40,6 +40,7 @@ WIDGET_SRCS = \
 	src/widgets/chart_view.c \
 	src/app/csv_import.c \
 	src/app/sql_text.c \
+	src/app/sql_explain.c \
 	src/widgets/button.c \
 	src/widgets/label.c \
 	src/widgets/textbox.c \
@@ -292,8 +293,8 @@ test_migrate: $(TEST_MIGRATE_SRCS) src/app/migrate.h src/app/sites.h libsegvault
 
 TEST_SITES_SRCS = tests/test_sites.c src/app/sites.c $(ENGINE_SRCS)
 
-test_i18n: tests/test_i18n.c src/app/i18n.c src/app/i18n.h src/app/i18n_it.inc
-	$(CC) $(CFLAGS) -I. -o test_i18n tests/test_i18n.c src/app/i18n.c
+test_i18n: tests/test_i18n.c src/app/i18n.c src/app/i18n.h src/app/i18n_it.inc src/app/sql_explain.c
+	$(CC) $(CFLAGS) -I. -o test_i18n tests/test_i18n.c src/app/i18n.c src/app/sql_explain.c
 
 test_sites: $(TEST_SITES_SRCS) src/app/sites.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_sites $(filter-out $(ENGINE_SRCS),$(TEST_SITES_SRCS)) libsegvault.a -lm -pthread

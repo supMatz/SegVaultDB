@@ -84,6 +84,14 @@ static int line_of(const char* s, int pos) {
     for (int i = 0; i < pos && s[i]; i++) if (s[i] == '\n') line++;
     return line;
 }
+// colonna (1-based, in byte) nello script dell'errore di uno statement che comincia a pos: sulla sua prima riga
+// la colonna del parser conta dall'inizio dello statement
+static int col_of(const char* s, int pos, int err_line, int err_col) {
+    if (err_line != 1) return err_col;
+    int ls = pos;
+    while (ls > 0 && s[ls - 1] != '\n') ls--;
+    return err_col + pos - ls;
+}
 
 bool in_transaction(void) {
     SessionInfo* si = db_session_info();
@@ -376,7 +384,7 @@ static void run_script(SvServer* s, Response* rs, char* script, const char* sql_
                 if (strstr(r->error, "time limit")) snprintf(errmsg, sizeof(errmsg), "the request took longer than %d ms and was stopped", s->cfg.timeout_ms);
                 else snprintf(errmsg, sizeof(errmsg), "%s", r->error);
                 err_line = r->error_line > 0 ? line_of(script, a) + r->error_line - 1 : line_of(script, a);
-                if (r->error_line > 0) err_col = r->error_col;
+                if (r->error_line > 0) err_col = col_of(script, a, r->error_line, r->error_col);
                 db_result_free(r);
                 break;
             }
@@ -464,7 +472,7 @@ static void run_script(SvServer* s, Response* rs, char* script, const char* sql_
             err_stmt = idx;
             if (timeout) snprintf(errmsg, sizeof(errmsg), "the request took longer than %d ms and was stopped", s->cfg.timeout_ms);
             else snprintf(errmsg, sizeof(errmsg), "%s", r ? r->error : "out of memory");
-            if (r && r->error_line > 0) { err_line = line_of(script, a) + r->error_line - 1; err_col = r->error_col; }
+            if (r && r->error_line > 0) { err_line = line_of(script, a) + r->error_line - 1; err_col = col_of(script, a, r->error_line, r->error_col); }
             else err_line = line_of(script, a);
         } else {
             if (!first) jb_lit(b, ",");

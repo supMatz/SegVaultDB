@@ -66,6 +66,7 @@ typedef struct {
     TableMessageKind msg_kind;
     char msg_title[128];
     char msg_detail[1024];
+    char msg_hint[512];    // spiegazione semplice sotto il dettaglio (vuota = niente)
 
     // stile
     int   font_size;
@@ -98,6 +99,7 @@ void table_view_apply_theme(TableView* tv); // ricarica i colori dal tema attivo
 
 void table_view_set_result(TableView* tv, QueryResult* result); // carica un risultato di query sulla griglia
 
+void table_view_set_hint(TableView* tv, const char* hint);
 void table_view_set_message(TableView* tv, TableMessageKind kind, const char* title, const char* detail);
 
 void table_view_clear(TableView* tv); // il risultato viene liberato in mem prima, lo fa chi chiama questa funzione
