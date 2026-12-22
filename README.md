@@ -542,11 +542,13 @@ delle richieste al posto dei risultati.
   connessione), *Existing folder* (un progetto ovunque sia, anche Laravel con `public/`) o *Dev server* (Vite,
   Next.js… su una porta, con il comando da tenere acceso), **WordPress** (l'ultima versione da wordpress.org, SHA-1
   controllato, `wp-config.php` con database, utente e chiavi casuali) o **Laravel** (`composer create-project`, se
-  Composer è installato; righe `DB_*` del suo `.env`); poi nome e versione di PHP; poi, se serve, un database con
+  Composer è installato; righe `DB_*` del suo `.env`), **Next.js** (`npx create-next-app`) o **SvelteKit** (`npx sv
+  create`, minimal e TypeScript), se Node.js e npm sono installati: SegVault tiene acceso `npm run dev` sulla porta
+  scelta, lo serve a `nome.localhost` e scrive `DATABASE_URL` (più le righe `DB_*`) in `.env.local` o `.env`; poi nome e versione di PHP; poi, se serve, un database con
   il suo utente e una password casuale scritti nel `.env` della cartella (`DB_HOST`, `DB_PORT`, `DB_DATABASE`,
   `DB_USERNAME`, `DB_PASSWORD`). Accende da sola PHP e il protocollo MySQL se servono, propone `~/SegVault/www` come
-  Web folder se non ce n'è una e, se un passo fallisce, non lascia niente a metà. Solo WordPress e Laravel scaricano
-  dalla rete, e solo quando li scegli.
+  Web folder se non ce n'è una e, se un passo fallisce, non lascia niente a metà. Solo WordPress, Laravel, Next.js e
+  SvelteKit scaricano dalla rete, e solo quando li scegli.
 - **Indirizzi** da copiare: locale e, con *Local network*, quello raggiungibile dagli altri computer.
 - **Opzioni:** porta, *This computer* / *Local network*, *User login* (utente e password per ogni richiesta, con i permessi definiti in *Settings › Users & permissions*), token (obbligatorio in rete o con CORS; *Copy* e *New*, salvato in `<data>/server.token`), *Same origin* / *Any origin* per le web app, limite di tempo. Una modifica riavvia il server.
 - **Registro** in tempo reale delle ultime 200 richieste, con l'SQL così come è stato inviato (con i `?`: i valori dei parametri, come password o dati personali, non compaiono a schermo).

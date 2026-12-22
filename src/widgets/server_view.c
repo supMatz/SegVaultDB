@@ -244,6 +244,7 @@ struct ServerPanel {
     char            php_names[8][24];// versioni di PHP trovate (per la scheda dei siti)
     int             n_php_names;
     bool            have_composer;   // composer nel PATH (modello Laravel della procedura)
+    bool            have_npm;        // npm nel PATH (Next.js e SvelteKit)
     bool            have_php;        // un php-cgi c'è (altrimenti la vista Siti lo dice e offre di prenderlo)
     bool            have_editor;     // VS Code nel PATH: voce "Apri in VS Code" nelle schede
     uint64_t        last_sites;      // ultima lettura dei siti (nuove cartelle create fuori dall'app)
@@ -300,7 +301,7 @@ static void sites_reload(ServerPanel* p) {
     for (int i = 0; i < p->n_php_names; i++) names[i] = p->php_names[i];
     SitesEnv env = { p->web_dir, def, ini, g_settings.server_port, g_settings.server_https ? g_settings.server_https_port : 0,
                      g_settings.server_mysql_port, g_settings.server_php != 0, g_settings.server_mysql != 0, p->have_composer,
-                     names, p->n_php_names, p->php_cgi, p->have_php, p->have_editor };
+                     names, p->n_php_names, p->php_cgi, p->have_php, p->have_editor, p->have_npm };
     sites_view_reload(p->sites_view, &env);
 }
 
@@ -309,6 +310,7 @@ static void php_names_load(ServerPanel* p) {
     p->n_php_names = fcgi_find_php_versions(found, 8);
     for (int i = 0; i < p->n_php_names; i++) snprintf(p->php_names[i], sizeof(p->php_names[0]), "%.23s", found[i].version);
     p->have_composer = sites_composer_available();
+    p->have_npm = sites_npm_available();
     char tmp[1024];
     p->have_php = p->php_cgi[0] || p->n_php_names > 0 || fcgi_find_php_cgi(tmp, sizeof(tmp));
     p->have_editor = devtools_editor_available();

@@ -256,7 +256,7 @@ static int run_wait(const char* const* argv, const char* cwd, const char* log, i
 #ifdef _WIN32
     char cmd[8192];
     size_t k = 0;
-    bool bat = !strcmp(argv[0], "composer") || !strcmp(argv[0], "code") || !strcmp(argv[0], "npm");   // .bat / .cmd: solo tramite cmd /c
+    bool bat = !strcmp(argv[0], "composer") || !strcmp(argv[0], "code") || !strcmp(argv[0], "npm") || !strcmp(argv[0], "npx");   // .bat / .cmd: solo tramite cmd /c
     if (bat) k += (size_t)snprintf(cmd, sizeof(cmd), "cmd.exe /c ");
     for (int i = 0; argv[i] && k < sizeof(cmd) - 4; i++)
         k += (size_t)snprintf(cmd + k, sizeof(cmd) - k, "%s\"%s\"", i ? " " : "", argv[i]);
@@ -311,6 +311,22 @@ int sites_run_wait(const char* const* argv, const char* cwd, const char* log, in
 bool sites_composer_available(void) {
     const char* argv[] = { "composer", "--version", NULL };
     return run_wait(argv, NULL, NULL, 60) == 0;
+}
+
+bool sites_npm_available(void) {
+    const char* argv[] = { "npm", "--version", NULL };
+    return run_wait(argv, NULL, NULL, 60) == 0;
+}
+
+void sites_database_url(char* out, size_t n, const char* user, const char* pw, int port, const char* db) {
+    char enc[400];
+    size_t k = 0;
+    for (const unsigned char* c = (const unsigned char*)pw; *c && k + 4 < sizeof(enc); c++) {
+        if (isalnum(*c) || strchr("-._~", *c)) enc[k++] = (char)*c;
+        else k += (size_t)snprintf(enc + k, sizeof(enc) - k, "%%%02X", *c);
+    }
+    enc[k] = '\0';
+    snprintf(out, n, "mysql://%s:%s@127.0.0.1:%d/%s", user, enc, port, db);
 }
 
 // cartella e tutto il suo contenuto (solo per la cartella di un sito creata in questa operazione); i collegamenti si
@@ -571,20 +587,35 @@ static bool drupal_project(const SiteRequest* rq, char* err, size_t en) {
     return true;
 }
 
+// EC3: Next.js / SvelteKit con npx (create-next-app, sv create), con le dipendenze installate
+// shortcut: dipende da npx e dalla rete, non provata nei test (solo porta e DATABASE_URL), da provare in CI con Node se si rompe
+static bool node_project(const SiteRequest* rq, char* err, size_t en) {
+    char log[1200];
+    snprintf(log, sizeof(log), "%s/.%s-npx.log", rq->web_dir, rq->name);
+    const char* next[] = { "npx", "--yes", "create-next-app@latest", rq->name, "--yes", "--use-npm", NULL };
+    const char* sv[] = { "npx", "--yes", "sv", "create", rq->name, "--template", "minimal", "--types", "ts", "--no-add-ons", "--install", "npm", NULL };
+    int r = run_wait(rq->tpl == TPL_NEXTJS ? next : sv, rq->web_dir, log, 900);
+    if (r != 0) { snprintf(err, en, "npx %s failed (%d): see %.900s", rq->tpl == TPL_NEXTJS ? "create-next-app" : "sv create", r, log); return false; }
+    remove(log);
+    return true;
+}
+
 bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
     memset(res, 0, sizeof(*res));
     if (!site_name_ok(rq->name)) { snprintf(err, en, "Site name: lowercase letters, digits and '-' (up to 63)"); return false; }
     if (name_taken(rq)) { snprintf(err, en, "A site called %s already exists", rq->name); return false; }
     bool folder_tpl = rq->tpl == TPL_STATIC || rq->tpl == TPL_PHP;
     bool app_tpl = rq->tpl == TPL_WORDPRESS || rq->tpl == TPL_LARAVEL || rq->tpl == TPL_SYMFONY || rq->tpl == TPL_DRUPAL;      // scaricati: cartella del sito riempita qui
+    bool node_tpl = rq->tpl == TPL_NEXTJS || rq->tpl == TPL_SVELTEKIT;   // progetto nella cartella web, servito dal suo dev server
     bool web_tpl = folder_tpl || app_tpl;
-    if (web_tpl && (!rq->web_dir || !rq->web_dir[0])) { snprintf(err, en, "Choose the web folder first"); return false; }
+    if ((web_tpl || node_tpl) && (!rq->web_dir || !rq->web_dir[0])) { snprintf(err, en, "Choose the web folder first"); return false; }
     if ((rq->tpl == TPL_LARAVEL || rq->tpl == TPL_SYMFONY || rq->tpl == TPL_DRUPAL) && !sites_composer_available()) {
         snprintf(err, en, "Composer is not installed (getcomposer.org): Laravel/Symfony/Drupal projects are created with it"); return false;
     }
     if (rq->tpl == TPL_WORDPRESS && (!rq->salts || strlen(rq->salts) < 8 * 64)) { snprintf(err, en, "Random keys missing"); return false; }
     if (rq->tpl == TPL_EXISTING && (!rq->folder || !is_dir(rq->folder))) { snprintf(err, en, "The folder does not exist"); return false; }
-    if (rq->tpl == TPL_DEVSERVER && (rq->port <= 0 || rq->port > 65535)) { snprintf(err, en, "Port: 1-65535"); return false; }
+    if ((rq->tpl == TPL_DEVSERVER || node_tpl) && (rq->port <= 0 || rq->port > 65535)) { snprintf(err, en, "Port: 1-65535"); return false; }
+    if (node_tpl && !sites_npm_available()) { snprintf(err, en, "Node.js and npm are not installed (nodejs.org): Next.js/SvelteKit projects are created with npx"); return false; }
     if (rq->command && strchr(rq->command, '\n')) { snprintf(err, en, "The command must be one line"); return false; }
     bool want_db = (rq->make_db || rq->tpl == TPL_WORDPRESS) && rq->tpl != TPL_DEVSERVER;   // WordPress vuole il database
     char dbname[64];
@@ -619,7 +650,7 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
             snprintf(text, sizeof(text), PHP_PAGE, rq->name, rq->name, rq->name);
         }
         if (!undo_file(&u, p, text, err, en)) { undo_all(&u); return false; }
-    } else if (app_tpl) {
+    } else if (app_tpl || node_tpl) {
         if (!make_dirs(rq->web_dir, NULL, 0)) { snprintf(err, en, "Cannot create the web folder %s", rq->web_dir); return false; }
         snprintf(res->folder, sizeof(res->folder), "%s/%s", rq->web_dir, rq->name);
         if (is_dir(res->folder)) { snprintf(err, en, "%s already exists", res->folder); return false; }
@@ -629,7 +660,8 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
         if (rq->tpl == TPL_WORDPRESS) ok = wordpress_files(rq, res->folder, err, en);
         else if (rq->tpl == TPL_LARAVEL) ok = laravel_project(rq, err, en);
         else if (rq->tpl == TPL_SYMFONY) ok = symfony_project(rq, err, en);
-        else ok = drupal_project(rq, err, en);
+        else if (rq->tpl == TPL_DRUPAL) ok = drupal_project(rq, err, en);
+        else ok = node_project(rq, err, en);
         if (!ok) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
     } else if (rq->tpl == TPL_EXISTING) {
         snprintf(res->folder, sizeof(res->folder), "%s", rq->folder);
@@ -644,7 +676,7 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
     // 3. righe di server.ini
     if (!web_tpl) {
         const char* k[3]; const char* val[3];
-        char tv[1100];
+        char tv[1100], cmd[1400];
         int nk = 0;
         snprintf(u.ini_keys[nk], sizeof(u.ini_keys[0]), "site.%s", rq->name);
         if (rq->tpl == TPL_EXISTING) snprintf(tv, sizeof(tv), "%s", rq->folder);
@@ -654,9 +686,19 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
             snprintf(u.ini_keys[nk], sizeof(u.ini_keys[0]), "site_php.%s", rq->name);
             k[nk] = u.ini_keys[nk]; val[nk++] = rq->php;
         }
-        if (rq->tpl == TPL_DEVSERVER && rq->command && rq->command[0]) {
+        if (node_tpl) {              // il processo di un sito proxy parte nella cartella del server: si entra nel progetto
+#ifdef _WIN32
+            const char* cd = "cd /d";
+#else
+            const char* cd = "cd";
+#endif
+            snprintf(cmd, sizeof(cmd), "%s \"%s\" && npm run dev -- --port %d %s", cd, res->folder, rq->port,
+                     rq->tpl == TPL_NEXTJS ? "--hostname 127.0.0.1" : "--host 127.0.0.1 --strictPort");
+        }
+        const char* proc = node_tpl ? cmd : rq->tpl == TPL_DEVSERVER ? rq->command : NULL;
+        if (proc && proc[0]) {
             snprintf(u.ini_keys[nk], sizeof(u.ini_keys[0]), "site_proc.%s", rq->name);
-            k[nk] = u.ini_keys[nk]; val[nk++] = rq->command;
+            k[nk] = u.ini_keys[nk]; val[nk++] = proc;
         }
         if (!ini_set_keys(rq->ini_path, k, val, nk, err, en)) { undo_all(&u); return false; }
         u.nkeys = nk;
@@ -682,6 +724,16 @@ bool site_create(const SiteRequest* rq, SiteResult* res, char* err, size_t en) {
             const char* v[6] = { "mysql", "127.0.0.1", port, dbname, dbname, rq->db_password };
             if (!env_merge(p, k, v, 6, err, en)) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
             res->env_written = true;
+        } else if (node_tpl) {             // Next.js legge .env.local, SvelteKit .env ($env/static/private)
+            char url[600];
+            sites_database_url(url, sizeof(url), dbname, rq->db_password, rq->mysql_port > 0 ? rq->mysql_port : 3306, dbname);
+            if (rq->tpl == TPL_NEXTJS) snprintf(p, sizeof(p), "%s/.env.local", res->folder);
+            snprintf(text, sizeof(text), "DATABASE_URL=%s\nDB_HOST=127.0.0.1\nDB_PORT=%d\nDB_DATABASE=%s\nDB_USERNAME=%s\nDB_PASSWORD=%s\n",
+                     url, rq->mysql_port > 0 ? rq->mysql_port : 3306, dbname, dbname, rq->db_password);
+            if (!is_file(p)) {
+                if (!undo_file(&u, p, text, err, en)) { undo_all(&u); memset(res, 0, sizeof(*res)); return false; }
+                res->env_written = true;
+            }
         } else if (!is_file(p)) {
             snprintf(text, sizeof(text), "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=%d\nDB_DATABASE=%s\nDB_USERNAME=%s\nDB_PASSWORD=%s\n",
                      rq->mysql_port > 0 ? rq->mysql_port : 3306, dbname, dbname, rq->db_password);

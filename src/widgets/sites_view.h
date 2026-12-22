@@ -31,6 +31,7 @@ typedef struct {                       // ambiente del pannello per elenco e pro
     const char*        php_cgi;        // php-cgi scelto a mano ("" o NULL = cercato): l'import vi porta le impostazioni
     bool               have_php;       // un php-cgi c'è (altrimenti la scheda lo dice e propone di prenderlo)
     bool               have_editor;    // VS Code (o VSCodium) nel PATH: voce "Open in VS Code"
+    bool               have_npm;       // npm nel PATH (modelli Next.js e SvelteKit)
 } SitesEnv;
 
 typedef struct {                       // cosa il pannello deve fare dopo sites_view_apply

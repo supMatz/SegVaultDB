@@ -34,7 +34,7 @@ void sites_free(SiteInfo* v);
 // nome per un sito nuovo: [a-z0-9-], da 1 a 63, senza '-' all'inizio o alla fine
 bool site_name_ok(const char* name);
 
-typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER, TPL_WORDPRESS, TPL_LARAVEL, TPL_SYMFONY, TPL_DRUPAL } SiteTemplate;
+typedef enum { TPL_STATIC, TPL_PHP, TPL_EXISTING, TPL_DEVSERVER, TPL_WORDPRESS, TPL_LARAVEL, TPL_SYMFONY, TPL_DRUPAL, TPL_NEXTJS, TPL_SVELTEKIT } SiteTemplate;
 
 typedef struct {
     SiteTemplate tpl;
@@ -42,7 +42,7 @@ typedef struct {
     const char*  web_dir;      // cartella web (creata se manca, anche le intermedie)
     const char*  ini_path;     // server.ini
     const char*  folder;       // TPL_EXISTING: la cartella del sito
-    int          port;         // TPL_DEVSERVER: porta del dev server su 127.0.0.1
+    int          port;         // TPL_DEVSERVER, TPL_NEXTJS, TPL_SVELTEKIT: porta del dev server su 127.0.0.1
     const char*  command;      // TPL_DEVSERVER: comando da tenere in vita (NULL / "" = nessuno)
     const char*  php;          // versione di PHP ("" / NULL = la predefinita)
     bool         make_db;      // database e utente con il nome del sito ('-' -> '_'), .env nella cartella
@@ -70,7 +70,11 @@ bool site_set_php(const char* ini_path, const SiteInfo* s, const char* version, 
 bool site_remove(const char* ini_path, const char* name, char* err, size_t en);
 // composer è nel PATH? (modello Laravel)
 bool sites_composer_available(void);
-// esegue argv (cercato nel PATH; composer, code e npm su Windows tramite cmd /c) nella cartella cwd, uscita e errori
+// npm è nel PATH? (modelli Next.js e SvelteKit, creati con npx)
+bool sites_npm_available(void);
+// EC3: DATABASE_URL mysql://utente:password@127.0.0.1:porta/db, con la password codificata per un URL
+void sites_database_url(char* out, size_t n, const char* user, const char* pw, int port, const char* db);
+// esegue argv (cercato nel PATH; composer, code, npm e npx su Windows tramite cmd /c) nella cartella cwd, uscita e errori
 // nel file log (NULL = scartati); il codice di uscita, -1 se non parte o supera timeout_s secondi
 int  sites_run_wait(const char* const* argv, const char* cwd, const char* log, int timeout_s);
 // U5: NOME.test punta a 127.0.0.1 con la riga "127.0.0.1 NOME.test # SegVault" del file hosts

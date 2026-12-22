@@ -39,8 +39,8 @@ enum { MI_COPY_URL = 100, MI_COPY_PW, MI_EDITOR, MI_SHARE, MI_HOSTS, MI_REMOVE, 
 
 typedef struct { Rect card, open, https, folder, req, php, more, pub; } CardHit;
 
-#define NTPL 8
-static const char* const TPL_TITLE[NTPL] = { "Static site", "PHP app", "Existing folder", "Dev server", "WordPress", "Laravel", "Symfony", "Drupal" };
+#define NTPL 10
+static const char* const TPL_TITLE[NTPL] = { "Static site", "PHP app", "Existing folder", "Dev server", "WordPress", "Laravel", "Symfony", "Drupal", "Next.js", "SvelteKit" };
 static const char* const TPL_TEXT[NTPL] = {
     "HTML, CSS and JavaScript files, served as they are",
     "An index.php to start from, with an optional database",
@@ -49,9 +49,12 @@ static const char* const TPL_TEXT[NTPL] = {
     "The latest WordPress from wordpress.org, with its database",
     "composer create-project laravel/laravel, with its database",
     "composer create-project symfony/skeleton",
-    "composer create-project drupal/recommended-project, with its database" };
+    "composer create-project drupal/recommended-project, with its database",
+    "npx create-next-app, kept running by SegVault, with its database",
+    "npx sv create (minimal, TypeScript), kept running, with its database" };
 
-static bool tpl_web(int t) { return t == TPL_STATIC || t == TPL_PHP || t == TPL_WORDPRESS || t == TPL_LARAVEL || t == TPL_SYMFONY || t == TPL_DRUPAL; }   // nella cartella web
+static bool tpl_node(int t) { return t == TPL_NEXTJS || t == TPL_SVELTEKIT; }
+static bool tpl_web(int t) { return t == TPL_STATIC || t == TPL_PHP || t == TPL_WORDPRESS || t == TPL_LARAVEL || t == TPL_SYMFONY || t == TPL_DRUPAL || tpl_node(t); }   // nella cartella web
 static bool tpl_php(int t) { return t == TPL_PHP || t == TPL_EXISTING || t == TPL_WORDPRESS || t == TPL_LARAVEL || t == TPL_SYMFONY || t == TPL_DRUPAL; }
 
 struct SitesView {
@@ -61,7 +64,7 @@ struct SitesView {
     CardHit*   hits;
     char       web_dir[1024], default_web[1024], ini_path[1100];
     int        port, https_port, mysql_port;
-    bool       php_on, mysql_on, have_composer;
+    bool       php_on, mysql_on, have_composer, have_npm;
     char       php[MAX_PHP][24];
     int        nphp;
     int        mx, my, scroll, content_h;
@@ -210,7 +213,7 @@ void sites_view_reload(SitesView* v, const SitesEnv* e) {
     snprintf(v->ini_path, sizeof(v->ini_path), "%s", e->ini_path ? e->ini_path : "");
     snprintf(v->php_cgi, sizeof(v->php_cgi), "%s", e->php_cgi ? e->php_cgi : "");
     v->port = e->port; v->https_port = e->https_port; v->mysql_port = e->mysql_port;
-    v->php_on = e->php_on; v->mysql_on = e->mysql_on; v->have_composer = e->have_composer;
+    v->php_on = e->php_on; v->mysql_on = e->mysql_on; v->have_composer = e->have_composer; v->have_npm = e->have_npm;
     v->have_php = e->have_php; v->have_editor = e->have_editor;
     v->nphp = 0;
     for (int i = 0; i < e->n_php && v->nphp < MAX_PHP; i++) snprintf(v->php[v->nphp++], sizeof(v->php[0]), "%s", e->php_versions[i]);
@@ -493,6 +496,7 @@ static LineEdit* wiz_fields(SitesView* v, LineEdit** out) {   // campi del passo
     if (tpl_web(v->tpl)) out[n++] = v->le_web;
     if (v->tpl == TPL_EXISTING) out[n++] = v->le_folder;
     if (v->tpl == TPL_DEVSERVER) { out[n++] = v->le_port; out[n++] = v->le_cmd; }
+    if (tpl_node(v->tpl)) out[n++] = v->le_port;
     out[n] = NULL;
     return out[0];
 }
@@ -523,7 +527,7 @@ static bool step_ok(SitesView* v) {
         if (name_used(v, nm)) { snprintf(v->wiz_err, sizeof(v->wiz_err), tr("A site called %.63s already exists"), nm); return false; }
         if (tpl_web(v->tpl) && !v->le_web->text[0]) { snprintf(v->wiz_err, sizeof(v->wiz_err), "%s", tr("Choose the web folder")); return false; }
         if (v->tpl == TPL_EXISTING && !v->le_folder->text[0]) { snprintf(v->wiz_err, sizeof(v->wiz_err), "%s", tr("Write the folder of the project")); return false; }
-        if (v->tpl == TPL_DEVSERVER) {
+        if (v->tpl == TPL_DEVSERVER || tpl_node(v->tpl)) {
             int p = atoi(v->le_port->text);
             if (p <= 0 || p > 65535) { snprintf(v->wiz_err, sizeof(v->wiz_err), "%s", tr("Port: 1-65535")); return false; }
         }
@@ -547,7 +551,7 @@ static void wiz_prepare(SitesView* v) {                  // copia dei campi per 
     v->req.port = atoi(v->le_port->text);
     v->req.command = v->p_cmd;
     v->req.php = v->p_php;
-    v->req.make_db = v->tpl == TPL_WORDPRESS || (v->make_db && tpl_php(v->tpl));
+    v->req.make_db = v->tpl == TPL_WORDPRESS || (v->make_db && (tpl_php(v->tpl) || tpl_node(v->tpl)));
     v->req.mysql_port = v->mysql_port > 0 ? v->mysql_port : 3306;
     v->pend = PEND_CREATE;
 }
@@ -590,7 +594,7 @@ static void draw_steps(SitesView* v, Rect P) {           // indicatore 1-2-3
     }
 }
 
-static bool tpl_enabled(const SitesView* v, int i) { return (i != TPL_LARAVEL && i != TPL_SYMFONY && i != TPL_DRUPAL) || v->have_composer; }
+static bool tpl_enabled(const SitesView* v, int i) { return tpl_node(i) ? v->have_npm : (i != TPL_LARAVEL && i != TPL_SYMFONY && i != TPL_DRUPAL) || v->have_composer; }
 
 // spezzata da coordinate in unità di s/2 attorno a (cx,cy)
 static void tpl_pl(PlatformWindow* w, float cx, float cy, float h, const float* p, int n, Color c) {
@@ -641,6 +645,15 @@ static void tpl_icon(PlatformWindow* w, int t, float cx, float cy, float s, Colo
         tpl_pl(w, cx, cy, h, l, 7, c); tpl_pl(w, cx, cy, h, r, 7, c);
         ui_circle(w, (int)cx, (int)cy, (int)(s * .08f + 1), c);
         break; }
+    case TPL_NEXTJS: {                                    // freccia "avanti" in un riquadro
+        static const float b[] = { -.85f,-.85f, .85f,-.85f, .85f,.85f, -.85f,.85f, -.85f,-.85f };
+        static const float a[] = { -.4f,-.45f, .35f,0, -.4f,.45f };
+        tpl_pl(w, cx, cy, h, b, 5, c); tpl_pl(w, cx, cy, h, a, 3, c);
+        break; }
+    case TPL_SVELTEKIT: {                                 // fulmine
+        static const float z[] = { .25f,-.9f, -.45f,.1f, .05f,.1f, -.25f,.9f, .45f,-.1f, -.05f,-.1f, .25f,-.9f };
+        tpl_pl(w, cx, cy, h, z, 7, c);
+        break; }
     default: {
         int g = (int)(s * .38f), sp = (int)(s * .1f) + 1;
         for (int k = 0; k < 4; k++)
@@ -651,9 +664,9 @@ static void tpl_icon(PlatformWindow* w, int t, float cx, float cy, float s, Colo
 }
 
 static void draw_step1(SitesView* v, Rect P) {
-    int tw = (P.w - 48 - 2 * 14) / 3, th = 112, y0 = P.y + 100;
+    int tw = (P.w - 48 - 2 * 14) / 3, th = 96, y0 = P.y + 100;
     for (int i = 0; i < NTPL; i++) {
-        Rect r = { P.x + 24 + (i % 3) * (tw + 14), y0 + (i / 3) * (th + 14), tw, th };
+        Rect r = { P.x + 24 + (i % 3) * (tw + 14), y0 + (i / 3) * (th + 10), tw, th };
         v->tpl_rect[i] = r;
         bool en = tpl_enabled(v, i), on = v->tpl == i, hov = in_rect(r, v->mx, v->my);
         // senza Composer la scheda resta spenta, ma un clic apre la pagina per scaricarlo
@@ -666,7 +679,7 @@ static void draw_step1(SitesView* v, Rect P) {
         if (i >= TPL_WORDPRESS)                            // scaricati dalla rete: lo si dice subito
             platform_draw_text_ex(v->win, tr("download"), -1, (Point){r.x + r.w - 16 - text_w(v, tr("download"), TH_FONT_SMALL, FONT_UI), r.y + 19},
                                   TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
-        text_wrap(v->win, en ? TPL_TEXT[i] : "Needs Composer: click to open getcomposer.org", r.x + 16, r.y + 46, r.w - 32,
+        text_wrap(v->win, en ? TPL_TEXT[i] : tpl_node(i) ? "Needs Node.js: click to open nodejs.org" : "Needs Composer: click to open getcomposer.org", r.x + 16, r.y + 46, r.w - 32,
                   en ? TH_TEXT_DIM : TH_WARNING, TH_FONT_SMALL + 1);
     }
 }
@@ -694,6 +707,7 @@ static void draw_step2(SitesView* v, Rect P) {
         field(v, v->le_cmd, "COMMAND TO KEEP RUNNING (optional, started in the project folder)", x + 176, y, w - 176);
         y += 70;
     }
+    if (tpl_node(v->tpl)) { field(v, v->le_port, "PORT OF npm run dev", x, y, 160); y += 70; }
     memset(v->php_chip, 0, sizeof(v->php_chip));
     if (tpl_php(v->tpl)) {
         platform_draw_text_ex(v->win, tr("PHP VERSION"), -1, (Point){x, y}, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
@@ -716,7 +730,7 @@ static void draw_step2(SitesView* v, Rect P) {
 
 static void draw_step3(SitesView* v, Rect P) {
     int x = P.x + 24, w = P.w - 48, y = P.y + 100;
-    bool db_ok = tpl_php(v->tpl);
+    bool db_ok = tpl_php(v->tpl) || tpl_node(v->tpl);
     v->db_box = (Rect){0, 0, 0, 0};
     if (v->tpl == TPL_WORDPRESS) v->make_db = true;      // WordPress senza database non si installa
     if (db_ok) {
@@ -734,12 +748,15 @@ static void draw_step3(SitesView* v, Rect P) {
             snprintf(t, sizeof(t), tr("Database and user %s with a random password, written to wp-config.php with new security keys."), dbn);
         else if (v->tpl == TPL_LARAVEL)
             snprintf(t, sizeof(t), tr("Database and user %s with a random password, written to the DB_* lines of Laravel's .env."), dbn);
+        else if (tpl_node(v->tpl))
+            snprintf(t, sizeof(t), tr("Database and user %s with a random password, written to %s as DATABASE_URL (and DB_HOST, DB_PORT...)."),
+                     dbn, v->tpl == TPL_NEXTJS ? ".env.local" : ".env");
         else
             snprintf(t, sizeof(t), tr("Database and user %s with a random password, written to .env in the site folder "
                      "(DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD)."), dbn);
         y += text_wrap(v->win, t, x + 28, y, w - 28, v->make_db ? TH_TEXT_DIM : TH_TEXT_FAINT, TH_FONT_SMALL + 1) + 6;
         if (v->make_db && !v->mysql_on) {
-            snprintf(t, sizeof(t), tr("The MySQL protocol will be turned on (port %d) so PHP can connect."), v->mysql_port > 0 ? v->mysql_port : 3306);
+            snprintf(t, sizeof(t), tr("The MySQL protocol will be turned on (port %d) so the site can connect."), v->mysql_port > 0 ? v->mysql_port : 3306);
             ui_text_clipped(v->win, t, x + 28, y, w - 28, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
             y += 22;
         }
@@ -755,6 +772,11 @@ static void draw_step3(SitesView* v, Rect P) {
                         x, y, w, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
         y += 22;
     }
+    if (tpl_node(v->tpl)) {
+        ui_text_clipped(v->win, tr("Runs npx and npm install: needs internet, takes a few minutes."),
+                        x, y, w, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
+        y += 22;
+    }
     if (tpl_php(v->tpl) && !v->php_on) {
         ui_text_clipped(v->win, tr("PHP will be turned on."), x + (db_ok ? 28 : 0), y, w, TH_WARNING, TH_FONT_SMALL + 1, FONT_UI);
         y += 22;
@@ -766,6 +788,7 @@ static void draw_step3(SitesView* v, Rect P) {
     char s1[300], s2[1200];
     snprintf(s1, sizeof(s1), "%s  \xc2\xb7  http://%.63s.localhost:%d/", TPL_TITLE[v->tpl], v->le_name->text, v->port);
     if (v->tpl == TPL_DEVSERVER) snprintf(s2, sizeof(s2), tr("Forwards to http://127.0.0.1:%s%s%s"), v->le_port->text, v->le_cmd->text[0] ? tr(", runs ") : "", v->le_cmd->text);
+    else if (tpl_node(v->tpl)) snprintf(s2, sizeof(s2), tr("Creates %s/%s, runs npm run dev on port %s"), v->le_web->text, v->le_name->text, v->le_port->text);
     else if (v->tpl == TPL_EXISTING) snprintf(s2, sizeof(s2), tr("Serves %s"), v->le_folder->text);
     else if (v->tpl == TPL_LARAVEL) snprintf(s2, sizeof(s2), tr("Creates %s/%s, serves its public/"), v->le_web->text, v->le_name->text);
     else if (v->tpl == TPL_SYMFONY) snprintf(s2, sizeof(s2), tr("Creates %s/%s, serves its public/"), v->le_web->text, v->le_name->text);
@@ -803,7 +826,7 @@ static void draw_done(SitesView* v, Rect P) {
 static void draw_wizard(SitesView* v, int W, int H) {
     PlatformWindow* win = v->win;
     platform_fill_rect(win, (Rect){0, 0, W, H}, ui_alpha(TH_BG, 170));
-    int pw = SV_MIN(760, W - 40), ph = SV_MIN(500, H - 40);
+    int pw = SV_MIN(760, W - 40), ph = SV_MIN(610, H - 40);
     Rect P = { (W - pw) / 2, (H - ph) / 2, pw, ph };
     v->wiz_panel = P;
     ui_round_box(win, P, TH_SURFACE, TH_BORDER_STRONG, 12);
@@ -1073,7 +1096,8 @@ static SitesAction wiz_event(SitesView* v, sEvent* evt) {
         }
     for (int i = 0; i < NTPL && v->step == 0; i++)
         if (in_rect(v->tpl_rect[i], x, y)) {
-            if (!tpl_enabled(v, i)) return act(SA_OPEN_LINK, devtools_url(DT_COMPOSER));
+            if (!tpl_enabled(v, i)) return act(SA_OPEN_LINK, devtools_url(tpl_node(i) ? DT_NODE : DT_COMPOSER));
+            if (tpl_node(i) && i != v->tpl) line_edit_set_text(v->le_port, i == TPL_NEXTJS ? "3000" : "5173");
             v->tpl = i; v->wiz_err[0] = '\0'; return act(SA_REDRAW, NULL);
         }
     for (int i = 0; i <= v->nphp && v->step == 1; i++)

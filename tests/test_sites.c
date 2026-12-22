@@ -103,6 +103,11 @@ int main(void) {
     CHECK(t && strstr(t, "site.outside=ext1") && strstr(t, "site.vite=http://127.0.0.1:5173") && strstr(t, "site_proc.vite=npm run dev"),
           "lines added: %s", t ? t : "");
     CHECK(t && !strncmp(t, INI0, strlen(INI0)), "the other lines are untouched (CRLF, comment, foo=bar)");
+    char url[256];
+    sites_database_url(url, sizeof(url), "web", "a@b:c/d e%~", 3307, "webdb");
+    CHECK(!strcmp(url, "mysql://web:a%40b%3Ac%2Fd%20e%25~@127.0.0.1:3307/webdb"), "DATABASE_URL percent-encodes the password: %s", url);
+    rq = (SiteRequest){ .tpl = TPL_NEXTJS, .name = "nx", .web_dir = "www", .ini_path = "server.ini", .port = 0, .php = "" };
+    CHECK(!site_create(&rq, &res, err, sizeof(err)) && strstr(err, "Port") && !exists("www/nx"), "Next.js without a port: refused before npx: %s", err);
 
     // ── Review Focus ──
     if (system("mkdir -p www/Taken") != 0) return 1;

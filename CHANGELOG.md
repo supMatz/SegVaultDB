@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Nuovo: modelli **Next.js** e **SvelteKit** in *New site*. Con Node.js e npm installati, creano il progetto con
+  `npx create-next-app` o `npx sv create`, tengono acceso `npm run dev` sulla porta scelta (servito a
+  `nome.localhost`) e, a richiesta, creano database e utente con `DATABASE_URL` (password codificata per l'URL) e le
+  righe `DB_*` in `.env.local` (Next.js) o `.env` (SvelteKit). Senza npm la tessera porta a nodejs.org.
 - Prestazioni: `SUM` e `AVG` di interi non fanno più la somma decimale a ogni riga: un GROUP BY con SUM/AVG su un
   milione di righe passa da ~86 a ~69 ms, una SUM da ~55 a ~42 ms.
 - Correzione: `SUM` e `AVG` di BIGINT che superano 2^63 restituiscono il valore esatto (DECIMAL), come MySQL; prima
