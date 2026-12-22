@@ -182,6 +182,20 @@ static void fi_walk(ASTExpr** slot, const FiCand* cand, int nc, BindCtx* b) {
     for (int i = 0; i < e->nargs; i++) fi_walk(&e->args[i], cand, nc, b);
 }
 
+// colonna calcolata dell'utente (STORED o VIRTUAL) prima colonna di un indice: anche la sua espressione nella WHERE
+// usa l'indice, come in MySQL (MO2). Solo se il valore tenuto è proprio quello dell'espressione: intero o testo con
+// lo stesso tipo dedotto e senza COLLATE propria (un DECIMAL arrotonda, un INT da a / 2 tronca)
+// shortcut: un VARCHAR troppo corto fuori da STRICT tronca il valore tenuto e la WHERE riscritta non trova più la riga;
+// confrontare la lunghezza dichiarata se capita
+static bool gen_indexed(TableSchema* ts, int c) {
+    const Column* col = &ts->columns[c];
+    int k = col_kind(col);
+    if (!(col->flags & COLF_GENERATED) || (col->flags & (COLF_CI | COLF_BIN)) || (k != K_INT && k != K_TEXT)) return false;
+    for (int i = 0; i < ts->num_indexes; i++)
+        if (!ts->indexes[i].invisible && !ts->indexes[i].fulltext && !strcmp(ts->indexes[i].col_name, col->name)) return true;
+    return false;
+}
+
 // le sottoespressioni della WHERE (già legata) uguali a quella di una colonna nascosta diventano quella colonna,
 // così il planner trova l'indice. shortcut: l'AST è cambiato sul posto (negli statement preparati resta riscritto,
 // ed è giusto finché l'indice esiste: dopo un DROP INDEX il nome nascosto non si risolve più), e le espressioni si
@@ -193,12 +207,15 @@ void func_index_rewrite(ASTExpr** where, BindCtx* b) {
     for (int s = 0; s < b->nsrc; s++) {
         TableSchema* ts = b->src[s].ts;
         for (int c = 0; ts && c < ts->num_columns && nc < 16; c++) {
-            if (!(ts->columns[c].flags & COLF_HIDDEN)) continue;
+            bool user = !(ts->columns[c].flags & COLF_HIDDEN);
+            if (user && !gen_indexed(ts, c)) continue;
             char err[128];
             TokenList* tk = lexer_tokenize(ts->columns[c].comment);
             ASTExpr* e = tk ? parser_parse_expr(tk, err, sizeof err) : NULL;
             if (tk) lexer_free(tk);
             if (!e) continue;
+            // AS (a): resta a, che può avere un indice suo (la chiave primaria)
+            if (user && (e->type == EXPR_COLUMN || expr_kind(e, ts) != col_kind(&ts->columns[c]))) { ast_expr_free(e); continue; }
             qualify(e, b->src[s].name);
             bind_expr(e, b);
             if (b->err[0]) { b->err[0] = '\0'; ast_expr_free(e); continue; }

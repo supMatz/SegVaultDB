@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Compatibilità: le colonne calcolate `VIRTUAL` (anche senza parola, il predefinito di MySQL) restano `VIRTUAL` in
+  `SHOW CREATE TABLE`, nel dump e in `information_schema.COLUMNS.EXTRA` (`VIRTUAL GENERATED`); prima diventavano tutte
+  `STORED`. Il valore si tiene comunque nella riga. `PERSISTENT` di MariaDB vale `STORED`.
+- Prestazioni: una WHERE che ripete l'espressione di una colonna calcolata con un indice (`WHERE a + 1 = 8` con
+  `v INT AS (a + 1)` e un indice su `v`) usa quell'indice, come in MySQL. Solo per valori interi o di testo.
 - Memoria: il join a passate per partizione (P6) vale anche con tre o più tabelle. Si divide per chiave la tabella più
   grande unita alla prima; le altre si leggono una volta sola. Non si usa se un'altra tabella è in `RIGHT` o `FULL JOIN`.
   Prima le passate valevano solo con due tabelle, e con tre si caricava tutto il lato hash.

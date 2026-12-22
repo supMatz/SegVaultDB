@@ -269,7 +269,7 @@ static void is_column_row(ISB* b, const char* sch, const char* tname, const Tabl
     snprintf(buf, sizeof(buf), "%s%s%s%s", col->auto_increment ? "auto_increment" : "",
              default_is_now(col->default_val) ? "DEFAULT_GENERATED" : "",
              (col->flags & COLF_ON_UPDATE_NOW) ? (default_is_now(col->default_val) ? " on update CURRENT_TIMESTAMP" : "on update CURRENT_TIMESTAMP") : "",
-             gen ? "STORED GENERATED" : "");
+             gen ? ((col->flags & COLF_VIRTUAL) ? "VIRTUAL GENERATED" : "STORED GENERATED") : "");
     isb_s(b, buf);
     isb_s(b, "select,insert,update,references"); isb_s(b, gen ? "" : col->comment); isb_s(b, gen ? col->comment : ""); isb_null(b);
     isb_end(b);
@@ -330,7 +330,7 @@ static void view_compute(ExecCtx* x, Database* db, const ViewSchema* v, ViewCols
                 col->primary_key = false;
                 col->nullable = t->columns[ci].nullable && !t->columns[ci].primary_key;
                 col->auto_increment = false;
-                col->flags &= (uint8_t)~COLF_GENERATED;
+                col->flags &= (uint8_t)~(COLF_GENERATED | COLF_VIRTUAL);
                 col->comment[0] = '\0';
                 c->from[i] = t;
             } else {

@@ -117,12 +117,12 @@ static char* create_statement(Catalog* cat, const char* db, const char* table, b
         bool pk_here = (inline_pk && inline_pk->cols[0] == i) || (!has_pk_cons && c->primary_key);
         if (my) {                                       // `c` tipo [GENERATED ...] [NOT NULL] [DEFAULT] ... [AUTO_INCREMENT]
             tb_add(&b, "%s\n%s`%s` %s", i ? "," : "", ind, c->name, type);
-            if (c->flags & COLF_GENERATED) tb_add(&b, " GENERATED ALWAYS AS (%s) STORED", c->comment);
+            if (c->flags & COLF_GENERATED) tb_add(&b, " GENERATED ALWAYS AS (%s) %s", c->comment, (c->flags & COLF_VIRTUAL) ? "VIRTUAL" : "STORED");
             if (!c->nullable || c->primary_key || pk_here) svsb_puts(&b, " NOT NULL");
         } else
             tb_add(&b, "%s\n    `%s` %s%s%s%s", i ? "," : "", c->name, type, pk_here ? " PRIMARY KEY" : "",
                    c->auto_increment ? " AUTO_INCREMENT" : "", (!c->nullable && !c->primary_key) ? " NOT NULL" : "");
-        if (c->flags & COLF_GENERATED) { if (!my) tb_add(&b, " GENERATED ALWAYS AS (%s) STORED", c->comment); }
+        if (c->flags & COLF_GENERATED) { if (!my) tb_add(&b, " GENERATED ALWAYS AS (%s) %s", c->comment, (c->flags & COLF_VIRTUAL) ? "VIRTUAL" : "STORED"); }
         else if (c->default_val[0] || c->has_default) {
             bool num = c->type == SV_TYPE_INT || c->type == SV_TYPE_BIGINT || c->type == SV_TYPE_FLOAT ||
                        c->type == SV_TYPE_DECIMAL || c->type == SV_TYPE_BOOL || !strcasecmp(c->default_val, "NULL");

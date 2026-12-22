@@ -2734,6 +2734,25 @@ int main(void) {
     t("SELECT totale, iva FROM calc WHERE id = 1", "25.00|5.50");
     t("ALTER TABLE calc DROP COLUMN prezzo", "ERR:used by generated column 'totale'");
     t("CREATE TABLE calc2 (a INT, b INT AS (nonesiste + 1))", "ERR:Unknown column 'nonesiste'");
+    // VIRTUAL (anche senza parola, come MySQL) e STORED riportati fedeli (MO2)
+    t("CREATE TABLE calcv (a INT, v INT AS (a + 1), w INT GENERATED ALWAYS AS (a * 2) VIRTUAL, s INT AS (a - 1) STORED, p INT AS (a) PERSISTENT)", "OK:0");
+    t("INSERT INTO calcv (a) VALUES (5)", "OK:1");
+    t("SELECT v, w, s, p FROM calcv", "6|10|4|5");
+    t("CREATE INDEX calcv_v ON calcv (v)", "OK:0");
+    t("INSERT INTO calcv (a) VALUES (7), (9)", "OK:2");
+    t("UPDATE calcv SET a = 1 WHERE a = 9", "OK:1");
+    t("SELECT a FROM calcv WHERE v = 8", "7");
+    t("SELECT a FROM calcv WHERE v = 10", "");
+    t("SELECT a FROM calcv WHERE v = 2", "1");
+    t("SELECT a FROM calcv WHERE a + 1 = 8", "7");                     // l'espressione trova l'indice della colonna
+    t("EXPLAIN SELECT a FROM calcv WHERE a + 1 = 8", "1|Index lookup|calcv using calcv.v (in-memory index)|1;2|Filter|WHERE calcv.v = 8 (on calcv, before the joins)|1;3|Projection|a|1");
+    t("EXPLAIN SELECT a FROM calcv WHERE a * 2 = 14", "1|Table scan|calcv (about 3 rows)|3;2|Filter|WHERE (a * 2) = 14 (on calcv, before the joins)|1;3|Projection|a|1");            // w senza indice: resta l'espressione
+    t("DELETE FROM calcv WHERE a > 4", "OK:2");
+    t("SELECT COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_NAME = 'calcv' AND COLUMN_NAME <> 'a' ORDER BY ORDINAL_POSITION",
+      "v|VIRTUAL GENERATED;w|VIRTUAL GENERATED;s|STORED GENERATED;p|STORED GENERATED");
+    t("SHOW CREATE TABLE calcv", "calcv|CREATE TABLE `calcv` (\n  `a` int,\n  `v` int GENERATED ALWAYS AS (a + 1) VIRTUAL,\n"
+      "  `w` int GENERATED ALWAYS AS (a * 2) VIRTUAL,\n  `s` int GENERATED ALWAYS AS (a - 1) STORED,\n  `p` int GENERATED ALWAYS AS (a) STORED,\n  KEY `calcv_v` (`v`)\n"
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
     // LATERAL, APPLY, GENERATE_SERIES, JSON_TABLE
     t("CREATE TABLE lrep (id INT PRIMARY KEY, nome VARCHAR(10))", "OK:0");
     t("INSERT INTO lrep VALUES (1,'IT'),(2,'HR'),(3,'Vuoto')", "OK:3");

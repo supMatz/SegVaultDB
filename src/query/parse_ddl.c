@@ -399,7 +399,8 @@ static bool parse_gen_column(ParserState* ps, ColumnDef* cd) {
     if (!match(ps, TOK_RPAREN)) { parse_fail(ps, "Expected ')' after the expression of the generated column", peek(ps)); return false; }
     if (!tokens_text(ps, st, en, cd->comment, sizeof(cd->comment))) { parse_fail(ps, "Generated column expression is too long (max 255 characters)", peek(ps)); return false; }
     cd->flags |= COLF_GENERATED;
-    if (ident_is(ps, "STORED") || ident_is(ps, "VIRTUAL") || ident_is(ps, "PERSISTENT")) consume(ps);
+    if (ident_is(ps, "STORED") || ident_is(ps, "PERSISTENT")) consume(ps);
+    else { if (ident_is(ps, "VIRTUAL")) consume(ps); cd->flags |= COLF_VIRTUAL; }
     return true;
 }
 
