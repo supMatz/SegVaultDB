@@ -12,7 +12,6 @@ SCOPO: AS2, chat laterale dell'assistente: conversazione a più turni in un pann
 #include <ctype.h>
 #include <math.h>
 
-#define CHAT_W     400
 #define CHAT_TURNS 40        // domande e risposte tenute; oltre si scartano le più vecchie a coppie
 #define CHAT_HEAD  38
 #define CHAT_FOOT  56
@@ -23,7 +22,7 @@ struct ChatPanel {
     char*     turns[CHAT_TURNS];   // pari: domande, dispari: risposte
     bool      has_sql[CHAT_TURNS];
     int       h[CHAT_TURNS];       // altezza del testo a capo, per la larghezza hw
-    int       hw, n, scroll, content_h, w;   // w: larghezza scelta trascinando il bordo sinistro
+    int       hw, n, scroll, content_h;
     bool      drag;
     LineEdit* input;
     struct ChatJob* job;           // risposta in arrivo: l'app resta usabile, Invia e Clear aspettano
@@ -228,8 +227,8 @@ bool chat_event(AppWindow* app, sEvent* evt) {
             return true;
         case EVT_MOUSE_UP: case EVT_MOUSE_MOVE:
             if (c->drag) {
-                if (evt->type == EVT_MOUSE_UP) c->drag = false;
-                else c->w = app->win_w - evt->mouse_x;
+                if (evt->type == EVT_MOUSE_UP) { c->drag = false; if (app->settings_path[0]) settings_save(app->settings_path); }
+                else g_settings.chat_width = SV_CLAMP(app->win_w - evt->mouse_x, 280, 4000);
                 platform_set_cursor(app->win, CURSOR_RESIZE_H);
                 return true;
             }
@@ -265,7 +264,7 @@ bool chat_tick(AppWindow* app, uint64_t now_ms) {
 
 static void chat_layout(AppWindow* app) {
     ChatPanel* c = app->chat;
-    int mx = app->win_w * 70 / 100, w = c->w ? c->w : CHAT_W;
+    int mx = app->win_w * 70 / 100, w = g_settings.chat_width;
     if (w > mx) w = mx;
     if (w < 280) w = 280 < app->win_w / 2 ? 280 : app->win_w / 2;
     c->r = (Rect){ app->win_w - w, TOP_H, w, app->win_h - TOP_H - app->footer_h };

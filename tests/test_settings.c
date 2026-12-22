@@ -41,6 +41,12 @@ int main(void) {
           !strcmp(g_settings.assist_url, "http://localhost:8080/v1") && !strcmp(g_settings.assist_key, "sk-secret-123"),
           "round trip: %d %s %s", g_settings.assist_provider, g_settings.assist_model, g_settings.assist_key);
 
+    CHECK(g_settings.chat_width == 400, "chat width default %d", g_settings.chat_width);
+    g_settings.chat_width = 612;
+    CHECK(settings_save("settings.ini") && file_has("settings.ini", "chat_width=612"), "chat width in the ini");
+    settings_reset();
+    CHECK(settings_load("settings.ini") && g_settings.chat_width == 612, "chat width round trip %d", g_settings.chat_width);
+
     g_settings.assist_key[0] = '\0';
     CHECK(settings_save("settings.ini") && stat("assistant.key", &st) != 0, "empty key removes assistant.key");
     return test_summary("settings");

@@ -83,6 +83,7 @@ typedef struct {
     char assist_url[512];   // indirizzo base (vuoto = quello del fornitore)
     char assist_model[128];
     char assist_key[512];   // non va in settings.ini: sta in assistant.key (0600) accanto
+    int  chat_width;        // T3: larghezza della chat laterale, scelta trascinando il bordo
 } Settings;
 
 typedef struct {

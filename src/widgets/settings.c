@@ -146,6 +146,8 @@ static SettingDef DEFS[] = {
       T(assist_url), false },
     { "Assistant", "assist_key", "API key", "Kept in assistant.key next to settings.ini, readable only by you. Not needed for local models or ant auth login",
       T(assist_key), true },
+    { "Assistant", "chat_width", "Chat width", "Width of the side chat in pixels; dragging its left edge changes it too",
+      SET_INT, S(chat_width), 400, 280, 4000, NULL, 0, NULL, 0, false },
 };
 
 int settings_count(void) { return N(DEFS); }

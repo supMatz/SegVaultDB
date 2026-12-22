@@ -58,7 +58,8 @@ Obiettivo: ognuno ≥ 1,0× senza peggiorare gli altri; ogni voce chiusa con la 
       il controllo UTF-8 o se misura e disegno divergono).
 - [ ] **T2. Chat dell'assistente vista a schermo**: trascinamento del bordo, puntini, fumetti; servono Xvfb o una
       prova con il backend finto che legge i pixel.
-- [ ] **T3. Larghezza della chat salvata** in `settings.ini` e ripresa all'avvio, con un test.
+- [x] **T3. Larghezza della chat salvata** in `settings.ini` e ripresa all'avvio, con un test.
+  Fatto: `chat_width` (Assistente, 280–4000, predefinita 400) si salva al rilascio del bordo; `test_settings` ne prova il giro salva/carica.
 - [ ] **T4. Copertura ≥ 87 %**: i file più scoperti di `make coverage` prima, con prove vere e non di facciata.
 - [ ] **T5. Prove di carico più lunghe in CI** (soak di 10 minuti con SIGKILL) senza superare il tempo del job.
 

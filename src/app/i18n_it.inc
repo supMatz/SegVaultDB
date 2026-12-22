@@ -1031,6 +1031,8 @@
 { "Model", "Modello" },
 { "Address", "Indirizzo" },
 { "API key", "Chiave API" },
+{ "Chat width", "Larghezza della chat" },
+{ "Width of the side chat in pixels; dragging its left edge changes it too", "Larghezza della chat laterale in pixel; si cambia anche trascinandone il bordo sinistro" },
 { "Not set", "Non impostato" },
 { "Nothing is preset: connect a local model, Claude with an API key or Claude with ant auth login", "Niente di preimpostato: collega un modello locale, Claude con una chiave API o Claude con ant auth login" },
 { "The model name, e.g. qwen4:35b for a local server or claude-opus-5-5 for Claude", "Il nome del modello, ad esempio qwen4:35b per un server locale o claude-opus-5-5 per Claude" },
