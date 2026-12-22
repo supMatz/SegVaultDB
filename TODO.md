@@ -197,7 +197,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 
 **Didattica (Basi di Dati 1 e 2)**
 - [x] **DI1. Modalità docente**: esercizi con query attesa, correzione confrontando i risultati, voto. Fatto: Query › *Grade exercises* e *Copy exercises for students* (`@expect` → `@hash`).
-- [ ] **DI2. Visualizzatore del piano passo per passo** (join, indici, B-tree).
+- [x] **DI2. Visualizzatore del piano passo per passo** (join, indici, B-tree).
 - [x] **DI3. Diagramma ER dallo schema**, e da diagramma a `CREATE TABLE`. Già fatto dal designer (vista ER/UML dallo schema; tabelle e collegamenti disegnati diventano `CREATE TABLE` / `ALTER`).
 - [x] **DI4. Errori SQL spiegati in italiano semplice**, col punto esatto dell'errore.
 - [x] **DI5. Database di esempio a un clic** (Sakila, università, e-commerce).

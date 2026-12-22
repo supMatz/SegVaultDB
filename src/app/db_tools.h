@@ -30,4 +30,8 @@ QueryResult* dbt_grade(const char* script, int* correct, int* total, char* err, 
 // copia per gli studenti: ogni @expect diventa "-- @hash" (impronta del risultato); malloc'd, NULL + err
 char* dbt_seal(const char* script, char* err, size_t errn);
 
+// piano passo per passo: EXPLAIN ANALYZE dello statement con la colonna "What happens" (frase semplice per passo,
+// in inglese da tradurre); NULL + err
+QueryResult* dbt_plan_steps(const char* stmt, char* err, size_t errn);
+
 #endif

@@ -418,6 +418,10 @@ Gli stessi comandi si scrivono in SQL: `CREATE USER`, `GRANT`, `REVOKE`, `SHOW G
   non entra nel voto. *Copy exercises for students* apre una copia in cui ogni `@expect` diventa
   `-- @hash …`, l'impronta del risultato atteso: lo studente non vede la soluzione e la correzione funziona
   lo stesso (va fatta sugli stessi dati);
+- *Explain step by step*: con il cursore su una `SELECT`, mostra il suo piano in ordine di esecuzione, una
+  riga per passo (lettura della tabella, uso di un indice o del B+tree, filtro, join con tabella hash,
+  ordinamento, …) con una frase semplice su cosa succede, le righe stimate e quelle contate davvero
+  (la query viene eseguita). Accetta solo letture: un `EXPLAIN DELETE` viene rifiutato;
 - *Database overview*: una riga per tabella con righe, colonne, chiave primaria, indici, chiavi esterne,
   tabelle che la riferiscono e spazio su disco, più i totali (oltre ~1,5 s di conteggi le righe
   delle tabelle restanti vengono dal catalogo, segnate con `~`);

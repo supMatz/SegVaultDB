@@ -609,7 +609,7 @@ typedef enum {
     CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS,
     CTX_ZOOM_IN, CTX_ZOOM_OUT, CTX_ZOOM_RESET, CTX_NEXT_THEME, CTX_REFRESH_TREE, CTX_HISTORY,
     // Query
-    CTX_STOP, CTX_EXPLAIN, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
+    CTX_STOP, CTX_EXPLAIN, CTX_EXPLAIN_STEPS, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
     CTX_SNIP_SELECT, CTX_SNIP_JOIN, CTX_SNIP_GROUP, CTX_SNIP_INSERT, CTX_SNIP_UPDATE, CTX_SNIP_DELETE, CTX_SNIP_CREATE,
     // Import / Export
     CTX_IMPORT_CSV, CTX_RUN_FILE,
@@ -682,6 +682,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_HISTORY]       = { "Query history",             "Ctrl+Shift+H" },
     [CTX_STOP]          = { "Stop",                      "Esc" },
     [CTX_EXPLAIN]       = { "Explain statement",         "Ctrl+Shift+E" },
+    [CTX_EXPLAIN_STEPS] = { "Explain step by step",      NULL },
     [CTX_BEGIN]         = { "Begin transaction",         NULL },
     [CTX_COMMIT]        = { "Commit",                    NULL },
     [CTX_ROLLBACK]      = { "Rollback",                  NULL },
@@ -808,7 +809,7 @@ static const int M_EDIT[] = { CTX_UNDO, CTX_REDO, CTX_SEP, CTX_CUT, CTX_COPY, CT
 static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP,
                               CTX_ZOOM_IN, CTX_ZOOM_OUT, CTX_ZOOM_RESET, CTX_SEP, CTX_NEXT_THEME, CTX_SEP,
                               CTX_HISTORY, CTX_REFRESH_TREE };
-static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
+static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_EXPLAIN_STEPS, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
                                CTX_SEP, CTX_SNIP_SELECT, CTX_SNIP_JOIN, CTX_SNIP_GROUP, CTX_SNIP_INSERT, CTX_SNIP_UPDATE,
                                CTX_SNIP_DELETE, CTX_SNIP_CREATE, CTX_SEP, CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_SEP,
                                CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
@@ -920,7 +921,7 @@ static bool ctx_enabled(AppWindow* app, int a) {
         case CTX_CUT: case CTX_COPY: return textbox_has_selection(app->editor);
         case CTX_UNDO: return app->editor->undo_count > 0;
         case CTX_REDO: return app->editor->redo_count > 0;
-        case CTX_RUN: case CTX_RUN_STMT: case CTX_EXPLAIN: case CTX_RUN_FILE: case CTX_IMPORT_CSV:
+        case CTX_RUN: case CTX_RUN_STMT: case CTX_EXPLAIN: case CTX_EXPLAIN_STEPS: case CTX_RUN_FILE: case CTX_IMPORT_CSV:
         case CTX_SAMPLE_UNI: case CTX_SAMPLE_SHOP: case CTX_SAMPLE_RENTAL: case CTX_GRADE: case CTX_SEAL: return idle;
         case CTX_STOP: return !idle;
         case CTX_EDIT_CELL: case CTX_SET_NULL:
@@ -1714,6 +1715,23 @@ static bool ctx_run_query_file_tree(AppWindow* app, int a, TableView* tv) {
                 run_text(app, q, base, true, "Explain");
             }
             free(stmt);
+            break;
+        }
+        case CTX_EXPLAIN_STEPS: {   // DI2: il piano in ordine di esecuzione, con una frase semplice per ogni passo
+            char* stmt = NULL;
+            if (textbox_get_run_text(app->editor, &stmt) < 0 || !stmt) {
+                set_status(app, STATUS_INFO, "Put the cursor on a SELECT to explain it", "");
+                free(stmt);
+                break;
+            }
+            char err[420] = "";
+            QueryResult* r = dbt_plan_steps(stmt, err, sizeof(err));
+            free(stmt);
+            if (!r) { set_status(app, STATUS_ERROR, err, ""); break; }
+            for (int i = 0; i < r->num_rows; i++) r->rows[i].cells[2].value = (char*)tr(r->rows[i].cells[2].value);
+            set_page(app, PAGE_SQL);
+            show_result(app, r);
+            set_status(app, STATUS_OK, "Query plan, step by step", "Steps run from top to bottom; Actual rows are counted while it runs");
             break;
         }
         case CTX_BEGIN: {

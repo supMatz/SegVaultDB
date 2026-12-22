@@ -487,3 +487,98 @@ char* dbt_seal(const char* script, char* err, size_t errn) {
     exercises_free(ex, n);
     return out;
 }
+
+// ── piano passo per passo ───────────────────────────────────────
+
+// frase semplice per un passo del piano (inglese, la GUI la traduce): la variante la sceglie il dettaglio
+static const char* plan_step_text(const char* op, const char* det) {
+    if (!strcmp(op, "Table scan"))
+        return ci_contains(det, "too many")
+            ? "Reads every row: the index would find too many, and reading the pages in order costs less"
+            : "Reads every row of the table, page by page (no index helps here)";
+    if (!strcmp(op, "Index lookup"))
+        return ci_contains(det, "B+tree")
+            ? "Descends the B+tree from the root to the leaf with the key: a few pages instead of the whole table"
+            : "Looks up the key in the in-memory index and jumps straight to the matching rows";
+    if (!strcmp(op, "Index range scan"))
+        return "Finds the first key of the range in the index, then walks the keys in order until the range ends";
+    if (!strcmp(op, "Full-text index scan"))
+        return "Looks up the search words in the inverted index: only rows that contain them are read";
+    if (!strcmp(op, "Spatial index scan"))
+        return "Asks the R-tree for the shapes whose bounding box meets the geometry: the others are skipped";
+    if (!strcmp(op, "View")) return "Runs the view's query and uses its rows like a table";
+    if (!strcmp(op, "Filter")) {
+        if (ci_contains(det, "hash table")) return "Builds a hash table of the values once, then checks each row with one lookup";
+        if (ci_contains(det, "before the joins")) return "Drops the rows that fail the condition early, so the joins see fewer rows";
+        return "Keeps only the rows that satisfy the condition";
+    }
+    if (!strcmp(op, "Hash join"))
+        return "Builds a hash table on the join key from one side, then finds the matches of each row with one lookup";
+    if (!strcmp(op, "Nested loop join"))
+        return "For each row on the left, checks the rows on the right one by one";
+    if (!strcmp(op, "Aggregate")) return "Groups the rows and computes COUNT, SUM, AVG... for each group";
+    if (!strcmp(op, "Filter groups")) return "Keeps only the groups that satisfy HAVING";
+    if (!strcmp(op, "Window")) return "Computes the window functions (OVER) on each row, looking at its partition";
+    if (!strcmp(op, "Projection")) return "Computes the columns of the SELECT list for each row";
+    if (!strcmp(op, "Distinct")) return "Removes duplicate rows";
+    if (!strcmp(op, "Subquery")) return "Runs a nested query whose result is used by the outer one";
+    if (!strcmp(op, "Sort")) return "Sorts the rows as ORDER BY asks";
+    if (!strcmp(op, "Limit")) return "Stops after the rows LIMIT asks for";
+    if (!strcmp(op, "Branch")) return "One SELECT of the compound query, run on its own";
+    if (!strcmp(op, "Union all")) return "Puts the rows of the branches one after the other";
+    if (!strcmp(op, "Union")) return "Puts the rows of the branches together and removes duplicates";
+    if (!strcmp(op, "Intersect")) return "Keeps only the rows found in every branch";
+    if (!strcmp(op, "Except")) return "Keeps the rows of the first branch that are not in the second";
+    if (!strcmp(op, "Result")) return "The query is done: rows returned and time taken";
+    return "";
+}
+
+static int col_index(const QueryResult* r, const char* name) {
+    for (int i = 0; i < r->num_cols; i++)
+        if (!strcasecmp(r->col_names[i], name)) return i;
+    return -1;
+}
+
+QueryResult* dbt_plan_steps(const char* stmt, char* err, size_t errn) {
+    while (*stmt && isspace((unsigned char)*stmt)) stmt++;
+    for (int k = 0; k < 2; k++) {   // EXPLAIN e ANALYZE già scritti: li mette questa funzione
+        const char* w = k ? "ANALYZE" : "EXPLAIN";
+        size_t n = strlen(w);
+        if (!strncasecmp(stmt, w, n) && isspace((unsigned char)stmt[n]))
+            for (stmt += n; isspace((unsigned char)*stmt);) stmt++;
+    }
+    if (!*stmt) { snprintf(err, errn, "%s", "No statement to explain"); return NULL; }
+    if (!db_statement_is_read(stmt)) {   // ANALYZE esegue davvero lo statement: niente modifiche ai dati
+        snprintf(err, errn, "%s", "Only a SELECT can be explained step by step: it runs to count the rows");
+        return NULL;
+    }
+    size_t len = strlen(stmt) + 20;
+    char* q = malloc(len);
+    if (!q) { snprintf(err, errn, "%s", "Out of memory"); return NULL; }
+    snprintf(q, len, "EXPLAIN ANALYZE %s", stmt);
+    QueryResult* p = dbt_exec(q);
+    free(q);
+    if (!p || !p->success) {
+        snprintf(err, errn, "%.400s", p ? p->error : "Out of memory");
+        db_result_free(p);
+        return NULL;
+    }
+    int ci[5] = { col_index(p, "Step"), col_index(p, "Operation"), col_index(p, "Details"),
+                  col_index(p, "Est. rows"), col_index(p, "Actual rows") };
+    if (ci[1] < 0 || ci[2] < 0) { snprintf(err, errn, "%s", "Not a query plan"); db_result_free(p); return NULL; }
+    static const char* const NAMES[6] = { "Step", "Operation", "What happens", "Details", "Est. rows", "Actual rows" };
+    QueryResult* out = new_result(6, NAMES, NULL);
+    int cap = 0;
+    for (int i = 0; out && i < p->num_rows; i++) {
+        const Cell* c = p->rows[i].cells;
+        const char* op = c[ci[1]].value;
+        const char* bare = op;
+        while (*bare == ' ') bare++;   // i rami di UNION hanno il nome rientrato
+        const char* v[6] = { ci[0] >= 0 ? c[ci[0]].value : "", op, plan_step_text(bare, c[ci[2]].value),
+                             c[ci[2]].value, ci[3] >= 0 ? c[ci[3]].value : "", ci[4] >= 0 ? c[ci[4]].value : "" };
+        if (!add_row(out, &cap, v, NULL)) { db_result_free(out); out = NULL; }
+    }
+    if (!out) snprintf(err, errn, "%s", "Out of memory");
+    db_result_free(p);
+    return out;
+}

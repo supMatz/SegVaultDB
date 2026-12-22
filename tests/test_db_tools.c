@@ -155,6 +155,29 @@ int main(void) {
     db_result_free(r);
     CHECK(!dbt_seal("-- @exercise x\n-- @expect SELECT * FROM nessuna\n", gerr, sizeof(gerr)) && strstr(gerr, "Exercise 1"), "seal error: %s", gerr);
 
+    // piano passo per passo: una frase per passo, righe reali (ANALYZE), EXPLAIN già scritto tollerato
+    r = dbt_plan_steps("explain SELECT o.n, c.nome FROM ordine o JOIN cliente c ON o.cliente = c.id WHERE c.citta = 'Roma'",
+                       gerr, sizeof(gerr));
+    CHECK(r && r->num_cols == 6 && !strcmp(r->col_names[2], "What happens") && !strcmp(r->col_names[5], "Actual rows"),
+          "plan steps columns: %s", r ? "" : gerr);
+    bool lookup = false, join = false, done = false;
+    for (int k = 0; r && k < r->num_rows; k++) {
+        const char* op = r->rows[k].cells[1].value;
+        const char* what = r->rows[k].cells[2].value;
+        if (!strcmp(op, "Index lookup")) lookup = strstr(what, "index") != NULL;
+        if (strstr(op, "join")) join = strstr(what, "row") != NULL;
+        if (!strcmp(op, "Result")) done = strstr(r->rows[k].cells[3].value, "1 row") != NULL;
+        CHECK(what[0], "step %s has an explanation", op);
+    }
+    CHECK(lookup && join && done, "plan steps: lookup %d join %d result %d", lookup, join, done);
+    db_result_free(r);
+    CHECK(!dbt_plan_steps("SELECT * FROM nessuna", gerr, sizeof(gerr)) && gerr[0], "plan steps error");
+    CHECK(!dbt_plan_steps("  EXPLAIN  ", gerr, sizeof(gerr)), "plan steps empty");
+    CHECK(!dbt_plan_steps("EXPLAIN DELETE FROM ordine", gerr, sizeof(gerr)), "plan steps refuses changes");
+    r = db_execute("SELECT COUNT(*) FROM ordine");
+    CHECK(r && r->num_rows == 1 && !strcmp(r->rows[0].cells[0].value, "3"), "DELETE not run");
+    db_result_free(r);
+
     db_shutdown();
     if (system("rm -rf sv_tools_test")) {}
     if (g_fail) { printf("db tools tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

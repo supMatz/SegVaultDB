@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Nuovo: menu Query › *Explain step by step* mostra il piano della `SELECT` sotto il cursore passo per
+  passo, con una frase semplice per ogni operazione (scansione, indice, B+tree, filtro, join, ordinamento)
+  e le righe stimate accanto a quelle contate eseguendola. Solo letture: le modifiche non vengono eseguite.
 - Nuovo: **modalità docente**. Menu Query › *Grade exercises* corregge un compito scritto nell'editor
   (`-- @database`, poi per ogni esercizio `-- @exercise`, `-- @expect` con la query giusta e la risposta):
   confronta i risultati delle due query (in sola lettura, righe in qualunque ordine salvo `ORDER BY`),
