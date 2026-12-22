@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Test della pagina Learn (IM6): `test_learn_view` scrive una risposta nella casella e la ritrova nello
+  script e nell'editor, la corregge sbagliata (righe in più e mancanti, suggerimento solo dal secondo errore)
+  e giusta con il bottone Verifica, e ritrova gli esiti salvati in una pagina nuova con lo stesso corso.
 - Primi corsi nella pagina Learn (IM5): `examples/02_query_bd1.sql` (36 esercizi di query),
   `03_vincoli.sql` (6 esercizi su vincoli, azioni referenziali e `DEFAULT`, corretti su una copia) e
   `05_bd2_transazioni_trigger.sql` (3 esercizi su transazioni, `SAVEPOINT` e trigger) sono nel formato a

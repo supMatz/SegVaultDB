@@ -124,7 +124,7 @@ DROP TRIGGER conta_cancellazioni;
 -- @expect UPDATE conto SET saldo = saldo + 200 WHERE numero = 3; COMMIT;
 -- @hint Le due UPDATE vanno fra BEGIN e COMMIT: senza COMMIT la transazione si annulla
 
--- @exercise In una transazione versa 50 a Bruno (2), fai un SAVEPOINT, togli 1000 a tutti, torna al SAVEPOINT e conferma
+-- @exercise In una transazione versa 50 a Bruno (2), fai un SAVEPOINT, togli 1000 ai conti che ne hanno almeno 1000, torna al SAVEPOINT e conferma
 -- @check SELECT numero, saldo FROM conto ORDER BY numero;
 -- @expect BEGIN; UPDATE conto SET saldo = saldo + 50 WHERE numero = 2; SAVEPOINT versato;
 -- @expect UPDATE conto SET saldo = saldo - 1000 WHERE saldo >= 1000; ROLLBACK TO versato; COMMIT;

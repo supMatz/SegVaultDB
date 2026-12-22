@@ -180,7 +180,7 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
 - [x] **IM5. Primo corso.** Si portano i 36 esercizi di `examples/02_query_bd1.sql` ai marcatori, poi quelli su
       vincoli (`03_vincoli.sql`) e transazioni (`05_bd2_transazioni_trigger.sql`). Il formato resta lo script di
       oggi, senza un formato nuovo.
-- [ ] **IM6. Test.** `test_db_tools` copre le righe mancanti e in più, i suggerimenti, la copia che si butta, il
+- [x] **IM6. Test.** `test_db_tools` copre le righe mancanti e in più, i suggerimenti, la copia che si butta, il
       sigillo con dati diversi e l'avanzamento salvato. Un test della pagina è fatto come quelli dei widget.
 
 ## 6. Bloccate o rimandate (dal piano precedente)
