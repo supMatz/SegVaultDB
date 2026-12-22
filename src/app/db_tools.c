@@ -3,6 +3,7 @@
 #include "../../include/common.h"
 #include "../platform_compat.h"
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -215,6 +216,7 @@ QueryResult* dbt_overview(const char* db) {
 
 // impronta di un risultato: FNV-1a sulle righe; senza ORDER BY le righe sono un multiinsieme (impronte ordinate).
 // shortcut: valori confrontati come testo (2.5 e 2.50 differiscono), da normalizzare i numeri se i docenti lo chiedono
+#define FNV0 1469598103934665603ULL
 static unsigned long long fnv(unsigned long long h, const char* s, size_t n) {
     for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
     return h;
@@ -223,25 +225,101 @@ static int cmp_u64(const void* a, const void* b) {
     unsigned long long x = *(const unsigned long long*)a, y = *(const unsigned long long*)b;
     return x < y ? -1 : x > y;
 }
+static unsigned long long row_hash(const QueryResult* r, int i) {
+    unsigned long long h = FNV0;
+    for (int c = 0; c < r->num_cols && c < r->rows[i].num_cells; c++) {
+        const Cell* cell = &r->rows[i].cells[c];
+        if (cell->is_null) h = fnv(h, "\1N", 2);
+        else h = fnv(h, cell->value, strlen(cell->value));
+        h = fnv(h, "\0", 1);
+    }
+    return h;
+}
 static bool result_digest(const QueryResult* r, bool ordered, unsigned long long* out) {
     unsigned long long* rh = malloc(sizeof(*rh) * (size_t)(r->num_rows ? r->num_rows : 1));
     if (!rh) return false;
-    for (int i = 0; i < r->num_rows; i++) {
-        unsigned long long h = 1469598103934665603ULL;
-        for (int c = 0; c < r->num_cols && c < r->rows[i].num_cells; c++) {
-            const Cell* cell = &r->rows[i].cells[c];
-            if (cell->is_null) h = fnv(h, "\1N", 2);
-            else h = fnv(h, cell->value, strlen(cell->value));
-            h = fnv(h, "\0", 1);
-        }
-        rh[i] = h;
-    }
+    for (int i = 0; i < r->num_rows; i++) rh[i] = row_hash(r, i);
     if (!ordered) qsort(rh, (size_t)r->num_rows, sizeof(*rh), cmp_u64);
-    unsigned long long h = fnv(1469598103934665603ULL, (const char*)&r->num_cols, sizeof(r->num_cols));
+    unsigned long long h = fnv(FNV0, (const char*)&r->num_cols, sizeof(r->num_cols));
     for (int i = 0; i < r->num_rows; i++) h = fnv(h, (const char*)&rh[i], sizeof(rh[i]));
     free(rh);
     *out = h;
     return true;
+}
+
+// ── confronto riga per riga (IM2) ───────────────────────────────
+
+typedef struct { unsigned long long h; int i; } RowKey;
+static int cmp_key(const void* a, const void* b) {
+    const RowKey* x = a;
+    const RowKey* y = b;
+    if (x->h != y->h) return x->h < y->h ? -1 : 1;
+    return (x->i > y->i) - (x->i < y->i);
+}
+static RowKey* row_keys(const QueryResult* r) {
+    RowKey* k = malloc(sizeof(*k) * (size_t)(r->num_rows ? r->num_rows : 1));
+    if (!k) return NULL;
+    for (int i = 0; i < r->num_rows; i++) { k[i].h = row_hash(r, i); k[i].i = i; }
+    qsort(k, (size_t)r->num_rows, sizeof(*k), cmp_key);
+    return k;
+}
+// le righe di r segnate in flag, nell'ordine in cui sono, al massimo limit, con kind nella prima colonna
+static bool add_flagged(QueryResult* out, int* cap, const QueryResult* r, const char* flag, int limit, const char* kind) {
+    int nc = out->num_cols;
+    const char** vals = malloc(sizeof(*vals) * (size_t)nc);
+    CellType* types = malloc(sizeof(*types) * (size_t)nc);
+    bool ok = vals && types;
+    for (int i = 0, done = 0; ok && i < r->num_rows && done < limit; i++) {
+        if (!flag[i]) continue;
+        vals[0] = kind;
+        types[0] = CELL_TYPE_STRING;
+        for (int c = 1; c < nc; c++) {
+            const Cell* cell = c - 1 < r->rows[i].num_cells ? &r->rows[i].cells[c - 1] : NULL;
+            bool null = !cell || cell->is_null;
+            vals[c] = null ? NULL : cell->value;
+            types[c] = null ? CELL_TYPE_NULL : cell->type;
+        }
+        ok = add_row(out, cap, vals, types);
+        done++;
+    }
+    free(vals);
+    free(types);
+    return ok;
+}
+
+// shortcut: righe uguali = impronte uguali (FNV 64 bit), confronto esatto delle celle se servisse
+QueryResult* dbt_diff(const QueryResult* want, const QueryResult* got, int limit, int* missing, int* extra) {
+    *missing = *extra = 0;
+    if (want->num_cols != got->num_cols) return NULL;
+    RowKey* a = row_keys(want);
+    RowKey* b = row_keys(got);
+    char* fa = calloc((size_t)want->num_rows + 1, 1);
+    char* fb = calloc((size_t)got->num_rows + 1, 1);
+    int nc = want->num_cols + 1;
+    const char** names = malloc(sizeof(*names) * (size_t)nc);
+    const char** ctypes = malloc(sizeof(*ctypes) * (size_t)nc);
+    QueryResult* out = NULL;
+    if (a && b && fa && fb && names && ctypes) {
+        for (int i = 0, j = 0; i < want->num_rows || j < got->num_rows;) {   // le due liste sono ordinate per impronta
+            if (j >= got->num_rows || (i < want->num_rows && a[i].h < b[j].h)) { fa[a[i++].i] = 1; (*missing)++; }
+            else if (i >= want->num_rows || b[j].h < a[i].h) { fb[b[j++].i] = 1; (*extra)++; }
+            else { i++; j++; }
+        }
+        names[0] = "";
+        ctypes[0] = "TEXT";
+        for (int c = 1; c < nc; c++) {
+            names[c] = want->col_names[c - 1] ? want->col_names[c - 1] : "";
+            ctypes[c] = want->col_types && want->col_types[c - 1] ? want->col_types[c - 1] : "TEXT";
+        }
+        out = new_result(nc, names, ctypes);
+        int cap = 0;
+        if (out && !(add_flagged(out, &cap, want, fa, limit, tr("missing")) && add_flagged(out, &cap, got, fb, limit, tr("extra")))) {
+            db_result_free(out);
+            out = NULL;
+        }
+    }
+    free(a); free(b); free(fa); free(fb); free(names); free(ctypes);
+    return out;
 }
 
 static char* dup_range(const char* a, const char* b) {
@@ -285,7 +363,7 @@ static void answer_span(DbtExercise* x, const char* s, const char* a, const char
 
 void dbt_exercises_free(DbtExercise* ex, int n) {
     if (!ex) return;
-    for (int i = 0; i < n; i++) { free(ex[i].expect); free(ex[i].answer); }
+    for (int i = 0; i < n; i++) { free(ex[i].expect); free(ex[i].answer); free(ex[i].hint); }
     free(ex);
 }
 
@@ -313,6 +391,9 @@ DbtExercise* dbt_exercises_parse(const char* s, int* out_n, char* db, size_t dbn
             body = *e ? e + 1 : e;
         } else if (n && body == l && (v = marker(l, e, "expect"))) {
             if (!append_text(&ex[n - 1].expect, v, (size_t)(trim_end(v, e) - v))) goto oom;
+            body = *e ? e + 1 : e;
+        } else if (n && body == l && (v = marker(l, e, "hint"))) {
+            if (!append_text(&ex[n - 1].hint, v, (size_t)(trim_end(v, e) - v))) goto oom;
             body = *e ? e + 1 : e;
         } else if (n && body == l && (v = marker(l, e, "hash"))) {
             char o = 0;
@@ -388,7 +469,6 @@ const char* dbt_verdict_name(DbtVerdict v) {
 
 // ── avanzamento della pagina Learn (IM1) ────────────────────────
 
-#define FNV0 1469598103934665603ULL
 // shortcut: la chiave sono i titoli, aggiungere un esercizio fa ripartire il corso; legarla a "-- @course" con IM5
 unsigned long long dbt_course_key(const DbtExercise* ex, int n) {
     unsigned long long h = FNV0;
@@ -425,14 +505,68 @@ int dbt_progress_load(const char* path, const DbtExercise* ex, signed char* verd
     return got;
 }
 
+// aggiunge a d un pezzo della spiegazione, dopo "; " se ce n'è già uno
+__attribute__((format(printf, 3, 4)))
+static void say(char* d, size_t n, const char* fmt, ...) {
+    size_t k = strlen(d);
+    if (k + 3 >= n) return;
+    if (k) { memcpy(d + k, "; ", 3); k += 2; }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(d + k, n - k, fmt, ap);
+    va_end(ap);
+}
+// le colonne dell'atteso che la risposta non ha (per nome, senza maiuscole), le prime 3
+static void missing_columns(const QueryResult* want, const QueryResult* r, char* d, size_t n) {
+    char list[200] = "";
+    int shown = 0;
+    for (int c = 0; c < want->num_cols; c++) {
+        const char* name = want->col_names[c];
+        bool found = !name;
+        for (int k = 0; !found && k < r->num_cols; k++) found = r->col_names[k] && !strcasecmp(r->col_names[k], name);
+        if (found) continue;
+        size_t l = strlen(list);
+        if (shown++ == 3) { snprintf(list + l, sizeof(list) - l, "%s", ", \xe2\x80\xa6"); break; }
+        snprintf(list + l, sizeof(list) - l, "%s%s", l ? ", " : "", name);
+    }
+    if (list[0]) say(d, n, tr("missing: %s"), list);
+}
+// perché la risposta è sbagliata (IM2); want = risultato atteso, NULL se l'esercizio è sigillato
+static void explain_wrong(const DbtExercise* x, const QueryResult* want, const QueryResult* r, char* d, size_t n) {
+    if (r->num_cols != x->cols) {
+        say(d, n, tr("%d columns expected, %d returned"), x->cols, r->num_cols);
+        if (want) missing_columns(want, r, d, n);
+        return;
+    }
+    if (want) {
+        for (int c = 0; c < r->num_cols; c++)
+            if (want->col_names[c] && r->col_names[c] && strcasecmp(want->col_names[c], r->col_names[c])) {
+                say(d, n, tr("column %d is %s, expected %s"), c + 1, r->col_names[c], want->col_names[c]);
+                break;
+            }
+        int miss = 0, extra = 0;
+        QueryResult* g = dbt_diff(want, r, 0, &miss, &extra);
+        bool ok = g != NULL;
+        db_result_free(g);
+        if (ok && (miss || extra)) {
+            say(d, n, tr("%d rows expected, %d returned: %d missing, %d extra"), want->num_rows, r->num_rows, miss, extra);
+            return;
+        }
+        if (ok && x->ordered) { say(d, n, "%s", tr("Same rows, wrong order (the expected query has ORDER BY)")); return; }
+    }
+    if (r->num_rows != x->rows) say(d, n, tr("%d rows expected, %d returned"), x->rows, r->num_rows);
+    else say(d, n, "%s", x->ordered ? tr("Same number of rows, different values or order") : tr("Same number of rows, different values"));
+}
+
 DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
                          QueryResult** mine, QueryResult** expected, char* detail, size_t detn) {
     if (mine) *mine = NULL;
     if (expected) *expected = NULL;
     detail[0] = '\0';
-    if (!dbt_use(db, detail, detn) || !expect_digest(x, expected, detail, detn)) return DBT_NOT_GRADED;
+    QueryResult* want = NULL;   // il risultato atteso serve anche per spiegare l'errore
+    if (!dbt_use(db, detail, detn) || !expect_digest(x, &want, detail, detn)) return DBT_NOT_GRADED;
     char* a = dup_range(answer, trim_end(answer, answer + strlen(answer)));
-    if (!a) { snprintf(detail, detn, "%s", tr("Out of memory")); return DBT_ERROR; }
+    if (!a) { db_result_free(want); snprintf(detail, detn, "%s", tr("Out of memory")); return DBT_ERROR; }
     DbtVerdict v = DBT_WRONG;
     if (!has_code(a)) {
         v = DBT_MISSING;
@@ -451,18 +585,15 @@ DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
             snprintf(detail, detn, "%s", tr("Out of memory"));
         } else if (h == x->hash && r->num_rows == x->rows && r->num_cols == x->cols) {
             v = DBT_CORRECT;
-        } else if (r->num_cols != x->cols) {
-            snprintf(detail, detn, tr("%d columns expected, %d returned"), x->cols, r->num_cols);
-        } else if (r->num_rows != x->rows) {
-            snprintf(detail, detn, tr("%d rows expected, %d returned"), x->rows, r->num_rows);
         } else {
-            snprintf(detail, detn, "%s", x->ordered ? tr("Same number of rows, different values or order")
-                                                    : tr("Same number of rows, different values"));
+            explain_wrong(x, want, r, detail, detn);
         }
         if (mine && r && r->success) { *mine = r; r = NULL; }
         db_result_free(r);
     }
     free(a);
+    if (expected) *expected = want;
+    else db_result_free(want);
     return v;
 }
 
@@ -526,11 +657,14 @@ char* dbt_seal(const char* script, char* err, size_t errn) {
         k += (size_t)(e - p);
         k += (size_t)snprintf(out + k, cap - k, "-- @hash %c %d %d %016llx\n", x->ordered ? 'o' : 'u', x->rows, x->cols, x->hash);
         p = e;
-        while (*p) {   // salta le righe @expect / @hash già presenti
+        while (*p) {   // le righe @expect / @hash già presenti se ne vanno, i @hint restano
             const char* le = strchr(p, '\n');
             if (!le) le = p + strlen(p);
-            if (!marker(p, le, "expect") && !marker(p, le, "hash")) break;
-            p = *le ? le + 1 : le;
+            const char* next = *le ? le + 1 : le;
+            bool hint = marker(p, le, "hint") != NULL;
+            if (!hint && !marker(p, le, "expect") && !marker(p, le, "hash")) break;
+            if (hint) { memcpy(out + k, p, (size_t)(next - p)); k += (size_t)(next - p); }
+            p = next;
         }
     }
     if (out) {

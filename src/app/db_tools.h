@@ -40,6 +40,7 @@ typedef struct {
     char* answer;            // testo dello studente (malloc), "" se manca
     const char* head;        // inizio della riga "-- @exercise" nello script passato
     size_t ans_off, ans_len; // la risposta nello script, senza gli spazi e gli a capo finali
+    char* hint;              // "-- @hint" (malloc) o NULL: la pagina Learn lo mostra dopo il secondo errore
 } DbtExercise;
 // NULL + err se lo script non ha esercizi; *db = database di "-- @database" (o "")
 DbtExercise* dbt_exercises_parse(const char* script, int* n, char* db, size_t dbn, char* err, size_t errn);
@@ -51,6 +52,10 @@ const char* dbt_verdict_name(DbtVerdict v);   // "correct", "wrong", ... in ingl
 // NULL se mancano (l'atteso manca se l'esercizio è sigillato): da liberare con db_result_free
 DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
                          QueryResult** mine, QueryResult** expected, char* detail, size_t detn);
+// righe dell'atteso che mancano in got e righe di got in più (come multiinsiemi), contate tutte; la griglia ha
+// una prima colonna "missing"/"extra" e poi le colonne dell'atteso, al massimo limit righe per tipo.
+// NULL se il numero di colonne è diverso o manca memoria; da liberare con db_result_free
+QueryResult* dbt_diff(const QueryResult* want, const QueryResult* got, int limit, int* missing, int* extra);
 
 // avanzamento della pagina Learn: un file per corso (chiave = impronta dei titoli), una riga
 // "<DbtVerdict> <impronta della risposta> <titolo>" per esercizio corretto. load ripristina solo dove

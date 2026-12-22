@@ -426,7 +426,13 @@ Designer restano sul motore locale.
   *correct*, *wrong* e il motivo, *error* o *missing*, e il voto in trentesimi. Un esercizio senza `@expect`
   non entra nel voto. *Copy exercises for students* apre una copia in cui ogni `@expect` diventa
   `-- @hash …`, l'impronta del risultato atteso: lo studente non vede la soluzione e la correzione funziona
-  lo stesso (va fatta sugli stessi dati);
+  lo stesso (va fatta sugli stessi dati). Un `-- @hint testo` sotto `@exercise` è un suggerimento per lo
+  studente: resta nella copia;
+- *Learn* (menu `Learn`, `Alt+L`, o la terza scheda dell'editor): lo stesso script come pagina di esercizi,
+  uno alla volta. *Check* (`Ctrl+Enter`) esegue la risposta e la confronta con l'atteso: se è sbagliata dice
+  le colonne mancanti o con il nome diverso, quante righe mancano e quante sono in più (le prime 20 nella
+  tabella *Differences*) e l'ordine sbagliato solo se l'atteso ha `ORDER BY`; dal secondo tentativo
+  sbagliato compare l'`@hint`. Gli esercizi corretti restano segnati nella cartella dei dati;
 - *Explain step by step*: con il cursore su una `SELECT`, mostra il suo piano in ordine di esecuzione, una
   riga per passo (lettura della tabella, uso di un indice o del B+tree, filtro, join con tabella hash,
   ordinamento, …) con una frase semplice su cosa succede, le righe stimate e quelle contate davvero

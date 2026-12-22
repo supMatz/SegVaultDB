@@ -180,11 +180,24 @@ int main(void) {
             db_result_free(mine);
             db_result_free(exp);
             v = dbt_check_one(&ex[0], db, "SELECT nome FROM cliente ORDER BY id DESC", &mine, &exp, det, sizeof(det));
-            CHECK(v == DBT_WRONG && mine && exp && strstr(det, "order"), "check wrong order: %s", det);
+            CHECK(v == DBT_WRONG && mine && exp && strstr(det, "Same rows, wrong order"), "check wrong order: %s", det);
             db_result_free(mine);
             db_result_free(exp);
             v = dbt_check_one(&ex[0], db, "SELECT id, nome FROM cliente", &mine, &exp, det, sizeof(det));
             CHECK(v == DBT_WRONG && strstr(det, "1 columns expected, 2 returned"), "check wrong columns: %s", det);
+            db_result_free(mine);
+            db_result_free(exp);
+            v = dbt_check_one(&ex[0], db, "SELECT citta FROM cliente ORDER BY id", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_WRONG && strstr(det, "column 1 is citta, expected nome") && strstr(det, "3 missing, 3 extra"),
+                  "check explains values: %s", det);
+            db_result_free(mine);
+            db_result_free(exp);
+            v = dbt_check_one(&ex[0], db, "SELECT nome FROM cliente WHERE id > 1 ORDER BY id", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_WRONG && strstr(det, "3 rows expected, 2 returned: 1 missing, 0 extra"), "check explains missing rows: %s", det);
+            db_result_free(mine);
+            db_result_free(exp);
+            v = dbt_check_one(&ex[0], db, "SELECT citta, id FROM cliente", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_WRONG && strstr(det, "1 columns expected, 2 returned; missing: nome"), "check names missing columns: %s", det);
             db_result_free(mine);
             db_result_free(exp);
             v = dbt_check_one(&ex[1], db, " -- solo un commento\n", &mine, &exp, det, sizeof(det));
@@ -259,6 +272,57 @@ int main(void) {
         CHECK(a && b && dbt_course_key(a, 2) != dbt_course_key(b, 2), "course key follows titles");
         dbt_exercises_free(a, n1);
         dbt_exercises_free(b, n2);
+    }
+
+    // confronto riga per riga (IM2): prima le mancanti, poi quelle in più, doppioni contati, il limite vale solo per la griglia
+    {
+        run("USE s");
+        QueryResult* w = db_execute("SELECT nome FROM cliente WHERE id <= 2");
+        QueryResult* g = db_execute("SELECT nome FROM cliente WHERE id >= 2");
+        int m = -1, e = -1;
+        QueryResult* d = w && g ? dbt_diff(w, g, 20, &m, &e) : NULL;
+        CHECK(d && m == 1 && e == 1 && d->num_cols == 2 && d->num_rows == 2 && !strcmp(d->col_names[1], "nome")
+              && !strcmp(d->rows[0].cells[0].value, "missing") && !strcmp(d->rows[0].cells[1].value, "Anna Rossi")
+              && !strcmp(d->rows[1].cells[0].value, "extra") && !strcmp(d->rows[1].cells[1].value, "Romano"),
+              "diff: %d missing, %d extra", m, e);
+        db_result_free(d);
+        db_result_free(w);
+        db_result_free(g);
+        w = db_execute("SELECT 1 FROM cliente WHERE id = 1");
+        g = db_execute("SELECT 1 FROM cliente");
+        d = w && g ? dbt_diff(w, g, 1, &m, &e) : NULL;
+        CHECK(d && m == 0 && e == 2 && d->num_rows == 1, "diff counts duplicates, limit only on the grid: %d %d", m, e);
+        db_result_free(d);
+        db_result_free(g);
+        g = db_execute("SELECT 1, 2");
+        CHECK(w && g && !dbt_diff(w, g, 20, &m, &e) && m == 0 && e == 0, "diff needs the same columns");
+        db_result_free(w);
+        db_result_free(g);
+    }
+
+    // suggerimento (-- @hint): solo nelle righe prima della risposta, il sigillo lo tiene
+    {
+        const char* sc = "-- @database s\n-- @exercise a\n-- @hint usa COUNT\n-- @hint e FROM\n"
+                         "-- @expect SELECT COUNT(*) FROM cliente\nSELECT 1\n";
+        int n = 0;
+        char db[80];
+        DbtExercise* ex = dbt_exercises_parse(sc, &n, db, sizeof(db), gerr, sizeof(gerr));
+        CHECK(ex && n == 1 && ex[0].hint && !strcmp(ex[0].hint, "usa COUNT e FROM"), "hint parsed: %s",
+              ex && ex[0].hint ? ex[0].hint : "(none)");
+        dbt_exercises_free(ex, n);
+        char* sl = dbt_seal(sc, gerr, sizeof(gerr));
+        CHECK(sl && strstr(sl, "-- @hint usa COUNT\n") && strstr(sl, "-- @hash u 1 1 ") && !strstr(sl, "@expect"),
+              "seal keeps the hint: %s", sl ? sl : gerr);
+        ex = sl ? dbt_exercises_parse(sl, &n, db, sizeof(db), gerr, sizeof(gerr)) : NULL;
+        CHECK(ex && n == 1 && ex[0].sealed && ex[0].hint && !strcmp(ex[0].hint, "usa COUNT e FROM"), "hint after the seal");
+        dbt_exercises_free(ex, n);
+        char* s2 = sl ? dbt_seal(sl, gerr, sizeof(gerr)) : NULL;
+        CHECK(s2 && !strcmp(s2, sl), "sealing again changes nothing: %s", s2 ? s2 : gerr);
+        free(s2);
+        free(sl);
+        ex = dbt_exercises_parse("-- @exercise b\nSELECT 1\n-- @hint tardi\n", &n, db, sizeof(db), gerr, sizeof(gerr));
+        CHECK(ex && n == 1 && !ex[0].hint, "a hint after the answer belongs to the answer");
+        dbt_exercises_free(ex, n);
     }
 
     db_shutdown();

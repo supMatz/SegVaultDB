@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Correzione che spiega (IM2): una risposta sbagliata non dice più solo "valori diversi", ma le colonne
+  mancanti o con il nome diverso, quante righe mancano e quante sono in più, e l'ordine sbagliato solo se la
+  query attesa ha `ORDER BY` (vale anche per *Grade exercises*). Nella pagina Learn la tabella di destra
+  diventa *Differences*: le prime 20 righe mancanti e in più, ognuna segnata. Un `-- @hint testo` sotto
+  `@exercise` compare dal secondo tentativo sbagliato e resta nella copia per gli studenti.
 - Pagina Learn (IM1): una terza scheda dell'editor accanto a SQL editor e Designer, e un menu Learn
   (Alt+L) con *Explain step by step* (il piano dell'istruzione sotto il cursore), *Ask the assistant*, *Open the
   Learn page*, *Grade exercises*, *Copy exercises for students* e i corsi di esempio. La pagina mostra a sinistra

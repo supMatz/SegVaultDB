@@ -21,6 +21,7 @@ struct LearnView {
     DbtExercise* ex;
     int          n, sel, list_scroll;
     signed char* verdict;            // -1 = non ancora corretto, altrimenti DbtVerdict
+    unsigned char* tries;            // tentativi sbagliati per esercizio: il -- @hint dal secondo
     unsigned long long course;       // dbt_course_key del corso caricato (0 = nessuno)
     char         data_dir[512];      // dove sta learn_<corso>.txt; vuota = esiti solo in memoria
     char         db[128], err[256];
@@ -28,8 +29,8 @@ struct LearnView {
     TextBox*     box;
     LearnAction  pending;            // Ctrl+Enter nella casella
     TableView   *mine_tv, *exp_tv;
-    QueryResult *mine, *expected;
-    char         msg[512];
+    QueryResult *mine, *expected, *diff;   // diff = righe mancanti e in più, al posto dell'atteso
+    char         msg[1024];          // il dettaglio (fino a 512) e poi l'eventuale suggerimento
     int          msg_kind;           // 0 niente, 1 giusto, 2 sbagliato o errore, 3 informazione
     bool         plan;               // la tabella di sinistra mostra il piano passo per passo
     bool         ran;                // Verifica o Spiega già premuti su questo esercizio
@@ -46,7 +47,8 @@ static void free_results(LearnView* v) {
     table_view_clear(v->exp_tv);
     db_result_free(v->mine);
     db_result_free(v->expected);
-    v->mine = v->expected = NULL;
+    db_result_free(v->diff);
+    v->mine = v->expected = v->diff = NULL;
     v->ran = false;
 }
 
@@ -72,6 +74,7 @@ void learn_view_destroy(LearnView* v) {
     if (v->exp_tv) widget_destroy((Widget*)v->exp_tv);
     dbt_exercises_free(v->ex, v->n);
     free(v->verdict);
+    free(v->tries);
     free(v->script);
     free(v);
 }
@@ -113,13 +116,17 @@ static void install(LearnView* v, char* s, size_t keep_off) {
     DbtExercise* ex = dbt_exercises_parse(s, &n, db, sizeof(db), err, sizeof(err));
     if (!ex) n = 0;
     signed char* verdict = n > 0 ? malloc((size_t)n) : NULL;
-    if (n > 0 && !verdict) { dbt_exercises_free(ex, n); ex = NULL; n = 0; snprintf(err, sizeof(err), "Out of memory"); }
+    unsigned char* tries = n > 0 ? calloc((size_t)n, 1) : NULL;   // shortcut: solo in memoria, salvarli se servisse
+    if (n > 0 && (!verdict || !tries)) {
+        free(verdict); free(tries); verdict = NULL; tries = NULL;
+        dbt_exercises_free(ex, n); ex = NULL; n = 0; snprintf(err, sizeof(err), "Out of memory");
+    }
     const char* old_title = v->sel < v->n ? v->ex[v->sel].title : "";
     int sel = -1;
     for (int i = 0; i < n; i++) {
         verdict[i] = -1;
         for (int j = 0; j < v->n; j++)
-            if (!strcmp(ex[i].title, v->ex[j].title)) { verdict[i] = v->verdict[j]; break; }
+            if (!strcmp(ex[i].title, v->ex[j].title)) { verdict[i] = v->verdict[j]; tries[i] = v->tries[j]; break; }
         if (keep_off != (size_t)-1 ? (size_t)(ex[i].head - s) <= keep_off : sel < 0 && !strcmp(ex[i].title, old_title))
             sel = i;
     }
@@ -127,10 +134,12 @@ static void install(LearnView* v, char* s, size_t keep_off) {
     bool same = sel < n && !strcmp(ex[sel].title, old_title);
     dbt_exercises_free(v->ex, v->n);
     free(v->verdict);
+    free(v->tries);
     free(v->script);
     v->ex = ex;
     v->n = n;
     v->verdict = verdict;
+    v->tries = tries;
     v->script = s;
     v->sel = sel;
     snprintf(v->db, sizeof(v->db), "%s", db);
@@ -298,7 +307,8 @@ void learn_view_draw(LearnView* v, Rect r) {
         ui_text_wrap(win, tr("Press Check (Ctrl+Enter) to run your answer and compare it with the expected result."),
                      x0, y, w, TH_TEXT_DIM, TH_FONT_UI);
     } else if (th >= 48) {
-        const char* head[2] = { v->plan ? tr("Step by step") : tr("Your result"), tr("Expected") };
+        const char* head[2] = { v->plan ? tr("Step by step") : tr("Your result"),
+                               v->diff ? tr("Differences") : tr("Expected") };
         TableView* tv[2] = { v->mine_tv, v->exp_tv };
         Rect* tr_r[2] = { &v->mine_r, &v->exp_r };
         for (int i = 0; i < (v->plan ? 1 : 2); i++) {
@@ -388,10 +398,14 @@ void learn_view_check(LearnView* v) {
     v->plan = false;
     DbtVerdict r = dbt_check_one(x, v->db, textbox_get_text(v->box), &v->mine, &v->expected, d, sizeof(d));
     v->verdict[v->sel] = (signed char)r;
+    if ((r == DBT_WRONG || r == DBT_ERROR) && v->tries[v->sel] < 255) v->tries[v->sel]++;
     v->ran = true;
     save_progress(v);
+    int miss = 0, extra = 0;
+    if (r == DBT_WRONG && v->mine && v->expected) v->diff = dbt_diff(v->expected, v->mine, 20, &miss, &extra);
+    if (v->diff && miss + extra == 0) { db_result_free(v->diff); v->diff = NULL; }   // stesse righe: conta l'ordine
     table_view_set_result(v->mine_tv, v->mine);
-    table_view_set_result(v->exp_tv, v->expected);
+    table_view_set_result(v->exp_tv, v->diff ? v->diff : v->expected);
     if (!v->mine) {
         bool none = r == DBT_MISSING;
         table_view_set_message(v->mine_tv, TABLE_MSG_ERROR,
@@ -411,6 +425,12 @@ void learn_view_check(LearnView* v) {
         case DBT_ERROR:   snprintf(v->msg, sizeof(v->msg), tr("Your query failed: %s"), d); break;
         case DBT_MISSING: snprintf(v->msg, sizeof(v->msg), "%s", d); break;
         default:          snprintf(v->msg, sizeof(v->msg), tr("Not graded: %s"), d); break;
+    }
+    if (r != DBT_CORRECT && v->tries[v->sel] >= 2 && x->hint && *x->hint) {
+        size_t l = strlen(v->msg);
+        snprintf(v->msg + l, sizeof(v->msg) - l, "\n");
+        l = strlen(v->msg);
+        snprintf(v->msg + l, sizeof(v->msg) - l, tr("Hint: %s"), x->hint);
     }
 }
 

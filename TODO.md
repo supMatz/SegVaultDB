@@ -169,7 +169,7 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
       risposta che torna nell'editor (`textbox_sync_typed`), l'avanzamento in `learn_<corso>.txt` nella cartella
       dei dati (`dbt_progress_save`/`dbt_progress_load`, torna solo se la risposta è la stessa). Limite: la chiave
       del corso sono i titoli, aggiungere un esercizio fa ripartire il corso; con IM5 si lega a `-- @course`.
-- [ ] **IM2. Correzione che spiega.** Invece della sola impronta, si confrontano i risultati e si mostrano le
+- [x] **IM2. Correzione che spiega.** Invece della sola impronta, si confrontano i risultati e si mostrano le
       righe mancanti e quelle in più (le prime 20). Si dicono anche le colonne mancanti o con il nome diverso, e
       l'ordine sbagliato solo se l'atteso ha `ORDER BY`. Un suggerimento (`-- @hint`) compare dopo il secondo
       tentativo sbagliato.
