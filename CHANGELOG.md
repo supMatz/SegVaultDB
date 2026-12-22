@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+## 2.1.1 — 2026-12-22
+
 - Correzione (dati): dopo un `ALTER TABLE` o un `TRUNCATE` seguiti da un `VACUUM` (anche quello automatico), una
   tabella nuova nata su una pagina liberata poteva scrivere le righe nella catena di un'altra tabella: la prima
   risultava vuota, l'altra con righe in più. Il `VACUUM` ora dimentica anche la coda nota della catena abbandonata.
@@ -21,8 +23,6 @@
   passa da 60 a 0 ms su 500 k righe. `REPAIR TABLE` li ricostruisce ancora al primo uso.
 - Durante un `ALTER TABLE` a una sola operazione le letture semplici in autocommit della tabella stessa passano
   (vedono la tabella com'era fino allo scambio) invece di aspettarne la fine (P7).
-
-## 2.1.1 — 2026-12-21
 
 - Pacchetti (PD3): `make packages` fa i deb (`segvault-server`, solo server e servizio systemd; `segvault`, l'app con la
   voce di menu e l'icona), gli rpm, il manifest di Scoop e quelli di winget; la release li allega e pubblica l'immagine

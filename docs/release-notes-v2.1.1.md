@@ -8,6 +8,10 @@ Kubernetes. Le probe `/api/v1/healthz` e `/api/v1/readyz` dicono se il server è
 controlla ogni tabella. `--slow-log FILE` scrive le query lente nel formato del slow log di MySQL, che leggono
 `mysqldumpslow` e `pt-query-digest`.
 
+**Replica e query reattive.** `segvault-server --replica-of HOST[:PORT]` segue il binlog di un SegVault, di un
+MySQL 8 o di un MariaDB e ne applica le modifiche. `POST /api/v1/live` manda di nuovo il risultato di una lettura
+quando una tabella che nomina cambia, per le pagine in tempo reale.
+
 **Aggiornamento dall'app.** È la prima release dopo la 2.1.0: *Aiuto > Aggiorna SegVault* la scarica, ne verifica lo
 SHA-256 e sostituisce l'app e il server, se il server è nella stessa cartella dell'app.
 
@@ -15,6 +19,16 @@ SHA-256 e sostituisce l'app e il server, se il server è nella stessa cartella d
 
 ## Novità
 
+- **Replica (PD1).** `--replica-of HOST[:PORT]` segue il binlog a righe di un SegVault, di un MySQL 8 o di un MariaDB.
+  Applica righe e DDL; trigger e procedure arrivano come testo, trigger e cascate non rigirano sulla replica. La
+  password è in `SEGVAULT_REPLICA_PASSWORD` o `SEGVAULT_REPLICA_PASSWORD_FILE`. La posizione resta in `replica.pos`
+  dopo ogni transazione e la connessione riprova da 1 a 60 secondi. Guida e limiti in `docs/replication.md`.
+- **Query reattive (RT1).** `POST /api/v1/live`, con lo stesso corpo di `/query` (solo letture), manda `event: result`
+  subito e poi a ogni `COMMIT` che cambia una tabella della query, al più ogni 100 ms. Dal browser:
+  `SegVaultLive.query(sql, {params, rows, onResult})` in `live.js`.
+- **ALTER e OPTIMIZE (P7).** Un `ALTER TABLE` a una sola operazione lascia passare le letture semplici in autocommit
+  della tabella, che la vedono com'era fino allo scambio, e ricostruisce gli indici in memoria mentre copia le righe.
+  `OPTIMIZE TABLE` non butta più quegli indici: la prima lettura dopo passa da 60 a 0 ms su 500 mila righe.
 - **Pacchetti (PD3).** `make packages` fa due deb: `segvault-server` (solo il server e il servizio systemd) e `segvault`
   (l'app con la voce di menu e l'icona). Fa anche gli rpm, il manifest di Scoop e quelli di winget, e la release li
   allega. Il servizio è `packaging/linux/segvault.service`: utente dinamico, dati in `/var/lib/segvault`, MySQL sulla
@@ -38,6 +52,9 @@ SHA-256 e sostituisce l'app e il server, se il server è nella stessa cartella d
 
 ## Correzioni
 
+- **Dati.** Dopo un `ALTER TABLE` o un `TRUNCATE` seguiti da un `VACUUM` (anche automatico), una tabella nuova creata
+  su una pagina liberata poteva scrivere le sue righe nella catena di un'altra tabella: la prima sembrava vuota e
+  l'altra aveva righe in più.
 - **Sicurezza.** Con `--no-auth` su un indirizzo di rete, un altro computer poteva usare l'API HTTP senza credenziali.
   Ora, con la sola password di root e senza `--token`, l'API la chiede sempre a un client non locale.
 - Il dump di un database che non esiste (`segvault-server DIR --dump DB FILE` o dall'app) diceva "out of memory".
