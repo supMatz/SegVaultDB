@@ -405,7 +405,7 @@ typedef enum {
     CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_TREE_BROWSE, CTX_TREE_USE_DB, CTX_TREE_COPY_NAME, CTX_TREE_SELECT_SQL,
     CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_PAGE_LEARN,
     CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_GRADE, CTX_SEAL, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
-    CTX_REMOTE, CTX_REMOTE_OFF, CTX_ASSIST,
+    CTX_REMOTE, CTX_REMOTE_OFF, CTX_ASSIST, CTX_CHAT,
     // Settings / Help
     CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_UPDATE, CTX_ABOUT,
     CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL,     // nello stesso ordine di sample_db_sql()
@@ -524,6 +524,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_REMOTE]        = { "Connect to a MySQL/MariaDB server\xe2\x80\xa6", "" },
     [CTX_REMOTE_OFF]    = { "Disconnect from the server", "" },
     [CTX_ASSIST]        = { "Ask the assistant\xe2\x80\xa6", "" },
+    [CTX_CHAT]          = { "Assistant chat",            "Ctrl+Shift+A" },
     [CTX_DB_OVERVIEW]   = { "Database overview",         NULL },
     [CTX_GRADE]         = { "Grade exercises",           NULL },
     [CTX_SEAL]          = { "Copy exercises for students", NULL },
@@ -605,7 +606,7 @@ static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_EXPLAIN_S
                                CTX_SNIP_DELETE, CTX_SNIP_CREATE, CTX_SEP, CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_SEP,
                                CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
                                CTX_SAVED_EXPORT, CTX_SAVED_IMPORT, CTX_SEP, CTX_GRADE, CTX_SEAL, CTX_SEP,
-                               CTX_REMOTE, CTX_REMOTE_OFF, CTX_ASSIST };
+                               CTX_REMOTE, CTX_REMOTE_OFF, CTX_ASSIST, CTX_CHAT };
 static const int M_IMPORT[] = { CTX_IMPORT_CSV, CTX_SEP, CTX_OPEN, CTX_RUN_FILE };
 static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV, CTX_EXPORT_TSV, CTX_EXPORT_JSON, CTX_EXPORT_MD,
                                 CTX_EXPORT_HTML, CTX_EXPORT_SQL, CTX_SEP, CTX_COPY_ALL, CTX_COPY_JSON, CTX_COPY_MD, CTX_COPY_SQL, CTX_SEP,
@@ -613,7 +614,7 @@ static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV,
 static const int M_SETTINGS[] = { CTX_SETTINGS, CTX_USERS, CTX_SEP, CTX_NEXT_THEME, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER,
                                   CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP, CTX_SETTINGS_RESET };
 // IM1: spiegare la query dell'editor o aprire la pagina degli esercizi
-static const int M_LEARN[] = { CTX_EXPLAIN_STEPS, CTX_ASSIST, CTX_SEP, CTX_PAGE_LEARN, CTX_GRADE, CTX_SEAL, CTX_SEP,
+static const int M_LEARN[] = { CTX_EXPLAIN_STEPS, CTX_ASSIST, CTX_CHAT, CTX_SEP, CTX_PAGE_LEARN, CTX_GRADE, CTX_SEAL, CTX_SEP,
                                CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL };
 static const int M_HELP[] = { CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_SEP,
                                CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL, CTX_SEP, CTX_UPDATE, CTX_ABOUT };
@@ -736,6 +737,7 @@ static bool ctx_enabled(AppWindow* app, int a) {
         case CTX_REMOTE: return idle && !app->remote;
         case CTX_REMOTE_OFF: return idle && app->remote;
         case CTX_ASSIST: return idle;
+        case CTX_CHAT: return true;
         case CTX_SEARCH_DB: case CTX_SCHEMA_DIFF: case CTX_DB_OVERVIEW: { char d[64]; return idle && design_db(app, d, sizeof(d)); }
         case CTX_BEGIN: return idle && !app->in_transaction;
         case CTX_COMMIT: case CTX_ROLLBACK: return idle;
@@ -1645,6 +1647,7 @@ static bool ctx_run_query_file_tree(AppWindow* app, int a, TableView* tv) {
             bar_open(app, BAR_SCHEMA_DIFF, false);
             break;
         }
+        case CTX_CHAT: chat_toggle(app); break;
         case CTX_ASSIST: {                               // AP4: domanda in parole, schema del database scelto
             char d[64];
             if (!design_db(app, d, sizeof(d))) break;
@@ -2495,6 +2498,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         app->tip_visible = false;
         app->tip_since = platform_time_ms() + 100000;
     }
+    if (chat_event(app, evt)) return;
     if (theme_handle_event(app, evt)) {
         if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN)
             platform_set_cursor(app->win, rect_has(app->theme_menu, evt->mouse_x, evt->mouse_y) ||
@@ -2509,6 +2513,11 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
     if (evt->type == EVT_KEY_DOWN && evt->key == KEY_LETTER && (evt->modifiers & SV_MOD_CTRL) &&
         (evt->modifiers & SV_MOD_SHIFT) && evt->character == 'd') {
         set_page(app, app->page == PAGE_SQL ? PAGE_DESIGNER : PAGE_SQL);
+        return;
+    }
+    if (evt->type == EVT_KEY_DOWN && evt->key == KEY_LETTER && (evt->modifiers & SV_MOD_CTRL) &&
+        (evt->modifiers & SV_MOD_SHIFT) && evt->character == 'a') {   // prima delle pagine, che tengono i tasti
+        chat_toggle(app);
         return;
     }
     if (app->page == PAGE_DESIGNER && designer_page_event(app, evt)) return;
@@ -2721,6 +2730,7 @@ bool app_window_tick(AppWindow* app, uint64_t now_ms) {
     c = uv_tick(app->uv, now_ms) || c;
     if (app->page == PAGE_DESIGNER) c = schema_view_tick(app->schema, now_ms) || c;
     if (app->page == PAGE_LEARN) c = learn_view_tick(app->learn, now_ms) || c;
+    c = chat_tick(app, now_ms) || c;
     // esecuzione in background: completamento e stato con il tempo trascorso
     if (app->job) {
         if (atomic_load(&app->job->done)) {

@@ -308,6 +308,35 @@ int main(void) {
         out = assistant_ask(&cc, "shop", "", "", "q", err, sizeof(err));
         CHECK(!out && strstr(err, "Settings"), "claude ask from settings, no model: %s", err);
         unsetenv("SEGVAULT_ASSIST_MODEL");
+        // AS2: chat a più turni con il contesto della finestra
+        const char* turns[] = { "Cosa fa la query?", "Conta le righe.", "E per \"shop\"?" };
+        rq = assistant_chat_json(ASSIST_CLAUDE, "m", "Editor:\nSELECT 1;\n", turns, 3);
+        CHECK(rq && strstr(rq, "Editor:\\nSELECT 1;") && strstr(rq, "\"messages\":[{\"role\":\"user\",\"content\":\"Cosa fa")
+              && strstr(rq, "{\"role\":\"assistant\",\"content\":\"Conta le righe.\"}") && strstr(rq, "E per \\\"shop"), "chat json: %s", rq ? rq : "null");
+        free(rq);
+        put("reply.json", oa, 0600);
+        oc.model = "qwen4:35b";
+        out = assistant_chat(&oc, "Designer: tables orders, items\nServer: http on 8080\n", turns, 3, err, sizeof(err));
+        CHECK(out && !strcmp(out, "Conta.\n```sql\nSELECT 1;\n```"), "chat reply as plain text: [%s]", out ? out : err);
+        free(out);
+        f = fopen("body.txt", "rb"); bd[0] = 0; if (f) { n = fread(bd, 1, sizeof(bd) - 1, f); bd[n] = 0; fclose(f); }
+        CHECK(strstr(bd, "Designer: tables orders") && strstr(bd, "http on 8080") && strstr(bd, "\"role\":\"system\"")
+              && strstr(bd, "Conta le righe.") && !strstr(bd, "sk-local"), "chat body: context, three turns, no key");
+        out = assistant_chat(&oc, "", turns, 2, err, sizeof(err));
+        CHECK(!out && err[0], "chat: last turn must be a question");
+        setenv("ANTHROPIC_API_KEY", "sk-test-chat", 1);
+        put("reply.json", ok, 0600);
+        out = assistant_chat(NULL, "ctx", turns, 3, err, sizeof(err));
+        CHECK(out && strstr(out, "```sql"), "chat via claude: [%s]", out ? out : err);
+        free(out);
+        f = fopen("body.txt", "rb"); bd[0] = 0; if (f) { n = fread(bd, 1, sizeof(bd) - 1, f); bd[n] = 0; fclose(f); }
+        CHECK(bd[0] && !strstr(bd, "sk-test-chat"), "chat via claude: no key in the body");
+        char* sq = assistant_sql_block("Ecco:\n```python\nx=1\n```\npoi\n```sql\nSELECT 2;\n```\n");
+        CHECK(sq && !strcmp(sq, "SELECT 2;\n"), "sql block after a python block: [%s]", sq ? sq : "null");
+        free(sq);
+        sq = assistant_sql_block("```\nSELECT 3;\n```"); CHECK(sq && !strcmp(sq, "SELECT 3;\n"), "sql block without language"); free(sq);
+        CHECK(!assistant_sql_block("no code") && !assistant_sql_block("```sql\nSELECT"), "no sql block, unclosed block");
+        unsetenv("ANTHROPIC_API_KEY");
         d = opendir("atmp"); left = 0;
         while (d && (e = readdir(d))) if (e->d_name[0] != '.') left++;
         if (d) closedir(d);

@@ -191,6 +191,14 @@ void edit_end(AppWindow* app);
 void edit_begin(AppWindow* app, const char* initial);
 void draw_cell_view(AppWindow* app);
 void draw_bar_button(AppWindow* app, Rect r, const char* text, bool active);
+
+// window_chat.c: chat laterale dell'assistente (AS2)
+typedef struct ChatPanel ChatPanel;
+void chat_toggle(AppWindow* app);
+void chat_free(AppWindow* app);
+bool chat_event(AppWindow* app, sEvent* evt);
+bool chat_tick(AppWindow* app, uint64_t now_ms);
+void draw_chat(AppWindow* app);
 bool draft_save(AppWindow* app);
 void draft_discard(AppWindow* app);
 void draft_add(AppWindow* app);

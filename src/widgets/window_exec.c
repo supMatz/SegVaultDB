@@ -531,6 +531,7 @@ void app_window_destroy(AppWindow* app) {
     free(app->conf_sql);
     schema_view_destroy(app->schema);
     learn_view_destroy(app->learn);
+    chat_free(app);
     for (int c = 0; c < GE_MAX_COLS; c++) free(app->draft_vals[c]);
     free(app);
 }

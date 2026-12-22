@@ -2208,3 +2208,25 @@ bool server_panel_cmd_state(const ServerPanel* p, ServerCmd c, int* checked) {
     default: return true;
     }
 }
+
+void server_panel_context(const ServerPanel* p, char* out, size_t n) {
+    if (!n) return;
+    out[0] = 0;
+    if (!p) return;
+    size_t k = 0;
+#define CTX_ADD(...) do { if (k < n) { int w_ = snprintf(out + k, n - k, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; } } while (0)
+    if (!p->srv) CTX_ADD("Server: stopped\n");
+    else CTX_ADD("Server: running. HTTP port %d, HTTPS %d, MySQL %d, mail %d, Redis %d (0 = off)\n",
+                 sv_server_port(p->srv), sv_server_https_port(p->srv), sv_server_mysql_port(p->srv),
+                 sv_server_mail_port(p->srv), sv_server_redis_port(p->srv));
+    if (p->error[0]) CTX_ADD("Last server error: %s\n", p->error);
+    int shown = 0;
+    for (int i = 0; i < p->nlog && shown < 10; i++) {
+        const SvLogEntry* e = &p->log[i];
+        if (e->status < 400) continue;
+        if (!shown++) CTX_ADD("Recent failed requests:\n");
+        CTX_ADD("%s %s %s %s -> %d %s\n", e->when, e->svc, e->method, e->path, e->status, e->detail);
+    }
+#undef CTX_ADD
+    if (k >= n) out[n - 1] = 0;
+}

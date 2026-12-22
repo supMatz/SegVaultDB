@@ -219,13 +219,18 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
       svuota. Le risposte OpenAI saltano i blocchi `<think>`. Prove in test_devtools (curl finto, niente
       ripiego sull'ambiente) e nel nuovo test_settings. Rimandato: il bottone "Test connection".
 
-- [ ] **AS2. Chat laterale dell'assistente.** Un pannello a destra, apribile dal menu e con una scorciatoia,
+- [x] **AS2. Chat laterale dell'assistente.** Un pannello a destra, apribile dal menu e con una scorciatoia,
   dove si chiede di tutto in una conversazione a più turni (la cronologia resta finché non si svuota). A ogni
   domanda l'assistente riceve il contesto della finestra: la query nell'editor e la selezione, lo schema e le
   tabelle aperte nel designer (ER/UML), l'esercizio della pagina Learn con l'ultimo esito, e lo stato del
   server (servizi accesi, porte, ultimi errori del log). Le risposte con SQL hanno "Inserisci nell'editor".
   Usa il fornitore di AS1. Prove con il curl finto: contesto presente nel corpo, più turni, nessuna chiave
   nei file temporanei.
+  Fatto: `src/widgets/window_chat.c`, pannello a destra (Ctrl+Shift+A, menu Query e Learn), fino a 40 turni
+  (oltre si scartano i più vecchi), Svuota; contesto con editor e selezione, tabella e schema del designer,
+  `learn_view_context` (mai la query attesa) e `server_panel_context` (porte, ultimo errore, richieste fallite;
+  mai token, password o link admin); "Inserisci nell'editor" sul primo blocco SQL, mai eseguito. Senza
+  fornitore manda a Impostazioni > Assistant. Prove in test_devtools e test_learn_view.
 
 ## 6. Bloccate o rimandate (dal piano precedente)
 

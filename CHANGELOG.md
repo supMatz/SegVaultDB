@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Chat dell'assistente (AS2): pannello a destra con Ctrl+Shift+A o dai menu Query e Learn, conversazione a più
+  turni finché non si svuota. A ogni domanda il modello riceve la query e la selezione dell'editor, lo schema del
+  designer, l'esercizio di Learn con l'ultimo esito e lo stato del server (mai token, password o soluzioni).
+  Le risposte con SQL hanno "Inserisci nell'editor". Senza un modello collegato rimanda alle Impostazioni.
 - Assistente (AS1): in Impostazioni > Assistant si collega un modello locale o compatibile OpenAI (Ollama,
   LM Studio, llama.cpp, vLLM, colibri), oppure Claude con una chiave API o con `ant auth login`. Nessun modello è
   prestabilito. La chiave resta in `assistant.key`, leggibile solo dal proprietario, mai in `settings.ini`.

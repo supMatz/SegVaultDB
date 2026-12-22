@@ -42,6 +42,8 @@ bool        learn_view_tick(LearnView* v, uint64_t now_ms);
 
 void        learn_view_check(LearnView* v);     // esegue la correzione dell'esercizio scelto
 void        learn_view_explain(LearnView* v);   // piano passo per passo della risposta nella tabella di sinistra
+// AS2: esercizio scelto, risposta e ultimo esito per la chat dell'assistente (mai il risultato atteso)
+void        learn_view_context(LearnView* v, char* out, size_t n);
 void        learn_view_write_back(LearnView* v, TextBox* editor);   // porta la risposta nell'editor (un passo annullabile)
 
 #endif

@@ -33,4 +33,13 @@ char* assistant_parse_reply(const char* json, size_t len, char* err, size_t errn
 // thread dell'interfaccia. Testo malloc'd per l'editor, NULL + messaggio in err
 char* assistant_ask(const AssistConfig* c, const char* db, const char* schema, const char* stmt, const char* question, char* err, size_t errn);
 
+// AS2, chat a più turni: turns alterna domanda e risposta (turns[0] domanda, l'ultimo è la domanda nuova), context
+// va nel sistema (finestra, schema, Learn, server). Il corpo JSON e la risposta come testo semplice (senza <think>)
+char* assistant_chat_json(int provider, const char* model, const char* context, const char* const* turns, int nturns);
+char* assistant_chat(const AssistConfig* c, const char* context, const char* const* turns, int nturns, char* err, size_t errn);
+// AS2: il primo blocco ```sql (o ``` senza lingua) della risposta, malloc'd; NULL se non c'è
+#define ASSIST_CONTEXT_MAX (256u << 10)   // contesto mandato al modello, oltre si tronca
+
+char* assistant_sql_block(const char* reply);
+
 #endif

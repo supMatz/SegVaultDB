@@ -7,6 +7,7 @@ SCOPO: assistente SQL con l'API Messages di Claude (AP4), vedi assistant.h.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdint.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -55,6 +56,42 @@ char* assistant_request_json(int provider, const char* model, const char* db, co
     return b.data;
 }
 
+
+char* assistant_chat_json(int provider, const char* model, const char* context, const char* const* turns, int nturns) {
+    bool oai = provider == ASSIST_OPENAI;
+    JsonBuf b = {0};
+    jb_lit(&b, "{\"model\":");
+    jb_str(&b, model && model[0] ? model : oai ? "" : ASSIST_MODEL);
+    if (oai) jb_lit(&b, ",\"stream\":false,\"messages\":[{\"role\":\"system\",\"content\":");
+    else jb_lit(&b, ",\"max_tokens\":16000,\"fallbacks\":\"default\",\"system\":");
+    JsonBuf s = {0};
+    jb_lit(&s, "You are the assistant inside SegVaultDB, a MySQL-compatible database with a SQL editor, an ER/UML designer, "
+               "a Learn page with SQL exercises and a local web server. Answer in the language of the question, briefly. "
+               "Put any SQL in ```sql blocks (MySQL syntax, only tables and columns that exist). "
+               "For an exercise, give hints before the full solution.\n\nWhat the user sees now:\n");
+    size_t cl = context ? strlen(context) : 0;
+    if (cl > ASSIST_CONTEXT_MAX) cl = ASSIST_CONTEXT_MAX;
+    if (cl) jb_raw(&s, context, cl); else jb_lit(&s, "(nothing)\n");
+    if (context && strlen(context) > cl) jb_lit(&s, "\n(context truncated)\n");
+    jb_raw(&s, "", 1);
+    jb_str(&b, s.oom ? "" : s.data);
+    if (oai) jb_lit(&b, "}");
+    else jb_lit(&b, ",\"messages\":[");
+    for (int i = 0; i < nturns; i++) {
+        if (oai || i) jb_lit(&b, ",");
+        if (i % 2) jb_lit(&b, "{\"role\":\"assistant\",\"content\":");
+        else jb_lit(&b, "{\"role\":\"user\",\"content\":");
+        jb_str(&b, turns[i] ? turns[i] : "");
+        jb_lit(&b, "}");
+    }
+    jb_lit(&b, "]}");
+    jb_raw(&b, "", 1);
+    bool oom = b.oom || s.oom;
+    free(s.data);
+    if (oom) { free(b.data); return NULL; }
+    return b.data;
+}
+
 // una riga di testo: dentro un blocco ```sql com'è, fuori come commento (vuote restano vuote)
 static void put_line(JsonBuf* o, const char* p, size_t n, bool code) {
     while (n && (p[n - 1] == '\r' || p[n - 1] == ' ')) n--;
@@ -64,11 +101,17 @@ static void put_line(JsonBuf* o, const char* p, size_t n, bool code) {
 }
 
 // testo di una risposta per l'editor; il ragionamento <think>…</think> dei modelli locali (Qwen, DeepSeek) si salta
-static void add_text(JsonBuf* o, const char* s, size_t len) {
+static void add_text(JsonBuf* o, const char* s, size_t len, bool raw) {
     const char* end = s + len;
     const char* th = len >= 7 ? strstr(s, "<think>") : NULL;
     const char* te = th ? strstr(th, "</think>") : NULL;
     if (te && te < end) s = te + 8;                      // shortcut: solo il primo blocco, gli altri restano nel testo
+    if (raw) {                                           // chat: il testo com'è, senza righe vuote in testa
+        while (s < end && (*s == '\n' || *s == '\r' || *s == ' ')) s++;
+        if (o->len && s < end) jb_lit(o, "\n");
+        jb_raw(o, s, (size_t)(end - s));
+        return;
+    }
     bool code = false;
     for (const char* p = s; p < end; ) {
         const char* nl = memchr(p, '\n', (size_t)(end - p));
@@ -81,7 +124,7 @@ static void add_text(JsonBuf* o, const char* s, size_t len) {
     }
 }
 
-char* assistant_parse_reply(const char* json, size_t len, char* err, size_t errn) {
+static char* parse_reply(const char* json, size_t len, bool raw, char* err, size_t errn) {
     char perr[120];
     JsonVal* v = json_parse(json, len, perr, sizeof(perr));
     if (!v || v->type != JSON_OBJECT) {
@@ -113,14 +156,14 @@ char* assistant_parse_reply(const char* json, size_t len, char* err, size_t errn
             json_free(v);
             return NULL;
         }
-        if (x && x->type == JSON_STRING) add_text(&o, x->str, x->len);
+        if (x && x->type == JSON_STRING) add_text(&o, x->str, x->len, raw);
     }
     const JsonVal* c = json_get(v, "content");
     for (int i = 0; c && c->type == JSON_ARRAY && i < c->count; i++) {
         const JsonVal* t = json_get(&c->items[i], "type");
         const JsonVal* x = json_get(&c->items[i], "text");
         if (!t || t->type != JSON_STRING || strcmp(t->str, "text") || !x || x->type != JSON_STRING) continue;   // thinking e altri blocchi
-        add_text(&o, x->str, x->len);
+        add_text(&o, x->str, x->len, raw);
     }
     json_free(v);
     while (o.len && o.data[o.len - 1] == '\n') o.len--;
@@ -133,6 +176,8 @@ char* assistant_parse_reply(const char* json, size_t len, char* err, size_t errn
     if (o.oom) { free(o.data); snprintf(err, errn, "Out of memory"); return NULL; }
     return o.data;
 }
+
+char* assistant_parse_reply(const char* json, size_t len, char* err, size_t errn) { return parse_reply(json, len, false, err, errn); }
 
 // file temporaneo nuovo, leggibile solo dall'utente (vi finisce la chiave); false se non si crea
 static bool private_temp(char* out, size_t n) {
@@ -200,7 +245,10 @@ static bool ant_token(char* tok, size_t n) {
 
 static const char* pick(const char* a, const char* b) { return a && a[0] ? a : b; }
 
-char* assistant_ask(const AssistConfig* c, const char* db, const char* schema, const char* stmt, const char* question, char* err, size_t errn) {
+typedef struct { const char *db, *schema, *stmt, *question, *context; const char* const* turns; int nturns; } Req;
+
+static char* request(const AssistConfig* c, const Req* r, char* err, size_t errn) {
+    bool chat = r->turns != NULL;
     bool oai = c && c->provider == ASSIST_OPENAI;
     // AS1: con una configurazione dalle impostazioni niente ripiego sulle variabili d'ambiente
     const char* key = c ? pick(c->key, NULL) : pick(getenv("ANTHROPIC_API_KEY"), NULL);
@@ -215,7 +263,9 @@ char* assistant_ask(const AssistConfig* c, const char* db, const char* schema, c
         snprintf(err, errn, "No Claude login: run `ant auth login` or set an API key in Settings > Assistant");
         return NULL;
     }
-    char* body = assistant_request_json(oai ? ASSIST_OPENAI : ASSIST_CLAUDE, model, db, schema, stmt, question);
+    int pv = oai ? ASSIST_OPENAI : ASSIST_CLAUDE;
+    char* body = chat ? assistant_chat_json(pv, model, r->context, r->turns, r->nturns)
+                      : assistant_request_json(pv, model, r->db, r->schema, r->stmt, r->question);
     if (!body) { snprintf(err, errn, "Out of memory"); return NULL; }
     JsonBuf cfg = {0};
     if (oai) {
@@ -261,11 +311,40 @@ char* assistant_ask(const AssistConfig* c, const char* db, const char* schema, c
         if (rc != 0) snprintf(err, errn, rc == -1 ? "curl is missing, was stopped or did not finish in 5 minutes"
                                                   : "The assistant at %.900s could not be reached", base);
         else if (!reply) snprintf(err, errn, "The assistant's answer could not be read");
-        else text = assistant_parse_reply(reply, len, err, errn);
+        else text = parse_reply(reply, len, chat, err, errn);
         free(reply);
     } else snprintf(err, errn, "Cannot write a temporary file for the request");
     if (made) { write_all(fcfg, ""); remove(fcfg); }     // svuotato prima: la chiave non resta sul disco
     if (made_b) remove(fbody);
     if (made_o) remove(fout);
     return text;
+}
+
+char* assistant_ask(const AssistConfig* c, const char* db, const char* schema, const char* stmt, const char* question, char* err, size_t errn) {
+    return request(c, &(Req){ .db = db, .schema = schema, .stmt = stmt, .question = question }, err, errn);
+}
+
+char* assistant_chat(const AssistConfig* c, const char* context, const char* const* turns, int nturns, char* err, size_t errn) {
+    if (!turns || nturns < 1 || nturns % 2 == 0) { snprintf(err, errn, "Write a question first"); return NULL; }
+    return request(c, &(Req){ .context = context, .turns = turns, .nturns = nturns }, err, errn);
+}
+
+char* assistant_sql_block(const char* reply) {
+    for (const char* f = reply ? strstr(reply, "```") : NULL; f; f = strstr(f + 3, "```")) {
+        const char* lang = f + 3;
+        const char* nl = strchr(lang, '\n');
+        if (!nl) return NULL;
+        size_t ln = (size_t)(nl - lang);
+        while (ln && (lang[ln - 1] == ' ' || lang[ln - 1] == '\r')) ln--;
+        const char* end = strstr(nl + 1, "```");
+        if (!end) return NULL;
+        if (ln == 0 || (ln == 3 && !strncasecmp(lang, "sql", 3)) || (ln == 5 && !strncasecmp(lang, "mysql", 5))) {
+            size_t n = (size_t)(end - nl - 1);
+            char* o = malloc(n + 1);
+            if (o) { memcpy(o, nl + 1, n); o[n] = 0; }
+            return o;
+        }
+        f = end;    // blocco in un'altra lingua: si salta tutto
+    }
+    return NULL;
 }

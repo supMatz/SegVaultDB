@@ -671,6 +671,7 @@ void app_window_draw(AppWindow* app) {
     draw_result_tabs(app);
     }
     draw_sidebar(app);
+    draw_chat(app);
     draw_toolbar(app);
     draw_menubar(app);
     draw_footer(app);

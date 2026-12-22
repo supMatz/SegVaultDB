@@ -82,6 +82,7 @@ WIDGET_SRCS = \
 	src/widgets/window_files.c \
 	src/widgets/window_panels.c \
 	src/widgets/window_find.c \
+	src/widgets/window_chat.c \
 	src/widgets/window_draw.c \
 	src/widgets/window_learn.c \
 	src/widgets/window_history.c

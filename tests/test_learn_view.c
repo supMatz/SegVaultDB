@@ -99,6 +99,14 @@ int main(void) {
     learn_view_check(v);
     CHECK(v->verdict[1] == DBT_WRONG, "second wrong");
 
+    // AS2: il contesto per la chat ha la risposta e l'esito, mai la soluzione
+    char ctx[4096];
+    learn_view_context(v, ctx, sizeof ctx);
+    CHECK(strstr(ctx, "Quanti clienti") && strstr(ctx, "SELECT 1"), "context: %s", ctx);
+    CHECK(!strstr(ctx, "COUNT(*)"), "context without the expected query: %s", ctx);
+    learn_view_context(v, ctx, 8);
+    CHECK(strlen(ctx) < 8, "context truncated");
+
     // l'avanzamento si ritrova in una pagina nuova con lo stesso corso
     char* saved = strdup(learn_view_script(v));
     LearnView* w = learn_view_create(NULL);

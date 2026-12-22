@@ -370,7 +370,7 @@ static const Shortcut SC_RUN[] = {
 static const Shortcut SC_FILE[] = {
     { "Ctrl+N", "New script" }, { "Ctrl+O", "Open file" },
     { "Ctrl+S", "Save" }, { "Ctrl+Shift+S", "Save as" },
-    { "Ctrl+Shift+D", "SQL editor / schema designer" }, { "Ctrl+Shift+G", "Search in the whole database" }, { "Designer: Enter / Del", "Edit / drop selected table" },
+    { "Ctrl+Shift+D", "SQL editor / schema designer" }, { "Ctrl+Shift+A", "Assistant chat" }, { "Ctrl+Shift+G", "Search in the whole database" }, { "Designer: Enter / Del", "Edit / drop selected table" },
 };
 static const Shortcut SC_FIND[] = {
     { "Ctrl+F", "Find" }, { "Ctrl+H", "Find and replace" }, { "F3 / Shift+F3", "Next / previous match" },

@@ -460,3 +460,13 @@ void learn_view_explain(LearnView* v) {
 void learn_view_write_back(LearnView* v, TextBox* editor) {
     if (v && v->script) textbox_sync_typed(editor, v->script);
 }
+
+void learn_view_context(LearnView* v, char* out, size_t n) {
+    if (!n) return;
+    out[0] = 0;
+    if (!v || v->sel < 0 || v->sel >= v->n) return;
+    const DbtExercise* x = &v->ex[v->sel];
+    const char* res = v->verdict[v->sel] < 0 ? "not checked yet" : dbt_verdict_name((DbtVerdict)v->verdict[v->sel]);
+    snprintf(out, n, "Learn exercise: %s\nDatabase: %s\nStudent answer:\n%s\nLast result: %s\n%s\n",
+             x->title, v->db, learn_view_answer(v), res, v->msg);
+}

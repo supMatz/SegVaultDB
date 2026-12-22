@@ -76,7 +76,7 @@ int ui_text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color 
             if (platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w && last_space > 0) { n = last_space; break; }
             n++;
         }
-        platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);
+        if (c.a) platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);   // a 0: solo misura
         used += lh;
         t += n;
         while (*t == ' ' || *t == '\n') t++;

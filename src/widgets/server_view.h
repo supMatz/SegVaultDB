@@ -39,6 +39,8 @@ const char*  server_panel_dashboard_url(const ServerPanel* p);   // "" se il ser
 void         server_panel_draw(ServerPanel* p, int w, int h);
 ViewAction   server_panel_event(ServerPanel* p, sEvent* evt);
 bool         server_panel_tick(ServerPanel* p, uint64_t now_ms);   // true se serve ridisegnare
+// AS2: stato per la chat dell'assistente (servizi, porte, errore, richieste fallite); mai token, password o link admin
+void         server_panel_context(const ServerPanel* p, char* out, size_t n);
 // scheda dei siti: VIEW_SITES_APPLY = la finestra esegue sites_view_apply in un thread (ui_call), poi sites_view_done
 // e server_panel_after_sites
 struct SitesView* server_panel_sites(ServerPanel* p);

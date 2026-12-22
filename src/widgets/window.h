@@ -158,6 +158,7 @@ typedef struct {
     struct SchemaView*    schema;   // pagina Designer: diagramma ER / UML
     struct UsersView*     uv;       // pannello Users & permissions
     struct LearnView*     learn;    // pagina Learn: esercizi dello script
+    struct ChatPanel*     chat;     // AS2: chat laterale dell'assistente (NULL finché non si apre)
     int          page;              // PAGE_SQL / PAGE_DESIGNER / PAGE_LEARN
     Rect         page_tabs[PAGE_COUNT];   // selettore di pagina nella toolbar
 
