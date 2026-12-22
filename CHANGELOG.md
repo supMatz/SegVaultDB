@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Corretto: `` `` `` dentro un nome tra backtick ora vale un backtick, come in MySQL (prima il nome finiva al
+  primo backtick e l'errore era un incomprensibile "Expected '('"); i nomi di tabelle e colonne con un backtick
+  restano rifiutati con un messaggio chiaro. `CREATE VIEW db.vista` e `DROP VIEW db.vista` accettano il nome
+  col database, come le tabelle.
+
 - Nuovo: **motore in-process** per Python, Node e .NET, al posto di SQLite. `make so` produce `libsegvault.so`
   (solo sei simboli `svdb_*` esportati); in `bindings/` ci sono `segvault_local.py` (ctypes, senza dipendenze),
   un addon N-API per Node e `SegVaultLocal.cs` per .NET. Parametri `?` e `:nome`, più statement per chiamata,

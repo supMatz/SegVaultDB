@@ -34,8 +34,15 @@ bool tokens_text(ParserState* ps, int from, int to, char* out, size_t cap) {
             }
             piece[k++] = '\'';
             piece[k] = '\0';
-        } else if (t->type == TOK_IDENTIFIER && ident_needs_quotes(t->text) && !strchr(t->text, '`')) {
-            snprintf(piece, sizeof(piece), "`%s`", t->text);
+        } else if (t->type == TOK_IDENTIFIER && ident_needs_quotes(t->text)) {
+            size_t k = 0;
+            piece[k++] = '`';
+            for (const char* q = t->text; *q && k < sizeof(piece) - 3; q++) {
+                if (*q == '`') piece[k++] = '`';
+                piece[k++] = *q;
+            }
+            piece[k++] = '`';
+            piece[k] = '\0';
         } else {
             sv_strlcpy(piece, sizeof(piece), t->text);
         }
@@ -666,7 +673,7 @@ bool view_option(Token t) {
 // WITH nome (colonne) AS (SELECT ...) SELECT * FROM nome
 void parse_view_def(ParserState* ps, ASTNode* n) {
     n->type = NODE_CREATE_VIEW;
-    Token vn = consume(ps);
+    Token vn = table_tok(ps);                              // anche db.vista, come per le tabelle
     if (vn.type != TOK_IDENTIFIER) { parse_fail(ps, "Expected the view name", vn); return; }
     copy_text(ps, n->create_view.view_name, sizeof(n->create_view.view_name), vn.text);
     int cols_from = -1, cols_to = -1;

@@ -1966,7 +1966,7 @@ static bool pst_drop(ParserState* ps, ASTNode* n, Token t, ASTNode** ret) {
             if (ident_is(ps, "CASCADE") || ident_is(ps, "RESTRICT")) consume(ps);
         } else if (sub.type == TOK_VIEW) {
             n->type = NODE_DROP_VIEW;
-            Token vn = consume(ps);
+            Token vn = table_tok(ps);
             copy_text(ps, n->drop_view.view_name, sizeof(n->drop_view.view_name), vn.text);
         } else if (sub.type == TOK_INDEX) {
             n->type = NODE_DROP_INDEX;

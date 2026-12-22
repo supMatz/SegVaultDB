@@ -483,6 +483,16 @@ int main(void) {
     t("CREATE INDEX ix_nome ON altro.p (nome)", "OK:0");
     t("DROP INDEX ix_nome ON altro.p", "OK:0");
     t("ALTER TABLE altro.p ADD COLUMN eta INT", "OK:0");
+    t("CREATE VIEW altro.vp AS SELECT id, nome FROM altro.p", "OK:0");          // anche le viste col database
+    t("SELECT nome FROM altro.vp WHERE id = 1", "UNO");
+    t("SELECT * FROM vp", "ERR:");
+    t("DROP VIEW altro.vp", "OK:0");
+    t("CREATE TABLE altro.`str``ano` (a INT)", "ERR:cannot be empty or contain a backtick");   // `` vale un backtick, vietato nei nomi
+    t("SELECT `x``y` FROM altro.p", "ERR:Unknown column 'x`y'");
+    t("SELECT `x```", "ERR:");
+    t("CREATE VIEW altro.va AS SELECT nome AS `n``m` FROM altro.p", "OK:0");    // alias ricostruito col backtick raddoppiato
+    t("SELECT * FROM altro.va WHERE `n``m` = 'UNO'", "UNO");
+    t("DROP VIEW altro.va", "OK:0");
     t("DROP TABLE altro.q", "OK:0");
     t("DROP TABLE altro.p", "OK:0");
     t("DROP DATABASE altro", "OK:0");

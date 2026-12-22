@@ -206,12 +206,15 @@ TokenList* lexer_tokenize(const char* sql) {
         // Backtick-quoted identifiers (e.g. `table_name`)
         if (*lx.pos == '`') {
             lx.pos++;
-            while (*lx.pos && *lx.pos != '`') { lx.pos++; }
+            // `` dentro il nome vale un backtick, come in MySQL
+            while (*lx.pos && !(*lx.pos == '`' && lx.pos[1] != '`')) { if (*lx.pos == '`') lx.pos++; lx.pos++; }
             make_token_into(&tok, &lx, TOK_IDENTIFIER);
             int blen = strlen(tok.text);
             if (blen > 0 && tok.text[0] == '`') memmove(tok.text, tok.text + 1, blen);
-            blen = strlen(tok.text);
-            if (blen > 0 && tok.text[blen-1] == '`') tok.text[blen-1] = '\0';
+            for (char *r = tok.text, *w = tok.text; ; r++) {
+                if (*r == '`' && r[1] == '`') r++;
+                if (!(*w++ = *r)) break;
+            }
             if (*lx.pos) lx.pos++;
             lx.start = lx.pos;
             add_token(list, &tok, &lx);
