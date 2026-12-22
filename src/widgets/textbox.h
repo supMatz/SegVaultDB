@@ -133,6 +133,8 @@ typedef struct {
     unsigned edit_seq;      // cresce a ogni modifica del testo
     int* lex_ck; int lex_ck_n, lex_ck_cap;            // punti di ripresa del lessico: coppie (inizio riga, stato), crescenti
     unsigned st_seq;   int st_cursor; int st_l0, st_l1;  // righe dello statement corrente per st_cursor
+    int cw_cache; unsigned cw_seq; bool cw_valid;  // colonne della riga più lunga + 4, valide finché edit_seq non cambia
+    int reserve_r, reserve_b;  // px tenuti per le barre di scorrimento (destra, sotto)
 
 
     // -- callback --
@@ -175,6 +177,8 @@ int   textbox_get_run_text(TextBox* tb, char** out);
 
 int   textbox_line_of_offset(TextBox* tb, int offset);
 int   textbox_visible_lines(TextBox* tb);
+int   textbox_content_width(TextBox* tb);  // larghezza del testo più lungo + margine, in px
+int   textbox_text_width(TextBox* tb);     // larghezza visibile dell'area del testo, in px
 void  textbox_set_error_line(TextBox* tb, int line);   // -1 per rimuovere
 void  textbox_scroll_to_line(TextBox* tb, int line);
 

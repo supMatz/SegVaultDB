@@ -154,7 +154,7 @@ static void sel_range(const TextBox* tb, int* s, int* e) {
 }
 
 static int visible_lines(const TextBox* tb) {
-    int v = (tb->base.bounds.h - tb->pad_top) / SV_MAX(1, tb->line_height);
+    int v = (tb->base.bounds.h - tb->pad_top - tb->reserve_b) / SV_MAX(1, tb->line_height);
     return SV_MAX(1, v);
 }
 
@@ -169,12 +169,19 @@ static int max_line_cols(const TextBox* tb) {
 }
 
 static int text_x0(const TextBox* tb) { return tb->base.bounds.x + tb->gutter_w + 10; }
-static int text_area_w(const TextBox* tb) { return tb->base.bounds.w - tb->gutter_w - 10; }
+static int text_area_w(const TextBox* tb) { return tb->base.bounds.w - tb->gutter_w - 10 - tb->reserve_r; }
+static int content_width(TextBox* tb) {
+    if (!tb->cw_valid || tb->cw_seq != tb->edit_seq) {
+        tb->cw_cache = max_line_cols(tb) + 4;
+        tb->cw_seq = tb->edit_seq; tb->cw_valid = true;
+    }
+    return tb->cw_cache * tb->char_w;  // cache in colonne: char_w cambia con font e zoom
+}
 
 static void clamp_scroll(TextBox* tb) {
     int max_y = SV_MAX(0, tb->num_lines - visible_lines(tb) + 1);
     tb->scroll_y = SV_CLAMP(tb->scroll_y, 0, max_y);
-    int max_x = SV_MAX(0, (max_line_cols(tb) + 4) * tb->char_w - text_area_w(tb));
+    int max_x = SV_MAX(0, content_width(tb) - text_area_w(tb));
     tb->scroll_x = SV_CLAMP(tb->scroll_x, 0, max_x);
 }
 
@@ -2020,6 +2027,8 @@ int textbox_line_of_offset(TextBox* tb, int offset) {
 }
 
 int textbox_visible_lines(TextBox* tb) { return visible_lines(tb); }
+int textbox_content_width(TextBox* tb) { return content_width(tb); }
+int textbox_text_width(TextBox* tb) { return text_area_w(tb); }
 
 void textbox_set_error_line(TextBox* tb, int line) {
     if (!tb) return;

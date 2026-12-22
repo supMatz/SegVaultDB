@@ -46,12 +46,14 @@ static void scrollbar_draw(Widget* self, PlatformWindow* win) {
     get_thumb_rect(sb, &thumb);
 
     // thumb sottile che si allarga in hover
-    int inset = active ? 2 : 3;
+    int inset = sb->solid ? 2 : active ? 2 : 3;
     Rect r = thumb;
     if (sb->direction == SCROLLBAR_VERTICAL) { r.x += inset; r.w -= inset * 2; r.y += 2; r.h -= 4; }
     else                                     { r.y += inset; r.h -= inset * 2; r.x += 2; r.w -= 4; }
 
-    if (active)
+    if (sb->solid)
+        platform_fill_rect(win, self->bounds, sb->color_track);
+    else if (active)
         platform_fill_rect(win, self->bounds, ui_alpha(sb->color_track, 150));
     Color tc = sb->dragging ? sb->color_thumb_hover : active ? ui_mix(sb->color_thumb, sb->color_thumb_hover, 0.6f) : sb->color_thumb;
     int rad = (sb->direction == SCROLLBAR_VERTICAL ? r.w : r.h) / 2;

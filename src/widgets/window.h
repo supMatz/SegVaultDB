@@ -104,6 +104,7 @@ typedef struct {
 
     // ── area centrale ────────────────────────────────────────────
     TextBox*   editor;          // editor SQL multilinea
+    Scrollbar* editor_scroll_h; // barra orizzontale dell'editor
     Scrollbar* editor_scroll;   // scrollbar dell'editor
 
     // -- status bar --

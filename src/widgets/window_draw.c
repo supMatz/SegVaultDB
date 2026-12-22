@@ -168,7 +168,7 @@ void refresh_widget_colors(AppWindow* app) {
     table_view_apply_theme(app->results);
     tree_view_apply_theme(app->tree);
     learn_view_apply_theme(app->learn);
-    Scrollbar* sbs[] = { app->tree_scroll, app->editor_scroll, app->results_scroll_v, app->results_scroll_h };
+    Scrollbar* sbs[] = { app->tree_scroll, app->editor_scroll, app->editor_scroll_h, app->results_scroll_v, app->results_scroll_h };
     for (size_t i = 0; i < sizeof(sbs) / sizeof(sbs[0]); i++) scrollbar_apply_theme(sbs[i]);
     Color c = TH_TEXT_MUTED;
     if (app->status_kind == STATUS_OK)    c = TH_TEXT;
@@ -657,6 +657,7 @@ void app_window_draw(AppWindow* app) {
     } else {
     widget_draw((Widget*)app->editor,           win);
     widget_draw((Widget*)app->editor_scroll,    win);
+    widget_draw((Widget*)app->editor_scroll_h,  win);
     if (chart_showing(app)) draw_chart(app);
     else {
     widget_draw((Widget*)app->results,          win);

@@ -235,15 +235,23 @@ static void on_editor_execute(const char* text, void* ud) {
 // ── scrollbar → widget ───────────────────────────────────────────
 
 static void on_editor_scroll(int pos, void* ud)    { ((AppWindow*)ud)->editor->scroll_y = pos; }
+static void on_editor_scroll_h(int pos, void* ud)  { ((AppWindow*)ud)->editor->scroll_x = pos; }
 static void on_tree_scroll(int pos, void* ud)      { ((AppWindow*)ud)->tree->scroll_y = pos; }
 static void on_results_scroll_v(int pos, void* ud) { ((AppWindow*)ud)->results->scroll_y = pos; }
 static void on_results_scroll_h(int pos, void* ud) { ((AppWindow*)ud)->results->scroll_x = pos; }
 
 // widget → scrollbar (da chiamare prima di disegnare e di gestire eventi)
 void sync_scrollbars(AppWindow* app) {
+    // le barre si riservano lo spazio a vicenda: due passate bastano a stabilizzarle
     TextBox* tb = app->editor;
-    scrollbar_set_range(app->editor_scroll, tb->num_lines + 1, textbox_visible_lines(tb));
+    for (int pass = 0; pass < 2; pass++) {
+        scrollbar_set_range(app->editor_scroll, tb->num_lines + 1, textbox_visible_lines(tb));
+        tb->reserve_r = scrollbar_is_needed(app->editor_scroll) ? SCROLLBAR_W : 0;
+        scrollbar_set_range(app->editor_scroll_h, textbox_content_width(tb), textbox_text_width(tb));
+        tb->reserve_b = scrollbar_is_needed(app->editor_scroll_h) ? SCROLLBAR_W : 0;
+    }
     scrollbar_set_position(app->editor_scroll, tb->scroll_y);
+    scrollbar_set_position(app->editor_scroll_h, tb->scroll_x);
 
     tree_view_clamp_scroll(app->tree);
     scrollbar_set_range(app->tree_scroll, tree_view_row_count(app->tree), tree_view_visible_rows(app->tree));
@@ -1966,7 +1974,8 @@ static bool ctx_try_open(AppWindow* app, sEvent* evt) {
         ctx_open(app, CTXK_GRID, x, y);
         return true;
     }
-    if (widget_contains_point((Widget*)app->editor, x, y) && x < app->editor->base.bounds.x + app->editor->base.bounds.w - SCROLLBAR_W) {
+    if (widget_contains_point((Widget*)app->editor, x, y) && x < app->editor->base.bounds.x + app->editor->base.bounds.w - app->editor->reserve_r &&
+        y < app->editor->base.bounds.y + app->editor->base.bounds.h - app->editor->reserve_b) {
         app->results->base.state = WIDGET_STATE_NORMAL;
         textbox_focus(app->editor, true);
         ctx_open(app, CTXK_EDITOR, x, y);
@@ -2161,6 +2170,7 @@ void layout_widgets(AppWindow* app) {
 
     app->editor->base.bounds        = (Rect){center_x, TOP_H, center_w, editor_h};
     app->editor_scroll->base.bounds = (Rect){W - SCROLLBAR_W, TOP_H, SCROLLBAR_W, editor_h};
+    app->editor_scroll_h->base.bounds = (Rect){center_x, TOP_H + editor_h - SCROLLBAR_W, center_w - SCROLLBAR_W, SCROLLBAR_W};
 
     app->lbl_status->base.bounds = (Rect){center_x + 112, status_y, center_w - 112 - 260, STATUSBAR_H};
     int hw = button_preferred_width(app->btn_history, app->win);
@@ -2308,6 +2318,11 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
     app->editor_scroll = scrollbar_create(0, 0, 0, 0, SCROLLBAR_VERTICAL);
     app->editor_scroll->base.user_data = app;
     app->editor_scroll->on_scroll = on_editor_scroll;
+    app->editor_scroll->solid = true;
+    app->editor_scroll_h = scrollbar_create(0, 0, 0, 0, SCROLLBAR_HORIZONTAL);
+    app->editor_scroll_h->base.user_data = app;
+    app->editor_scroll_h->on_scroll = on_editor_scroll_h;
+    app->editor_scroll_h->solid = true;
 
     // -- status bar --
     app->lbl_status = label_create(0, 0, 0, 0, "", TH_FONT_UI, TH_TEXT_MUTED);
@@ -2381,7 +2396,8 @@ static void update_cursor_shape(AppWindow* app, int mx, int my) {
         k = CURSOR_RESIZE_H;
     } else if (app->editor->dragging ||
                (widget_contains_point((Widget*)app->editor, mx, my) &&
-                mx >= eb.x + app->editor->gutter_w && mx < eb.x + eb.w - SCROLLBAR_W)) {
+                mx >= eb.x + app->editor->gutter_w && mx < eb.x + eb.w - app->editor->reserve_r &&
+                my < eb.y + eb.h - app->editor->reserve_b)) {
         k = CURSOR_IBEAM;
     } else {
         Widget* clickable[] = { (Widget*)app->btn_run, (Widget*)app->btn_run_current, (Widget*)app->btn_commit,
@@ -2688,7 +2704,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         (Widget*)app->btn_run, (Widget*)app->btn_run_current, (Widget*)app->btn_commit,
         (Widget*)app->btn_rollback, (Widget*)app->btn_refresh, (Widget*)app->btn_format,
         (Widget*)app->btn_history,
-        (Widget*)app->tree_scroll, (Widget*)app->editor_scroll,
+        (Widget*)app->tree_scroll, (Widget*)app->editor_scroll, (Widget*)app->editor_scroll_h,
         (Widget*)app->results_scroll_v, (Widget*)app->results_scroll_h,
         (Widget*)app->tree, (Widget*)app->editor, (Widget*)app->results,
     };

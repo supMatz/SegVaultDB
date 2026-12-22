@@ -518,6 +518,7 @@ void app_window_destroy(AppWindow* app) {
     widget_destroy((Widget*)app->tree_scroll);
     widget_destroy((Widget*)app->editor);
     widget_destroy((Widget*)app->editor_scroll);
+    widget_destroy((Widget*)app->editor_scroll_h);
     widget_destroy((Widget*)app->lbl_status);
     widget_destroy((Widget*)app->results);
     widget_destroy((Widget*)app->results_scroll_v);

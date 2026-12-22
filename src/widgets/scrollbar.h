@@ -22,6 +22,7 @@ typedef struct {
 
     bool  dragging;     // true = l'utente sta trascinando il thumb
     int   drag_start;   // distanza del mouse dall'inizio del thumb al momento della presa
+    bool  solid;        // true = traccia sempre disegnata e thumb largo quanto la barra (editor)
 
     Color color_track;  // colore dello sfondo (visibile solo in hover)
     Color color_thumb;  // colore del thumb

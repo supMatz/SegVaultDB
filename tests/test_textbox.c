@@ -292,6 +292,32 @@ int main(void) {
         CHECK(!strcmp(textbox_get_text(tb), "SELECT 1; -- è"), "nothing to undo before clear_history: '%s'", textbox_get_text(tb));
     }
 
+    // 10. barre dell'editor: larghezza del contenuto (riga più lunga + 4 colonne), in cache su edit_seq; le riserve
+    //     delle barre restringono l'area del testo e le righe visibili
+    {
+        char l50[64]; memset(l50, 'a', 50); l50[50] = 0;
+        char t50[128]; snprintf(t50, sizeof t50, "x\n%s\ny", l50);
+        textbox_set_text(tb, t50);
+        CHECK(textbox_content_width(tb) == 54 * tb->char_w, "content width of a 50-char line: %d", textbox_content_width(tb));
+        char t80[128]; memset(t80, 'b', 80); t80[80] = 0;
+        textbox_set_text(tb, t80);
+        CHECK(textbox_content_width(tb) == 84 * tb->char_w, "content width follows the new text: %d", textbox_content_width(tb));
+        size_t dl2; char* d2 = make_dump(20000, &dl2);
+        textbox_set_text(tb, d2);
+        uint64_t tcw = platform_time_ms();
+        int sum = 0;
+        for (int i = 0; i < 1000; i++) sum += textbox_content_width(tb);
+        CHECK(sum > 0 && ms_since(tcw) < 5, "1000 content widths of %d lines: %.2f ms", tb->num_lines, ms_since(tcw));
+        free(d2);
+        textbox_set_text(tb, "SELECT 1;");
+        int w0 = textbox_text_width(tb), v0 = textbox_visible_lines(tb);
+        tb->reserve_r = 100;
+        CHECK(textbox_text_width(tb) == w0 - 100, "reserve_r shrinks the text area: %d -> %d", w0, textbox_text_width(tb));
+        tb->reserve_b = 2 * tb->line_height;
+        CHECK(textbox_visible_lines(tb) == v0 - 2, "reserve_b hides two lines: %d -> %d", v0, textbox_visible_lines(tb));
+        tb->reserve_r = tb->reserve_b = 0;
+    }
+
     free(huge);
     free(dump);
     widget_destroy((Widget*)tb);
