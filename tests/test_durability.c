@@ -2467,6 +2467,31 @@ int main(void) {
             }
         }
         executor_set_join_budget(0);
+        // ── 13d. P10: funzioni finestra su un join. Il join diretto si tiene tutto insieme; lo stesso join in una tabella
+        //        derivata si legge a passate e la finestra fuori dà le stesse righe (la via indicata nel TODO) ──
+        static const char* wj[][2] = {
+            { "SELECT s.id, t.name, ROW_NUMBER() OVER (PARTITION BY t.name ORDER BY s.id) FROM s JOIN t ON s.a = t.k",
+              "SELECT id, name, ROW_NUMBER() OVER (PARTITION BY name ORDER BY id) FROM (SELECT s.id, t.name FROM s JOIN t ON s.a = t.k) AS d" },
+            { "SELECT s.id, t.k, SUM(s.a) OVER (PARTITION BY t.k), RANK() OVER (ORDER BY s.b) FROM s LEFT JOIN t ON s.a = t.k",
+              "SELECT id, k, SUM(a) OVER (PARTITION BY k), RANK() OVER (ORDER BY b) FROM (SELECT s.id, t.k, s.a, s.b FROM s LEFT JOIN t ON s.a = t.k) AS d" },
+        };
+        for (size_t qi = 0; qi < sizeof(wj) / sizeof(wj[0]); qi++) {
+            QueryResult* mr = db_execute(wj[qi][0]);
+            executor_set_join_budget(1);
+            QueryResult* dr = db_execute(wj[qi][1]);
+            int passes = executor_join_passes();
+            executor_set_join_budget(0);
+            RowText want = { 0 }, der = { 0 };
+            if (mr && mr->success) rt_add(&want, mr);
+            if (dr && dr->success) rt_add(&der, dr);
+            rt_sort(&want); rt_sort(&der);
+            bool same = mr && mr->success && mr->num_rows > 0 && dr && dr->success && dr->num_rows == mr->num_rows &&
+                        want.len == der.len && memcmp(want.buf, der.buf, want.len) == 0 && passes > 1;
+            CHECK(same, "window over a JOIN in a derived table (%d passes) matches the direct one: %s (%s)", passes, wj[qi][1],
+                  mr && !mr->success ? mr->error : dr && !dr->success ? dr->error : "differs");
+            db_result_free(mr); db_result_free(dr);
+            free(want.buf); free(der.buf);
+        }
         // ── 14. P1.14: funzioni finestra con l'ordinamento esterno: con run minuscoli (file temporanei, più
         //        passate di fusione) stesso risultato dell'ordinamento in memoria, per ogni tipo di funzione ──
         static const char* ws[] = {

@@ -20,6 +20,8 @@ void executor_set_stream_sink(ExecRowSink* sink) { g_stream_sink = sink; }
 // P10: GROUP BY su un join (aggregati calcolati nel pozzo del join): i gruppi crescono blocco dopo blocco ed escono tutti
 // dall'ultimo, dove valgono HAVING, ORDER BY e LIMIT come senza blocchi. SELECT DISTINCT su un join: le firme delle
 // righe già uscite restano fra i blocchi (p->jdist), ogni blocco manda solo le righe nuove
+// shortcut: funzioni finestra su un join tutte insieme (una partizione vuole tutte le righe); il join in una tabella
+// derivata va a blocchi. Rivedere se servono finestre su join più grandi della memoria (materializzare a blocchi)
 static bool plan_streamable(SelectPlan* p, bool ordered) {
     const ASTNode* n = p->n;
     if (p->nsrc < 1 || p->nsrc != n->select_stmt.num_joins + 1 || p->src[0].is_view) return false;

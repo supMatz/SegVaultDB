@@ -88,7 +88,7 @@ oltre la soglia è un bug.
 - [x] **P9. `INSERT … SELECT` calcola la SELECT senza cedere**: ora cede ogni 4096 righe nel ciclo di uscita della
       SELECT, nei controlli di chiave (`validate_inserts`) e nella costruzione delle tuple, tutti prima di scrivere.
       200 k righe da `GENERATE_SERIES`: lettura peggiore da 100 a 23 ms (test in `test_sessions`).
-- [ ] **P10. `GROUP BY` su un join carica entrambi i lati** (646 MB su 1,5 M × 1,5 M): estendere le passate a
+- [x] **P10. `GROUP BY` su un join carica entrambi i lati** (646 MB su 1,5 M × 1,5 M): estendere le passate a
       partizioni di P6 all'aggregazione e ai join di tre o più tabelle.
       *Fatto in parte (2026-12-19):* il `GROUP BY` su un join di due tabelle legge la prima a blocchi e passa per le
       partizioni di P6; gruppi e aggregati restano fra un blocco e l'altro (una riga copiata per gruppo) ed escono
@@ -97,7 +97,8 @@ oltre la soglia è un bug.
       fra un blocco e l'altro). Anche STD/VAR, BIT_*, BOOL_* e JSON_*AGG passano per il pozzo.
       Anche i join di tre o più tabelle: a blocchi (con GROUP BY e DISTINCT) e a passate di P6, che dividono la
       tabella più grande unita per chiave alla prima (non se un'altra è RIGHT / FULL).
-      Restano le funzioni finestra (test in `test_durability`, 13b e 13c).
+      Le funzioni finestra su un join restano tutte insieme (una partizione vuole tutte le sue righe): lo stesso join
+      in una tabella derivata va a passate e la finestra fuori dà le stesse righe (test in `test_durability`, 13b–13d).
 
 ## 4. Memoria
 
@@ -171,7 +172,7 @@ produzione dei siti). A parità di costo, viene prima ciò che serve lì: Produz
 desktop ed Ecosistema dopo.
 
 Il debito aperto resta nelle sezioni sopra: D1–D3 (firma e SBOM, aggiornamento del runtime PHP, GUI macOS; aspettano
-il certificato), P7 (ALTER TABLE lungo senza fermare le letture), P10 (GROUP BY su join senza caricare i due lati),
+il certificato), P7 (ALTER TABLE lungo senza fermare le letture),
 Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 
 **Produzione**
