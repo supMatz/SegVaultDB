@@ -542,7 +542,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_USERS]         = { "Users & permissions\xe2\x80\xa6", NULL },
     [CTX_PAGE_SQL]      = { "SQL editor",                "Ctrl+Shift+D" },
     [CTX_PAGE_DESIGNER] = { "Schema designer (ER / UML)", "Ctrl+Shift+D" },
-    [CTX_PAGE_LEARN]    = { "Open the Learn page",       NULL },
+    [CTX_PAGE_LEARN]    = { "Learn mode",                NULL },
     [CTX_SETTINGS]      = { "Settings\xe2\x80\xa6",      "Ctrl+," },
     [CTX_SETTINGS_RESET] = { "Reset all settings",       NULL },
     [CTX_SHORTCUTS]     = { "Keyboard shortcuts",        "F1" },
@@ -606,7 +606,7 @@ static const int M_FILE[] = { CTX_NEW, CTX_OPEN, CTX_SAVE, CTX_SAVE_AS, CTX_SEP,
 static const int M_EDIT[] = { CTX_UNDO, CTX_REDO, CTX_SEP, CTX_CUT, CTX_COPY, CTX_PASTE, CTX_SELECT_ALL, CTX_SEP,
                               CTX_FIND, CTX_REPLACE, CTX_GOTO, CTX_SEP, CTX_DUP_LINE, CTX_DEL_LINE, CTX_COMMENT,
                               CTX_UPPER, CTX_LOWER, CTX_SEP, CTX_FORMAT };
-static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_PAGE_LEARN, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP,
+static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP,
                               CTX_ZOOM_IN, CTX_ZOOM_OUT, CTX_ZOOM_RESET, CTX_SEP, CTX_NEXT_THEME, CTX_SEP,
                               CTX_HISTORY, CTX_REFRESH_TREE };
 static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_EXPLAIN_STEPS, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
@@ -1738,7 +1738,10 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
         case CTX_USERS: uv_open(app->uv); break;
         case CTX_PAGE_SQL:      set_page(app, PAGE_SQL); break;
         case CTX_PAGE_DESIGNER: set_page(app, PAGE_DESIGNER); break;
-        case CTX_PAGE_LEARN:    set_page(app, PAGE_LEARN); break;
+        case CTX_PAGE_LEARN:
+            if (app->page == PAGE_LEARN) set_page(app, app->page_before_learn);
+            else { app->page_before_learn = app->page; set_page(app, PAGE_LEARN); }
+            break;
         case CTX_TREE_COPY_NAME: {
             TreeNode* sel = app->tree->selected;
             if (sel) copy_and_report(app, sel->label, "the name");
@@ -2053,8 +2056,8 @@ void layout_toolbar(AppWindow* app) {
         // a sinistra c'è il logo; all'ultimo livello senza la versione, e la barra parte subito dopo il nome
         int x = level >= 4 ? 52 + platform_measure_text_ex(app->win, SV_NAME, -1, 16, FONT_UI_BOLD) + 20
                            : SV_MAX(app->side_w, 200) + 14;
-        // selettore di pagina: SQL / Designer / Learn
-        for (int p = 0; p < PAGE_COUNT; p++) {
+        // selettore di pagina: SQL / Designer (Learn dal menu)
+        for (int p = 0; p < PAGE_TABS; p++) {
             const char* lbl = page_label(p, level);
             int w = platform_measure_text_ex(app->win, lbl, -1, TH_FONT_UI, FONT_UI_BOLD) + (level >= 2 ? 20 : 28);
             app->page_tabs[p] = (Rect){x, by, w, bh};
@@ -2527,7 +2530,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
 
     // selettore di pagina nella toolbar e Ctrl+Shift+D
     if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT)
-        for (int i = 0; i < PAGE_COUNT; i++)
+        for (int i = 0; i < PAGE_TABS; i++)
             if (rect_has(app->page_tabs[i], evt->mouse_x, evt->mouse_y)) { set_page(app, i); return; }
     if (evt->type == EVT_KEY_DOWN && evt->key == KEY_LETTER && (evt->modifiers & SV_MOD_CTRL) &&
         (evt->modifiers & SV_MOD_SHIFT) && evt->character == 'd') {

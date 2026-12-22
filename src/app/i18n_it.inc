@@ -221,7 +221,7 @@
 { "Explain statement", "Spiega istruzione" },
 { "Explain step by step", "Spiega passo per passo" },
 { "Explain this query step by step", "Spiega questa query passo per passo" },
-{ "Open the Learn page", "Apri la pagina Learn" },
+{ "Learn mode", "Modalità Learn" },
 { "Query plan, step by step", "Piano della query, passo per passo" },
 { "Steps run from top to bottom; Actual rows are counted while it runs", "I passi vanno dall'alto in basso; le righe reali sono contate durante l'esecuzione" },
 { "Only a SELECT can be explained step by step: it runs to count the rows", "Solo una SELECT si spiega passo per passo: viene eseguita per contare le righe" },

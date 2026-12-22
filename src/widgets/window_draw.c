@@ -334,10 +334,10 @@ static void draw_toolbar(AppWindow* app) {
 
     // selettore di pagina (segmenti)
     {
-        Rect a = app->page_tabs[0], b = app->page_tabs[PAGE_COUNT - 1];
+        Rect a = app->page_tabs[0], b = app->page_tabs[PAGE_TABS - 1];
         Rect all = { a.x, a.y, b.x + b.w - a.x, a.h };
         ui_round_box(win, all, TH_ELEVATED, TH_BORDER_STRONG, 8);
-        for (int p = 0; p < PAGE_COUNT; p++) {
+        for (int p = 0; p < PAGE_TABS; p++) {
             Rect r = app->page_tabs[p];
             bool on = app->page == p, hov = rect_has(r, app->mouse_x, app->mouse_y);
             Rect in = { r.x + 3, r.y + 3, r.w - 6, r.h - 6 };
@@ -349,7 +349,7 @@ static void draw_toolbar(AppWindow* app) {
             platform_draw_text_ex(win, lbl, -1, (Point){r.x + (r.w - w) / 2, ui_text_y(win, r, TH_FONT_UI, FONT_UI_BOLD)},
                                   on ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI_BOLD);
         }
-        Rect pb = app->page_tabs[PAGE_COUNT - 1];
+        Rect pb = app->page_tabs[PAGE_TABS - 1];
         platform_fill_rect(win, (Rect){pb.x + pb.w + 11, MENUBAR_H + 14, 1, TOOLBAR_H - 28}, TH_BORDER_STRONG);
     }
     Rect rb = app->btn_rollback->base.bounds;

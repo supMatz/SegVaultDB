@@ -51,6 +51,7 @@ typedef enum { RUN_SCRIPT, RUN_CURRENT } RunMode;
 // cosa mostra la finestra: l'editor SQL, la scelta iniziale o il pannello del server API
 typedef enum { APP_MODE_EDITOR = 0, APP_MODE_START, APP_MODE_SERVER } AppMode;
 enum { PAGE_SQL = 0, PAGE_DESIGNER = 1, PAGE_LEARN = 2, PAGE_COUNT };   // pagine dell'editor
+#define PAGE_TABS 2   // linguette disegnate nella barra: SQL, Designer (Learn si accende dal menu)
 
 typedef enum { STATUS_IDLE, STATUS_OK, STATUS_ERROR, STATUS_INFO } StatusKind;
 
@@ -161,6 +162,7 @@ typedef struct {
     struct LearnView*     learn;    // pagina Learn: esercizi dello script
     struct ChatPanel*     chat;     // AS2: chat laterale dell'assistente (NULL finché non si apre)
     int          page;              // PAGE_SQL / PAGE_DESIGNER / PAGE_LEARN
+    int          page_before_learn; // pagina a cui torna «Learn mode» quando si spegne
     Rect         page_tabs[PAGE_COUNT];   // selettore di pagina nella toolbar
 
     // -- pannello Settings (Ctrl+,) --
