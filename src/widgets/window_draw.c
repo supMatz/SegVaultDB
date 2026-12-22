@@ -370,7 +370,16 @@ static void draw_toolbar(AppWindow* app) {
     bool has_db = strcmp(db, "no database") != 0;
     int tw = platform_measure_text_ex(win, db, -1, TH_FONT_UI, has_db ? FONT_UI_BOLD : FONT_UI);
     tw = db_pill_text_w(app);
-    Rect pill = {W - 16 - (tw + 46), (MENUBAR_H + TOOLBAR_H / 2) - 15, tw + 46, 30};
+    // Icona della chat: sempre all'estrema destra, 8 px dal bordo.
+    Rect cb = {W - 8 - 28, (MENUBAR_H + TOOLBAR_H / 2) - 12, 28, 24};
+    app->chat_btn = cb;
+    platform_a11y_node(win, A11Y_BUTTON, tr("Assistant chat (Ctrl+Shift+A)"), NULL, cb, 0);
+    bool chat_on = chat_visible(app);
+    if (chat_on || rect_has(cb, app->mouse_x, app->mouse_y))
+        platform_fill_rect_rounded(win, cb, chat_on ? TH_ACCENT_SOFT : TH_ELEVATED_HOVER, 6);
+    ui_icon_chat(win, cb.x + 14, cb.y + 12, 15, chat_on ? TH_ACCENT : TH_TEXT_DIM);
+
+    Rect pill = {cb.x - 8 - (tw + 46), (MENUBAR_H + TOOLBAR_H / 2) - 15, tw + 46, 30};
     ui_round_box(win, pill, TH_ELEVATED, TH_BORDER_STRONG, 15);
     ui_icon_database(win, pill.x + 18, pill.y + 15, 14, has_db ? TH_ICON_DB : TH_TEXT_FAINT);
     ui_text_clipped(win, db, pill.x + 32, ui_text_y(win, pill, TH_FONT_UI, FONT_UI_BOLD), tw,

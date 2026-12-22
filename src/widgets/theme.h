@@ -178,6 +178,7 @@ typedef enum { CHEVRON_RIGHT, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_UP } ChevronDi
 void ui_icon_chevron (PlatformWindow* win, int cx, int cy, int s, ChevronDir dir, Color c);
 void ui_icon_play    (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_check   (PlatformWindow* win, int cx, int cy, int s, Color c);
+void ui_icon_chat    (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_undo    (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_cross   (PlatformWindow* win, int cx, int cy, int s, Color c);
 void ui_icon_database(PlatformWindow* win, int cx, int cy, int s, Color c);

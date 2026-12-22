@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- Barra: icona della chat all'estrema destra della toolbar, apre e chiude l'assistente (Ctrl+Shift+A).
 - Learn: non è più una linguetta accanto a SQL | Designer; si accende e spegne dal menu Learn → Learn mode.
 - Editor: minimappa a destra attivabile da Impostazioni → Editor → Minimap; clic o trascinamento per spostarsi.
 - Editor: barre di scorrimento piene, verticale e orizzontale, che compaiono solo quando il testo esce dalla vista; la barra verticale non copre più il testo.

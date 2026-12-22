@@ -48,7 +48,7 @@ static void chat_join(ChatPanel* c) {
     c->th = NULL;
 }
 
-static bool chat_visible(const AppWindow* app) {
+bool chat_visible(const AppWindow* app) {
     return app->chat && app->chat->open && app->mode == APP_MODE_EDITOR;
 }
 

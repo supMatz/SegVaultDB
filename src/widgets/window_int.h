@@ -197,6 +197,7 @@ typedef struct ChatPanel ChatPanel;
 void chat_toggle(AppWindow* app);
 void chat_ask(AppWindow* app, const char* question);   // apre la chat e manda la domanda
 void chat_free(AppWindow* app);
+bool chat_visible(const AppWindow* app);
 bool chat_event(AppWindow* app, sEvent* evt);
 bool chat_tick(AppWindow* app, uint64_t now_ms);
 void draw_chat(AppWindow* app);

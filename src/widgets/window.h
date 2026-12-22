@@ -217,6 +217,7 @@ typedef struct {
     bool         tip_visible;
 
     // -- selettore temi --
+    Rect         chat_btn;          // icona della chat all'estrema destra della toolbar
     Rect         theme_btn;         // pillola nella toolbar (calcolata nel disegno)
     bool         theme_menu_open;
     Rect         theme_menu;        // menu a tendina

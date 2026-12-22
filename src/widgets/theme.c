@@ -289,6 +289,16 @@ void ui_icon_play(PlatformWindow* win, int cx, int cy, int s, Color c) {
     ui_fill_polygon(win, tri, 3, c);
 }
 
+// Fumetto pieno con la coda in basso a sinistra: niente glifi, il font potrebbe non averli.
+void ui_icon_chat(PlatformWindow* win, int cx, int cy, int s, Color c) {
+    int h = s * 3 / 4;
+    Rect b = {cx - s / 2, cy - h / 2 - s / 10, s, h};
+    ui_round_box(win, b, c, c, h / 3);
+    float y0 = (float)(b.y + b.h - 1);
+    float tail[6] = {cx - s * 0.30f, y0, cx - s * 0.02f, y0, cx - s * 0.34f, y0 + s * 0.26f};
+    ui_fill_polygon(win, tail, 3, c);
+}
+
 void ui_icon_check(PlatformWindow* win, int cx, int cy, int s, Color c) {
     float p[6] = {
         cx - s * 0.36f, cy + s * 0.02f,

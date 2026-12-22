@@ -2035,7 +2035,7 @@ int theme_pill_w(AppWindow* app) {
 
 // spazio occupato a destra (tema, transazione, database) con il livello corrente
 static int toolbar_right_w(AppWindow* app) {
-    int w = 16 + db_pill_text_w(app) + 46 + 8 + theme_pill_w(app) + 12;
+    int w = 44 + db_pill_text_w(app) + 46 + 8 + theme_pill_w(app) + 12;
     if (app->in_transaction) w += (app->compact >= 2 ? 22 : 104) + 8;
     return w;
 }
@@ -2081,12 +2081,12 @@ void layout_toolbar(AppWindow* app) {
 // ── tooltip ──────────────────────────────────────────────────────
 
 #define TIP_DELAY_MS 450
-enum { TIP_RUN, TIP_RUN_CURRENT, TIP_COMMIT, TIP_ROLLBACK, TIP_FORMAT, TIP_REFRESH, TIP_THEME, TIP_COUNT };
+enum { TIP_RUN, TIP_RUN_CURRENT, TIP_COMMIT, TIP_ROLLBACK, TIP_FORMAT, TIP_REFRESH, TIP_THEME, TIP_CHAT, TIP_COUNT };
 
 static const char* TIP_TEXT[TIP_COUNT] = {
     "Run script or selection  \xc2\xb7  F5", "Run statement under cursor  \xc2\xb7  Ctrl+Enter",
     "Commit transaction", "Rollback transaction", "Format SQL  \xc2\xb7  Ctrl+Shift+F",
-    "Refresh explorer", "Color theme  \xc2\xb7  Ctrl+Shift+T",
+    "Refresh explorer", "Color theme  \xc2\xb7  Ctrl+Shift+T", "Assistant chat (Ctrl+Shift+A)",
 };
 
 static Rect tip_rect_of(AppWindow* app, int t) {
@@ -2097,6 +2097,7 @@ static Rect tip_rect_of(AppWindow* app, int t) {
         case TIP_ROLLBACK:    return app->btn_rollback->base.bounds;
         case TIP_FORMAT:      return app->btn_format->base.bounds;
         case TIP_REFRESH:     return app->btn_refresh->base.bounds;
+        case TIP_CHAT:        return app->chat_btn;
         default:              return app->theme_btn;
     }
 }
@@ -2408,7 +2409,7 @@ static void update_cursor_shape(AppWindow* app, int mx, int my) {
                                 (Widget*)app->btn_history };
         for (int i = 0; i < 7; i++)
             if (widget_contains_point(clickable[i], mx, my)) { k = CURSOR_HAND; break; }
-        if (rect_has(app->theme_btn, mx, my)) k = CURSOR_HAND;
+        if (rect_has(app->theme_btn, mx, my) || rect_has(app->chat_btn, mx, my)) k = CURSOR_HAND;
     }
     platform_set_cursor(app->win, k);
 }
@@ -2528,6 +2529,8 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         return;
     }
 
+    if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT &&
+        rect_has(app->chat_btn, evt->mouse_x, evt->mouse_y)) { chat_toggle(app); return; }
     // selettore di pagina nella toolbar e Ctrl+Shift+D
     if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT)
         for (int i = 0; i < PAGE_TABS; i++)

@@ -390,6 +390,7 @@
 { "Rollback transaction", "Annulla la transazione" },
 { "Format SQL  \xc2\xb7  Ctrl+Shift+F", "Formatta SQL  \xc2\xb7  Ctrl+Maiusc+F" },
 { "Color theme  \xc2\xb7  Ctrl+Shift+T", "Tema colori  \xc2\xb7  Ctrl+Maiusc+T" },
+{ "Assistant chat (Ctrl+Shift+A)", "Chat con l'assistente (Ctrl+Maiusc+A)" },
 { "Stop the running query  \xc2\xb7  Esc", "Ferma la query in esecuzione  \xc2\xb7  Esc" },
 { "Ready", "Pronto" },
 { "History", "Cronologia" },
