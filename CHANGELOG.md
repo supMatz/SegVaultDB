@@ -2,6 +2,23 @@
 
 ## Non rilasciato
 
+- Corretto: il limite di tempo di una lettura (`max_execution_time`, `--query-timeout`) non fermava un join a
+  tre tabelle senza condizioni proprie sull'ultimo passo: con 150 ms si fermava dopo ~46 s. Il controllo di
+  annullamento si faceva una volta ogni 4096 chiamate, ora ogni 1024 righe provate.
+- Test: la suite è più corta senza perdere casi: `test_parallel` 47 -> 1,2 s, `test_durability` 61 -> 39 s,
+  `test_web` 42 -> 26 s (le prove slowloris girano in parallelo al resto).
+- Test: `make coverage` misura la copertura delle righe di `src/` sull'intera suite (build `-O0 --coverage` in
+  `build-cov/`, senza gcovr né lcov: `tools/coverage.py`) e fallisce se il totale scende di oltre mezzo punto
+  da `tools/coverage_baseline.json`; `--missed src/x.c` elenca le righe mai eseguite. I controlli di velocità di
+  server, textbox e letture parallele si saltano o si allargano sotto `--coverage` (i contatori gcov condivisi
+  fra i thread rendono 4 letture parallele più lente di 4 in serie).
+- Test: `make test-asan` passa anche il binlog a righe sotto AddressSanitizer + UBSan.
+- Corretto: `DATE_ADD(... INTERVAL 1.5 SECOND)` sommava 1 secondo e `INTERVAL n MICROSECOND` niente: la parte in
+  microsecondi si leggeva e poi si perdeva. Ora si somma, col riporto sui secondi, come in MySQL.
+- Test: nuove prove per le parti meno coperte del server: opzioni della riga di comando (`tests/server_args.sh`),
+  CGI (script per estensione e `.cgi` senza interprete), molti comandi Redis/RESP, la ricerca di `php-cgiX.Y` sul
+  PATH e la creazione del `php.ini`, `--trust-ca` con apici nel percorso e una cartella dei certificati non
+  scrivibile. Tolte tre funzioni mai usate di `procs.c`.
 - Peso: l'icona di Windows è fatta di PNG invece che di bitmap (372 -> 112 KB), 260 KB in meno in ciascun
   eseguibile e 90 KB in meno nello zip; `make check-sizes` controlla anche gli `.exe` e lo zip (al più 3,6 MB).
 - Peso: l'icona dell'app era copiata due volte nell'eseguibile grafico (theme.c e xlib.c); ora una sola

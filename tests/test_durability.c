@@ -4,6 +4,9 @@
 #include "src/bridge/db_api.h"
 #include "src/storage/page.h"
 #include <fcntl.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -1306,6 +1309,9 @@ int main(void) {
             if (pid2 == 0) {
                 struct rlimit nocore = { 0, 0 };
                 setrlimit(RLIMIT_CORE, &nocore);
+#ifdef __linux__
+                prctl(PR_SET_DUMPABLE, 0);   // con core_pattern a pipe RLIMIT_CORE non basta: ogni SIGABRT avviava systemd-coredump (~40 ms)
+#endif
                 if (!getenv("SV_OOM_STDERR") && !freopen("/dev/null", "w", stderr)) {}   // (SV_OOM_STDERR=1: rapporti di ASan)
                 if (getenv("SV_OOM_STDERR")) fprintf(stderr, "[oom point %ld]\n", k);
                 g_fail_alloc = k;
@@ -1873,7 +1879,9 @@ int main(void) {
         // (vecchi o nuovi) danno le stesse righe della lettura completa, anche dopo un altro giro di scritture
         {
             #define TC BASE "_cow"
-            #define SAME(t, col, val) (num("SELECT COUNT(*) FROM " t " WHERE " col " = '" val "'") == num("SELECT COUNT(*) FROM " t "_scan WHERE " col "_scan = '" val "'"))
+            // indice contro lettura completa (CONCAT impedisce l'indice); più valori in una sola lettura (T3)
+            #define IDX(t, col, val) num("SELECT COUNT(*) FROM " t " WHERE " col " = '" val "'")
+            #define SCAN(col, val) "SUM(CONCAT(" col ", '') = '" val "')"
             int points = 0, cdone = 0, bad = 0;
             for (int k = 1; k < 3000 && !cdone && bad < 3; k += (k < 120 ? 1 : 5)) {
                 sh("rm -rf " TC " && cp -r " TB " " TC);
@@ -1902,14 +1910,16 @@ int main(void) {
                 CHECK(WIFEXITED(ps) && WEXITSTATUS(ps) != 2 && WEXITSTATUS(ps) != 4, "writes before the power cut at write %d", k);
                 if (!db_init(TC)) { CHECK(false, "restart after a power cut in a checkpoint at write %d: %s", k, db_init_error()); bad++; continue; }
                 ok("USE d");
-                ok("CREATE OR REPLACE VIEW big_scan AS SELECT id, CONCAT(email, '') AS email_scan FROM big");
-                ok("CREATE OR REPLACE VIEW dupt_scan AS SELECT id, CONCAT(st, '') AS st_scan FROM dupt");
                 bool good = true;
                 for (int round = 0; round < 2 && good; round++) {
                     good = num("SELECT id FROM big WHERE email = 'pc@example.com'") == 778 && num("SELECT COUNT(*) FROM big WHERE id = 779") == 0 &&
                            num("SELECT id FROM big WHERE email = 'pc2@example.com'") == 50004 && num("SELECT COUNT(*) FROM dupt WHERE st = 'trash' AND id = 7") == 1 &&
-                           SAME("big", "email", "pc3@example.com") && SAME("big", "email", "User780@Example.com") &&
-                           SAME("big", "email", "User779@Example.com") && SAME("dupt", "st", "trash") && SAME("dupt", "st", "draft") &&
+                           num("SELECT " SCAN("email", "pc3@example.com") " * 10000000000 + " SCAN("email", "User780@Example.com") " * 100000 + "
+                               SCAN("email", "User779@Example.com") " FROM big") ==
+                               IDX("big", "email", "pc3@example.com") * 10000000000LL + IDX("big", "email", "User780@Example.com") * 100000 +
+                               IDX("big", "email", "User779@Example.com") &&
+                           num("SELECT " SCAN("st", "trash") " * 100000 + " SCAN("st", "draft") " FROM dupt") ==
+                               IDX("dupt", "st", "trash") * 100000 + IDX("dupt", "st", "draft") &&
                            num("SELECT SUM(id) FROM big WHERE id BETWEEN 700 AND 900") == num("SELECT SUM(id) FROM big WHERE id + 0 BETWEEN 700 AND 900") &&
                            num("SELECT COUNT(*) FROM dupt WHERE id BETWEEN 1 AND 20") == num("SELECT COUNT(*) FROM dupt WHERE id + 0 BETWEEN 1 AND 20");
                     // un altro giro: scrittura, checkpoint (riusa le pagine liberate), riapertura
@@ -1918,7 +1928,8 @@ int main(void) {
                     db_shutdown();
                     if (!db_init(TC)) { good = false; break; }
                     ok("USE d");
-                    good = good && num("SELECT id FROM big WHERE email = 'pc4@example.com'") == 781 && SAME("big", "email", "User781@Example.com");
+                    good = good && num("SELECT id FROM big WHERE email = 'pc4@example.com'") == 781 &&
+                                  num("SELECT " SCAN("email", "User781@Example.com") " FROM big") == IDX("big", "email", "User781@Example.com");
                 }
                 CHECK(good, "power cut at write %d of a copy-on-write checkpoint: trees agree with the table after recovery", k);
                 if (!good) bad++;
@@ -1928,7 +1939,8 @@ int main(void) {
             CHECK(cdone, "the two checkpoints eventually complete without a power cut");
             printf("on-disk index: power cut in a copy-on-write checkpoint, %d points checked\n", points);
             sh("rm -rf " TC);
-            #undef SAME
+            #undef IDX
+            #undef SCAN
             #undef TC
         }
         // P1.24: kill -9 a metà di un carico misto su tabelle con gli alberi. Il recupero ricorda le righe toccate dopo

@@ -21,9 +21,6 @@ ProcSup* procs_create(ProcLog out, void* ud);
 bool procs_ensure(ProcSup* p, const char* key, const char* name, const char* command, const char* cwd, int port);
 // da chiamare spesso (il ciclo del server, 5 volte al secondo): legge l'uscita, si accorge delle uscite, riavvia
 void procs_tick(ProcSup* p);
-int  procs_count(ProcSup* p);                     // processi registrati
-int  procs_restarts(ProcSup* p, const char* key); // riavvii di quel processo (-1 se non c'è)
-int  procs_pid(ProcSup* p, const char* key);      // pid attuale (0 se non gira)
 // ferma quel processo (e i suoi figli) e lo toglie: non riparte più. false se la chiave non c'è
 bool procs_stop(ProcSup* p, const char* key);
 // ferma tutti i processi (e i loro figli) e libera

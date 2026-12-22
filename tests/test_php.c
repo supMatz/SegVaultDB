@@ -1163,6 +1163,36 @@ int main(int argc, char** argv) {
         for (int i = 0; i < nf; i++) { f83 = f83 || !strcmp(fv[i].path, p83); f82 = f82 || !strcmp(fv[i].path, p82); }
         CHECK(nf >= 2 && f83 && f82 && !strcmp(fv[0].version, "8.3"), "installed versions found, newest first (%d: %s)", nf, nf ? fv[0].version : "");
 
+        // senza SEGVAULT_PHP_DIR: cartella php/ accanto all'eseguibile e php-cgiX.Y sul PATH (voci relative ignorate)
+        {
+            char pd[1200], f71p[1300], pv2[1400];
+            snprintf(pd, sizeof(pd), "%s/pathbin", dir); mkdir(pd, 0755);
+            snprintf(f71p, sizeof(f71p), "%s/php-cgi7.1", pd);
+            put(pd, "php-cgi7.1", "x\n"); put(pd, "php70-cgi", "x\n"); put(pd, "php-cgi", "x\n"); put(pd, "php7-fpm", "x\n");
+            snprintf(pv2, sizeof(pv2), "relative/bin:%s", pd);
+            path_keep = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+            setenv("PATH", pv2, 1);
+            nf = fcgi_find_php_versions(fv, 8);
+            if (path_keep) { setenv("PATH", path_keep, 1); free(path_keep); } else unsetenv("PATH");
+            bool f71 = false, f70 = false;
+            for (int i = 0; i < nf; i++) { f71 = f71 || !strcmp(fv[i].path, f71p); f70 = f70 || !strcmp(fv[i].version, "7.0"); }
+            CHECK(f71 && f70 && nf == 2 && !strcmp(fv[0].version, "7.1"), "php-cgi7.1 and php70-cgi found on the PATH (%d)", nf);
+            // php.ini: accanto a php-cgi se c'è, poi quello di sistema, altrimenti uno nuovo dal php.ini-development
+            char ini[1400], pi[1300], ext[1300], body[512] = "";
+            snprintf(pi, sizeof(pi), "%s/php-cgi", pd);
+            put(pd, "php.ini-development", "[PHP]\n;extension=mbstring\n;extension=gd\n;extension_dir = \"ext\"\n");
+            snprintf(ext, sizeof(ext), "%s/ext", pd); mkdir(ext, 0755);
+            put(ext, "php_mbstring.dll", "x\n");
+            bool made = fcgi_php_ini(pi, true, ini, sizeof(ini));
+            bool own = made && strstr(ini, pd) == ini;
+            FILE* fi = own ? fopen(ini, "rb") : NULL;
+            if (fi) { body[fread(body, 1, sizeof(body) - 1, fi)] = '\0'; fclose(fi); }
+            CHECK(made && (!own || (strstr(body, "\nextension=mbstring\n;extension=gd\nextension_dir = \"ext\"\n"))),
+                  "php.ini found or created with the present extensions on (%s)", ini);
+            put(pd, "php.ini", "[PHP]\n");
+            CHECK(fcgi_php_ini(pi, false, ini, sizeof(ini)) && strstr(ini, pd) == ini, "php.ini next to php-cgi wins");
+        }
+
         char vw[1200], sa[1300], sb[1300], sc[1300], sd[1300], se[1300], sep[1300];
         snprintf(vw, sizeof(vw), "%s/vwww", dir); mkdir(vw, 0755);
         snprintf(sa, sizeof(sa), "%s/a", vw); mkdir(sa, 0755);

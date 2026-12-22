@@ -289,6 +289,32 @@ int main(void) {
         CHECK(connect(fd2, (struct sockaddr*)&a, sizeof(a)) != 0, "Redis is not reachable on %s even with bind 0.0.0.0", ip);
         close(fd2);
     } else printf("(no network address: the 127.0.0.1-only check is skipped)\n");
+    // comandi di servizio e casi meno battuti (T2: resp.c poco coperto)
+    {
+        struct { const char *c, *w; } v[] = {
+            { "FLUSHALL", "OK" }, { "ECHO hi", "hi" }, { "HELLO 3", "-NOPROTO unsupported protocol version" },
+            { "CLIENT GETNAME", "(nil)" }, { "CLIENT SETNAME app", "OK" }, { "CLIENT GETNAME", "(nil)" }, { "CLIENT LIST", "id=1 addr=127.0.0.1 db=0 name= cmd=client\n" },
+            { "COMMAND COUNT", "0" }, { "CONFIG GET databases", "[databases,16]" }, { "CONFIG GET nope", "[]" },
+            { "CONFIG SET x y", "OK" }, { "DBSIZE", "0" },
+            { "MSET ab 1 ac 2 bd 3 a? 4", "OK" }, { "KEYS ?d", "[bd]" }, { "KEYS [a-b]d", "[bd]" }, { "KEYS a[^b?]", "[ac]" },
+            { "KEYS a\\?", "[a?]" },
+            { "RENAME nokey x", "-ERR no such key" }, { "RENAME ab ab", "OK" }, { "RENAME ab zz", "OK" }, { "GET zz", "1" },
+            { "RENAMENX zz ac", "0" }, { "RENAMENX zz ab", "1" }, { "RENAME ab ac", "OK" }, { "GET ac", "1" },
+            { "SET f 1.5", "OK" }, { "INCRBYFLOAT f 2.25", "3.75" }, { "SET s abc", "OK" }, { "INCRBYFLOAT s 1", "-ERR value is not a valid float" },
+            { "SET k v XX NX", "-ERR syntax error" }, { "EXPIRE ac 100 GT", "0" }, { "EXPIRE ac 100 LT", "1" },
+            { "HSET h a 1 b 2", "2" }, { "HMGET h a zz b", "[1,(nil),2]" }, { "HGETALL h", "[b,2,a,1]" }, { "HKEYS h", "[b,a]" },
+            { "HVALS h", "[2,1]" }, { "HINCRBYFLOAT h a 0.5", "1.5" }, { "HSCAN nohash 0", "[0,[]]" }, { "HSCAN s 0", "-WRONGTYPE Operation against a key holding the wrong kind of value" },
+            { "SADD st x", "1" }, { "SPOP st", "x" }, { "SPOP st", "(nil)" },
+            { "ZADD z 1 a 1 b 2 c 3 d", "4" }, { "ZREM z d nope", "1" }, { "ZRANGE z 0 -1", "[a,b,c]" },
+            { "ZPOPMIN z 2", "[a,1,b,1]" }, { "ZPOPMAX z 5", "[c,2]" },
+            { "RPUSH l a b a c a", "5" }, { "LREM l -2 a", "2" }, { "LRANGE l 0 -1", "[a,b,c]" }, { "LSET l -1 z", "OK" },
+            { "LSET l 9 z", "-ERR index out of range" }, { "LSET nol 0 z", "-ERR no such key" }, { "LTRIM l 1 -1", "OK" },
+            { "LRANGE l 0 -1", "[b,z]" }, { "LMOVE l l2 LEFT RIGHT", "b" }, { "RPOPLPUSH l l2", "z" }, { "EXISTS l", "0" },
+            { "LRANGE l2 0 -1", "[z,b]" }, { "RPOPLPUSH l2 l2", "b" }, { "LTRIM l2 5 9", "OK" }, { "EXISTS l2", "0" },
+            { "UNSUBSCRIBE", "[unsubscribe,(nil),0]" }, { "PUNSUBSCRIBE", "[punsubscribe,(nil),0]" },
+        };
+        for (size_t i = 0; i < sizeof(v) / sizeof(v[0]); i++) CHECK(eq(&in, v[i].c, v[i].w), "%s", v[i].c);
+    }
     close(in.fd);
     close(other.fd);
     close(sub.fd);

@@ -267,6 +267,16 @@ int main(void) {
     CHECK(denied("INSERT INTO nota VALUES (1)"), "but no insert");
     CHECK(denied("DROP DATABASE hr"), "no drop database");
 
+    // T2: i permessi visti da information_schema e dallo schema mysql (righe per utente, database e tabella)
+    db_set_user(NULL);
+    CHECK(rows("SELECT * FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = '''dora''@''%''' AND TABLE_SCHEMA = 'hr'") == 2, "SCHEMA_PRIVILEGES dora: %d", rows("SELECT * FROM information_schema.SCHEMA_PRIVILEGES"));
+    CHECK(has_row("SELECT PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''eve''@''%''' AND TABLE_NAME = 'mine'", "TRIGGER"), "TABLE_PRIVILEGES eve");
+    CHECK(has_row("SELECT IS_GRANTABLE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = '''capo''@''%'''", "YES"), "USER_PRIVILEGES capo");
+    CHECK(has_row("SELECT User FROM mysql.db WHERE Db = 'hr'", "dora") && has_row("SELECT Grant_priv FROM mysql.user WHERE User = 'capo'", "Y"), "mysql.db / mysql.user");
+    CHECK(has_row("SELECT Table_priv FROM mysql.tables_priv WHERE User = 'eve' AND Table_name = 'mine'", "Select,Insert,Update,Delete"), "mysql.tables_priv eve");
+    db_set_user("eve");
+    CHECK(rows("SELECT * FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE <> '''eve''@''%'''") == 0 && rows("SELECT * FROM information_schema.TABLE_PRIVILEGES") > 0, "eve sees only its own grants");
+    db_set_user(NULL);
     // root di nuovo; utente eliminato: la sessione rimasta non vale più
     db_set_user(NULL);
     CHECK(!db_session_user()[0], "root session");

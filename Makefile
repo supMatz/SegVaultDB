@@ -153,7 +153,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed test-vscode dist packages
+.PHONY: all full clean check-sizes coverage coverage-baseline test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed test-vscode dist packages
 
 all: full server
 
@@ -260,6 +260,7 @@ test: test_engine test_btree test_sites test_devtools test_migrate test_i18n tes
 	tests/container_env.sh ./segvault-server
 	tests/verify_backup.sh ./segvault-server
 	tests/replica.sh ./segvault-server
+	tests/server_args.sh ./segvault-server
 
 # piattaforma X11 (metodo di input, scala): senza display si salta da solo
 # l'editor SQL senza finestra (piattaforma finta nel test): dump grandi, limite di 16 MB, annulla, tempo di disegno
@@ -504,6 +505,7 @@ test-asan: tests/test_engine.c $(ENGINE_SRCS) src/app/csv_import.c
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-I. $(BASE_INCLUDES) -o test_server_asan $(TEST_SERVER_SRCS) -lm -pthread -ldl
 	ASAN_OPTIONS=detect_leaks=1 ./test_server_asan
+
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-I. $(BASE_INCLUDES) -o test_php_asan $(TEST_PHP_SRCS) -lm -pthread -ldl
 	ASAN_OPTIONS=detect_leaks=1 ./test_php_asan
@@ -565,6 +567,9 @@ test-asan: tests/test_engine.c $(ENGINE_SRCS) src/app/csv_import.c
 		-DSV_FAULT_INJECTION -I. $(BASE_INCLUDES) -o test_durability_asan $(TEST_DUR_SRCS) -lm -pthread
 	ASAN_OPTIONS=detect_leaks=1 ./test_durability_asan
 	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+		-I. $(BASE_INCLUDES) -o test_binlog_rows_asan $(TEST_BLR_SRCS) -lm -pthread
+	ASAN_OPTIONS=detect_leaks=1 ./test_binlog_rows_asan
+	$(CC) -std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-I. $(BASE_INCLUDES) -o test_decimal_asan tests/test_decimal.c $(ENGINE_SRCS) -lm -pthread
 	ASAN_OPTIONS=detect_leaks=1 ./test_decimal_asan build-test-decimal.txt 3000 && python3 tests/check_decimal.py build-test-decimal.txt
 
@@ -609,7 +614,7 @@ build-win/%.o: %.c
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
 	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_schema_view test_db_tools test_db_tools_asan test_sites test_devtools test_migrate test_i18n test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_binlog_rows test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_mysql_tsan test_h2_tsan test_durability_tsan test_binlog_rows_tsan test_win.exe test_platform fuzz_sv libnetguard.so
-	$(RM) -r obj build-win build-server build-so build-dist dist
+	$(RM) -r obj build-win build-server build-so build-dist dist build-cov
 	$(RM) libsegvault.so bindings/node/segvault.node
 
 -include $(FULL_OBJS:.o=.d) $(WIN_OBJS:.o=.d) $(SERVER_OBJS:.o=.d) $(WIN_SERVER_OBJS:.o=.d) $(SO_OBJS:.o=.d)
@@ -630,6 +635,17 @@ bench_wire: bench/wire.c bench/myclient.h
 # P3.15: prova di durata con SIGKILL a caso (vedi bench/soak.c e docs/soak-report.md)
 bench_soak: bench/soak.c bench/myclient.h
 	$(CC) -std=c11 -O2 -Wall -Wextra -o bench_soak bench/soak.c -pthread -lm
+
+# T1: copertura delle righe della suite intera, in una copia dell'albero compilata -O0 --coverage
+#     (make -i: un test che fallisce non ferma gli altri); rapporto in build-cov/coverage.txt
+COV_CFLAGS = $(filter-out -O2 -D_FORTIFY_SOURCE=2,$(CFLAGS)) -O0 --coverage -DSV_COVERAGE
+coverage:
+	rm -rf build-cov && mkdir build-cov && git ls-files -z | xargs -0 cp --parents -t build-cov
+	-$(MAKE) -C build-cov -i CFLAGS="$(COV_CFLAGS)" test > build-cov/test.log 2>&1
+	python3 tools/coverage.py build-cov --check tools/coverage_baseline.json > build-cov/coverage.txt; \
+	  rc=$$?; tail -1 build-cov/coverage.txt; grep -c '^make.*Error' build-cov/test.log | sed 's/$$/ errori in build-cov\/test.log/'; exit $$rc
+coverage-baseline:
+	python3 tools/coverage.py build-cov --save tools/coverage_baseline.json | tail -1
 
 # CR-M6: nessun file di src/ oltre 3 000 righe (anche nella CI)
 check-sizes:

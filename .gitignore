@@ -111,3 +111,4 @@ libnetguard.so
 # P3.13: driver di Node per tests/compat (npm ci)
 tests/compat/node_modules/
 xmapped
+build-cov/

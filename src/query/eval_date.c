@@ -363,6 +363,7 @@ bool mydt_add(MyDT* t, const char* unit, const char* val, int sign) {
     int np = 0;
     const char* p = val;
     bool neg = false;
+    long long frac = 0;                                          // microsecondi dopo il punto di SECOND
     while (isspace((unsigned char)*p)) p++;
     if (*p == '-') { neg = true; p++; }
     while (*p && np < 5) {
@@ -379,14 +380,14 @@ bool mydt_add(MyDT* t, const char* unit, const char* val, int sign) {
             long us = 0; int dg = 0;
             while (isdigit((unsigned char)*p) && dg < 6) { us = us * 10 + (*p++ - '0'); dg++; }
             while (dg++ < 6) us *= 10;
-            parts[np++] = us;
+            frac = us;
         } else p++;
     }
     if (np == 0) return false;
     long long sg = (neg ? -1 : 1) * sign;
     long long secs = 0, months = 0;
     #define LAST(k) (np >= (k) ? parts[np - (k)] : 0)
-    if (!strcmp(unit, "MICROSECOND")) secs = 0;
+    if (!strcmp(unit, "MICROSECOND")) frac = parts[0];
     else if (!strcmp(unit, "SECOND")) secs = parts[0];
     else if (!strcmp(unit, "MINUTE")) secs = parts[0] * 60;
     else if (!strcmp(unit, "HOUR")) secs = parts[0] * 3600;
@@ -411,10 +412,13 @@ bool mydt_add(MyDT* t, const char* unit, const char* val, int sign) {
         int dim = days_in_month(t->y, t->mo);
         if (t->d > dim) t->d = dim;                             // 31 gennaio + 1 mese = 28/29 febbraio
     }
-    if (secs) {
+    // prima la parte in microsecondi si leggeva e poi si perdeva: INTERVAL 1.5 SECOND sommava 1 s, MICROSECOND niente
+    long long u = t->us + sg * frac;
+    long long carry = u >= 0 ? u / 1000000 : -((-u + 999999) / 1000000);
+    if (secs || frac) {
         MyDT r;
-        mydt_from_secs(mydt_secs(t) + sg * secs, &r);
-        r.us = t->us; r.has_time = t->has_time;
+        mydt_from_secs(mydt_secs(t) + sg * secs + carry, &r);
+        r.us = (long)(u - carry * 1000000); r.has_time = t->has_time;
         *t = r;
     }
     return t->y >= 0 && t->y <= 9999;

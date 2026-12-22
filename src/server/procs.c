@@ -320,39 +320,6 @@ void procs_tick(ProcSup* s) {
     pm_unlock(&s->mx);
 }
 
-int procs_count(ProcSup* s) {
-    if (!s) return 0;
-    pm_lock(&s->mx);
-    int n = s->n;
-    pm_unlock(&s->mx);
-    return n;
-}
-
-int procs_restarts(ProcSup* s, const char* key) {
-    int r = -1;
-    if (!s) return r;
-    pm_lock(&s->mx);
-    for (int i = 0; i < s->n; i++) if (!strcmp(s->v[i].key, key)) r = s->v[i].restarts;
-    pm_unlock(&s->mx);
-    return r;
-}
-
-int procs_pid(ProcSup* s, const char* key) {
-    int pid = 0;
-    if (!s) return 0;
-    pm_lock(&s->mx);
-    for (int i = 0; i < s->n; i++)
-        if (!strcmp(s->v[i].key, key) && running(&s->v[i])) {
-#ifdef _WIN32
-            pid = (int)GetProcessId(s->v[i].proc);
-#else
-            pid = (int)s->v[i].pid;
-#endif
-        }
-    pm_unlock(&s->mx);
-    return pid;
-}
-
 bool procs_stop(ProcSup* s, const char* key) {
     if (!s || !key) return false;
     pm_lock(&s->mx);

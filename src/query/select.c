@@ -1634,7 +1634,6 @@ static bool jpipe_init(JPipe* jp, EvalCtx* ec, SelectPlan* p, Tuple*** frows, co
 // base: combinazione con le sorgenti < k impostate (le altre NULL); passo k e seguenti, poi il pozzo
 static void jpipe_feed(JPipe* jp, int k, Tuple** base) {
     if (jp->rc <= 0) return;
-    if ((++jp->tick & 4095) == 0 && sv_scan_cancelled()) { jp->rc = -1; jp->fail = "Query cancelled"; return; }
     if (k > jp->nsteps) {
         int r = jp->sink->emit(jp->sink, base);
         if (r <= 0) { jp->rc = r; if (r < 0) jp->fail = jp->sink->fail; }   // (NULL: errore in ec->err o memoria)
@@ -1655,6 +1654,8 @@ static void jpipe_feed(JPipe* jp, int k, Tuple** base) {
         }
     }
     for (; jp->rc > 0 && (S->hashed ? r >= 0 : r < S->nrows); r = S->hashed ? S->next[r] : r + 1) {
+        // per riga provata, non per chiamata: un passo senza condizioni proprie prova tutte le righe del successivo
+        if ((++jp->tick & 1023) == 0 && sv_scan_cancelled()) { jp->rc = -1; jp->fail = "Query cancelled"; return; }
         base[k] = S->rows[r];
         ec->cur = base;
         bool ok = xv_all_true(S->conds, ec);

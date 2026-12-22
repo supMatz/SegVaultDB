@@ -19,7 +19,7 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 | GUI alla schermata iniziale (RSS) | 15,6 MB (2026-12-18) | 20 MB | `smaps_rollup` dopo 7 s |
 | Ricerca per chiave, 8 conn. | 181 k q/s, 1,6× MariaDB (2026-12-18) | ≥ MariaDB | `make bench-wire` |
 | 4 scrittori sulla stessa tabella | 300 k op/s, 2,2× uno (2026-12-18) | ≥ 2× uno | `make bench` (`writers_4`) |
-| Copertura delle righe (suite intera) | 75 % su 10 test su 37 (2026-12-22) | da fissare in T1 | `make coverage` (T1) |
+| Copertura delle righe (suite intera) | 86,9 % (51211/58923 righe, 2026-12-22) | ≥ 86,4 % totale, nessun file giù di 5 punti | `make coverage` (T1) |
 
 ## 1. Ottimizzazione del peso
 
@@ -30,29 +30,44 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
       Lo zip resta 3,50 MB perché AP1, AP4 e Q3 hanno aggiunto codice; la soglia passa a 3,6 MB ed è in
       `make check-sizes` (con gli `.exe` Windows strip). Provato `-ffunction-sections` con `--gc-sections`: peggio
       (la .bss del server diventa .data, 2,58 → 3,26 MB), scartato.
-- [ ] **O3. Font incorporati (728 KB)**: quattro TTF da 173–203 KB. Togliere i glifi che l'interfaccia non può
-      mostrare (fuori da Latin, Latin-1, Latin Extended-A, punteggiatura, frecce, box drawing) con uno strumento nostro,
-      senza fontTools; stesse larghezze e test di rendering.
+- [x] **O3. Font incorporati (728 KB)** (2026-12-22, deciso di no): ogni glifo è raggiungibile da cmap o da un
+      composto, quindi non c'è nulla da togliere senza perdere caratteri. Un sottoinsieme solo latino toglierebbe circa
+      380 KB di `glyf` (200 KB nello zip), ma né Xft (`FcConfigAppFontAddDir`) né GDI (`AddFontMemResourceEx`) passano
+      a un altro font per un glifo mancante: dati in greco o cirillico nella griglia diventerebbero quadratini. I
+      blocchi rari (alfanumerici matematici in JetBrains Mono 8 KB, ebraico in Fira 6 KB) valgono meno di 10 KB
+      compressi, non uno strumento nuovo. Le istruzioni di hinting (258 KB) servono al rendering GDI.
 - [x] **O4. Memoria statica** (2026-12-22, nessun cambio): `g_ring` del binlog (270 KB in .bss) si scrive solo
       in `lv_publish`, cioè solo se c'è almeno un ascoltatore SSE (`g_live_n > 0`), e solo le pagine degli slot
       usati. Senza query reattive aperte le pagine restano vergini e non contano nella RSS.
 
 ## 2. Test
 
-- [ ] **T1. `make coverage` sulla suite intera**: build `-O0 --coverage` in una cartella a parte, tutti i test di
-      `make test`, rapporto per file (gcov JSON fuso da uno script nostro; gcovr e lcov non ci sono). Fissare la
-      soglia nella tabella in alto e la copertura per file in un baseline, come per i benchmark.
-- [ ] **T2. Buchi di copertura** (misura parziale del 2026-12-22, da rifare con T1): `eval_mysql.c` 22 %,
-      `eval_date.c` 41 %, `parse_load.c` 61 %, `infoschema.c` 66 %, `auth.c` 57 %, `rewrite.c` 14 %, `tls.c` 17 %,
-      `mail.c` 22 %, `binlog.c` 65 %. Test per le funzioni più usate dai siti (date, stringhe, `information_schema`).
-- [ ] **T3. Tempo della suite**: misurare ogni test; i più lenti (`test_durability` 112 s, `test_sql` 37 s a -O0) si
-      dividono o si accorciano senza perdere casi.
-- [ ] **T4. Controlli di tempo fragili**: il controllo "4 letture in parallelo" di `test_server` fallisce nelle build
-      lente (coverage, sanitizer). Confrontare con una misura fatta nello stesso processo invece che con un tempo fisso.
-- [ ] **T5. Sanitizer su più test**: `make test-asan` copre engine, btree, sql ed examples; aggiungere server, web,
-      sessions, durability e binlog, almeno nella CI settimanale.
-- [ ] **T6. Fuzz**: corpus iniziali salvati nel repository per i bersagli senza (`tests/fuzz/corpus/`), così la CI
-      parte da input validi invece che da zero.
+- [x] **T1. `make coverage` sulla suite intera** (2026-12-22): build `-O0 --coverage -DSV_COVERAGE` in `build-cov/`,
+      tutti i test di `make test` (~9 min), gcov JSON fuso da `tools/coverage.py`; baseline per file in
+      `tools/coverage_baseline.json` (`make coverage-baseline`), `--check` fallisce sotto il totale − 0,5 punti e
+      segnala i file giù di 5; `--missed src/x.c` elenca le righe mai eseguite.
+- [x] **T2. Buchi di copertura** (2026-12-22, suite intera 86,9 -> 88,0 %): `server/main.c` 60 -> 78 %, `cgi.c` 77 -> 88 %,
+      `resp.c` 79 -> 96 %, `procs.c` 80 -> 91 %, `eval_mysql.c` 82 -> 95 %, `tls.c` 83 -> 85 %, `fastcgi.c` 84 -> 87 %,
+      `eval_date.c` 86 -> 99,7 %, `infoschema.c` 88 -> 98,6 %; trovato e corretto DATE_ADD con frazioni/MICROSECOND.
+      Il resto di `main.c` e `fastcgi.c` gira nei figli dopo `fork()`, che gcov non conta (la GUI si prova a mano).
+- [x] **T3. Tempo della suite** (2026-12-22, -O2): `test_parallel` 47 -> 1,2 s (era un bug: un join a tre con limite
+      di 150 ms si fermava dopo ~46 s, il controllo di annullamento contava le chiamate e non le righe provate; ora
+      la prova misura anche il tempo), `test_durability` 61 -> 39 s (figlio senza core dump, i controlli dopo il
+      taglio di corrente in una query per tabella), `test_web` 42 -> 26 s (le due prove slowloris in thread, in
+      parallelo al resto). `test_sessions` 23 s resta: sono finestre di stress e attese di lock volute (1,5 s e
+      300 ms). `test_sql` 14 s: 11 s sono i join da 10,58 milioni di combinazioni di P1.14, voluti; il RIGHT/FULL
+      JOIN su `jx1.id + 4000` (842 ms per 4600 x 4600 righe, ciclo annidato) passa a R2.
+- [x] **T4. Controlli di tempo fragili**: il controllo "4 letture in parallelo" di `test_server` confrontava già con
+      una lettura sola nello stesso processo; fallisce solo con `--coverage` (4384 ms contro 302 ms, peggio che in serie)
+      perché i contatori gcov, condivisi e non atomici, rimbalzano fra i core. `make coverage` compila con
+      `-DSV_COVERAGE` e lì il controllo si salta (così anche "8 lettori" di `test_parallel`; `test_textbox` a -O0
+      allarga la soglia per tasto da 40 a 400 ms); TSan e ASan passano (CI).
+- [x] **T5. Sanitizer su più test** (2026-12-22): `make test-asan` (CI a ogni push) passava già 30 test, fra cui
+      web, sessions, durability con `-DSV_FAULT_INJECTION`, php, redis, tls e h2; mancava solo `test_binlog_rows`,
+      ora aggiunto. Tutti puliti sotto ASan + UBSan in locale.
+- [x] **T6. Fuzz**: chiusa senza cambi: nessun bersaglio parte da zero. Ogni bersaglio di `tests/fuzz/fuzz.c` ha
+      i suoi seed validi nel codice (liste di testo per sql, json, http, …; un input binario costruito dal motore per
+      page, catalog, wal, binlog, login, h2, fcgi, mycmd), quindi una cartella `corpus/` ripeterebbe gli stessi input.
 
 ## 3. Prestazioni
 

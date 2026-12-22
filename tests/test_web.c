@@ -140,6 +140,47 @@ static bool read_resp(int fd, Resp* r, bool head_only) {
     return true;
 }
 
+// P2.4: intestazione mandata a gocce oltre i 10 s: 408 e connessione chiusa (slowloris); corpo mandato a gocce
+// (meno di 1 KB/s oltre i 10 s): connessione chiusa, il posto si libera. Risultati controllati da main
+typedef struct { int port; char head[512]; ssize_t hn; bool body_conn, body_closed; double body_secs; } Slow;
+
+static void* slow_head(void* arg) {
+    Slow* sl = arg;
+    int fd = connect_to(sl->port);
+    const char* parts[] = { "GET / HTTP/1.1\r\n", "Host: blog.loc", "alhost\r\nX-A: 1" };
+    for (int i = 0; i < 3 && fd >= 0; i++) {
+        if (send(fd, parts[i], strlen(parts[i]), MSG_NOSIGNAL) < 0) break;
+        if (i < 2) sleep(6);
+    }
+    sl->hn = fd >= 0 ? recv(fd, sl->head, sizeof(sl->head) - 1, 0) : -1;
+    if (sl->hn > 0) sl->head[sl->hn] = '\0';
+    if (fd >= 0) close(fd);
+    return NULL;
+}
+
+static void* slow_body(void* arg) {
+    Slow* sl = arg;
+    int fd = connect_to(sl->port);
+    const char* h = "POST /api/v1/query HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{";
+    if (fd >= 0 && send(fd, h, strlen(h), MSG_NOSIGNAL) > 0) {
+        sl->body_conn = true;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (int i = 0; i < 30 && !sl->body_closed; i++) {       // un byte ogni 0,5 s per al massimo 15 s
+            if (send(fd, " ", 1, MSG_NOSIGNAL) < 0) sl->body_closed = true;
+            struct timeval tv = { 0, 500000 };
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            char b2[64];
+            ssize_t g = recv(fd, b2, sizeof(b2), 0);
+            if (g == 0 || (g < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) sl->body_closed = true;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        sl->body_secs = (double)(t1.tv_sec - t0.tv_sec);
+    }
+    if (fd >= 0) close(fd);
+    return NULL;
+}
+
 static Resp get(int port, const char* host, const char* path) {
     Resp r = {0};
     int fd = connect_to(port);
@@ -379,43 +420,11 @@ int main(int argc, char** argv) {
         CHECK(blog && api, "log entries carry the site (blog: %d, api without a site: %d)", blog, api);
     }
 
-    // P2.4: intestazione mandata a gocce oltre i 10 s: 408 e connessione chiusa (slowloris)
-    {
-        int fd = connect_to(port);
-        const char* parts[] = { "GET / HTTP/1.1\r\n", "Host: blog.loc", "alhost\r\nX-A: 1" };
-        for (int i = 0; i < 3 && fd >= 0; i++) {
-            if (send(fd, parts[i], strlen(parts[i]), MSG_NOSIGNAL) < 0) break;
-            if (i < 2) sleep(6);
-        }
-        char buf[512] = "";
-        ssize_t n = fd >= 0 ? recv(fd, buf, sizeof(buf) - 1, 0) : -1;
-        if (n > 0) buf[n] = '\0';
-        CHECK(n > 0 && strstr(buf, " 408 "), "slow request headers cut at the deadline: %s", buf);
-        if (fd >= 0) close(fd);
-    }
-
-    // P2.4: corpo mandato a gocce (meno di 1 KB/s oltre i 10 s): connessione chiusa, il posto si libera
-    {
-        int fd = connect_to(port);
-        const char* h = "POST /api/v1/query HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{";
-        if (fd >= 0 && send(fd, h, strlen(h), MSG_NOSIGNAL) > 0) {
-            struct timespec t0, t1;
-            clock_gettime(CLOCK_MONOTONIC, &t0);
-            bool closed = false;
-            for (int i = 0; i < 30 && !closed; i++) {       // un byte ogni 0,5 s per al massimo 15 s
-                if (send(fd, " ", 1, MSG_NOSIGNAL) < 0) closed = true;
-                struct timeval tv = { 0, 500000 };
-                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-                char b2[64];
-                ssize_t g = recv(fd, b2, sizeof(b2), 0);
-                if (g == 0 || (g < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) closed = true;
-            }
-            clock_gettime(CLOCK_MONOTONIC, &t1);
-            double secs = (double)(t1.tv_sec - t0.tv_sec);
-            CHECK(closed && secs >= 9 && secs <= 14, "slow request body: connection closed after the grace period (%.0f s)", secs);
-        } else CHECK(0, "slow body: connect");
-        if (fd >= 0) close(fd);
-    }
+    // P2.4: le due prove sui client lenti aspettano ~10 s ciascuna: girano in thread mentre il resto va avanti
+    Slow slow = { .port = port };
+    pthread_t slow_t[2];
+    pthread_create(&slow_t[0], NULL, slow_head, &slow);
+    pthread_create(&slow_t[1], NULL, slow_body, &slow);
     // P2.3: intestazioni oltre --max-header-size: 431 (qui 8 KB; predefinito 64 KB)
     {
         SvServerConfig hc = { .port = 0, .quiet = true, .max_header = 8 << 10 };
@@ -646,6 +655,13 @@ int main(int argc, char** argv) {
         CHECK(br && !br->success && strstr(br->error, "web server"), "no BACKUP TO into a site folder: %s", br ? br->error : "");
         db_result_free(br);
     }
+
+    pthread_join(slow_t[0], NULL);
+    pthread_join(slow_t[1], NULL);
+    CHECK(slow.hn > 0 && strstr(slow.head, " 408 "), "slow request headers cut at the deadline: %s", slow.head);
+    CHECK(slow.body_conn, "slow body: connect");
+    CHECK(slow.body_closed && slow.body_secs >= 9 && slow.body_secs <= 14,
+          "slow request body: connection closed after the grace period (%.0f s)", slow.body_secs);
 
     sv_server_stop(s);
     pthread_join(th, NULL);
@@ -905,6 +921,10 @@ int main(int argc, char** argv) {
         snprintf(f, sizeof(f), "%s/hello.py", cg);
         put(f, "#!/usr/bin/env python3\nimport os, sys\nprint('Content-Type: text/plain')\nprint()\n"
                "print('python', os.environ.get('REQUEST_METHOD'), sys.stdin.read())\n");
+        snprintf(f, sizeof(f), "%s/ext.py", cg);                         // niente "#!": l'interprete viene dall'estensione
+        put(f, "print('Content-Type: text/plain')\nprint()\nprint('by ext', end='')\n");
+        snprintf(f, sizeof(f), "%s/cgi-bin/plain.cgi", cg);              // né "#!" né eseguibile
+        put(f, "echo hi\n");
         SvServerConfig cc = { .port = 0, .static_dir = cg, .quiet = true, .cgi = true, .timeout_ms = 1500 };
         SvServer* sc = sv_server_start(&cc, err, sizeof(err));
         pthread_t tc;
@@ -974,6 +994,14 @@ int main(int argc, char** argv) {
             CHECK(read_resp(fd, &r, false) && r.status == 200 && strstr(r.body, "python PUT ciao!"), "Python: %d [%s]", r.status, r.body);
             free(r.body);
             close(fd);
+        }
+        r = get(cp, "localhost", "/cgi-bin/plain.cgi");
+        CHECK(r.status == 502 && has(&r, "not executable"), "no #! and not executable: %d %s", r.status, r.body);
+        free(r.body);
+        if (system("command -v python3 >/dev/null 2>&1") == 0) {
+            r = get(cp, "localhost", "/ext.py");
+            CHECK(r.status == 200 && r.body && !strcmp(r.body, "by ext"), "interpreter from the extension: %d [%s]", r.status, r.body);
+            free(r.body);
         }
         sv_server_stop(sc); pthread_join(tc, NULL); sv_server_free(sc);
         // senza --cgi non si esegue niente

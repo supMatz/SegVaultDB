@@ -353,6 +353,19 @@ int main(void) {
         struct stat st2;
         CHECK(stat(cmd, &st2) == 0, "the old CA is kept as ca.crt.old");
     }
+    // --trust-ca rifiuta un percorso con apici prima di passarlo alla shell; CA non scrivibile = errore chiaro
+    {
+        char qd[400], out[2000], err2[300];
+        snprintf(qd, sizeof(qd), "%s/it's", tmp);
+        mkdir(qd, 0700);
+        CHECK(tls_trust_ca(qd, out, sizeof(out)) == 1 && strstr(out, "unusual characters"), "--trust-ca refuses quotes: %s", out);
+        snprintf(qd, sizeof(qd), "%s/ro", tmp);
+        mkdir(qd, 0500);
+        TlsCtx* t = geteuid() ? tls_create(qd, err2, sizeof(err2)) : NULL;
+        CHECK(geteuid() == 0 || (!t && strstr(err2, "cannot")), "read-only certificate folder: %s", err2);
+        tls_free(t);
+        chmod(qd, 0700);
+    }
     if (system(rm)) {}
     printf("test_tls: %d checks, %d failed\n", g_tests, g_fail);
     return g_fail ? 1 : 0;

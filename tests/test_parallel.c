@@ -239,8 +239,10 @@ int main(void) {
     for (int q = 0; q < MIX_NQ; q++) free(g_mix_expect[q]);
 
     // limite di tempo per thread
+    double tl0 = now_ms();
     r = db_execute_readonly("SELECT COUNT(*) FROM big a, big b, big c WHERE a.v + b.v = c.v", "p", NULL, 150, &refused);
     CHECK(!refused && r && !r->success && strstr(r->error, "time limit"), "per-read time limit: %s", r ? r->error : "refused");
+    CHECK(now_ms() - tl0 < 3000, "time limit stops the join promptly: %.0f ms", now_ms() - tl0);
     db_result_free(r);
 
     // con una transazione aperta: le letture parallele delle tabelle che scrive leggono la versione confermata
@@ -312,7 +314,9 @@ int main(void) {
         printf("%d parallel full scans of a table larger than the cache: %.2fx the work of one reader (one: %.0f ms, %d: %.0f ms, %ld CPUs)\n",
                nth, speed, one / 3, nth, many / 3, ncpu);
         CHECK(atomic_load(&g_scan_bad) == 0, "parallel scans all correct (%d bad)", atomic_load(&g_scan_bad));
+#ifndef SV_COVERAGE   // --coverage: i contatori gcov condivisi serializzano i thread
         if (ncpu >= 8 && !getenv("CI")) CHECK(speed >= 2.5, "8 readers do at least 2.5x the work of one (%.2fx)", speed);
+#endif
     }
 
     // CR-A1: subito dopo un riavvio, lettori paralleli prima di qualunque lettura da un thread solo: le mappe delle

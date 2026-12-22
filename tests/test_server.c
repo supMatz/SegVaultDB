@@ -2376,6 +2376,9 @@ int main(void) {
             double tl = now_ms() - tq;
             CHECK(lg && !strcmp(out, "1"), "login + SELECT 1 during the reads: %s %s", e, out);
             bool slow_box = t1 < 30;                         // query troppo breve per misurare qualcosa
+#ifdef SV_COVERAGE
+            slow_box = true;   // --coverage: i contatori gcov condivisi fra i thread rendono 4 letture più lente di 4 in serie
+#endif
             CHECK(slow_box || tl < tl0 + t1 * 0.5, "login + SELECT 1 do not wait for the reads (%.0f ms, idle %.0f ms, one read %.0f ms)", tl, tl0, t1);
             if (lg) close(ml.fd);
             for (int i = 0; i < npm; i++) pthread_join(pt[i], NULL);
