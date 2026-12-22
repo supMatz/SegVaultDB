@@ -24,7 +24,7 @@ SAME = {"SegVault", "SQL", "UTF-8", "PK", "FK", "PHP", "MySQL", "Redis", "HTTP",
         "DEFAULT", "MMMMMMMMMM", "admin", "UML", "ER"}
 
 # arrays of texts that are passed to tr() by index
-TR_ARRAYS = ("icon_names",)
+TR_ARRAYS = ("icon_names", "BTN_LABEL")
 LIT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 

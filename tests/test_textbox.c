@@ -263,6 +263,35 @@ int main(void) {
         CHECK(n == tb->num_lines && !wrong, "the line index after the edits matches the text: %d of %d lines, %d wrong", n, tb->num_lines, wrong);
     }
 
+    // 9. le scritture della pagina Learn: sync_typed cambia solo il pezzo diverso, le scritture vicine fanno un solo
+    //    passo da annullare, replace_text è un passo a sé, clear_history dimentica tutto
+    {
+        sEvent z;
+        memset(&z, 0, sizeof(z));
+        z.type = EVT_KEY_DOWN; z.key = KEY_LETTER; z.character = 'z'; z.modifiers = SV_MOD_CTRL;
+        textbox_focus(tb, true);
+        textbox_set_text(tb, "SELECT 1; -- è");
+        textbox_clear_history(tb);
+        CHECK(tb->undo_count == 0 && tb->redo_count == 0, "clear_history forgets undo and redo: %d %d", tb->undo_count, tb->redo_count);
+        textbox_replace_text(tb, 7, 8, "42", true);
+        CHECK(!strcmp(textbox_get_text(tb), "SELECT 42; -- è") && tb->sel_anchor == 7, "replace_text puts the text in place and selects it: '%s'", textbox_get_text(tb));
+        tb->sel_anchor = -1;
+        tb->cursor_pos = 2;
+        textbox_sync_typed(tb, "SELECT 420; -- è");
+        CHECK(!strcmp(textbox_get_text(tb), "SELECT 420; -- è") && tb->cursor_pos == 10, "sync_typed rewrites only the change, the cursor after it: '%s', cursor %d", textbox_get_text(tb), tb->cursor_pos);
+        textbox_sync_typed(tb, "SELECT 420; -- \xC4\xA8");   // è (C3 A8) e Ĩ (C4 A8) finiscono con lo stesso byte
+        CHECK(!strcmp(textbox_get_text(tb), "SELECT 420; -- \xC4\xA8") && tb->cursor_pos == 17, "the cursor ends after the whole letter, not in its middle: cursor %d", tb->cursor_pos);
+        int n0 = tb->undo_count;
+        textbox_sync_typed(tb, "SELECT 420; -- \xC4\xA8");
+        CHECK(tb->undo_count == n0, "sync_typed with the same text does nothing: %d undo steps", tb->undo_count);
+        tb->base.handle_event((Widget*)tb, &z);
+        CHECK(!strcmp(textbox_get_text(tb), "SELECT 42; -- è"), "one undo takes back both synced writes: '%s'", textbox_get_text(tb));
+        tb->base.handle_event((Widget*)tb, &z);
+        CHECK(!strcmp(textbox_get_text(tb), "SELECT 1; -- è"), "a second undo takes back replace_text: '%s'", textbox_get_text(tb));
+        tb->base.handle_event((Widget*)tb, &z);
+        CHECK(!strcmp(textbox_get_text(tb), "SELECT 1; -- è"), "nothing to undo before clear_history: '%s'", textbox_get_text(tb));
+    }
+
     free(huge);
     free(dump);
     widget_destroy((Widget*)tb);

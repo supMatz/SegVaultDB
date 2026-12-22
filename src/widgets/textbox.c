@@ -1896,6 +1896,14 @@ const char* textbox_get_text(TextBox* tb) {
     return tb ? tb->text : "";
 }
 
+void textbox_clear_history(TextBox* tb) {
+    if (!tb) return;
+    for (int i = 0; i < tb->undo_count; i++) free(tb->undo[i].text);
+    for (int i = 0; i < tb->redo_count; i++) free(tb->redo[i].text);
+    tb->undo_count = tb->redo_count = 0;
+    tb->last_edit_kind = EDIT_NONE;
+}
+
 void textbox_clear(TextBox* tb) {
     if (!tb || tb->text_len == 0) return;
     undo_push(tb, EDIT_OTHER);
@@ -1909,13 +1917,13 @@ void textbox_insert(TextBox* tb, const char* text) {
     tb->last_edit_kind = EDIT_NONE;
 }
 
-void textbox_replace_text(TextBox* tb, int start, int end, const char* text, bool select) {
+static void replace_as(TextBox* tb, int start, int end, const char* text, bool select, int kind) {
     if (!tb || !text) return;
     start = SV_CLAMP(start, 0, tb->text_len);
     end   = SV_CLAMP(end, start, tb->text_len);
     int top = tb->scroll_y;
     if (!edit_fits(tb, start, end, (long long)strlen(text))) return;
-    undo_push(tb, EDIT_OTHER);
+    undo_push(tb, kind);
     replace_range(tb, start, end, text, -1);
     if (select) {
         tb->sel_anchor = start;
@@ -1923,7 +1931,28 @@ void textbox_replace_text(TextBox* tb, int start, int end, const char* text, boo
     }
     tb->scroll_y = top;   // mantiene la vista (ensure_visible la corregge se serve)
     ensure_visible(tb);
-    tb->last_edit_kind = EDIT_NONE;
+    if (kind != EDIT_TYPE) tb->last_edit_kind = EDIT_NONE;   // EDIT_TYPE resta: la scrittura dopo si somma a questa
+}
+
+void textbox_replace_text(TextBox* tb, int start, int end, const char* text, bool select) {
+    replace_as(tb, start, end, text, select, EDIT_OTHER);
+}
+
+void textbox_sync_typed(TextBox* tb, const char* text) {
+    if (!tb || !text) return;
+    const char* e = textbox_get_text(tb);
+    if (!e) e = "";
+    size_t el = strlen(e), sl = strlen(text), p = 0, q = 0;
+    while (p < el && p < sl && e[p] == text[p]) p++;
+    if (p == el && p == sl) return;   // già uguali
+    while (q < el - p && q < sl - p && e[el - 1 - q] == text[sl - 1 - q]) q++;
+    // i tagli cadono tra un carattere UTF-8 e l'altro, così il cursore non resta a metà di una lettera
+    while (p > 0 && ((p < el && is_cont(e[p])) || (p < sl && is_cont(text[p])))) p--;
+    while (q > 0 && is_cont(e[el - q])) q--;
+    char* mid = strndup(text + p, sl - p - q);
+    if (!mid) return;
+    replace_as(tb, (int)p, (int)(el - q), mid, false, EDIT_TYPE);
+    free(mid);
 }
 
 bool textbox_tick(TextBox* tb, uint64_t now_ms) {

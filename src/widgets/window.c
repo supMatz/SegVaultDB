@@ -403,7 +403,7 @@ typedef enum {
     CTX_COPY_JSON, CTX_COPY_MD, CTX_COPY_SQL, CTX_DUMP_DB, CTX_BACKUP, CTX_RESTORE,
     // struttura ed explorer
     CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_TREE_BROWSE, CTX_TREE_USE_DB, CTX_TREE_COPY_NAME, CTX_TREE_SELECT_SQL,
-    CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER,
+    CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_PAGE_LEARN,
     CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_GRADE, CTX_SEAL, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
     CTX_REMOTE, CTX_REMOTE_OFF, CTX_ASSIST,
     // Settings / Help
@@ -533,6 +533,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_USERS]         = { "Users & permissions\xe2\x80\xa6", NULL },
     [CTX_PAGE_SQL]      = { "SQL editor",                "Ctrl+Shift+D" },
     [CTX_PAGE_DESIGNER] = { "Schema designer (ER / UML)", "Ctrl+Shift+D" },
+    [CTX_PAGE_LEARN]    = { "Open the Learn page",       NULL },
     [CTX_SETTINGS]      = { "Settings\xe2\x80\xa6",      "Ctrl+," },
     [CTX_SETTINGS_RESET] = { "Reset all settings",       NULL },
     [CTX_SHORTCUTS]     = { "Keyboard shortcuts",        "F1" },
@@ -596,7 +597,7 @@ static const int M_FILE[] = { CTX_NEW, CTX_OPEN, CTX_SAVE, CTX_SAVE_AS, CTX_SEP,
 static const int M_EDIT[] = { CTX_UNDO, CTX_REDO, CTX_SEP, CTX_CUT, CTX_COPY, CTX_PASTE, CTX_SELECT_ALL, CTX_SEP,
                               CTX_FIND, CTX_REPLACE, CTX_GOTO, CTX_SEP, CTX_DUP_LINE, CTX_DEL_LINE, CTX_COMMENT,
                               CTX_UPPER, CTX_LOWER, CTX_SEP, CTX_FORMAT };
-static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP,
+static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_PAGE_LEARN, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP,
                               CTX_ZOOM_IN, CTX_ZOOM_OUT, CTX_ZOOM_RESET, CTX_SEP, CTX_NEXT_THEME, CTX_SEP,
                               CTX_HISTORY, CTX_REFRESH_TREE };
 static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_EXPLAIN_STEPS, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
@@ -611,6 +612,9 @@ static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV,
                                 CTX_DUMP_DB };
 static const int M_SETTINGS[] = { CTX_SETTINGS, CTX_USERS, CTX_SEP, CTX_NEXT_THEME, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER,
                                   CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP, CTX_SETTINGS_RESET };
+// IM1: spiegare la query dell'editor o aprire la pagina degli esercizi
+static const int M_LEARN[] = { CTX_EXPLAIN_STEPS, CTX_ASSIST, CTX_SEP, CTX_PAGE_LEARN, CTX_GRADE, CTX_SEAL, CTX_SEP,
+                               CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL };
 static const int M_HELP[] = { CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_SEP,
                                CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL, CTX_SEP, CTX_UPDATE, CTX_ABOUT };
 
@@ -619,7 +623,7 @@ typedef struct { const char* title; const int* items; int n; char key; } MenuDef
 static const MenuDef MENUS[] = {
     MENU("File", M_FILE, 'f'), MENU("Edit", M_EDIT, 'e'), MENU("View", M_VIEW, 'v'), MENU("Query", M_QUERY, 'q'),
     MENU("Import", M_IMPORT, 'i'), MENU("Export", M_EXPORT, 'x'), MENU("Settings", M_SETTINGS, 's'),
-    MENU("Help", M_HELP, 'h'),
+    MENU("Learn", M_LEARN, 'l'), MENU("Help", M_HELP, 'h'),
 };
 
 // pannello server: comandi utili a chi sviluppa e fa debug di un sito
@@ -658,7 +662,7 @@ static TreeNode* tree_sel_table(AppWindow* app) {
 }
 
 // database per "New table": quello selezionato nell'explorer, altrimenti quello in uso
-static bool design_db(AppWindow* app, char* db, size_t n) {
+bool design_db(AppWindow* app, char* db, size_t n) {
     TreeNode* sel = app->tree ? app->tree->selected : NULL;
     const char* d = sel ? find_db_name(sel) : NULL;
     if (!d) d = db_current_database();
@@ -759,6 +763,7 @@ static int ctx_checked(AppWindow* app, int a) {
         case CTX_HISTORY:         return app->showing_history;
         case CTX_PAGE_SQL:        return app->page == PAGE_SQL;
         case CTX_PAGE_DESIGNER:   return app->page == PAGE_DESIGNER;
+        case CTX_PAGE_LEARN:      return app->page == PAGE_LEARN;
         default: return -1;
     }
 }
@@ -1019,8 +1024,9 @@ static void open_export_bar(AppWindow* app, ExportFormat f) {
 
 // ── pagine: editor SQL / designer dello schema ──────────────────
 
-static void set_page(AppWindow* app, int page) {
+void set_page(AppWindow* app, int page) {
     if (app->page == page) return;
+    if (app->page == PAGE_LEARN) learn_view_focus(app->learn, false);
     app->page = page;
     app->ctx_kind = CTXK_NONE;
     app->menu_open = -1;
@@ -1036,6 +1042,10 @@ static void set_page(AppWindow* app, int page) {
             schema_view_show_db(app->schema, sel ? find_db_name(sel) : NULL, NULL);
         }
         schema_view_invalidate(app->schema);
+    } else if (page == PAGE_LEARN) {
+        textbox_focus(app->editor, false);
+        app->editor->popup_open = false;
+        learn_page_sync(app);
     } else textbox_focus(app->editor, true);
     layout_widgets(app);
 }
@@ -1716,6 +1726,7 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
         case CTX_USERS: uv_open(app->uv); break;
         case CTX_PAGE_SQL:      set_page(app, PAGE_SQL); break;
         case CTX_PAGE_DESIGNER: set_page(app, PAGE_DESIGNER); break;
+        case CTX_PAGE_LEARN:    set_page(app, PAGE_LEARN); break;
         case CTX_TREE_COPY_NAME: {
             TreeNode* sel = app->tree->selected;
             if (sel) copy_and_report(app, sel->label, "the name");
@@ -2015,6 +2026,7 @@ static int toolbar_right_w(AppWindow* app) {
 
 const char* page_label(int page, int level) {
     if (page == PAGE_SQL) return level >= 2 ? "SQL" : "SQL editor";
+    if (page == PAGE_LEARN) return "Learn";
     return level >= 2 ? "Design" : "Designer";
 }
 
@@ -2026,8 +2038,8 @@ void layout_toolbar(AppWindow* app) {
         app->compact = level;
         apply_toolbar_level(app, level);
         int x = SV_MAX(app->side_w, 200) + 14;   // a sinistra c'è il logo
-        // selettore di pagina: SQL / Designer
-        for (int p = 0; p < 2; p++) {
+        // selettore di pagina: SQL / Designer / Learn
+        for (int p = 0; p < PAGE_COUNT; p++) {
             const char* lbl = page_label(p, level);
             int w = platform_measure_text_ex(app->win, lbl, -1, TH_FONT_UI, FONT_UI_BOLD) + (level >= 2 ? 20 : 28);
             app->page_tabs[p] = (Rect){x, by, w, bh};
@@ -2035,7 +2047,7 @@ void layout_toolbar(AppWindow* app) {
         }
         x += 22;
         for (int i = 0; i < 5; i++) {
-            if (app->page == PAGE_DESIGNER && (i == 0 || i == 1 || i == 4)) {   // esecuzione e formattazione: solo nell'editor
+            if (app->page != PAGE_SQL && (i == 0 || i == 1 || i == 4)) {   // esecuzione e formattazione: solo nell'editor
                 b[i]->base.bounds = (Rect){x, by, 0, 0};
                 continue;
             }
@@ -2328,6 +2340,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
     app->td = td_create(win);
     app->uv = uv_create(win);
     app->schema = schema_view_create(win);
+    app->learn = learn_view_create(win);
     app->cell_edit = line_edit_create("");
     if (app->cell_edit) { app->cell_edit->win = win; app->cell_edit->base.visible = false; }
     app->edit_src = app->edit_col = app->draft_src = app->del_src = -1;
@@ -2490,7 +2503,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
 
     // selettore di pagina nella toolbar e Ctrl+Shift+D
     if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT)
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < PAGE_COUNT; i++)
             if (rect_has(app->page_tabs[i], evt->mouse_x, evt->mouse_y)) { set_page(app, i); return; }
     if (evt->type == EVT_KEY_DOWN && evt->key == KEY_LETTER && (evt->modifiers & SV_MOD_CTRL) &&
         (evt->modifiers & SV_MOD_SHIFT) && evt->character == 'd') {
@@ -2498,6 +2511,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         return;
     }
     if (app->page == PAGE_DESIGNER && designer_page_event(app, evt)) return;
+    if (app->page == PAGE_LEARN && learn_page_event(app, evt)) return;
 
     // schede dei risultati
     if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT) {
@@ -2666,7 +2680,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         (Widget*)app->tree, (Widget*)app->editor, (Widget*)app->results,
     };
     int count = (int)(sizeof(order) / sizeof(order[0]));
-    if (app->page == PAGE_DESIGNER) {     // senza editor, risultati e pulsanti di esecuzione
+    if (app->page != PAGE_SQL) {     // designer e Learn: senza editor, risultati e pulsanti di esecuzione
         Widget* side[] = { (Widget*)app->btn_commit, (Widget*)app->btn_rollback, (Widget*)app->btn_refresh,
                            (Widget*)app->tree_scroll, (Widget*)app->tree };
         count = (int)(sizeof(side) / sizeof(side[0]));
@@ -2705,6 +2719,7 @@ bool app_window_tick(AppWindow* app, uint64_t now_ms) {
     c = td_tick(app->td, now_ms) || c;
     c = uv_tick(app->uv, now_ms) || c;
     if (app->page == PAGE_DESIGNER) c = schema_view_tick(app->schema, now_ms) || c;
+    if (app->page == PAGE_LEARN) c = learn_view_tick(app->learn, now_ms) || c;
     // esecuzione in background: completamento e stato con il tempo trascorso
     if (app->job) {
         if (atomic_load(&app->job->done)) {

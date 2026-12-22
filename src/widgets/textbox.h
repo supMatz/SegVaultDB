@@ -146,6 +146,7 @@ TextBox* textbox_create(int x, int y, int w, int h); // editor SQL
 void textbox_set_text(TextBox* tb, const char* text); // imposta il testo (annullabile)
 
 const char* textbox_get_text(TextBox* tb); // ritorna il testo corrente della tb
+void textbox_clear_history(TextBox* tb);    // dimentica annulla/ripeti (testo caricato da un'altra fonte)
 
 void textbox_clear(TextBox* tb); // pulizia contenuto tb
 
@@ -153,6 +154,9 @@ void textbox_insert(TextBox* tb, const char* text); // inserisce testo al cursor
 
 // sostituisce [start, end) con text in un unico passo annullabile; select = seleziona il testo inserito
 void textbox_replace_text(TextBox* tb, int start, int end, const char* text, bool select);
+// rende il testo uguale a text riscrivendo solo la parte che cambia; le scritture entro 1,5 s l'una dall'altra fanno
+// un solo passo da annullare (come la digitazione): la pagina Learn riscrive la risposta nell'editor a ogni tasto
+void textbox_sync_typed(TextBox* tb, const char* text);
 
 bool textbox_tick(TextBox* tb, uint64_t now_ms); // blink del cursore; true se serve ridisegnare
 

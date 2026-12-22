@@ -167,6 +167,7 @@ void refresh_widget_colors(AppWindow* app) {
     button_set_icon(app->btn_rollback, BUTTON_ICON_UNDO, TH_WARNING);
     table_view_apply_theme(app->results);
     tree_view_apply_theme(app->tree);
+    learn_view_apply_theme(app->learn);
     Scrollbar* sbs[] = { app->tree_scroll, app->editor_scroll, app->results_scroll_v, app->results_scroll_h };
     for (size_t i = 0; i < sizeof(sbs) / sizeof(sbs[0]); i++) scrollbar_apply_theme(sbs[i]);
     Color c = TH_TEXT_MUTED;
@@ -331,10 +332,10 @@ static void draw_toolbar(AppWindow* app) {
 
     // selettore di pagina (segmenti)
     {
-        Rect a = app->page_tabs[0], b = app->page_tabs[1];
+        Rect a = app->page_tabs[0], b = app->page_tabs[PAGE_COUNT - 1];
         Rect all = { a.x, a.y, b.x + b.w - a.x, a.h };
         ui_round_box(win, all, TH_ELEVATED, TH_BORDER_STRONG, 8);
-        for (int p = 0; p < 2; p++) {
+        for (int p = 0; p < PAGE_COUNT; p++) {
             Rect r = app->page_tabs[p];
             bool on = app->page == p, hov = rect_has(r, app->mouse_x, app->mouse_y);
             Rect in = { r.x + 3, r.y + 3, r.w - 6, r.h - 6 };
@@ -346,7 +347,7 @@ static void draw_toolbar(AppWindow* app) {
             platform_draw_text_ex(win, lbl, -1, (Point){r.x + (r.w - w) / 2, ui_text_y(win, r, TH_FONT_UI, FONT_UI_BOLD)},
                                   on ? TH_ACCENT_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI_BOLD);
         }
-        Rect pb = app->page_tabs[1];
+        Rect pb = app->page_tabs[PAGE_COUNT - 1];
         platform_fill_rect(win, (Rect){pb.x + pb.w + 11, MENUBAR_H + 14, 1, TOOLBAR_H - 28}, TH_BORDER_STRONG);
     }
     Rect rb = app->btn_rollback->base.bounds;
@@ -649,6 +650,8 @@ void app_window_draw(AppWindow* app) {
     if (app->page == PAGE_DESIGNER) {
         if (!app->job) schema_view_sync(app->schema);
         schema_view_draw(app->schema, (Rect){app->side_w, TOP_H, app->win_w - app->side_w, app->win_h - TOP_H - app->footer_h});
+    } else if (app->page == PAGE_LEARN) {
+        learn_page_draw(app);
     } else {
     widget_draw((Widget*)app->editor,           win);
     widget_draw((Widget*)app->editor_scroll,    win);

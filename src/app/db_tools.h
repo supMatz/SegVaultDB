@@ -30,6 +30,28 @@ QueryResult* dbt_grade(const char* script, int* correct, int* total, char* err, 
 // copia per gli studenti: ogni @expect diventa "-- @hash" (impronta del risultato); malloc'd, NULL + err
 char* dbt_seal(const char* script, char* err, size_t errn);
 
+// un esercizio dello script, per la pagina Learn che li corregge uno alla volta
+typedef struct {
+    char title[160];
+    char* expect;            // query attesa (malloc) o NULL se sigillata
+    bool sealed, ordered;
+    int rows, cols;          // del risultato atteso (dopo il sigillo o dopo dbt_check_one)
+    unsigned long long hash;
+    char* answer;            // testo dello studente (malloc), "" se manca
+    const char* head;        // inizio della riga "-- @exercise" nello script passato
+    size_t ans_off, ans_len; // la risposta nello script, senza gli spazi e gli a capo finali
+} DbtExercise;
+// NULL + err se lo script non ha esercizi; *db = database di "-- @database" (o "")
+DbtExercise* dbt_exercises_parse(const char* script, int* n, char* db, size_t dbn, char* err, size_t errn);
+void dbt_exercises_free(DbtExercise* ex, int n);
+bool dbt_use(const char* db, char* err, size_t errn);   // USE db ("" = resta dov'è); false + err
+typedef enum { DBT_CORRECT, DBT_WRONG, DBT_MISSING, DBT_ERROR, DBT_NOT_GRADED } DbtVerdict;
+const char* dbt_verdict_name(DbtVerdict v);   // "correct", "wrong", ... in inglese, da tradurre
+// corregge answer (non quella dello script) dopo USE db; *mine / *expected (se non NULL) = i due risultati,
+// NULL se mancano (l'atteso manca se l'esercizio è sigillato): da liberare con db_result_free
+DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
+                         QueryResult** mine, QueryResult** expected, char* detail, size_t detn);
+
 // piano passo per passo: EXPLAIN ANALYZE dello statement con la colonna "What happens" (frase semplice per passo,
 // in inglese da tradurre); NULL + err
 QueryResult* dbt_plan_steps(const char* stmt, char* err, size_t errn);

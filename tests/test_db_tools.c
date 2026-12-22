@@ -1,6 +1,7 @@
 // Ricerca in tutto il database e panoramica delle tabelle.
 #include "src/bridge/db_api.h"
 #include "src/app/db_tools.h"
+#include "src/app/i18n.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@ static int find_row(const QueryResult* r, int col, const char* v) {
 }
 
 int main(void) {
+    i18n_set(LANG_EN);   // i messaggi controllati sotto sono quelli inglesi, qualunque sia LANG
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_tools_test && mkdir -p sv_tools_test") != 0) return 1;
     if (!db_init("sv_tools_test")) return 1;
@@ -154,6 +156,63 @@ int main(void) {
     CHECK(r && ok == 0 && tot == 0 && !strcmp(r->rows[1].cells[3].value, "-"), "nothing graded: %d/%d", ok, tot);
     db_result_free(r);
     CHECK(!dbt_seal("-- @exercise x\n-- @expect SELECT * FROM nessuna\n", gerr, sizeof(gerr)) && strstr(gerr, "Exercise 1"), "seal error: %s", gerr);
+
+    // un esercizio alla volta (pagina Learn): posizione della risposta nello script, verdetti, risultati
+    {
+        const char* sc = "-- @database s\n-- @exercise uno\n-- @expect SELECT nome FROM cliente ORDER BY id\n"
+                         "select nome from cliente order by id;  \n\n"
+                         "-- @exercise vuoto\n-- @expect SELECT 1\n"
+                         "-- @exercise ultimo\n-- @expect SELECT COUNT(*) FROM cliente";
+        int n = 0;
+        char db[80];
+        DbtExercise* ex = dbt_exercises_parse(sc, &n, db, sizeof(db), gerr, sizeof(gerr));
+        CHECK(ex && n == 3 && !strcmp(db, "s") && ex[0].ordered && !ex[2].ordered, "parse: %d %s", n, gerr);
+        if (ex && n == 3) {
+            CHECK(ex[0].ans_len == 37 && !strncmp(sc + ex[0].ans_off, "select nome from cliente order by id;", ex[0].ans_len),
+                  "answer span: %.*s", (int)ex[0].ans_len, sc + ex[0].ans_off);
+            CHECK(ex[1].ans_len == 0 && !strncmp(sc + ex[1].ans_off, "-- @exercise ultimo", 19), "empty answer before the next exercise");
+            CHECK(ex[2].ans_len == 0 && ex[2].ans_off == strlen(sc), "empty answer at the end of the script");
+            QueryResult *mine = NULL, *exp = NULL;
+            char det[400];
+            DbtVerdict v = dbt_check_one(&ex[0], db, "SELECT nome FROM cliente ORDER BY id;\n", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_CORRECT && mine && exp && mine->num_rows == 3 && exp->num_rows == 3 && ex[0].rows == 3,
+                  "check correct: %s %s", dbt_verdict_name(v), det);
+            db_result_free(mine);
+            db_result_free(exp);
+            v = dbt_check_one(&ex[0], db, "SELECT nome FROM cliente ORDER BY id DESC", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_WRONG && mine && exp && strstr(det, "order"), "check wrong order: %s", det);
+            db_result_free(mine);
+            db_result_free(exp);
+            v = dbt_check_one(&ex[0], db, "SELECT id, nome FROM cliente", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_WRONG && strstr(det, "1 columns expected, 2 returned"), "check wrong columns: %s", det);
+            db_result_free(mine);
+            db_result_free(exp);
+            v = dbt_check_one(&ex[1], db, " -- solo un commento\n", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_MISSING && !mine && exp, "check missing: %s", dbt_verdict_name(v));
+            db_result_free(exp);
+            v = dbt_check_one(&ex[2], db, "DELETE FROM ordine", &mine, NULL, det, sizeof(det));
+            CHECK(v == DBT_ERROR && !mine && strstr(det, "SELECT"), "check refuses changes: %s", det);
+            v = dbt_check_one(&ex[2], db, "SELECT * FROM nessuna", &mine, NULL, det, sizeof(det));
+            CHECK(v == DBT_ERROR && !mine && det[0], "check error: %s", det);
+            v = dbt_check_one(&ex[2], "nessun_db", "SELECT 1", &mine, &exp, det, sizeof(det));
+            CHECK(v == DBT_NOT_GRADED && !mine && !exp && strstr(det, "not found"), "check without database: %s", det);
+        }
+        dbt_exercises_free(ex, n);
+        char* sl = dbt_seal(sc, gerr, sizeof(gerr));
+        ex = sl ? dbt_exercises_parse(sl, &n, db, sizeof(db), gerr, sizeof(gerr)) : NULL;
+        if (ex) {
+            QueryResult *mine = NULL, *exp = NULL;
+            char det[400];
+            DbtVerdict v = dbt_check_one(&ex[2], db, "select count(*) from cliente", &mine, &exp, det, sizeof(det));
+            CHECK(ex[2].sealed && v == DBT_CORRECT && mine && !exp, "sealed check: %s %s", dbt_verdict_name(v), det);
+            db_result_free(mine);
+        }
+        CHECK(ex != NULL, "parse the sealed script: %s", gerr);
+        dbt_exercises_free(ex, n);
+        free(sl);
+        CHECK(!dbt_exercises_parse("SELECT 1", &n, db, sizeof(db), gerr, sizeof(gerr)) && strstr(gerr, "@exercise"), "parse without exercises");
+        CHECK(!strcmp(dbt_verdict_name(DBT_NOT_GRADED), "not graded") && !strcmp(dbt_verdict_name((DbtVerdict)9), "?"), "verdict names");
+    }
 
     // piano passo per passo: una frase per passo, righe reali (ANALYZE), EXPLAIN già scritto tollerato
     r = dbt_plan_steps("explain SELECT o.n, c.nome FROM ordine o JOIN cliente c ON o.cliente = c.id WHERE c.citta = 'Roma'",

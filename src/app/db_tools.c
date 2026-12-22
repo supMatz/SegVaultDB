@@ -1,4 +1,5 @@
 #include "db_tools.h"
+#include "i18n.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,16 +242,6 @@ static bool result_digest(const QueryResult* r, bool ordered, unsigned long long
     return true;
 }
 
-typedef struct {
-    char title[160];
-    char* expect;           // query attesa (malloc) o NULL se sigillata
-    bool sealed, ordered;
-    int rows, cols;
-    unsigned long long hash;
-    char* answer;           // testo dello studente (malloc), "" se manca
-    const char* head;       // inizio della riga "-- @exercise" (per il sigillo)
-} Exercise;
-
 static char* dup_range(const char* a, const char* b) {
     char* s = malloc((size_t)(b - a) + 1);
     if (s) { memcpy(s, a, (size_t)(b - a)); s[b - a] = '\0'; }
@@ -283,15 +274,22 @@ static const char* trim_end(const char* a, const char* e) {
     while (e > a && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n' || e[-1] == ';')) e--;
     return e;
 }
+// la risposta [a, b) nello script s: posizione e lunghezza senza spazi e a capo finali (il ';' resta)
+static void answer_span(DbtExercise* x, const char* s, const char* a, const char* b) {
+    while (b > a && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '\r' || b[-1] == '\n')) b--;
+    x->ans_off = (size_t)(a - s);
+    x->ans_len = (size_t)(b - a);
+}
 
-static void exercises_free(Exercise* ex, int n) {
+void dbt_exercises_free(DbtExercise* ex, int n) {
+    if (!ex) return;
     for (int i = 0; i < n; i++) { free(ex[i].expect); free(ex[i].answer); }
     free(ex);
 }
 
 // divide lo script; *db = database di "-- @database nome" (o ""). NULL + err se nessun esercizio o manca memoria
-static Exercise* exercises_parse(const char* s, int* out_n, char* db, size_t dbn, char* err, size_t errn) {
-    Exercise* ex = NULL;
+DbtExercise* dbt_exercises_parse(const char* s, int* out_n, char* db, size_t dbn, char* err, size_t errn) {
+    DbtExercise* ex = NULL;
     int n = 0, cap = 0;
     db[0] = '\0';
     const char* body = NULL;   // inizio della risposta dell'esercizio corrente
@@ -300,9 +298,9 @@ static Exercise* exercises_parse(const char* s, int* out_n, char* db, size_t dbn
         if (!e) e = l + strlen(l);
         const char* v;
         if ((v = marker(l, e, "exercise"))) {
-            if (n) ex[n - 1].answer = body ? dup_range(body, l) : NULL;
+            if (n && body) { ex[n - 1].answer = dup_range(body, l); answer_span(&ex[n - 1], s, body, l); }
             if (n == cap) {
-                Exercise* p = realloc(ex, sizeof(*ex) * (size_t)(cap = cap ? cap * 2 : 8));
+                DbtExercise* p = realloc(ex, sizeof(*ex) * (size_t)(cap = cap ? cap * 2 : 8));
                 if (!p) goto oom;
                 ex = p;
             }
@@ -331,6 +329,7 @@ static Exercise* exercises_parse(const char* s, int* out_n, char* db, size_t dbn
         return NULL;
     }
     ex[n - 1].answer = dup_range(body, body + strlen(body));
+    answer_span(&ex[n - 1], s, body, body + strlen(body));
     for (int i = 0; i < n; i++) {
         if (!ex[i].answer) goto oom;
         if (!ex[i].ordered && ex[i].expect) ex[i].ordered = ci_contains(ex[i].expect, "ORDER BY");
@@ -338,7 +337,7 @@ static Exercise* exercises_parse(const char* s, int* out_n, char* db, size_t dbn
     *out_n = n;
     return ex;
 oom:
-    if (ex) exercises_free(ex, n);
+    if (ex) dbt_exercises_free(ex, n);
     snprintf(err, errn, "%s", "Out of memory");
     return NULL;
 }
@@ -356,80 +355,93 @@ static bool has_code(const char* s) {
     return false;
 }
 
-static bool use_db(const char* db, char* err, size_t errn) {
+bool dbt_use(const char* db, char* err, size_t errn) {
     if (!db[0]) return true;
     char sql[160];
     snprintf(sql, sizeof(sql), "USE `%.64s`", db);
     QueryResult* r = dbt_exec(sql);
     bool ok = r && r->success;
-    if (!ok) snprintf(err, errn, "Database '%.60s' not found", db);
+    if (!ok) snprintf(err, errn, tr("Database '%.60s' not found"), db);
     db_result_free(r);
     return ok;
 }
 
-// esegue la query attesa (se c'è) e ne prende righe, colonne e impronta
-static bool expect_digest(Exercise* x, char* err, size_t errn) {
+// esegue la query attesa (se c'è) e ne prende righe, colonne e impronta; *keep = il suo risultato
+static bool expect_digest(DbtExercise* x, QueryResult** keep, char* err, size_t errn) {
     if (x->sealed) return true;
-    if (!x->expect) { snprintf(err, errn, "%s", "no -- @expect query"); return false; }
+    if (!x->expect) { snprintf(err, errn, "%s", tr("no -- @expect query")); return false; }
     QueryResult* r = db_statement_is_read(x->expect) ? dbt_exec(x->expect) : NULL;
     bool ok = r && r->success && result_digest(r, x->ordered, &x->hash);
     if (ok) { x->rows = r->num_rows; x->cols = r->num_cols; }
-    else snprintf(err, errn, "the expected query fails: %.300s", r ? r->error : "it is not a SELECT");
+    else snprintf(err, errn, tr("the expected query fails: %.300s"), r ? r->error : tr("it is not a SELECT"));
+    if (ok && keep) { *keep = r; r = NULL; }
     db_result_free(r);
     return ok;
+}
+
+const char* dbt_verdict_name(DbtVerdict v) {
+    static const char* const N[] = { "correct", "wrong", "missing", "error", "not graded" };
+    return (unsigned)v < sizeof(N) / sizeof(*N) ? N[v] : "?";
+}
+
+DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
+                         QueryResult** mine, QueryResult** expected, char* detail, size_t detn) {
+    if (mine) *mine = NULL;
+    if (expected) *expected = NULL;
+    detail[0] = '\0';
+    if (!dbt_use(db, detail, detn) || !expect_digest(x, expected, detail, detn)) return DBT_NOT_GRADED;
+    char* a = dup_range(answer, trim_end(answer, answer + strlen(answer)));
+    if (!a) { snprintf(detail, detn, "%s", tr("Out of memory")); return DBT_ERROR; }
+    DbtVerdict v = DBT_WRONG;
+    if (!has_code(a)) {
+        v = DBT_MISSING;
+        snprintf(detail, detn, "%s", tr("No query written under the exercise"));
+    } else if (!db_statement_is_read(a)) {
+        v = DBT_ERROR;
+        snprintf(detail, detn, "%s", tr("Only one SELECT is graded: no changes to the data"));
+    } else {
+        QueryResult* r = dbt_exec(a);
+        unsigned long long h = 0;
+        if (!r || !r->success) {
+            v = DBT_ERROR;
+            snprintf(detail, detn, "%.390s", r ? r->error : tr("Out of memory"));
+        } else if (!result_digest(r, x->ordered, &h)) {
+            v = DBT_ERROR;
+            snprintf(detail, detn, "%s", tr("Out of memory"));
+        } else if (h == x->hash && r->num_rows == x->rows && r->num_cols == x->cols) {
+            v = DBT_CORRECT;
+        } else if (r->num_cols != x->cols) {
+            snprintf(detail, detn, tr("%d columns expected, %d returned"), x->cols, r->num_cols);
+        } else if (r->num_rows != x->rows) {
+            snprintf(detail, detn, tr("%d rows expected, %d returned"), x->rows, r->num_rows);
+        } else {
+            snprintf(detail, detn, "%s", x->ordered ? tr("Same number of rows, different values or order")
+                                                    : tr("Same number of rows, different values"));
+        }
+        if (mine && r && r->success) { *mine = r; r = NULL; }
+        db_result_free(r);
+    }
+    free(a);
+    return v;
 }
 
 QueryResult* dbt_grade(const char* script, int* correct, int* total, char* err, size_t errn) {
     char db[80];
     int n = 0;
     *correct = *total = 0;
-    Exercise* ex = exercises_parse(script, &n, db, sizeof(db), err, errn);
+    DbtExercise* ex = dbt_exercises_parse(script, &n, db, sizeof(db), err, errn);
     if (!ex) return NULL;
-    if (!use_db(db, err, errn)) { exercises_free(ex, n); return NULL; }
+    if (!dbt_use(db, err, errn)) { dbt_exercises_free(ex, n); return NULL; }
     static const char* const NAMES[4] = { "#", "Exercise", "Result", "Detail" };
     QueryResult* out = new_result(4, NAMES, NULL);
     int cap = 0, ok_n = 0, graded = n;   // senza query attesa l'esercizio non conta nel voto
     for (int i = 0; out && i < n; i++) {
-        Exercise* x = &ex[i];
-        char num[16], detail[400], ans_err[340];
-        const char* verdict = "wrong";
+        char num[16], detail[400];
         snprintf(num, sizeof(num), "%d", i + 1);
-        detail[0] = '\0';
-        char* a = x->answer;
-        a[trim_end(a, a + strlen(a)) - a] = '\0';
-        if (!expect_digest(x, ans_err, sizeof(ans_err))) {
-            verdict = "not graded";
-            graded--;
-            snprintf(detail, sizeof(detail), "%s", ans_err);
-        } else if (!has_code(a)) {
-            verdict = "missing";
-            snprintf(detail, sizeof(detail), "%s", "No query written under the exercise");
-        } else if (!db_statement_is_read(a)) {
-            verdict = "error";
-            snprintf(detail, sizeof(detail), "%s", "Only one SELECT is graded: no changes to the data");
-        } else {
-            QueryResult* r = dbt_exec(a);
-            unsigned long long h = 0;
-            if (!r || !r->success) {
-                verdict = "error";
-                snprintf(detail, sizeof(detail), "%.390s", r ? r->error : "Out of memory");
-            } else if (!result_digest(r, x->ordered, &h)) {
-                verdict = "error";
-                snprintf(detail, sizeof(detail), "%s", "Out of memory");
-            } else if (h == x->hash && r->num_rows == x->rows && r->num_cols == x->cols) {
-                verdict = "correct";
-                ok_n++;
-            } else if (r->num_cols != x->cols) {
-                snprintf(detail, sizeof(detail), "%d columns expected, %d returned", x->cols, r->num_cols);
-            } else if (r->num_rows != x->rows) {
-                snprintf(detail, sizeof(detail), "%d rows expected, %d returned", x->rows, r->num_rows);
-            } else {
-                snprintf(detail, sizeof(detail), "%s", x->ordered ? "Same number of rows, different values or order"
-                                                                  : "Same number of rows, different values");
-            }
-            db_result_free(r);
-        }
-        const char* v[4] = { num, x->title, verdict, detail };
+        DbtVerdict vd = dbt_check_one(&ex[i], "", ex[i].answer, NULL, NULL, detail, sizeof(detail));
+        if (vd == DBT_NOT_GRADED) graded--;
+        else if (vd == DBT_CORRECT) ok_n++;
+        const char* v[4] = { num, ex[i].title, dbt_verdict_name(vd), detail };
         if (!add_row(out, &cap, v, NULL)) { db_result_free(out); out = NULL; }
     }
     if (out) {
@@ -443,25 +455,25 @@ QueryResult* dbt_grade(const char* script, int* correct, int* total, char* err, 
     if (!out) snprintf(err, errn, "%s", "Out of memory");
     *correct = ok_n;
     *total = graded;
-    exercises_free(ex, n);
+    dbt_exercises_free(ex, n);
     return out;
 }
 
 char* dbt_seal(const char* script, char* err, size_t errn) {
     char db[80];
     int n = 0;
-    Exercise* ex = exercises_parse(script, &n, db, sizeof(db), err, errn);
+    DbtExercise* ex = dbt_exercises_parse(script, &n, db, sizeof(db), err, errn);
     if (!ex) return NULL;
-    if (!use_db(db, err, errn)) { exercises_free(ex, n); return NULL; }
+    if (!dbt_use(db, err, errn)) { dbt_exercises_free(ex, n); return NULL; }
     size_t cap = strlen(script) + (size_t)n * 64 + 1, k = 0;
     char* out = malloc(cap);
     const char* p = script;
     for (int i = 0; out && i < n; i++) {
-        Exercise* x = &ex[i];
+        DbtExercise* x = &ex[i];
         char e2[340];
         if (!x->expect && !x->sealed) continue;   // esercizio libero: resta com'è, non entra nel voto
-        if (!expect_digest(x, e2, sizeof(e2))) {
-            snprintf(err, errn, "Exercise %d: %s", i + 1, e2);
+        if (!expect_digest(x, NULL, e2, sizeof(e2))) {
+            snprintf(err, errn, tr("Exercise %d: %s"), i + 1, e2);
             free(out);
             out = NULL;
             break;
@@ -484,7 +496,7 @@ char* dbt_seal(const char* script, char* err, size_t errn) {
         size_t rest = strlen(p);
         memcpy(out + k, p, rest + 1);
     } else if (!err[0]) snprintf(err, errn, "%s", "Out of memory");
-    exercises_free(ex, n);
+    dbt_exercises_free(ex, n);
     return out;
 }
 

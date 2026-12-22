@@ -165,6 +165,8 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
       sbagliato, da fare). A destra il testo, l'editor della risposta e *Verifica*, con il proprio risultato
       accanto a quello atteso. *Spiega passo passo* (`dbt_plan_steps`) e *Chiedi all'assistente* stanno sulla
       risposta. L'avanzamento si salva per corso nella cartella dei dati.
+      Fatto: la pagina (terza scheda dell'editor), il menu Learn (Alt+L), Check, Explain e Ask sulla risposta, la
+      risposta che torna nell'editor (`textbox_sync_typed`). Manca: l'avanzamento salvato.
 - [ ] **IM2. Correzione che spiega.** Invece della sola impronta, si confrontano i risultati e si mostrano le
       righe mancanti e quelle in più (le prime 20). Si dicono anche le colonne mancanti o con il nome diverso, e
       l'ordine sbagliato solo se l'atteso ha `ORDER BY`. Un suggerimento (`-- @hint`) compare dopo il secondo

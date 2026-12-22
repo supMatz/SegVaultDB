@@ -13,6 +13,7 @@
 #include "../app/csv_import.h"
 #include "table_designer.h"
 #include "schema_view.h"
+#include "learn_view.h"
 #include "../app/schema_model.h"
 #include "../app/db_tools.h"
 #include "../app/remote_db.h"
@@ -155,6 +156,12 @@ void refresh_tree(AppWindow* app);
 extern bool g_next_run_import;          // il prossimo run_text viene da un file (dump / script);
 void finish_run(AppWindow* app);
 bool busy_guard(AppWindow* app);
+void set_page(AppWindow* app, int page);
+bool design_db(AppWindow* app, char* db, size_t n);
+// IM1, window_learn.c: la pagina degli esercizi (il corso e' il testo dell'editor)
+void learn_page_sync(AppWindow* app);
+void learn_page_draw(AppWindow* app);
+bool learn_page_event(AppWindow* app, sEvent* evt);
 void update_start(AppWindow* app, bool apply);   // U9, window_exec.c
 bool update_tick(AppWindow* app);
 bool use_database(AppWindow* app, const char* db);

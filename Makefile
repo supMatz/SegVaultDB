@@ -58,6 +58,7 @@ WIDGET_SRCS = \
 	src/widgets/table_designer.c \
 	src/app/schema_model.c \
 	src/widgets/schema_view.c \
+	src/widgets/learn_view.c \
 	src/app/db_tools.c \
 	src/app/sites.c \
 	src/app/devtools.c \
@@ -81,6 +82,7 @@ WIDGET_SRCS = \
 	src/widgets/window_panels.c \
 	src/widgets/window_find.c \
 	src/widgets/window_draw.c \
+	src/widgets/window_learn.c \
 	src/widgets/window_history.c
 
 # ── server HTTP/JSON (usato anche dalla GUI, modalità "API server") ──
@@ -308,7 +310,7 @@ test_sites: $(TEST_SITES_SRCS) src/app/sites.h libsegvault.a
 test_devtools: tests/test_devtools.c src/app/devtools.c src/app/assistant.c src/app/devtools.h src/app/assistant.h src/app/sites.c src/app/sites.h src/server/json.c src/server/procs.c libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_devtools tests/test_devtools.c src/app/devtools.c src/app/assistant.c src/app/sites.c src/server/json.c src/server/procs.c libsegvault.a -lm -pthread
 
-TEST_TOOLS_SRCS = tests/test_db_tools.c src/app/db_tools.c $(ENGINE_SRCS)
+TEST_TOOLS_SRCS = tests/test_db_tools.c src/app/db_tools.c src/app/i18n.c $(ENGINE_SRCS)
 
 # ricerca in tutto il database e panoramica delle tabelle
 test_db_tools: $(TEST_TOOLS_SRCS) src/app/db_tools.h libsegvault.a
