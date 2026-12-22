@@ -20,8 +20,9 @@ CC       = gcc
 CFLAGS   = -std=c11 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -D_FORTIFY_SOURCE=2 -Wall -Wextra -Wno-unused-parameter \
            -Wshadow -Wformat=2 -Wno-format-nonliteral -Wstrict-prototypes -g -O2
 # solo per gli eseguibili Linux (MinGW non li supporta tutti): canary sullo stack, PIE, RELRO completo,
-# e una sezione per funzione così il linker scarta il codice mai usato (su MinGW gonfierebbe i .exe)
-HARDEN_CFLAGS  = -fstack-protector-strong -fPIE -ffunction-sections -fdata-sections
+# e una sezione per funzione così il linker scarta il codice mai usato (su MinGW gonfierebbe i .exe);
+# niente tabelle di unwind (O1: -270 KB, il C qui non le usa: né eccezioni né pthread_cancel né backtrace)
+HARDEN_CFLAGS  = -fstack-protector-strong -fPIE -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fno-unwind-tables
 HARDEN_LDFLAGS = -pie -Wl,-z,relro,-z,now -Wl,--gc-sections
 ifeq ($(shell uname -s 2>/dev/null), Darwin)
     HARDEN_LDFLAGS =                 # il linker di macOS non ha -z relro / now (PIE è già il default)

@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- Eseguibili Linux più piccoli (O1): senza tabelle di unwind, che il codice non usa; GUI da 4,33 a 4,08 MiB, segvault-server da 2,49 a 2,31 MiB.
 - Chat: la larghezza scelta trascinando il bordo resta dopo il riavvio (`chat_width` in settings.ini, anche nelle Impostazioni → Assistente).
 - Test: il markdown della chat (`chat_md`) ha un file e un test propri (`test_chat_md`): altezza misurata uguale a quella disegnata, codice lungo a capo senza spezzare i caratteri UTF-8, titoli, elenchi, blocchi non chiusi.
 - ROLLBACK: il conteggio delle righe dopo l'annullamento cerca ogni tabella nel catalogo una volta sola, non a ogni riga (rollback circa +2%).
