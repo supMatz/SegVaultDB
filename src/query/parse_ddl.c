@@ -327,7 +327,7 @@ bool parse_type_spec(ParserState* ps, ColumnDef* cd) {
         { "decimal", "DECIMAL" }, { "numeric", "DECIMAL" }, { "dec", "DECIMAL" }, { "fixed", "DECIMAL" },
         { "char", "CHAR" }, { "character", "CHAR" }, { "nchar", "CHAR" },
         { "varchar", "VARCHAR" }, { "nvarchar", "VARCHAR" }, { "varchar2", "VARCHAR" }, { "time", "VARCHAR" },
-        { "text", "TEXT" }, { "tinytext", "TEXT" }, { "mediumtext", "TEXT" }, { "longtext", "TEXT" }, { "json", "TEXT" },
+        { "text", "TEXT" }, { "tinytext", "TEXT" }, { "mediumtext", "TEXT" }, { "longtext", "TEXT" }, { "json", "TEXT" }, { "vector", "TEXT" },
         { "enum", "VARCHAR" }, { "set", "TEXT" }, { "clob", "TEXT" }, { "string", "TEXT" },
         { "blob", "BLOB" }, { "tinyblob", "BLOB" }, { "mediumblob", "BLOB" }, { "longblob", "BLOB" }, { "binary", "BLOB" },
         { "varbinary", "BLOB" }, { "bytea", "BLOB" }, { "geometry", "BLOB" }, { "point", "BLOB" }, { "linestring", "BLOB" },

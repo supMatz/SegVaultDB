@@ -105,6 +105,11 @@ static char* create_statement(Catalog* cat, const char* db, const char* table, b
             for (; c->sqltype[k]; k++) type[k] = (char)toupper((unsigned char)c->sqltype[k]);
             type[k] = '\0';
         } else if (numeric && !strncasecmp(c->sqltype, "serial", 6)) snprintf(type, sizeof(type), "BIGINT UNSIGNED");
+        else if (vec_column_dim(c)) {   // MO4: VECTOR(N) resta VECTOR(N) in SHOW CREATE e nel dump
+            size_t k = 0;
+            for (; c->sqltype[k] && k + 1 < sizeof(type); k++) type[k] = (char)toupper((unsigned char)c->sqltype[k]);
+            type[k] = '\0';
+        }
         if (my) {
             if (c->type == SV_TYPE_BOOL) snprintf(type, sizeof(type), "tinyint(1)");
             for (char* q = type; *q; q++) *q = (char)tolower((unsigned char)*q);

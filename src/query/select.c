@@ -833,6 +833,12 @@ static bool topg_compact(Source* S, TopGate* g) {
     return true;
 }
 
+// scan_rows fallita: l'errore di un'espressione (ORDER BY ... LIMIT la calcola leggendo), altrimenti la memoria
+static void scan_fail(SelectPlan* p, const EvalCtx* ec, const Source* S) {
+    if (ec->err[0]) sv_strlcpy(p->err, sizeof(p->err), ec->err);
+    else snprintf(p->err, sizeof(p->err), "Out of memory while reading '%.64s'", S->table);
+}
+
 static bool scan_rows(SelectPlan* p, int s, HeapScan* scan, long scan_max, EvalCtx* ec, Tuple** cur, int* cap, bool* ended,
                       long top_need) {
     Source* S = &p->src[s];
@@ -1176,7 +1182,7 @@ static bool plan_load(SelectPlan* p) {
             bool ok = scan_rows(p, s, S->bscan, p->batch, &ec, cur, &cap, &ended, 0);
             S->bmore = ok && !ended;
             if (!S->bmore) { heap_scan_close(S->bscan); free(S->bhf); S->bscan = NULL; S->bhf = NULL; }
-            if (!ok) { snprintf(p->err, sizeof(p->err), "Out of memory while reading '%.64s'", S->table); return false; }
+            if (!ok) { scan_fail(p, &ec, S); return false; }
             cur[s] = NULL;
         } else {
             S->loaded = true;
@@ -1400,7 +1406,7 @@ static bool plan_load(SelectPlan* p) {
                     S->bmore = true;
                     hf = NULL;
                 } else if (scan) heap_scan_close(scan);
-                if (!ok) { free(hf); snprintf(p->err, sizeof(p->err), "Out of memory while reading '%.64s'", S->table); return false; }
+                if (!ok) { free(hf); scan_fail(p, &ec, S); return false; }
             }
             free(hf);
             cur[s] = NULL;

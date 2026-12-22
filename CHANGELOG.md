@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Nuovo: il tipo `VECTOR(N)` per gli embedding (RAG, ricerca semantica), come in MySQL 9 e MariaDB 11.7. Il valore è
+  il testo `[1,2.5,-3]` con al più N numeri; `STRING_TO_VECTOR`, `VECTOR_TO_STRING`, `VECTOR_DIM`,
+  `DISTANCE(a, b, 'COSINE'|'EUCLIDEAN'|'DOT')`, `VEC_DISTANCE_EUCLIDEAN` e `VEC_DISTANCE_COSINE`. I vicini si trovano
+  con `ORDER BY VEC_DISTANCE_COSINE(v, '[...]') LIMIT k`, leggendo tutta la tabella: non c'è un indice vettoriale.
+- Correzione: un errore in un'espressione di `ORDER BY ... LIMIT` (per esempio `EXP` fuori scala) si mostrava come
+  "Out of memory while reading"; ora si vede l'errore vero.
 - Prestazioni: `LOAD DATA` più veloce di circa il 23% (300 000 righe con un indice: da ~690 a ~530 ms, alla pari
   con l'import CSV di SQLite). Il controllo di DATE, DATETIME e DECIMAL non usa più sscanf e pow.
 - Correzione: `->` e `->>` si salvavano staccati (`doc - >> '$.name'`) nel testo di indici funzionali, colonne

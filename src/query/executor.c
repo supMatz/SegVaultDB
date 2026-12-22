@@ -753,6 +753,12 @@ const char* check_value(const Column* c, const char* v, char* msg, size_t n) {
             snprintf(msg, n, "Column '%s' expects a date-time YYYY-MM-DD HH:MM:SS, got '%.40s'", c->name, v);
             return msg;
         }
+        case SV_TYPE_TEXT: {
+            int dim = vec_column_dim(c), got = dim ? vec_parse(p, NULL, 0) : 0;   // MO4: VECTOR(N), al più N numeri
+            if (got < 0) { snprintf(msg, n, "Column '%s' expects a vector like [1,2,3], got '%.40s'", c->name, v); return msg; }
+            if (got > dim) { snprintf(msg, n, "Column '%s' holds vectors of at most %d dimensions, got %d", c->name, dim, got); return msg; }
+            return NULL;
+        }
         default:
             return NULL;
     }
@@ -910,6 +916,9 @@ static const FuncDef FUNCS[] = {
     { "GET_FORMAT", 2, 2 }, { "NAME_CONST", 2, 2 }, { "COERCIBILITY", 1, 1 }, { "VALIDATE_PASSWORD_STRENGTH", 1, 1 },
     { "PASSWORD", 1, 1 }, { "LOAD_FILE", 1, 1 }, { "JSON_VALUE", 2, 2 }, { "JSON_OVERLAPS", 2, 2 },
     { "RANDOM_BYTES", 1, 1 }, { "BENCHMARK", 2, 2 },
+    { "STRING_TO_VECTOR", 1, 1 }, { "TO_VECTOR", 1, 1 }, { "VEC_FROMTEXT", 1, 1 }, { "VECTOR_TO_STRING", 1, 1 },
+    { "FROM_VECTOR", 1, 1 }, { "VEC_TOTEXT", 1, 1 }, { "VECTOR_DIM", 1, 1 }, { "DISTANCE", 3, 3 }, { "VECTOR_DISTANCE", 3, 3 },
+    { "VEC_DISTANCE_EUCLIDEAN", 2, 2 }, { "VEC_DISTANCE_COSINE", 2, 2 },
 };
 
 static const FuncDef* find_func(const char* name) {

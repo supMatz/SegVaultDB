@@ -2782,6 +2782,30 @@ int main(void) {
     t("SHOW CREATE TABLE calcv", "calcv|CREATE TABLE `calcv` (\n  `a` int,\n  `v` int GENERATED ALWAYS AS (a + 1) VIRTUAL,\n"
       "  `w` int GENERATED ALWAYS AS (a * 2) VIRTUAL,\n  `s` int GENERATED ALWAYS AS (a - 1) STORED,\n  `p` int GENERATED ALWAYS AS (a) STORED,\n  KEY `calcv_v` (`v`)\n"
       ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
+    // MO4: VECTOR(N) per gli embedding (testo [n,...], al più N numeri) e le distanze per la ricerca dei vicini
+    t("CREATE TABLE emb (id INT PRIMARY KEY, v VECTOR(3), nome VARCHAR(10))", "OK:0");
+    t("INSERT INTO emb VALUES (1,'[1,0,0]','a'),(2,'[0,1,0]','b'),(3,'[0,0,1]','c'),(4,'[0.9, 0.1, 0]','d'),(5,NULL,'e')", "OK:5");
+    t("INSERT INTO emb VALUES (6,'[1,2,3,4]','x')", "ERR:Column 'v' holds vectors of at most 3 dimensions, got 4");
+    t("INSERT INTO emb VALUES (6,'ciao','x')", "ERR:Column 'v' expects a vector like [1,2,3], got 'ciao'");
+    t("INSERT INTO emb VALUES (6,'[1,2]','x')", "OK:1");
+    t("UPDATE emb SET v='[1,1,1,1]' WHERE id=6", "ERR:at most 3 dimensions, got 4");
+    t("UPDATE emb SET v=STRING_TO_VECTOR('[2,2,2]') WHERE id=6", "OK:1");
+    t("SELECT id FROM emb ORDER BY VEC_DISTANCE_COSINE(v, '[1,0,0]') LIMIT 2", "5;1");   // NULL prima, come MySQL
+    t("SELECT id, ROUND(VEC_DISTANCE_EUCLIDEAN(v, '[1,0,0]'), 4) FROM emb WHERE v IS NOT NULL ORDER BY 2, id LIMIT 3", "1|0;4|0.1414;2|1.4142");
+    t("SELECT id FROM emb WHERE v IS NOT NULL ORDER BY DISTANCE(v, '[0,0,1]', 'DOT') DESC, id LIMIT 2", "6;3");
+    t("SELECT VECTOR_TO_STRING(v) FROM emb WHERE id=4", "[9.00000e-01,1.00000e-01,0.00000e+00]");
+    t("SELECT VECTOR_DIM(v), VECTOR_DIM(NULL) FROM emb WHERE id=6", "3|NULL");
+    t("SELECT DISTANCE('[1,2]','[3,4]','DOT'), ROUND(DISTANCE('[1,2]','[3,4]','EUCLIDEAN'),4), ROUND(DISTANCE('[1,2]','[3,4]','COSINE'),5)", "11|2.8284|0.01613");
+    t("SELECT VEC_DISTANCE_COSINE('[0,0]','[1,1]'), STRING_TO_VECTOR('[]'), VEC_TOTEXT('[0.1, 0.2]')", "NULL|[]|[0.1,0.2]");
+    t("SELECT DISTANCE('[1,2]','[1,2,3]','DOT')", "ERR:Vector dimensions differ: 2 and 3");
+    t("SELECT DISTANCE('[1,2]','[1,2]','MANHATTAN')", "ERR:unknown metric 'MANHATTAN'");
+    t("SELECT VECTOR_DIM('[1,x]')", "ERR:Data cannot be converted to a valid vector");
+    t("SELECT id FROM emb ORDER BY VEC_DISTANCE_COSINE(v, '[1,0]') LIMIT 1", "ERR:Vector dimensions differ: 3 and 2");
+    t("SELECT id FROM emb ORDER BY EXP(id*1000) LIMIT 1", "ERR:DOUBLE value is out of range in 'exp'");   // prima diceva Out of memory
+    t("SHOW CREATE TABLE emb", "emb|CREATE TABLE `emb` (\n  `id` int NOT NULL,\n  `v` vector(3),\n  `nome` varchar(10),\n  PRIMARY KEY (`id`)\n"
+      ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
+    t("SELECT DATA_TYPE, COLUMN_TYPE FROM information_schema.columns WHERE table_name='emb' AND column_name='v'", "vector|vector(3)");
+    t("DROP TABLE emb", "OK:0");
     // LATERAL, APPLY, GENERATE_SERIES, JSON_TABLE
     t("CREATE TABLE lrep (id INT PRIMARY KEY, nome VARCHAR(10))", "OK:0");
     t("INSERT INTO lrep VALUES (1,'IT'),(2,'HR'),(3,'Vuoto')", "OK:3");
