@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Primi corsi nella pagina Learn (IM5): `examples/02_query_bd1.sql` (36 esercizi di query),
+  `03_vincoli.sql` (6 esercizi su vincoli, azioni referenziali e `DEFAULT`, corretti su una copia) e
+  `05_bd2_transazioni_trigger.sql` (3 esercizi su transazioni, `SAVEPOINT` e trigger) sono nel formato a
+  marcatori; `test_examples` sigilla ogni corso e corregge ogni soluzione.
 - Compiti sigillati più robusti (IM4): il sigillo scrive prima del primo esercizio una riga
   `-- @data <impronta> <tabella>` per ogni tabella del database (tutte: un elenco parziale suggerirebbe la
   soluzione; risigillare le rimpiazza). Se la risposta è sbagliata e una tabella è cambiata o manca (una

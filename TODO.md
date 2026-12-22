@@ -168,7 +168,7 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
       Fatto: la pagina (terza scheda dell'editor), il menu Learn (Alt+L), Check, Explain e Ask sulla risposta, la
       risposta che torna nell'editor (`textbox_sync_typed`), l'avanzamento in `learn_<corso>.txt` nella cartella
       dei dati (`dbt_progress_save`/`dbt_progress_load`, torna solo se la risposta è la stessa). Limite: la chiave
-      del corso sono i titoli, aggiungere un esercizio fa ripartire il corso; con IM5 si lega a `-- @course`.
+      del corso sono i titoli, aggiungere un esercizio fa ripartire il corso; una chiave stabile servirà se i corsi cambiano mentre li si fa.
 - [x] **IM2. Correzione che spiega.** Invece della sola impronta, si confrontano i risultati e si mostrano le
       righe mancanti e quelle in più (le prime 20). Si dicono anche le colonne mancanti o con il nome diverso, e
       l'ordine sbagliato solo se l'atteso ha `ORDER BY`. Un suggerimento (`-- @hint`) compare dopo il secondo
@@ -177,7 +177,7 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
       butta, e si corregge con una query sullo stato finale (`-- @check SELECT …`).
 - [x] **IM4. Compiti sigillati più robusti.** Il sigillo salva anche un'impronta dei dati di partenza: se i dati
       dello studente sono diversi, l'esito dice "dati diversi da quelli del compito" e non "sbagliato".
-- [ ] **IM5. Primo corso.** Si portano i 36 esercizi di `examples/02_query_bd1.sql` ai marcatori, poi quelli su
+- [x] **IM5. Primo corso.** Si portano i 36 esercizi di `examples/02_query_bd1.sql` ai marcatori, poi quelli su
       vincoli (`03_vincoli.sql`) e transazioni (`05_bd2_transazioni_trigger.sql`). Il formato resta lo script di
       oggi, senza un formato nuovo.
 - [ ] **IM6. Test.** `test_db_tools` copre le righe mancanti e in più, i suggerimenti, la copia che si butta, il

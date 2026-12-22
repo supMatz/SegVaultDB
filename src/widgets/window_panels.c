@@ -304,7 +304,7 @@ static const char* const SQL_LINES[] = {
     "#Inside the engine",
     "EXPLAIN SELECT ...  plan with estimated rows;  EXPLAIN ANALYZE SELECT ...  also the actual rows and times",
     "SHOW STATUS  buffer pool hits / misses / CLOCK evictions, log size;  SHOW TRIGGERS",
-    "Exercises for Databases 1 and 2: the examples/ folder (01_universita.sql ... 05_bd2_transazioni_trigger.sql)",
+    "Exercises for Databases 1 and 2: the examples/ folder (01_universita.sql ... 05_bd2_transazioni_trigger.sql); 02, 03 and 05 also open as Learn pages (Alt+L)",
     "Sample databases (university, online shop, film rental): Help > Sample database",
 };
 

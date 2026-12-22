@@ -2,7 +2,11 @@
 --  Basi di Dati 2 — transazioni e basi di dati attive (trigger)
 --  Esegui le istruzioni una alla volta con Ctrl+Enter e guarda i
 --  risultati; quelle marcate "errore atteso" vengono rifiutate.
+--  Poi apri la pagina Learn (Alt+L): gli esercizi in fondo cambiano i
+--  dati su una copia del database "banca", che poi si butta, e Check
+--  confronta lo stato finale con la query "-- @check".
 -- ═══════════════════════════════════════════════════════════════════
+-- @database banca
 
 DROP DATABASE IF EXISTS banca;
 CREATE DATABASE banca;
@@ -113,3 +117,20 @@ DELETE FROM movimento;
 SELECT operazioni FROM contatore;
 
 DROP TRIGGER conta_cancellazioni;
+
+-- @exercise In una transazione sposta 200 dal conto di Anna (1) a quello di Carla (3)
+-- @check SELECT numero, saldo FROM conto ORDER BY numero;
+-- @expect BEGIN; UPDATE conto SET saldo = saldo - 200 WHERE numero = 1;
+-- @expect UPDATE conto SET saldo = saldo + 200 WHERE numero = 3; COMMIT;
+-- @hint Le due UPDATE vanno fra BEGIN e COMMIT: senza COMMIT la transazione si annulla
+
+-- @exercise In una transazione versa 50 a Bruno (2), fai un SAVEPOINT, togli 1000 a tutti, torna al SAVEPOINT e conferma
+-- @check SELECT numero, saldo FROM conto ORDER BY numero;
+-- @expect BEGIN; UPDATE conto SET saldo = saldo + 50 WHERE numero = 2; SAVEPOINT versato;
+-- @expect UPDATE conto SET saldo = saldo - 1000 WHERE saldo >= 1000; ROLLBACK TO versato; COMMIT;
+
+-- @exercise Registra un prelievo di 30 sul conto 2 senza causale: i trigger scrivono causale, saldo e storico
+-- @check SELECT m.conto, m.importo, m.causale, c.saldo,
+-- @check (SELECT COUNT(*) FROM storico_saldo WHERE conto = 2) AS storico_2
+-- @check FROM movimento m JOIN conto c ON c.numero = m.conto;
+-- @expect INSERT INTO movimento (conto, importo) VALUES (2, -30);

@@ -2259,6 +2259,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
         "--\n"
         "-- Exercises for Databases 1 and 2 (in Italian) are in the examples/ folder:\n"
         "-- open examples/01_universita.sql with Ctrl+O and run it with F5, then 02 ... 05.\n"
+        "-- 02, 03 and 05 are also exercise pages: open them and press Alt+L (Learn).\n"
         "-- Help > Sample database loads a ready-made university, online shop or film rental.\n"
         "\n"
         "CREATE DATABASE demo;\n"

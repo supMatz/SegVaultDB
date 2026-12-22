@@ -219,7 +219,8 @@ BTREE_TEST_SRCS = tests/test_btree.c src/index/bptree.c src/storage/buffer_pool.
 
 SQL_TEST_SRCS = tests/test_sql.c $(ENGINE_SRCS)
 
-EXAMPLES_TEST_SRCS = tests/test_examples.c src/app/sql_text.c $(ENGINE_SRCS)
+EXAMPLES_TEST_SRCS = tests/test_examples.c src/app/sql_text.c src/app/db_tools.c src/app/i18n.c src/app/sql_dump.c \
+	src/app/sql_import.c src/app/mysql_import.c src/app/gunzip.c src/app/grid_edit.c $(ENGINE_SRCS)
 
 test: test_engine test_btree test_sites test_devtools test_migrate test_i18n test_sql test_mysql test_examples test_server test_web test_mail test_redis test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_schema_view test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_binlog_rows test_export test_durability test_h2 test_decimal test_platform test_strbuf segvault-server
 	./test_btree
@@ -476,7 +477,7 @@ test_php: $(TEST_PHP_SRCS) src/server/server.h src/server/fastcgi.h src/server/j
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_php $(filter-out $(ENGINE_SRCS),$(TEST_PHP_SRCS)) libsegvault.a -lm -pthread -ldl
 
 # gli script di examples/ eseguiti come nell'editor
-test_examples: $(EXAMPLES_TEST_SRCS) $(wildcard examples/*.sql) libsegvault.a
+test_examples: $(EXAMPLES_TEST_SRCS) src/app/db_tools.h $(wildcard examples/*.sql) libsegvault.a
 	$(CC) $(CFLAGS) -I. $(INCLUDES) -o test_examples $(filter-out $(ENGINE_SRCS),$(EXAMPLES_TEST_SRCS)) libsegvault.a -lm -pthread
 
 # compatibilità con il dialetto di MySQL (applicazioni PHP: WordPress, Laravel, ...)

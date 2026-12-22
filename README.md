@@ -438,7 +438,9 @@ Designer restano sul motore locale.
   che poi si butta, quindi i dati veri non cambiano. Nella risposta non sono ammessi altri database, la
   creazione di database o utenti, `GRANT` e `SET` di variabili di sistema. Un compito sigillato tiene
   anche l'impronta di ogni tabella: se i dati non sono più quelli del compito, una risposta sbagliata ha
-  l'esito *dati diversi* (nel voto non è corretta) invece di *sbagliata*;
+  l'esito *dati diversi* (nel voto non è corretta) invece di *sbagliata*. I corsi `examples/02_query_bd1.sql`
+  (36 query), `03_vincoli.sql` (vincoli e azioni referenziali) e `05_bd2_transazioni_trigger.sql`
+  (transazioni e trigger) sono già in questo formato: dopo `01_universita.sql` si aprono con `Alt+L`;
 - *Explain step by step*: con il cursore su una `SELECT`, mostra il suo piano in ordine di esecuzione, una
   riga per passo (lettura della tabella, uso di un indice o del B+tree, filtro, join con tabella hash,
   ordinamento, …) con una frase semplice su cosa succede, le righe stimate e quelle contate davvero

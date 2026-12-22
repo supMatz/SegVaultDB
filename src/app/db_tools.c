@@ -651,7 +651,7 @@ const char* dbt_verdict_name(DbtVerdict v) {
 
 // ── avanzamento della pagina Learn (IM1) ────────────────────────
 
-// shortcut: la chiave sono i titoli, aggiungere un esercizio fa ripartire il corso; legarla a "-- @course" con IM5
+// shortcut: la chiave sono i titoli, aggiungere un esercizio fa ripartire il corso; una chiave stabile se i corsi cambiano mentre li si fa
 unsigned long long dbt_course_key(const DbtExercise* ex, int n) {
     unsigned long long h = FNV0;
     for (int i = 0; i < n; i++) h = fnv(h, ex[i].title, strlen(ex[i].title) + 1);   // lo \0 separa i titoli
