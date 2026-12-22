@@ -26,7 +26,7 @@ static bool append_literal(JsonBuf* o, const JsonVal* v, char* err, size_t errsz
         case JSON_STRING:
             jb_lit(o, "'");
             for (size_t i = 0; i < v->len; i++) {            // "\u0000": il byte 0 vero, in forma interna (binesc.h)
-                char e2[2];
+                char e2[2] = {0};
                 if (v->str[i] == '\'') jb_lit(o, "''");
                 else if (v->str[i] == '\\') jb_lit(o, "\\\\");
                 else if (v->str[i] == '\0' || (unsigned char)v->str[i] == SV_BIN_ESC) jb_raw(o, e2, sv_bin_put((uint8_t)v->str[i], e2));
