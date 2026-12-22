@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- Test: il markdown della chat (`chat_md`) ha un file e un test propri (`test_chat_md`): altezza misurata uguale a quella disegnata, codice lungo a capo senza spezzare i caratteri UTF-8, titoli, elenchi, blocchi non chiusi.
 - ROLLBACK: il conteggio delle righe dopo l'annullamento cerca ogni tabella nel catalogo una volta sola, non a ogni riga (rollback circa +2%).
 - SELECT su intervalli più veloci (B8): in una SELECT semplice su una sola tabella i testi delle colonne non si copiano una seconda volta; range_scan da circa 7,1–7,9 a 8,1 milioni di righe/s.
 - Prima ricerca dopo l'avvio più veloce (B6): all'apertura entra in cache la radice di ogni indice su disco (al massimo 64); cold_lookup da circa 90,6 K a 95–99 K ricerche/s (SQLite 89–95 K), cold_start invariato.

@@ -52,8 +52,10 @@ Obiettivo: ognuno ≥ 1,0× senza peggiorare gli altri; ogni voce chiusa con la 
 
 ## 2. Test
 
-- [ ] **T1. `chat_md` provato da solo**: titoli, elenchi, blocchi di codice lunghi a capo, UTF-8, testo vuoto,
+- [x] **T1. `chat_md` provato da solo**: titoli, elenchi, blocchi di codice lunghi a capo, UTF-8, testo vuoto,
       altezza uguale fra conteggio e disegno.
+      Fatto: `chat_md` sta in `src/widgets/chat_md.c`; `tests/test_chat_md.c` (124 controlli, falliscono se si toglie
+      il controllo UTF-8 o se misura e disegno divergono).
 - [ ] **T2. Chat dell'assistente vista a schermo**: trascinamento del bordo, puntini, fumetti; servono Xvfb o una
       prova con il backend finto che legge i pixel.
 - [ ] **T3. Larghezza della chat salvata** in `settings.ini` e ripresa all'avvio, con un test.

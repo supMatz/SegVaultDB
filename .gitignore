@@ -59,6 +59,7 @@ test_schema_model
 test_schema_model_asan
 test_schema_view
 test_learn_view
+test_chat_md
 test_settings
 test_db_tools
 test_sites
