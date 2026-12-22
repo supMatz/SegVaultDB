@@ -1895,6 +1895,12 @@ static struct GroupAggs* join_gaggs(SelectPlan* p) {
     for (int j = 0; j < gg->nagg; j++) gg->agg[j]->agg_slot = (int16_t)(j + 1);
     return gg;
 }
+// SELECT DISTINCT di un join calcolabile nel pozzo: niente raggruppamenti, espressioni d'output pure
+bool join_distinct_ok(SelectPlan* p) {
+    if (p->grouped) return false;
+    for (int j = 0; j < p->nout; j++) if (!expr_pure_row(p->out[j].e, p->sel, p->nout, 0)) return false;
+    return true;
+}
 bool join_gaggs_ok(SelectPlan* p) {
     struct GroupAggs* g = join_gaggs(p);
     if (!g) return false;
@@ -2029,12 +2035,12 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         bool lat = false;
         for (int s = 0; s < p->nsrc; s++) if (p->src[s].lateral) lat = true;
         if (lat) {}
-        else if (p->batch > 0 && !p->grouped) sink_mode = 5;                  // risultati in streaming: un blocco della sorgente 0
+        else if (p->batch > 0 && !p->grouped && !n->select_stmt.distinct) sink_mode = 5;   // risultati in streaming: un blocco della sorgente 0
         else if (n->select_stmt.distinct) {
             // SELECT DISTINCT senza raggruppamenti: una combinazione per riga d'output (espressioni pure: la firma si
             // ricalcola dopo e deve essere la stessa)
-            bool okd = !p->grouped && apply_order;
-            for (int j = 0; okd && j < p->nout; j++) okd = expr_pure_row(p->out[j].e, p->sel, p->nout, 0);
+            bool okd = apply_order && join_distinct_ok(p);
+            if (!okd && p->batch > 0) AFAIL("Internal error: DISTINCT over a streamed join");   // (plan_streamable l'ha già provato)
             if (okd) {
                 sink_mode = 4;
                 if (!n->select_stmt.num_order && n->select_stmt.has_limit && n->select_stmt.limit >= 0 && n->select_stmt.offset >= 0)
@@ -2086,14 +2092,18 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         memset(&ds, 0, sizeof(ds));
         ds.k.emit = distinct_emit;
         ds.ec = &ec; ds.p = p; ds.resid = &p->resid; ds.out = &st.combos; ds.need = sink_need;
+        if (p->batch > 0) ds.seen = p->jdist;                  // P10: righe uscite dai blocchi prima
         ds.sigcap = (size_t)(p->nout ? p->nout : 1) * (EV_STR_MAX + 24) + 1;
         ds.sig = sv_malloc(ds.sigcap);
         ds.row = sv_calloc((size_t)(p->nout ? p->nout : 1), sizeof(OVal));
-        const char* f = ds.sig && ds.row ? jpipe_run(p, &ec, st.frows, st.fn, &ds.k) : "Out of memory";
+        const char* f = !ds.sig || !ds.row ? "Out of memory"
+                      : p->batch > 0 ? jpipe_block(p, &ec, st.frows, st.fn, &ds.k, !p->src[0].bmore)
+                      : jpipe_run(p, &ec, st.frows, st.fn, &ds.k);
         for (int j = 0; ds.row && j < p->nout; j++) free(ds.row[j].str);
         free(ds.row);
         free(ds.sig);
-        sm_free(&ds.seen);
+        if (p->batch > 0) p->jdist = ds.seen;                  // (liberata a fine streaming o con il piano)
+        else sm_free(&ds.seen);
         if (f) AFAIL("%s", f);
         if (ec.err[0]) AFAIL("%s", ec.err);
         resid_done = true;

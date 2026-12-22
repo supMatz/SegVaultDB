@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Memoria: `SELECT DISTINCT` su un join di due tabelle legge la prima a blocchi come il `GROUP BY` (P10): le righe
+  già uscite si ricordano per firma fra un blocco e l'altro, la prima tabella non si carica più tutta in memoria.
+
 ## 2.1.1 — 2026-12-22
 
 - Correzione (dati): dopo un `ALTER TABLE` o un `TRUNCATE` seguiti da un `VACUUM` (anche quello automatico), una

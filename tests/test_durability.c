@@ -2424,6 +2424,9 @@ int main(void) {
             "SELECT s.a % 3 AS g, t.name, AVG(s.id) FROM s JOIN t ON s.a = t.k GROUP BY g, t.name ORDER BY g, t.name",
             "SELECT COUNT(*), SUM(s.id) FROM s JOIN t ON s.a = t.k",
             "SELECT COUNT(*), MAX(t.name) FROM s JOIN t ON s.a = t.k WHERE s.id < 0",
+            "SELECT DISTINCT t.name, s.id % 3 FROM s JOIN t ON s.a = t.k",                         // P10: DISTINCT fra i blocchi
+            "SELECT DISTINCT s.a % 5 AS m, t.k FROM s LEFT JOIN t ON s.a = t.k ORDER BY m, t.k",
+            "SELECT DISTINCT s.b FROM s JOIN t ON s.a = t.k WHERE s.b IS NOT NULL",
         };
         for (int bud = 0; bud < 2; bud++) {
             executor_set_join_budget(bud);
@@ -2444,7 +2447,7 @@ int main(void) {
                 bool same = mr && mr->success && mr->num_rows > 0 && sr && sr->success && sr->streamed &&
                             sr->streamed_rows == mr->num_rows && want.len == got.len && memcmp(want.buf, got.buf, want.len) == 0 &&
                             dr && dr->success && der.len == want.len && memcmp(want.buf, der.buf, want.len) == 0 && (passes > 1) == (bud == 1 && !strstr(gs[qi], "< 0"));   // (nessuna riga: una passata)
-                CHECK(same, "GROUP BY over a JOIN streamed (%d passes) matches the normal result: %s (%s)", passes, gs[qi],
+                CHECK(same, "GROUP BY / DISTINCT over a JOIN streamed (%d passes) matches the normal result: %s (%s)", passes, gs[qi],
                       sr && !sr->success ? sr->error : dr && !dr->success ? dr->error : "differs");
                 db_result_free(mr); db_result_free(sr); db_result_free(dr);
                 free(want.buf); free(got.buf); free(der.buf);

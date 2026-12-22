@@ -856,6 +856,7 @@ struct SelectPlan {
     int       jparts, jpass;              // P6: join a passate (jparts > 1): si leggono solo le righe con hash della chiave % jparts == jpass
     int       jkc[2];                     // P6: colonna della chiave del join nelle sorgenti 0 e 1
     struct JoinAgg* jagg;                 // P10: GROUP BY su un join a blocchi, gruppi tenuti fra i blocchi e le passate
+    StrMap    jdist;                      // P10: SELECT DISTINCT su un join a blocchi, firme delle righe già uscite
     // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti
     int* range_col;
     ASTExpr** range_lo;
@@ -922,6 +923,7 @@ void plan_free(SelectPlan* p);
 void join_stream_free(SelectPlan* p);
 void join_agg_free(SelectPlan* p);
 bool join_gaggs_ok(SelectPlan* p);
+bool join_distinct_ok(SelectPlan* p);
 void plan_free_void(void* p);
 int plan_join_type(const SelectPlan* p, int s);
 int plan_joined_copy(const SelectPlan* p, int s, int c, int* rk, int* rc);
