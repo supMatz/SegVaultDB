@@ -169,7 +169,7 @@ static int max_line_cols(const TextBox* tb) {
 }
 
 static int text_x0(const TextBox* tb) { return tb->base.bounds.x + tb->gutter_w + 10; }
-static int text_area_w(const TextBox* tb) { return tb->base.bounds.w - tb->gutter_w - 10 - tb->reserve_r; }
+static int text_area_w(const TextBox* tb) { return tb->base.bounds.w - tb->gutter_w - 10 - tb->reserve_r - (tb->minimap ? MINIMAP_W : 0); }
 static int content_width(TextBox* tb) {
     if (!tb->cw_valid || tb->cw_seq != tb->edit_seq) {
         tb->cw_cache = max_line_cols(tb) + 4;
@@ -1258,6 +1258,20 @@ static bool handle_key_inner(TextBox* tb, sEvent* evt) {
     }
 }
 
+// porta la riga line della minimappa al centro della vista
+static void minimap_scroll_to(TextBox* tb, int mouse_y) {
+    Rect b = tb->base.bounds;
+    int v = visible_lines(tb);
+    int line = textbox_minimap_line_at(tb, b.h - tb->reserve_b, mouse_y - b.y);
+    int s = line - v / 2, max = SV_MAX(0, tb->num_lines - v);
+    tb->scroll_y = s < 0 ? 0 : (s > max ? max : s);
+}
+static bool in_minimap(const TextBox* tb, int x, int y) {
+    Rect b = tb->base.bounds;
+    int r = b.x + b.w - tb->reserve_r;
+    return tb->minimap && x >= r - MINIMAP_W && x < r && y >= b.y && y < b.y + b.h - tb->reserve_b;
+}
+
 static bool textbox_handle_event(Widget* self, sEvent* evt) {
     TextBox* tb = (TextBox*)self;
     bool focused = self->state == WIDGET_STATE_FOCUSED;
@@ -1295,6 +1309,11 @@ static bool textbox_handle_event(Widget* self, sEvent* evt) {
             self->state = WIDGET_STATE_FOCUSED;
             reset_blink(tb);
             if (evt->mouse_button != SV_MOUSE_LEFT) return true;
+            if (in_minimap(tb, evt->mouse_x, evt->mouse_y)) {
+                tb->minimap_drag = true;
+                minimap_scroll_to(tb, evt->mouse_y);
+                return true;
+            }
 
             uint64_t now = platform_time_ms();
             if (now - tb->last_click_ms < 400 &&
@@ -1333,6 +1352,7 @@ static bool textbox_handle_event(Widget* self, sEvent* evt) {
         }
 
         case EVT_MOUSE_MOVE:
+            if (tb->minimap_drag) { minimap_scroll_to(tb, evt->mouse_y); return true; }
             if (tb->dragging) {
                 Rect b = self->bounds;
                 // auto-scroll trascinando oltre i bordi
@@ -1363,6 +1383,7 @@ static bool textbox_handle_event(Widget* self, sEvent* evt) {
             return false;
 
         case EVT_MOUSE_UP:
+            if (tb->minimap_drag) { tb->minimap_drag = false; return true; }
             if (tb->dragging) { tb->dragging = false; return true; }
             return false;
 
@@ -1507,6 +1528,7 @@ typedef struct {
     TextBox* tb;
     int x0, y, col;
     int clip_l, clip_r;
+    int mini;            // 1 = minimappa: 1 px per carattere
 } SpanCtx;
 
 static void draw_span(SpanCtx* c, int from, int to, Color color, FontStyle style) {
@@ -1514,6 +1536,15 @@ static void draw_span(SpanCtx* c, int from, int to, Color color, FontStyle style
     const char* s = c->tb->text + from;
     int n = to - from;
     int chars = count_chars(s, n);
+    if (c->mini) {  // minimappa: 1 px per carattere, riga alta 2 px, spazi vuoti
+        for (int i = 0, k = 0; i < n; k++) {
+            int len = 1; while (i + len < n && is_cont(s[i + len])) len++;
+            int px = c->x0 + c->col + k;
+            if (s[i] != ' ' && s[i] != '\t' && px < c->clip_r) platform_fill_rect(c->win, (Rect){px, c->y, 1, 2}, color);
+            i += len;
+        }
+        c->col += chars; return;
+    }
     int x = c->x0 + c->col * c->tb->char_w;
     int w = chars * c->tb->char_w;
     if (x + w >= c->clip_l && x <= c->clip_r) {
@@ -1642,6 +1673,25 @@ static int find_match(const TextBox* tb, int pos) {
         else if (tb->text[i] == want && --depth == 0) return i;
     }
     return -1;
+}
+
+static void draw_minimap(TextBox* tb, PlatformWindow* win) {
+    Rect b = tb->base.bounds;
+    int r = b.x + b.w - tb->reserve_r, x0 = r - MINIMAP_W, map_h = b.h - tb->reserve_b;
+    if (map_h <= 0) return;
+    int n = tb->num_lines, cap = SV_MAX(1, map_h / 2), first = textbox_minimap_first(tb, map_h), v = visible_lines(tb);
+    platform_set_clip(win, (Rect){x0, b.y, MINIMAP_W, map_h});
+    platform_fill_rect(win, (Rect){x0, b.y, MINIMAP_W, map_h}, TH_EDITOR_BG);
+    Rect z = { x0, b.y + (tb->scroll_y - first) * 2, MINIMAP_W, v * 2 };
+    platform_fill_rect(win, z, ui_mix(TH_EDITOR_BG, TH_TEXT, 0.08f));
+    platform_draw_rect(win, z, ui_mix(TH_EDITOR_BG, TH_TEXT, 0.25f), 1);
+    int last = SV_MIN(n, first + cap);
+    LexState st = lex_state_upto(tb, line_start(tb, first));
+    for (int l = first; l < last; l++) {
+        SpanCtx sc = { win, tb, x0 + 4, b.y + (l - first) * 2, 0, x0, r - 2, 1 };
+        st = draw_line_tokens(&sc, line_start(tb, l), line_end(tb, l), st);
+    }
+    platform_reset_clip(win);
 }
 
 static void textbox_draw(Widget* self, PlatformWindow* win) {
@@ -1791,7 +1841,7 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
         }
 
         // testo
-        SpanCtx ctx = { win, tb, x0, ty, 0, tx_l, b.x + b.w };
+        SpanCtx ctx = { win, tb, x0, ty, 0, tx_l, b.x + b.w, 0 };
         st = draw_line_tokens(&ctx, ls, le, st);
         if (le < tb->text_len && st == LX_NORMAL) { /* fine riga */ }
 
@@ -1842,6 +1892,7 @@ static void textbox_draw(Widget* self, PlatformWindow* win) {
     }
 
     platform_reset_clip(win);
+    if (tb->minimap) draw_minimap(tb, win);
 }
 
 static void textbox_destroy_fn(Widget* self) {
@@ -2027,6 +2078,16 @@ int textbox_line_of_offset(TextBox* tb, int offset) {
 }
 
 int textbox_visible_lines(TextBox* tb) { return visible_lines(tb); }
+int textbox_minimap_first(TextBox* tb, int map_h) {
+    int n = tb->num_lines, cap = SV_MAX(1, map_h / 2), v = visible_lines(tb);
+    if (n <= cap || n <= v) return 0;
+    long long f = (long long)tb->scroll_y * (n - cap) / (n - v);
+    return f < 0 ? 0 : (f > n - cap ? n - cap : (int)f);
+}
+int textbox_minimap_line_at(TextBox* tb, int map_h, int y) {
+    int l = textbox_minimap_first(tb, map_h) + (y < 0 ? 0 : y / 2);
+    return l >= tb->num_lines ? SV_MAX(0, tb->num_lines - 1) : l;
+}
 int textbox_content_width(TextBox* tb) { return content_width(tb); }
 int textbox_text_width(TextBox* tb) { return text_area_w(tb); }
 

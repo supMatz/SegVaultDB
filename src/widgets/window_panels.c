@@ -36,6 +36,7 @@ void apply_settings(AppWindow* app) {
     tb->opt_auto_close     = s->auto_close;
     tb->opt_auto_popup     = s->autocomplete == COMPLETE_AUTO;
     tb->opt_blink          = s->cursor_blink;
+    tb->minimap            = s->minimap;
     tb->opt_kw_lower       = s->keyword_case == CASE_LOWER;
     textbox_set_indent(settings_tab_size());
     g_sql_format_indent = settings_tab_size();

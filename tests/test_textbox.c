@@ -14,6 +14,7 @@
 uint64_t platform_time_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000; }
 void platform_fill_rect(PlatformWindow* w, Rect r, Color c) { (void)w; (void)r; (void)c; }
 void platform_fill_rect_rounded(PlatformWindow* w, Rect r, Color c, int rad) { (void)w; (void)r; (void)c; (void)rad; }
+void platform_draw_rect(PlatformWindow* w, Rect r, Color c, int t) { (void)w; (void)r; (void)c; (void)t; }
 bool platform_fill_polygon(PlatformWindow* w, const float* xy, int n, Color c) { (void)w; (void)xy; (void)n; (void)c; return false; }
 void platform_set_clip(PlatformWindow* w, Rect r) { (void)w; (void)r; }
 void platform_reset_clip(PlatformWindow* w) { (void)w; }
@@ -316,6 +317,45 @@ int main(void) {
         tb->reserve_b = 2 * tb->line_height;
         CHECK(textbox_visible_lines(tb) == v0 - 2, "reserve_b hides two lines: %d -> %d", v0, textbox_visible_lines(tb));
         tb->reserve_r = tb->reserve_b = 0;
+    }
+
+    // 11. minimappa: prima riga mostrata, riga sotto il mouse, clic che centra, costo di disegno
+    {
+        char* mtxt = malloc(1000 * 10 + 1); char* q = mtxt;
+        for (int i = 0; i < 1000; i++) { memcpy(q, "SELECT 1;\n", 10); q += 10; }
+        *q = '\0';
+        textbox_set_text(tb, mtxt);
+        tb->minimap = 1;
+        int n = tb->num_lines, v = textbox_visible_lines(tb);
+        tb->scroll_y = 0;
+        CHECK(textbox_minimap_first(tb, 400) == 0, "minimap_first top: %d", textbox_minimap_first(tb, 400));
+        tb->scroll_y = n - v;
+        CHECK(textbox_minimap_first(tb, 400) == n - 200, "minimap_first bottom: %d (n %d)", textbox_minimap_first(tb, 400), n);
+        tb->scroll_y = (n - v) / 2;
+        int mid = textbox_minimap_first(tb, 400);
+        CHECK(mid >= (n - 200) / 2 - 1 && mid <= (n - 200) / 2 + 1, "minimap_first middle: %d", mid);
+        tb->scroll_y = 0;
+        CHECK(textbox_minimap_line_at(tb, 400, 10) == 5, "minimap_line_at y10: %d", textbox_minimap_line_at(tb, 400, 10));
+        CHECK(textbox_minimap_line_at(tb, 400, 5000) == n - 1, "minimap_line_at past end: %d", textbox_minimap_line_at(tb, 400, 5000));
+        // clic sulla riga 500 della striscia (la striscia mostra righe 0..: first 0 con scroll 0)
+        memset(&ev, 0, sizeof ev);
+        ev.type = EVT_MOUSE_DOWN; ev.mouse_button = SV_MOUSE_LEFT;
+        ev.mouse_x = tb->base.bounds.x + tb->base.bounds.w - tb->reserve_r - MINIMAP_W / 2;
+        ev.mouse_y = tb->base.bounds.y + 150 * 2;
+        tb->last_click_ms = 0;
+        tb->base.handle_event((Widget*)tb, &ev);
+        CHECK(tb->scroll_y == 150 - v / 2 || (150 - v / 2 < 0 && tb->scroll_y == 0),
+              "minimap click centers line 150: scroll %d (v %d)", tb->scroll_y, v);
+        ev.type = EVT_MOUSE_UP; tb->base.handle_event((Widget*)tb, &ev);
+        textbox_set_text(tb, "SELECT 1;\n");
+        CHECK(textbox_minimap_first(tb, 400) == 0, "minimap_first short text");
+        textbox_set_text(tb, dump);
+        uint64_t mt0 = platform_time_ms();
+        for (int f = 0; f < 200; f++) tb->base.draw((Widget*)tb, win);
+        double mpf = ms_since(mt0) / 200;
+        CHECK(mpf < 5, "minimap on, 200 frames of %d lines: %.2f ms each", tb->num_lines, mpf);
+        tb->minimap = 0;
+        free(mtxt);
     }
 
     free(huge);

@@ -44,6 +44,7 @@ typedef struct {
     int autocomplete;
     int keyword_case;
     int cursor_blink;
+    int minimap;
     int restore_session;
     // risultati
     int row_height;

@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- Editor: minimappa a destra attivabile da Impostazioni → Editor → Minimap; clic o trascinamento per spostarsi.
 - Editor: barre di scorrimento piene, verticale e orizzontale, che compaiono solo quando il testo esce dalla vista; la barra verticale non copre più il testo.
 - Pannello server: il «+» della scheda «New site» è centrato nel cerchio (prima stava un po' più in alto); il suggerimento di «Admin pages» si apre sotto il pulsante invece di finire sotto la barra dei menu; il selettore Server | Database è un po' più alto (24 px, come i menu); il pallino delle modifiche non salvate accanto al nome del file si vede (prima compariva un quadratino).
 - Barra degli strumenti: con la finestra stretta il selettore del tema lascia spazio tra il pallino e la freccetta, che prima si toccavano.

@@ -74,6 +74,8 @@ static SettingDef DEFS[] = {
       SET_CHOICE, S(keyword_case), CASE_UPPER, 0, 0, KWCASE, N(KWCASE), NULL, 0, false },
     { "Editor", "cursor_blink", "Blinking cursor", "Turn off for a steady cursor",
       SET_BOOL, S(cursor_blink), 1, 0, 1, ON_OFF, 2, NULL, 0, false },
+    { "Editor", "minimap", "Minimap", "Code overview on the right of the editor",
+      SET_BOOL, S(minimap), 0, 0, 1, ON_OFF, 2, NULL, 0, false },
     { "Editor", "restore_session", "Restore last session", "Reopen the script and cursor position at startup",
       SET_BOOL, S(restore_session), 1, 0, 1, ON_OFF, 2, NULL, 0, false },
 

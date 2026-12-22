@@ -81,6 +81,8 @@
 { "Case of SQL keywords from autocomplete and Format", "Maiuscole/minuscole delle parole chiave SQL da completamento e Formatta" },
 { "Blinking cursor", "Cursore lampeggiante" },
 { "Turn off for a steady cursor", "Spegnilo per un cursore fisso" },
+{ "Minimap", "Minimappa" },
+{ "Code overview on the right of the editor", "Panoramica del codice a destra dell'editor" },
 { "Restore last session", "Ripristina l'ultima sessione" },
 { "Reopen the script and cursor position at startup", "Riapre lo script e la posizione del cursore all'avvio" },
 { "Results", "Risultati" },

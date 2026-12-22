@@ -47,6 +47,12 @@ int main(void) {
     settings_reset();
     CHECK(settings_load("settings.ini") && g_settings.chat_width == 612, "chat width round trip %d", g_settings.chat_width);
 
+    // minimappa: spenta in partenza, resta accesa dopo salva e ricarica
+    CHECK(!g_settings.minimap, "minimap off by default");
+    g_settings.minimap = 1;
+    CHECK(settings_save("settings.ini"), "save minimap");
+    settings_reset();
+    CHECK(settings_load("settings.ini") && g_settings.minimap, "minimap round trip");
     g_settings.assist_key[0] = '\0';
     CHECK(settings_save("settings.ini") && stat("assistant.key", &st) != 0, "empty key removes assistant.key");
     return test_summary("settings");

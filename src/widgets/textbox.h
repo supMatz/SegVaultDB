@@ -135,6 +135,7 @@ typedef struct {
     unsigned st_seq;   int st_cursor; int st_l0, st_l1;  // righe dello statement corrente per st_cursor
     int cw_cache; unsigned cw_seq; bool cw_valid;  // colonne della riga più lunga + 4, valide finché edit_seq non cambia
     int reserve_r, reserve_b;  // px tenuti per le barre di scorrimento (destra, sotto)
+    int minimap; bool minimap_drag;  // minimappa a destra del testo (MINIMAP_W px), trascinamento in corso
 
 
     // -- callback --
@@ -177,6 +178,9 @@ int   textbox_get_run_text(TextBox* tb, char** out);
 
 int   textbox_line_of_offset(TextBox* tb, int offset);
 int   textbox_visible_lines(TextBox* tb);
+#define MINIMAP_W 90
+int   textbox_minimap_first(TextBox* tb, int map_h);        // prima riga disegnata nella minimappa alta map_h px
+int   textbox_minimap_line_at(TextBox* tb, int map_h, int y); // riga sotto y (px dalla cima della minimappa)
 int   textbox_content_width(TextBox* tb);  // larghezza del testo più lungo + margine, in px
 int   textbox_text_width(TextBox* tb);     // larghezza visibile dell'area del testo, in px
 void  textbox_set_error_line(TextBox* tb, int line);   // -1 per rimuovere
