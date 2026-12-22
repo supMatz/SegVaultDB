@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- Prima ricerca dopo l'avvio più veloce (B6): all'apertura entra in cache la radice di ogni indice su disco (al massimo 64); cold_lookup da circa 90,6 K a 95–99 K ricerche/s (SQLite 89–95 K), cold_start invariato.
 - Letture (B5): la struttura dei lock di uno statement (22 KB) viene da uno slot del thread invece di un malloc a ogni statement; readers_16 invariato entro il rumore (circa 2,5 milioni di letture/s).
 - Caricamenti in blocco (B3): la chiave di ogni indice si calcola una volta per riga inserita o aggiornata invece di due; bulk_load circa +1%.
 - Caricamenti in blocco un po' più veloci (B2): i valori di un INSERT non azzerano più circa 700 byte di nomi inutilizzati per ogni valore (le stringhe di ASTExpr sono in fondo alla struttura); bulk_load da circa 845 a 860 mila righe/s.

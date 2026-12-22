@@ -468,6 +468,15 @@ bool db_init_impl(const char* data_directory) {
         return false;
     }
     free_list_load();
+    // B6: la radice di ogni albero su disco entra in cache all'apertura (~2 µs l'una): la prima ricerca dopo l'avvio
+    // ne legge una pagina in meno; al massimo 64 radici, perché un catalogo grande non rallenti l'avvio
+    Catalog* wc = engine_state_default()->catalog;
+    for (int d = 0, warm = 0; d < wc->num_databases; d++)
+        for (int t = 0; t < wc->databases[d].num_tables; t++)
+            for (int k = 0; k < wc->databases[d].tables[t]->ntrees && warm < 64; k++, warm++) {
+                uint32_t root = wc->databases[d].tables[t]->tree_root[k];
+                if (root && bp_fetch(g_db.bp, root)) bp_unpin(g_db.bp, root, false);
+            }
     if (!bl_open(data_directory)) fprintf(stderr, "[SegVault] cannot open the binary log in %s\n", data_directory);
     return true;
 }
