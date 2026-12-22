@@ -60,6 +60,35 @@ int main(void) {
     CHECK(k >= 0 && m.r[k].one_to_one, "tessera is one-to-one");
     int e = sm_find(&m, "esame");
     CHECK(e >= 0 && m.t[e].cols[sm_col(&m.t[e], "corso")].fk && !m.t[e].cols[sm_col(&m.t[e], "voto")].fk, "fk flags");
+
+    // query builder: studente + corso passano per esame (collegamento); colonna riferita = matricola
+    run("INSERT INTO studente VALUES (1, 'Ada')");
+    run("INSERT INTO corso VALUES (7, 'Basi di dati')");
+    run("INSERT INTO esame VALUES (1, 7, 30)");
+    m.t[sm_find(&m, "corso")].pick = true;
+    char* q = sm_select_sql(&m, sm_find(&m, "studente"), err, sizeof(err));
+    CHECK(q && strstr(q, "FROM `studente`\nJOIN `esame` ON `esame`.`studente` = `studente`.`matricola`")
+          && strstr(q, "JOIN `corso` ON `esame`.`corso` = `corso`.`id`") && !strstr(q, "`esame`.`voto`")
+          && strstr(q, "`corso`.`titolo`"), "select via link table: %s", q ? q : err);
+    CHECK(q && exec_all(q, err, sizeof(err)), "select runs: %s", err);
+    free(q);
+    m.t[e].pick = true;                                  // scelta anche lei: le sue colonne compaiono
+    q = sm_select_sql(&m, sm_find(&m, "corso"), err, sizeof(err));
+    CHECK(q && strstr(q, "FROM `corso`") && strstr(q, "`esame`.`voto`") && exec_all(q, err, sizeof(err)), "select 3 tables: %s", q ? q : err);
+    free(q);
+    m.t[sm_find(&m, "tessera")].pick = true;             // tessera -> studente, aggiunta dopo
+    q = sm_select_sql(&m, sm_find(&m, "tessera"), err, sizeof(err));
+    CHECK(q && strstr(q, "FROM `tessera`") && exec_all(q, err, sizeof(err)), "select from child: %s", q ? q : err);
+    free(q);
+    sm_free(&m);
+    run("CREATE TABLE sola (x INT)");
+    sm_load(&m, "u");
+    m.t[sm_find(&m, "studente")].pick = true;
+    CHECK(!sm_select_sql(&m, sm_find(&m, "sola"), err, sizeof(err)) && strstr(err, "not linked"), "unlinked: %s", err);
+    run("DROP TABLE sola");
+    run("DELETE FROM esame");
+    run("DELETE FROM studente");
+    run("DELETE FROM corso");
     sm_free(&m);
     CHECK(sm_load(&m, "nope") == false, "unknown database");
 
@@ -238,7 +267,7 @@ int main(void) {
     {
         run("CREATE DATABASE tante");
         run("USE tante");
-        for (int i = 0; i < 600; i++) { char q[80]; snprintf(q, sizeof(q), "CREATE TABLE t%03d (id INT PRIMARY KEY)", i); run(q); }
+        for (int i = 0; i < 600; i++) { char sq[80]; snprintf(sq, sizeof(sq), "CREATE TABLE t%03d (id INT PRIMARY KEY)", i); run(sq); }
         SchemaModel tm;
         CHECK(sm_load(&tm, "tante") && tm.nt == 600, "600 tables loaded: %d", tm.nt);
         for (int i = 0; i < tm.nt; i++) { tm.t[i].w = 120; tm.t[i].h = 60; }

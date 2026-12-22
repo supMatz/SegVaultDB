@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Nuovo: **query builder visuale** nel Designer. `Ctrl` + click sulle tabelle da aggiungere, poi tasto
+  destro › *Write SELECT*: l'editor riceve la `SELECT` delle loro colonne unite con `JOIN` sulle chiavi
+  esterne, anche attraverso le tabelle che stanno in mezzo (il percorso più corto). La query non viene
+  eseguita da sola. Lo script di prova della GUI accetta `click X Y ctrl`. Prove in test_schema_model.
 - Nuovo: menu Query › *Explain step by step* mostra il piano della `SELECT` sotto il cursore passo per
   passo, con una frase semplice per ogni operazione (scansione, indice, B+tree, filtro, join, ordinamento)
   e le righe stimate accanto a quelle contate eseguendola. Solo letture: le modifiche non vengono eseguite.

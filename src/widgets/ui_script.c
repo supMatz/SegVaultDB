@@ -4,7 +4,7 @@ SCOPO: comandi alla GUI da un file, per svilupparla e provarla senza guardare lo
        compare, viene letto, cancellato ed eseguito una riga alla volta; alla fine si scrive CARTELLA/done con il
        numero del gruppo eseguito ("ok N" o l'errore). Comandi:
          shot FILE.png          la finestra com'è ora (dopo un ridisegno)
-         move X Y | click X Y [right] | wheel X Y DELTA
+         move X Y | click X Y [right|ctrl] | wheel X Y DELTA
          key NOME [ctrl] [shift]  (enter escape tab backspace delete up down left right home end f1..f5 pageup
                                    pagedown, o una lettera con ctrl: key a ctrl)
          text TESTO             caratteri digitati
@@ -71,6 +71,7 @@ static bool run_line(AppWindow* app, PlatformWindow* win, char* line, bool* quit
         if (!strcmp(cmd, "wheel")) { e.type = EVT_MOUSE_WHEEL; e.wheel_delta = n >= 4 ? atoi(c) : -1; send(app, e); }
         if (!strcmp(cmd, "click")) {
             e.mouse_button = n >= 4 && !strcmp(c, "right") ? SV_MOUSE_RIGHT : SV_MOUSE_LEFT;
+            if (n >= 4 && !strcmp(c, "ctrl")) e.modifiers |= SV_MOD_CTRL;
             e.type = EVT_MOUSE_DOWN; send(app, e);
             e.type = EVT_MOUSE_UP; send(app, e);
         }

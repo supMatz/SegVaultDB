@@ -36,7 +36,7 @@ enum { NOT_ER = 0, NOT_UML = 1 };
 enum { DRAG_NONE, DRAG_MOVE, DRAG_PAN, DRAG_LINK };
 enum { MENU_NONE, MENU_TABLE, MENU_REL, MENU_CANVAS };
 enum { CONF_NONE, CONF_DROP_TABLE, CONF_DROP_REL };
-enum { MI_EDIT = 1, MI_BROWSE, MI_LINK, MI_LINK_NM, MI_DROP_TABLE, MI_REQUIRED, MI_OPTIONAL, MI_DROP_REL, MI_NEW_HERE, MI_ARRANGE, MI_FIT };
+enum { MI_EDIT = 1, MI_BROWSE, MI_LINK, MI_LINK_NM, MI_DROP_TABLE, MI_REQUIRED, MI_OPTIONAL, MI_DROP_REL, MI_NEW_HERE, MI_ARRANGE, MI_FIT, MI_QUERY };
 
 static const char* menu_label(int id) {
     switch (id) {
@@ -51,6 +51,7 @@ static const char* menu_label(int id) {
         case MI_NEW_HERE: return "New table here\xe2\x80\xa6";
         case MI_ARRANGE: return "Arrange automatically";
         case MI_FIT: return "Fit to window";
+        case MI_QUERY: return "Write SELECT (Ctrl+click adds tables)";
         default: return "";
     }
 }
@@ -1083,7 +1084,7 @@ static void draw_diagram(SchemaView* v) {
         const SmTable* t = &v->m.t[i];
         if (!on_canvas(v, (float)t->x, (float)t->y, (float)(t->x + t->w), (float)(t->y + t->h), 40)) continue;
         bool sel = i == v->sel_table, hov = i == v->hover_table && v->drag == DRAG_NONE;
-        bool target = v->drag == DRAG_LINK && i == v->link_target;
+        bool target = (v->drag == DRAG_LINK && i == v->link_target) || t->pick;   // pick: scelta per la SELECT
         if (v->notation == NOT_UML) draw_table_uml(v, i, sel, hov, target);
         else draw_table_er(v, i, sel, hov, target);
     }
@@ -1377,8 +1378,8 @@ static void open_menu(SchemaView* v, int kind, int target, int x, int y) {
     v->menu_wx = WX(v, x);
     v->menu_wy = WY(v, y);
     if (kind == MENU_TABLE) {
-        int items[] = { MI_EDIT, MI_BROWSE, MI_LINK, MI_LINK_NM, MI_DROP_TABLE };
-        memcpy(v->menu_items, items, sizeof(items)); v->menu_n = 5;
+        int items[] = { MI_EDIT, MI_BROWSE, MI_QUERY, MI_LINK, MI_LINK_NM, MI_DROP_TABLE };
+        memcpy(v->menu_items, items, sizeof(items)); v->menu_n = 6;
     } else if (kind == MENU_REL) {
         v->menu_items[v->menu_n++] = v->m.r[target].optional ? MI_REQUIRED : MI_OPTIONAL;
         v->menu_items[v->menu_n++] = MI_DROP_REL;
@@ -1414,6 +1415,15 @@ static SchemaViewAction run_menu(SchemaView* v, int id) {
         case MI_ARRANGE:
             sm_auto_layout(&v->m, true, GAP_X(v), GAP_Y(v)); save_positions(v); fit(v); return SCV_REDRAW;
         case MI_FIT: fit(v); return SCV_REDRAW;
+        case MI_QUERY: {
+            char err[200];
+            char* sql = sm_select_sql(&v->m, t, err, sizeof(err));
+            if (!sql) { set_msg(v, err, true); return SCV_REDRAW; }
+            free(v->sql);
+            v->sql = sql;
+            for (int i = 0; i < v->m.nt; i++) v->m.t[i].pick = false;
+            return SCV_QUERY;
+        }
         default: return SCV_REDRAW;
     }
 }
@@ -1779,6 +1789,11 @@ SchemaViewAction schema_view_event(SchemaView* v, sEvent* evt) {
     v->last_click_x = x;
     v->last_click_y = y;
 
+    if (t >= 0 && (evt->modifiers & SV_MOD_CTRL)) {   // query builder: sceglie/toglie la tabella
+        v->m.t[t].pick = !v->m.t[t].pick;
+        set_msg(v, "Right-click a table \xe2\x86\x92 Write SELECT to join the chosen tables", false);
+        return SCV_REDRAW;
+    }
     if (t >= 0 && v->hover_handle != -2) {         // relazione: dal pallino a un'altra tabella
         v->drag = DRAG_LINK; v->link_src = t; v->link_col = v->hover_handle; v->link_target = -1; v->link_sticky = false; v->link_nm = false;
         v->drag_sx = x; v->drag_sy = y;

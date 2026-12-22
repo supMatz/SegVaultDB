@@ -25,6 +25,7 @@ typedef struct {
     bool  placed;              // posizione letta dal file o scelta dall'utente
     bool  link;                // tabella di collegamento: la chiave primaria è fatta dalle colonne di
                                // due chiavi esterne e nessuno la riferisce (in ER = relazione N:M)
+    bool  pick;                // scelta col Ctrl+clic per il query builder (sm_select_sql)
 } SmTable;
 
 typedef struct {
@@ -32,6 +33,7 @@ typedef struct {
     int  child, parent;        // indici delle tabelle (figlia = quella con la chiave esterna)
     int  ncols;
     char cols[8][SV_MAX_NAME_LEN];
+    char pcols[8][SV_MAX_NAME_LEN];   // colonne riferite del genitore (la sua chiave se non indicate)
     bool optional;             // una colonna della chiave ammette NULL: (0,1) invece di (1,1)
     bool one_to_one;           // la chiave esterna è UNIQUE o è la chiave primaria della figlia
     char on_delete[16];
@@ -68,5 +70,8 @@ char* sm_drop_relation_sql(const SchemaModel* m, int rel, bool drop_columns);
 bool  sm_droppable_column(const SchemaModel* m, int rel, int k);
 char* sm_relation_required_sql(const SchemaModel* m, int rel, bool required);   // SET / DROP NOT NULL
 char* sm_drop_table_sql(const SchemaModel* m, int table);
+// query builder: SELECT delle colonne di `first` e delle tabelle con pick, unite con JOIN sulle chiavi
+// esterne (passando per una tabella di collegamento se serve); errore se una tabella non è collegata
+char* sm_select_sql(const SchemaModel* m, int first, char* err, size_t errn);
 
 #endif

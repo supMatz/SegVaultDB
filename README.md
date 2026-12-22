@@ -452,6 +452,7 @@ senza scrivere SQL.
 | Relazione obbligatoria / facoltativa | tasto destro sulla linea (`SET` / `DROP NOT NULL` sulle colonne della chiave) |
 | Eliminare | selezione + `Canc`, o tasto destro: tabella (con conferma; le relazioni verso di lei vengono tolte) o relazione (con la casella *Also drop the column* anche le sue colonne, se non servono ad altro) |
 | Dati | tasto destro › *Browse data* apre l'anteprima nella pagina SQL |
+| Query builder | `Ctrl` + click sulle tabelle da aggiungere (bordo evidenziato), poi tasto destro su quella di partenza › *Write SELECT*: l'editor riceve la `SELECT` delle loro colonne con i `JOIN` sulle chiavi esterne, passando anche per le tabelle che stanno in mezzo (es. `cliente` → `ordine` → `riga_ordine` → `prodotto`). La query non parte da sola; errore se una tabella non è collegata alle altre |
 | Immagine | *Export PNG*: tutto il diagramma (non solo la parte visibile) in un file `.png`, a risoluzione normale o doppia, con lo sfondo dell'app o chiaro per documenti e stampa |
 
 Dall'explorer, tasto destro su un database o una tabella › *Show in the designer*.
@@ -1737,7 +1738,7 @@ make test-offline  # le suite del server con la guardia di rete: nessuna conness
 | `test_php` | 159 | PHP via FastCGI con un php-cgi finto (e quello vero se installato): più versioni di PHP per sito (`.php-version`, `.tool-versions`, `--site-php`, pool alla prima richiesta), Xdebug solo per le richieste col cookie o il parametro (pool gemello, trovato in `ext/` o con `php-cgi -m`), variabili CGI, `PATH_INFO`, `index.php`, URL belli, redirect e cookie, sorgente mai mostrato, processi riavviati dopo un crash o un timeout, richieste in parallelo, php-fpm esterno, prefisso dell'API spostato o spento, corpi *chunked* (anche malformati), sito statico (gzip verificato con `gzip`, `Range`, `304`, `/.well-known`, `404.html`, tipi MIME) |
 | `test_grid_edit` | 27 | Modifica dei dati nella griglia: analisi dei risultati, `UPDATE` / `INSERT` / `DELETE` generati ed eseguiti, chiavi composte, join, apici e backslash, letterali di export e dump |
 | `test_table_design` | 33 | Designer delle tabelle: SQL `CREATE` / `ALTER` generato, eseguito sul motore e ricaricato dal catalogo |
-| `test_schema_model` | 52 | Diagramma dello schema: relazioni dal catalogo, SQL delle azioni eseguito sul motore, posizioni e layout |
+| `test_schema_model` | 57 | Diagramma dello schema: relazioni dal catalogo, SQL delle azioni eseguito sul motore, posizioni e layout, query builder |
 | `test_db_tools` | 19 | Ricerca in tutto il database e panoramica delle tabelle |
 | `test_png` | 12 | Encoder PNG: il flusso deflate si decomprime e ridà i dati, chunk e CRC corretti |
 | `test_auth` | 134 | Utenti e permessi: istruzioni di gestione, controllo degli statement, eventi coi permessi di chi li crea, password, persistenza (anche GRANT su nomi con spazi dopo un riavvio) |

@@ -51,6 +51,8 @@ static bool is_link_table(const SchemaModel* m, int i) {
     return npk > 0;
 }
 
+static int pk_cols(const SmTable* t, int* out);
+
 bool sm_load(SchemaModel* m, const char* db) {
     memset(m, 0, sizeof(*m));
     if (!db || !db[0]) return false;
@@ -80,6 +82,7 @@ bool sm_load(SchemaModel* m, const char* db) {
         db_columns_free(cols, n);
     }
     db_namelist_free(tables);
+    int pk[16];
 
     int nf = 0;
     ForeignKeyInfo* fks = db_list_foreign_keys(db, &nf);
@@ -92,12 +95,14 @@ bool sm_load(SchemaModel* m, const char* db) {
         snprintf(r->on_delete, sizeof(r->on_delete), "%.15s", fks[i].on_delete);
         r->child = child;
         r->parent = parent;
-        r->ncols = fks[i].ncols;
+        r->ncols = fks[i].ncols < 8 ? fks[i].ncols : 8;   // SmRel.cols ha 8 posti
         SmTable* t = &m->t[child];
         int npk = 0, fk_pk = 0;
         for (int c = 0; c < t->ncols; c++) npk += t->cols[c].pk;
         for (int k = 0; k < r->ncols; k++) {
             snprintf(r->cols[k], 64, "%.63s", fks[i].cols[k]);
+            if (fks[i].ref_cols[k][0]) snprintf(r->pcols[k], 64, "%.63s", fks[i].ref_cols[k]);
+            else if (k < pk_cols(&m->t[parent], pk)) snprintf(r->pcols[k], 64, "%.63s", m->t[parent].cols[pk[k]].name);
             int c = sm_col(t, fks[i].cols[k]);
             if (c < 0) continue;
             t->cols[c].fk = true;
@@ -482,4 +487,91 @@ char* sm_drop_table_sql(const SchemaModel* m, int table) {
     }
     snprintf(s + n, cap - n, "DROP TABLE `%s`", m->t[table].name);
     return s;
+}
+
+// aggiunge "JOIN <nuova> ON ..." per la relazione r (un capo già nella query, l'altro `add`)
+static void join_rel(SBuf* b, const SchemaModel* m, const SmRel* r, int add) {
+    sb_add(b, "\nJOIN "); sb_id(b, m->t[add].name); sb_add(b, " ON ");
+    for (int k = 0; k < r->ncols; k++) {
+        if (k) sb_add(b, " AND ");
+        sb_id(b, m->t[r->child].name); sb_add(b, "."); sb_id(b, r->cols[k]); sb_add(b, " = ");
+        sb_id(b, m->t[r->parent].name); sb_add(b, "."); sb_id(b, r->pcols[k]);
+    }
+}
+
+// relazione tra una tabella in `in` e `t` (non in `in`); -1 se non c'è
+static int rel_to(const SchemaModel* m, const bool* in, int t) {
+    for (int k = 0; k < m->nr; k++) {
+        const SmRel* r = &m->r[k];
+        if (r->child == r->parent) continue;
+        if ((r->child == t && in[r->parent]) || (r->parent == t && in[r->child])) return k;
+    }
+    return -1;
+}
+
+char* sm_select_sql(const SchemaModel* m, int first, char* err, size_t errn) {
+    if (first < 0 || first >= m->nt) return NULL;
+    bool* in = calloc((size_t)m->nt, sizeof(bool));
+    bool* shown = calloc((size_t)m->nt, sizeof(bool));
+    if (!in || !shown) { free(in); free(shown); snprintf(err, errn, "Out of memory"); return NULL; }
+    for (int i = 0; i < m->nt; i++) shown[i] = m->t[i].pick || i == first;
+    SBuf j = {0};
+    in[first] = true;
+    for (;;) {
+        bool grew = false;
+        for (int t = 0; t < m->nt; t++) {          // una tabella scelta collegata direttamente
+            int k = shown[t] && !in[t] ? rel_to(m, in, t) : -1;
+            if (k < 0) continue;
+            join_rel(&j, m, &m->r[k], t); in[t] = grew = true;
+        }
+        if (grew) continue;
+        // nessuna diretta: il percorso più corto (BFS) verso una tabella scelta, passando per altre tabelle
+        int* prev = malloc((size_t)m->nt * sizeof(int));
+        int* via = malloc((size_t)m->nt * sizeof(int));
+        int* queue = malloc((size_t)m->nt * sizeof(int));
+        int head = 0, tail = 0, hit = -1;
+        for (int t = 0; prev && via && queue && t < m->nt; t++) { prev[t] = -2; if (in[t]) { prev[t] = -1; queue[tail++] = t; } }
+        while (prev && via && queue && head < tail && hit < 0) {
+            int u = queue[head++];
+            for (int k = 0; k < m->nr && hit < 0; k++) {
+                const SmRel* r = &m->r[k];
+                int o = r->child == u ? r->parent : r->parent == u ? r->child : -1;
+                if (o < 0 || prev[o] != -2) continue;
+                prev[o] = u; via[o] = k; queue[tail++] = o;
+                if (shown[o]) hit = o;
+            }
+        }
+        int* path = queue, np = 0;                   // dalla tabella trovata indietro fino alla query
+        for (int t = hit; t >= 0 && prev[t] >= 0; t = prev[t]) path[np++] = t;
+        for (int p = np - 1; p >= 0; p--) { join_rel(&j, m, &m->r[via[path[p]]], path[p]); in[path[p]] = true; }
+        grew = np > 0;
+        free(prev); free(via); free(queue);
+        if (!grew) break;
+    }
+    int missing = -1;
+    for (int t = 0; t < m->nt && missing < 0; t++) if (shown[t] && !in[t]) missing = t;
+    char* out = NULL;
+    if (missing >= 0) {
+        snprintf(err, errn, "Table '%s' is not linked to the others by a foreign key", m->t[missing].name);
+    } else {
+        SBuf b = {0};
+        sb_add(&b, "SELECT ");
+        bool any = false;
+        for (int t = 0; t < m->nt; t++) {
+            if (!shown[t]) continue;
+            for (int c = 0; c < m->t[t].ncols; c++) {
+                if (any) sb_add(&b, ",\n       ");
+                sb_id(&b, m->t[t].name); sb_add(&b, "."); sb_id(&b, m->t[t].cols[c].name);
+                any = true;
+            }
+        }
+        if (!any) sb_add(&b, "*");
+        sb_add(&b, "\nFROM "); sb_id(&b, m->t[first].name);
+        if (j.p) sb_add(&b, j.p);
+        b.oom |= j.oom;
+        sb_add(&b, "\nLIMIT 100;");
+        out = sb_done(&b, err, errn);
+    }
+    free(j.p); free(in); free(shown);
+    return out;
 }

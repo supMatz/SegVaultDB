@@ -993,3 +993,6 @@
 { "Compare schema", "Confronta schema" },
 { "Database to migrate: it gets the tables of %.60s", "Database da migrare: avr\xc3\xa0 le tabelle di %.60s" },
 { "Migration script inserted into the editor: review it, then run it", "Script di migrazione inserito nell'editor: controllalo, poi eseguilo" },
+{ "SELECT written into the editor: review it, then run it", "SELECT scritta nell'editor: controllala, poi eseguila" },
+{ "Write SELECT (Ctrl+click adds tables)", "Scrivi SELECT (Ctrl+clic aggiunge tabelle)" },
+{ "Right-click a table \xe2\x86\x92 Write SELECT to join the chosen tables", "Clic destro su una tabella \xe2\x86\x92 Scrivi SELECT per unire le tabelle scelte" },

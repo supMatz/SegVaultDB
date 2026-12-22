@@ -1326,6 +1326,20 @@ static void schema_action(AppWindow* app, SchemaViewAction a) {
             }
             break;
         }
+        case SCV_QUERY: {   // query builder: la SELECT va nell'editor, l'utente la rilegge e la esegue
+            if (busy_guard(app)) break;
+            use_database(app, schema_view_db(sv));
+            char* sql = strdup(schema_view_sql(sv));
+            if (!sql) break;
+            size_t n = strlen(sql);
+            while (n && sql[n - 1] == '\n') sql[--n] = '\0';
+            set_page(app, PAGE_SQL);
+            editor_append(app, sql);
+            free(sql);
+            set_status(app, STATUS_OK, "SELECT written into the editor: review it, then run it", "");
+            layout_widgets(app);
+            break;
+        }
         default: break;
     }
 }

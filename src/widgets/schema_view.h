@@ -19,6 +19,7 @@ typedef enum {
     SCV_EDIT_TABLE,    // aprire il modulo della struttura di schema_view_table()
     SCV_BROWSE_TABLE,  // mostrare i dati di schema_view_table() nell'editor
     SCV_EXEC,          // eseguire schema_view_sql() (statement separati da ";\n")
+    SCV_QUERY,         // mettere la SELECT di schema_view_sql() nell'editor, senza eseguirla
 } SchemaViewAction;
 
 typedef struct SchemaView SchemaView;
