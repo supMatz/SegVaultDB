@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- Pagine admin: l'accesso da browser funziona anche su HTTPS. Il modulo "Sign in" rispondeva sempre "Sign in from
+  the SegVault page" perché le pagine mandavano `Referrer-Policy: no-referrer` e il browser inviava il modulo con
+  `Origin: null`; ora la regola è `same-origin`. Il link HTTPS della dashboard http (`/.segvault/https`) fa entrare
+  direttamente nelle pagine HTTPS con un link monouso: il cookie http là non vale, perché per il browser http e https
+  sono siti diversi. Dopo quel salto l'accesso risponde con una pagina che si ricarica da sé invece del 303, così
+  Chrome manda il cookie `SameSite=Strict` appena impostato.
+
 - Pagina Server: "Admin pages" non è più spento a server fermo. Il clic avvia il server e poi apre nel browser il
   link di accesso monouso; se il server non parte, il motivo resta nella colonna a sinistra. Lo stesso vale per
   Server > Admin dashboard e per i link della colonna. "Copy address" resta spento finché il server non è avviato,

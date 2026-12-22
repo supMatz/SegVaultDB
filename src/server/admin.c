@@ -69,7 +69,8 @@ static bool admin_code_take(SvServer* s, const char* code) {
     mx_unlock(&s->conn_mx);
     return ok;
 }
-bool sv_server_admin_link(SvServer* s, const char* next, char* out, size_t n) {
+// https: il link porta all'origine HTTPS (porta https) invece che a quella http
+static bool admin_link(SvServer* s, bool https, const char* next, char* out, size_t n) {
     char code[40];
     if (!s || !out || !sv_random_token(code, 16)) return false;
     double now = now_ms();
@@ -80,9 +81,11 @@ bool sv_server_admin_link(SvServer* s, const char* next, char* out, size_t n) {
     s->admin_code_exp[k] = now + 10 * 60 * 1000;
     mx_unlock(&s->conn_mx);
     bool nx = next && !strncmp(next, "/.segvault/", 11) && !strpbrk(next, "\r\n\\&#") && !strstr(next, "//");
-    snprintf(out, n, "http://%s:%d/.segvault/login?code=%s%s%s", SV_ADMIN_HOST, s->port, code, nx ? "&next=" : "", nx ? next : "");
+    snprintf(out, n, "%s://%s:%d/.segvault/login?code=%s%s%s", https ? "https" : "http", SV_ADMIN_HOST, https ? sv_server_https_port(s) : s->port,
+             code, nx ? "&next=" : "", nx ? next : "");
     return true;
 }
+bool sv_server_admin_link(SvServer* s, const char* next, char* out, size_t n) { return admin_link(s, false, next, out, n); }
 // chiave dell'installazione: dal file (64 cifre esadecimali), altrimenti nuova (e salvata, solo il proprietario)
 bool admin_key_load(SvServer* s) {
     const char* path = s->cfg.admin_key_file;
@@ -142,11 +145,12 @@ bool admin_moved(SvServer* s, const Request* rq, Response* rs, const char* path)
 }
 
 // intestazioni di ogni pagina di amministrazione (più quelle della pagina, per esempio il CSP sandbox di una email):
-// non incorniciabili da altre origini, nessun Referer verso fuori, niente cache
+// non incorniciabili da altre origini, nessun Referer verso fuori, niente cache. same-origin e non no-referrer: con
+// no-referrer il browser manda "Origin: null" col modulo di accesso (POST da navigazione) e admin_form_login lo rifiuta
 static void admin_headers(Response* rs) {
     char h[2048];
     snprintf(h, sizeof(h), "%.1500sX-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: frame-ancestors 'self'\r\n"
-             "Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n", rs->extra_headers ? rs->extra_headers : "");
+             "Referrer-Policy: same-origin\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n", rs->extra_headers ? rs->extra_headers : "");
     set_own_headers(rs, h);
 }
 
@@ -169,7 +173,8 @@ static void admin_signin_page(SvServer* s, const char* path, Response* rs, int s
     if (path && !strncmp(path, "/.segvault/", 11) && strlen(path) < sizeof(next) && strspn(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-") == strlen(path) && !strstr(path, "//"))
         snprintf(next, sizeof(next), "%s", path);
     admin_page(rs, status, "Sign in to SegVault",
-               "In the SegVault app: <b>Server</b> tab, then <b>Admin pages</b> (with the server running). Or here:");
+               "In the SegVault app: <b>Server</b> tab, then <b>Admin pages</b> (with the server running); for HTTPS, "
+               "then the HTTPS link on the page that opens. Or here:");
     if (err) { jb_lit(&rs->body, "<p style=\"color:#b00020\">"); jb_raw(&rs->body, err, strlen(err)); jb_lit(&rs->body, "</p>"); }
     jb_lit(&rs->body, "<form method=\"post\" action=\"/.segvault/login\"><input type=\"hidden\" name=\"next\" value=\"");
     jb_raw(&rs->body, next, strlen(next));
@@ -189,7 +194,8 @@ static void admin_form_login(SvServer* s, Request* rq, Response* rs) {
     bool same = !rq->origin[0] || (!strncmp(rq->origin, "http://", 7) && !strcasecmp(rq->origin + 7, rq->host)) ||
                 (!strncmp(rq->origin, "https://", 8) && !strcasecmp(rq->origin + 8, rq->host));
     if (!same || (rq->fetch_site[0] && strcmp(rq->fetch_site, "same-origin") && strcmp(rq->fetch_site, "none"))) {
-        admin_page(rs, 403, "Sign in from the SegVault page", "The sign-in form works only from the SegVault admin pages.");
+        admin_page(rs, 403, "Sign in from the SegVault page", "The sign-in form works only from the SegVault admin pages: "
+                   "<a href=\"/.segvault/\">open the sign-in page again</a> and retry.");
         admin_headers(rs);
         return;
     }
@@ -229,13 +235,28 @@ static void admin_cookie_reply(SvServer* s, Request* rq, Response* rs, char* nex
     char ck[200];
     if (!admin_cookie_make(s, ck, sizeof(ck))) { json_error(rs, 500, "cannot create the session"); return; }
     if (strncmp(next, "/.segvault/", 11) || strpbrk(next, "\r\n\\") || strstr(next, "//")) snprintf(next, nn, "/.segvault/");
+    // arrivati da un altro sito (il link HTTPS della dashboard http: per il browser http e https sono siti diversi)
+    // Chrome non manda il cookie Strict neanche dopo il 303, che resta della navigazione partita là: una pagina che
+    // si ricarica da sé è della stessa origine e il cookie parte. next va nell'HTML: solo caratteri sicuri
+    bool hop = rq->fetch_site[0] && strcmp(rq->fetch_site, "same-origin") && strcmp(rq->fetch_site, "none");
+    if (hop && strspn(next, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-?=") != strlen(next)) snprintf(next, nn, "/.segvault/");
     char h[1200];
-    snprintf(h, sizeof(h), "Set-Cookie: sv_admin=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000%s\r\nLocation: %s\r\n",
-             ck, rq->https ? "; Secure" : "", next);
+    snprintf(h, sizeof(h), "Set-Cookie: sv_admin=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000%s\r\n%s%s%s",
+             ck, rq->https ? "; Secure" : "", hop ? "" : "Location: ", hop ? "" : next, hop ? "" : "\r\n");
     set_own_headers(rs, h);
-    rs->status = 303;
-    rs->content_type = "text/plain; charset=utf-8";
-    jb_lit(&rs->body, "signed in\n");
+    if (hop) {
+        rs->status = 200;
+        rs->content_type = "text/html; charset=utf-8";
+        jb_lit(&rs->body, "<!doctype html><meta charset=utf-8><meta http-equiv=\"refresh\" content=\"0;url=");
+        jb_raw(&rs->body, next, strlen(next));
+        jb_lit(&rs->body, "\"><title>SegVault</title><p>Signed in: <a href=\"");
+        jb_raw(&rs->body, next, strlen(next));
+        jb_lit(&rs->body, "\">continue</a>.</p>");
+    } else {
+        rs->status = 303;
+        rs->content_type = "text/plain; charset=utf-8";
+        jb_lit(&rs->body, "signed in\n");
+    }
     admin_headers(rs);
 }
 
@@ -261,6 +282,19 @@ void admin_route(SvServer* s, Request* rq, Response* rs) {
             admin_headers(rs);
             return;
         }
+    }
+    // dalla dashboard http alla stessa su HTTPS già con l'accesso: il cookie http non vale là (SameSite=Strict,
+    // http e https sono siti diversi), quindi un link monouso per l'origine HTTPS
+    if (!strcmp(rq->path, "/.segvault/https") && get) {
+        char link[400], loc[460];
+        if (!sv_server_https_port(s) || !admin_link(s, true, NULL, link, sizeof(link))) { json_error(rs, 404, "HTTPS is off (start with --https-port 8443)"); admin_headers(rs); return; }
+        snprintf(loc, sizeof(loc), "Location: %s\r\n", link);
+        set_own_headers(rs, loc);
+        rs->status = 302;
+        rs->content_type = "text/plain; charset=utf-8";
+        jb_lit(&rs->body, "moved\n");
+        admin_headers(rs);
+        return;
     }
     if (!strcmp(rq->path, "/")) {
         set_own_headers(rs, "Location: /.segvault/\r\n");

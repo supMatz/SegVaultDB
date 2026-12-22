@@ -998,7 +998,9 @@ void dashboard(SvServer* s, Response* rs) {
     } else dash_card(b, "MySQL protocol", false, "Off", "Start with <code>--mysql-port 3306</code>", NULL, NULL);
 
     if (web_https) {
-        snprintf(m, sizeof(m), "<a class=\"mono\" href=\"https://localhost:%d/\">https://localhost:%d</a>", s->https_port, s->https_port);
+        // /.segvault/https: queste pagine su HTTPS, già con l'accesso (il cookie http là non vale)
+        snprintf(m, sizeof(m), "<a class=\"mono\" href=\"/.segvault/https\" title=\"Open these admin pages over HTTPS (signs you in there)\">"
+                 "https://localhost:%d</a>", s->https_port);
         JsonBuf th = {0};
         if (h2_enabled()) jb_lit(&th, "HTTP/2 &middot; ");
         html_esc(&th, tls_library(s->tls));

@@ -209,8 +209,20 @@ int main(void) {
         snprintf(a, sizeof(a), "--cookie '' -L 'https://" SV_ADMIN_HOST ":%d%s'", hp, lp ? lp : "/.segvault/");
     }
     o = run(a);
-    CHECK(strstr(o, "<span>HTTPS</span><span class=\"badge on\">running") && strstr(o, "HTTP/2 &middot;"), "dashboard: %.200s", o);
+    CHECK(strstr(o, "<span>HTTPS</span><span class=\"badge on\">running") && strstr(o, "HTTP/2 &middot;") && strstr(o, "href=\"/.segvault/https\""),
+          "dashboard: %.200s", o);
     free(o);
+    // il link HTTPS della dashboard http: lo stesso cruscotto su HTTPS, già con l'accesso (il cookie http là non vale)
+    {
+        char link[400], want[200];
+        const char* lp = sv_server_admin_link(s, NULL, link, sizeof(link)) ? strstr(link, "/.segvault/login") : NULL;
+        snprintf(a, sizeof(a), "--cookie '' -L -w '%%{url_effective} %%{http_code}\\n' -o /dev/null 'http://" SV_ADMIN_HOST ":%d%s' "
+                 "-o /dev/null 'http://" SV_ADMIN_HOST ":%d/.segvault/https'", port, lp ? lp : "/.segvault/", port);
+        o = run(a);
+        snprintf(want, sizeof(want), "\nhttps://" SV_ADMIN_HOST ":%d/.segvault/ 200", hp);
+        CHECK(strstr(o, want), "from the http dashboard to the HTTPS one, signed in: [%s]", o);
+        free(o);
+    }
 
     // P2.5: carico come "h2load -c 50 -m 32": 50 client HTTP/2 con 32 stream ciascuno, 20 000 richieste;
     // nessun 503 e meno di 100 thread nel processo (gli stream vanno al pool fisso, in memoria)

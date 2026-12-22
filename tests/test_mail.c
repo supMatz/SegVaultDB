@@ -431,6 +431,8 @@ int main(int argc, char** argv) {
         r = http_host(port, hh, "GET", "/.segvault/mail/", NULL);
         CHECK(r.status == 401 && has(&r, "Admin pages") && has(&r, "action=\"/.segvault/login\"") && !has(&r, "name=\"password\""),
               "sign-in page without a secret: a button, and where the app opens it: %d %.300s", r.status, r.body);
+        // con no-referrer il browser manda "Origin: null" dal modulo (POST da navigazione) e l'accesso falliva sempre
+        CHECK(strstr(r.head, "Referrer-Policy: same-origin") && !strstr(r.head, "no-referrer"), "sign-in page keeps its Origin: %.400s", r.head);
         free(r.body);
         char fx[400];
         snprintf(fx, sizeof(fx), "Origin: http://evil.localhost:%d\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n", port);
@@ -452,6 +454,19 @@ int main(int argc, char** argv) {
         r = http_host(port, hh, "GET", lp ? lp : "/", NULL);
         CHECK(r.status == 403, "login link works only once: %d", r.status);
         free(r.body);
+        // arrivati da un altro sito (Sec-Fetch-Site) niente 303 ma una pagina che si ricarica da sé, così Chrome manda
+        // il cookie Strict; un next con caratteri di markup torna a /.segvault/
+        CHECK(sv_server_admin_link(s, "/.segvault/mail/?id=1", link, sizeof(link)), "admin link with an id");
+        lp = strstr(link, "/.segvault/login");
+        r = http_host(port, hh, "GET", lp ? lp : "/", "Sec-Fetch-Site: cross-site\r\n");
+        CHECK(r.status == 200 && strstr(r.head, "sv_admin=") && strstr(r.head, "SameSite=Strict") && !strstr(r.head, "Location:") &&
+              strstr(r.body, "http-equiv=\"refresh\" content=\"0;url=/.segvault/mail/?id=1\""), "login after a cross-site hop: %d %.300s", r.status, r.body);
+        free(r.body);
+        CHECK(sv_server_admin_link(s, "/.segvault/x%22%3E%3Cb%3E", link, sizeof(link)), "admin link with markup");
+        lp = strstr(link, "/.segvault/login");
+        r = http_host(port, hh, "GET", lp ? lp : "/", "Sec-Fetch-Site: same-site\r\n");
+        CHECK(r.status == 200 && !strstr(r.body, "<b>") && strstr(r.body, "url=/.segvault/\""), "markup in next dropped: %d %.300s", r.status, r.body);
+        free(r.body);
         // una modifica senza X-SegVault-Admin, o con Sec-Fetch-Site di un altro sito: rifiutata anche col cookie
         char ex[600];
         snprintf(ex, sizeof(ex), "Cookie: %s\r\nOrigin: http://%s\r\nContent-Length: 0\r\n", g_adm_cookie, hh);
@@ -465,6 +480,13 @@ int main(int argc, char** argv) {
         r = http(port, "GET", "/.segvault/mail/api/messages", NULL);
         CHECK(r.status == 200 && has(&r, "\"total\"") && strstr(r.head, "X-Frame-Options: SAMEORIGIN") && strstr(r.head, "Cache-Control: no-store"),
               "mail API with the session: %d %.200s", r.status, r.head);
+        free(r.body);
+        // il link HTTPS della dashboard: senza HTTPS acceso un 404 che lo dice, senza sessione la pagina di accesso
+        r = http(port, "GET", "/.segvault/https", NULL);
+        CHECK(r.status == 404 && has(&r, "HTTPS is off"), "admin over HTTPS with HTTPS off: %d %.200s", r.status, r.body);
+        free(r.body);
+        r = http_host(port, hh, "GET", "/.segvault/https", NULL);
+        CHECK(r.status == 401 && !strstr(r.head, "Location:"), "admin over HTTPS needs the session: %d", r.status);
     }
     free(r.body);
     r = http(port, "GET", "/.segvault/", NULL);
