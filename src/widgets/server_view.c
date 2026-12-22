@@ -32,23 +32,8 @@ static void text_center(PlatformWindow* win, Rect r, const char* t, Color c, int
     platform_draw_text_ex(win, t, -1, (Point){r.x + (r.w - tw) / 2, ui_text_y(win, r, size, st)}, c, size, st);
 }
 
-// testo su più righe nella larghezza w (a capo sulle parole); ritorna l'altezza usata
 static int text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color c, int size) {
-    t = tr(t);
-    int lh = platform_text_height(win, size, FONT_UI) + 3, used = 0;
-    while (*t) {
-        int n = 0, last_space = -1;
-        while (t[n] && t[n] != '\n') {
-            if (t[n] == ' ') last_space = n;
-            if (platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w && last_space > 0) { n = last_space; break; }
-            n++;
-        }
-        platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);
-        used += lh;
-        t += n;
-        while (*t == ' ' || *t == '\n') t++;
-    }
-    return used;
+    return ui_text_wrap(win, tr(t), x, y, w, c, size);
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -989,9 +974,8 @@ static void draw_toolbar(ServerPanel* p, int W) {
         widget_draw((Widget*)p->btn_copy, win);
         x += w;
     }
-    if (p->btn_admin) {                                    // le pagine di amministrazione: sempre qui, a server acceso
+    if (p->btn_admin) {                                    // le pagine di amministrazione: a server fermo il clic prima lo avvia
         x += 8;
-        button_set_enabled(p->btn_admin, running);
         int w = button_preferred_width(p->btn_admin, win);
         p->btn_admin->base.bounds = (Rect){x, cy - 16, w, 32};
         widget_draw((Widget*)p->btn_admin, win);
@@ -1408,6 +1392,17 @@ static void tooltip(PlatformWindow* win, int x, int y, const char* l1, const cha
     platform_draw_text_ex(win, l2, -1, (Point){r.x + 10, r.y + 24}, TH_TEXT_MUTED, TH_FONT_SMALL + 1, FONT_UI);
 }
 
+// al passaggio del mouse sui pulsanti della barra: perché "Copy address" è spento, cosa fa "Admin pages"
+static void draw_toolbar_tip(ServerPanel* p, int W, int H) {
+    bool running = p->srv != NULL;
+    Rect all = { 0, 0, W, H };
+    if (p->btn_copy && !running && in_rect(p->btn_copy->base.bounds, p->mx, p->my))   // porta e prefisso si sanno solo dopo l'avvio
+        tooltip(p->win, p->mx, p->my, tr("Server stopped"), tr("Start it to copy the API address"), all);
+    else if (p->btn_admin && in_rect(p->btn_admin->base.bounds, p->mx, p->my))
+        tooltip(p->win, p->mx, p->my, tr("Admin pages"),
+                tr(running ? "Opens a one-time sign-in link in the browser" : "Starts the server, then opens a one-time sign-in link"), all);
+}
+
 static void draw_monitor(ServerPanel* p, int x0, int cw, int top, int bottom) {
     PlatformWindow* win = p->win;
     bool running = p->srv != NULL;
@@ -1748,6 +1743,7 @@ void server_panel_draw(ServerPanel* p, int W, int H) {
     draw_sidebar(p, SW, H);
     draw_toolbar(p, W);
     draw_footer(p, W, H);
+    draw_toolbar_tip(p, W, H);
     if (p->tab == 2) sites_view_draw_overlay(p->sites_view, W, H);   // menu e procedura sopra tutto
 }
 
@@ -1763,6 +1759,7 @@ static void copy_text(ServerPanel* p, int id, const char* text) {
 // pagine di amministrazione nel browser: ogni volta un link monouso nuovo (entra e lascia il cookie di sessione); se il
 // browser non si apre, il link negli appunti
 static void open_admin(ServerPanel* p, int hit, const char* next) {
+    if (!p->srv && !server_panel_start(p)) return;      // a server fermo prima lo avvia (come Open dei siti); se non parte, il motivo resta a sinistra
     char link[400];
     const char* u = sv_server_admin_link(p->srv, next, link, sizeof(link)) ? link : next ? p->mail_url : p->dash_url;
     if (!platform_open_url(u)) copy_text(p, hit, u);
@@ -2044,7 +2041,7 @@ ViewAction server_panel_event(ServerPanel* p, sEvent* evt) {
         p->pending = ACT_NONE;
         if (act == ACT_TOGGLE) { toggle(p); return VIEW_REDRAW; }
         if (act == ACT_COPY && p->srv) { copy_text(p, HIT_COPY_URL, p->url); return VIEW_REDRAW; }
-        if (act == ACT_ADMIN && p->srv) { open_admin(p, HIT_OPEN_DASH, NULL); return VIEW_REDRAW; }
+        if (act == ACT_ADMIN) { open_admin(p, HIT_OPEN_DASH, NULL); return VIEW_REDRAW; }
     }
     if (evt->type == EVT_MOUSE_MOVE) {
         p->mx = evt->mouse_x; p->my = evt->mouse_y;
@@ -2187,7 +2184,8 @@ bool server_panel_cmd_state(const ServerPanel* p, ServerCmd c, int* checked) {
     if (!p) return false;
     bool run = p->srv != NULL;
     switch (c) {
-    case SC_RESTART: case SC_COPY_URL: case SC_OPEN_DASH: return run;
+    case SC_RESTART: case SC_COPY_URL: return run;
+    case SC_OPEN_DASH:   return true;                     // a server fermo lo avvia
     case SC_COPY_LAN:    return run && p->lan_url[0];
     case SC_COPY_MYSQL:  return run && g_settings.server_mysql && p->mysql_addr[0];
     case SC_COPY_TOKEN:  return run && token_required() && p->token[0];

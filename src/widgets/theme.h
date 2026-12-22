@@ -162,6 +162,9 @@ int  ui_text_y(PlatformWindow* win, Rect r, int size, FontStyle style);
 int  ui_text_clipped(PlatformWindow* win, const char* text, int x, int y, int max_w,
                      Color c, int size, FontStyle style);
 
+// testo su più righe nella larghezza w (a capo sulle parole, già tradotto); ritorna l'altezza usata
+int  ui_text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color c, int size);
+
 // rettangolo arrotondato con bordo di 1px
 void ui_round_box(PlatformWindow* win, Rect r, Color fill, Color border, int radius);
 

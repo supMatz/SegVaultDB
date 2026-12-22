@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Pagina Server: "Admin pages" non è più spento a server fermo. Il clic avvia il server e poi apre nel browser il
+  link di accesso monouso; se il server non parte, il motivo resta nella colonna a sinistra. Lo stesso vale per
+  Server > Admin dashboard e per i link della colonna. "Copy address" resta spento finché il server non è avviato,
+  perché porta e prefisso si conoscono solo dopo l'avvio; passandoci sopra col mouse lo spiega un suggerimento.
 - La prima ricerca per chiave dopo aver riaperto il database non passa più da `snprintf` per costruire la chiave
   dell'albero su disco: da 86k a 90k ricerche al secondo (0,89× -> 0,93× SQLite, 200 riaperture). Il bench
   `cold_start` / `cold_lookup` ora fa 200 riaperture invece di 5: con 5 la prima del processo, col codice mai

@@ -66,6 +66,24 @@ int ui_text_clipped(PlatformWindow* win, const char* text, int x, int y, int max
     return w;
 }
 
+// testo su più righe nella larghezza w (a capo sulle parole); ritorna l'altezza usata
+int ui_text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color c, int size) {
+    int lh = platform_text_height(win, size, FONT_UI) + 3, used = 0;
+    while (*t) {
+        int n = 0, last_space = -1;
+        while (t[n] && t[n] != '\n') {
+            if (t[n] == ' ') last_space = n;
+            if (platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w && last_space > 0) { n = last_space; break; }
+            n++;
+        }
+        platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);
+        used += lh;
+        t += n;
+        while (*t == ' ' || *t == '\n') t++;
+    }
+    return used;
+}
+
 void ui_round_box(PlatformWindow* win, Rect r, Color fill, Color border, int radius) {
     platform_fill_rect_rounded(win, r, border, radius);
     platform_fill_rect_rounded(win, (Rect){r.x + 1, r.y + 1, r.w - 2, r.h - 2}, fill,
