@@ -1465,23 +1465,15 @@ bool combos_push(Combos* c, Tuple** base, int k, Tuple* row) {
     return true;
 }
 
-// "colonna della sorgente k = colonna di una sorgente precedente", con tipi confrontabili per testo
-bool find_hash_cond(ExprVec* conds, int k, Source* src, int* nk_col, int* other_src, int* other_col) {
-    for (int i = 0; i < conds->n; i++) {
-        ASTExpr* on = conds->v[i];
-        if (on->type != EXPR_BINARY || on->op != OP_EQ || on->left->type != EXPR_COLUMN || on->right->type != EXPR_COLUMN) continue;
-        if (on->left->bound <= 0 || on->right->bound <= 0 || on->left->outer || on->right->outer) continue;
-        int ls = BOUND_SRC(on->left->bound), lc = BOUND_COL(on->left->bound);
-        int rs = BOUND_SRC(on->right->bound), rc = BOUND_COL(on->right->bound);
-        if (rs == k && ls < k) { int ts = ls, tc = lc; ls = rs; lc = rc; rs = ts; rc = tc; }
-        if (ls != k || rs >= k) continue;
-        DataType a = src[ls].ts->columns[lc].type, b = src[rs].ts->columns[rc].type;
-        bool same_class = (is_int_type(a) && is_int_type(b)) || (is_text_type(a) && is_text_type(b));
-        if (!same_class) continue;
-        *nk_col = lc; *other_src = rs; *other_col = rc;
-        return true;
-    }
-    return false;
+// 1 = hash in *h, 0 = nessuna riga può essere uguale (NULL), -1 = non intero o errore: provare tutte le righe
+static int expr_hash(ASTExpr* e, EvalCtx* ec, uint64_t* h) {
+    EvalVal v;
+    eval_expr(e, ec, &v);
+    if (ec->err[0]) return -1;                                 // lo riporta la verifica delle condizioni
+    if (v.null) return 0;
+    if (!v.is_int || v.is_dec) return -1;
+    *h = mix64((uint64_t)v.inum);                              // come col_hash per INT e BIGINT
+    return 1;
 }
 
 // unisce le righe rows (della sorgente k) alle combinazioni correnti
@@ -1497,12 +1489,13 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
     HMap map = {0};
     int* next = NULL;
     bool hci = false;
-    bool hashed = find_hash_cond(conds, k, ec->src, &kc, &os, &oc);
+    ASTExpr* oe = NULL;
+    bool hashed = find_hash_cond(conds, k, ec->src, &kc, &os, &oc) || find_hash_expr(conds, k, ec->src, &kc, &oe);
     if (hashed) {
         next = sv_malloc(sizeof(int) * (size_t)(nrows ? nrows : 1));
         if (!next) { free(right_hit); return "Out of memory"; }
         DataType kt = ec->src[k].ts->columns[kc].type;
-        hci = col_is_ci(ec->src[k].ts, kc) || col_is_ci(ec->src[os].ts, oc);
+        hci = !oe && (col_is_ci(ec->src[k].ts, kc) || col_is_ci(ec->src[os].ts, oc));
         for (int r = nrows - 1; r >= 0; r--) {          // in ordine: la catena parte dalla prima riga
             uint64_t h;
             next[r] = -1;
@@ -1514,23 +1507,26 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
         }
     }
     const char* fail = NULL;
-    DataType ot = hashed ? ec->src[os].ts->columns[oc].type : SV_TYPE_INT;
+    DataType ot = hashed && !oe ? ec->src[os].ts->columns[oc].type : SV_TYPE_INT;
     for (int i = 0; i < in->n && !fail; i++) {
         if ((i & 1023) == 0 && sv_scan_cancelled()) { fail = "Query cancelled"; break; }
         Tuple** base = COMBO(in, i);
         ec->cur = base;
         bool matched = false;
         int r = 0;
+        bool chain = hashed;
         if (hashed) {
             uint64_t h;
             r = -1;
-            if (col_hash(base[os], oc, ot, &h, hci) && map.cap) {
+            int got = !map.cap ? 0 : oe ? expr_hash(oe, ec, &h) : col_hash(base[os], oc, ot, &h, hci);
+            if (got < 0) { chain = false; r = 0; }
+            else if (got) {
                 size_t j = h & (map.cap - 1);
                 while (map.v[j] >= 0 && map.h[j] != h) j = (j + 1) & (map.cap - 1);
                 r = map.v[j];
             }
         }
-        for (; hashed ? r >= 0 : r < nrows; r = hashed ? next[r] : r + 1) {
+        for (; chain ? r >= 0 : r < nrows; r = chain ? next[r] : r + 1) {
             base[k] = rows[r];
             bool ok = xv_all_true(conds, ec);
             base[k] = NULL;
@@ -1574,6 +1570,7 @@ typedef struct {
     int*    next;
     bool*   right_hit;
     ExprVec* conds;
+    ASTExpr* oe;                                          // hash su espressione (find_hash_expr), altrimenti NULL
     long    out;                                          // combinazioni prodotte dal passo (EXPLAIN ANALYZE)
 } JStep;
 
@@ -1610,13 +1607,16 @@ static bool jpipe_init(JPipe* jp, EvalCtx* ec, SelectPlan* p, Tuple*** frows, co
             S->right_hit = sv_calloc((size_t)S->nrows, sizeof(bool));
             if (!S->right_hit) return false;
         }
-        S->hashed = find_hash_cond(S->conds, k, ec->src, &S->kc, &S->os, &S->oc);
+        S->hashed = find_hash_cond(S->conds, k, ec->src, &S->kc, &S->os, &S->oc)
+                 || find_hash_expr(S->conds, k, ec->src, &S->kc, &S->oe);
         if (!S->hashed) continue;
         S->next = sv_malloc(sizeof(int) * (size_t)(S->nrows ? S->nrows : 1));
         if (!S->next) return false;
         S->kt = ec->src[k].ts->columns[S->kc].type;
-        S->ot = ec->src[S->os].ts->columns[S->oc].type;
-        S->hci = col_is_ci(ec->src[k].ts, S->kc) || col_is_ci(ec->src[S->os].ts, S->oc);
+        if (!S->oe) {
+            S->ot = ec->src[S->os].ts->columns[S->oc].type;
+            S->hci = col_is_ci(ec->src[k].ts, S->kc) || col_is_ci(ec->src[S->os].ts, S->oc);
+        }
         for (int r = S->nrows - 1; r >= 0; r--) {           // come join_step: la catena parte dalla prima riga
             uint64_t h;
             S->next[r] = -1;
@@ -1644,16 +1644,20 @@ static void jpipe_feed(JPipe* jp, int k, Tuple** base) {
     EvalCtx* ec = jp->ec;
     bool matched = false;
     int r = 0;
+    bool chain = S->hashed;
     if (S->hashed) {
         uint64_t h;
         r = -1;
-        if (col_hash(base[S->os], S->oc, S->ot, &h, S->hci) && S->map.cap) {
+        ec->cur = base;
+        int got = !S->map.cap ? 0 : S->oe ? expr_hash(S->oe, ec, &h) : col_hash(base[S->os], S->oc, S->ot, &h, S->hci);
+        if (got < 0) { chain = false; r = 0; }
+        else if (got) {
             size_t j = h & (S->map.cap - 1);
             while (S->map.v[j] >= 0 && S->map.h[j] != h) j = (j + 1) & (S->map.cap - 1);
             r = S->map.v[j];
         }
     }
-    for (; jp->rc > 0 && (S->hashed ? r >= 0 : r < S->nrows); r = S->hashed ? S->next[r] : r + 1) {
+    for (; jp->rc > 0 && (chain ? r >= 0 : r < S->nrows); r = chain ? S->next[r] : r + 1) {
         // per riga provata, non per chiamata: un passo senza condizioni proprie prova tutte le righe del successivo
         if ((++jp->tick & 1023) == 0 && sv_scan_cancelled()) { jp->rc = -1; jp->fail = "Query cancelled"; return; }
         base[k] = S->rows[r];

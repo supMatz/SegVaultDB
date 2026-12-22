@@ -73,12 +73,45 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 - [ ] **R1. Rimisurare la tabella in alto** con `make bench`, `make bench-wire`, `bench/footprint.py` e la RSS della
       GUI; confrontare con `bench/baseline*.json` (`bench/compare.py`).
-- [ ] **R2. Profilo dei benchmark**: build con `-pg` (perf e valgrind non ci sono), le tre funzioni più care di
+- [x] **R2. Profilo dei benchmark**: build con `-pg` (perf e valgrind non ci sono), le tre funzioni più care di
       `bench_suite` e del filo; correggere ciò che si può senza cambiare il formato su disco.
+      Fatto: hash join su "colonna = espressione" (842 -> <1 ms), `one_line` fuori da `conn_mx` (point_32
+      206k -> 237k q/s). Resta per il prossimo piano: `bulk_load` spalmato tra parser e AST (`ast_expr_free`
+      9,9%, `bind_expr` 7,6%: serve un'arena per l'AST), `readers_16` frenato dal lock sulle letture
+      (architettura), `lexer_tokenize` e `sv_strlcpy` (26M chiamate da `ident_is`/`match`). Il 10% di
+      `topg_compact` nel filo era gprof che attribuiva male la scansione di `COUNT(*)`.
 - [ ] **R3. Tempo di avvio**: server fino a `/readyz` e GUI fino alla prima finestra, a freddo e a caldo; soglia
       nella tabella.
 
-## 4. Bloccate o rimandate (dal piano precedente)
+## 4. Designer dello schema (`src/widgets/schema_view.c`, `sm_auto_layout`)
+
+Richiesta dell'utente (2026-12-22): con schemi più grandi di qualche tabella i diagrammi non si leggono più.
+
+- [x] **DS1. UML: relazioni più chiare.** Oggi una linea dritta tra i centri, una freccia aperta e `*` / `1` /
+      `0..1` agli estremi. Serve:
+      - la cardinalità completa da tutte e due le parti (`1`, `0..1`, `1..*`, `0..*`), sempre leggibile e mai sopra
+        un'altra linea o una classe;
+      - il nome del vincolo (o della colonna FK) a metà linea;
+      - la freccia che parte dalla colonna FK e arriva alla PK riferita;
+      - un aspetto diverso per le relazioni identificanti (la FK fa parte della PK) e per l'1:1.
+      Fatto: tratti ortogonali dalla riga della colonna FK alla riga della colonna riferita (a Z nel corridoio,
+      a C a destra se le classi sono una sopra l'altra, con isteresi), `0..*` / `0..1` / `1`, nome del vincolo
+      sul tratto verticale, rombo pieno se la FK sta tutta nella PK della figlia; prove in `test_schema_view`.
+- [ ] **DS2. ER: percorsi che non si incrociano.** Oggi i percorsi ortogonali a Z o a C non vedono le altre entità
+      né le altre relazioni: le linee passano sopra i blocchi e si sovrappongono. Serve un instradamento su griglia
+      (A* a costo di curve e incroci) che giri attorno alle entità, ai loro attributi e ai rombi. Le linee parallele
+      devono stare in corsie separate, e un salto (ponte) deve segnare dove due linee si incrociano. Il calcolo va
+      rifatto quando si sposta una tabella, ma solo per le relazioni toccate.
+- [ ] **DS3. Disposizione automatica senza sovrapposizioni.** `Arrange` e le nuove tabelle non devono mai mettere
+      un blocco sopra un altro: va contato tutto il riquadro, cioè entità, attributi, rombi ed etichette. La
+      disposizione va fatta a strati (Sugiyama: genitori sopra, figli sotto, ordine che riduce gli incroci), con le
+      componenti separate affiancate. Se si trascina una tabella sopra un'altra, la tabella sotto deve spostarsi.
+- [ ] **DS4. Schemi grandi.** Ci vuole una prova con 30–60 tabelle (WordPress, Magento, uno schema finto a stella e
+      uno a catena). Il test deve contare le sovrapposizioni tra blocchi e gli incroci linea/blocco, e controllare
+      che restino a 0 dopo `Arrange` in ER e in UML, senza far peggiorare i tempi di disegno. Se servono, si
+      aggiungono un filtro "evidenzia le relazioni della tabella selezionata" e una mini-mappa.
+
+## 5. Bloccate o rimandate (dal piano precedente)
 
 - [~] **P5. Prova di scala da 8 ore con 100 milioni di righe**: serve una macchina dedicata (30 minuti con 22 SIGKILL
       e 0 violazioni già fatti con `bench/soak.c`).

@@ -1541,4 +1541,51 @@ static SelectPlan* plan_prepare_core(ExecCtx* x, ASTNode* n, int depth, BindCtx*
     return p;
 }
 
+// "colonna della sorgente k = colonna di una sorgente precedente", con tipi confrontabili per testo
+bool find_hash_cond(ExprVec* conds, int k, Source* src, int* nk_col, int* other_src, int* other_col) {
+    for (int i = 0; i < conds->n; i++) {
+        ASTExpr* on = conds->v[i];
+        if (on->type != EXPR_BINARY || on->op != OP_EQ || on->left->type != EXPR_COLUMN || on->right->type != EXPR_COLUMN) continue;
+        if (on->left->bound <= 0 || on->right->bound <= 0 || on->left->outer || on->right->outer) continue;
+        int ls = BOUND_SRC(on->left->bound), lc = BOUND_COL(on->left->bound);
+        int rs = BOUND_SRC(on->right->bound), rc = BOUND_COL(on->right->bound);
+        if (rs == k && ls < k) { int ts = ls, tc = lc; ls = rs; lc = rc; rs = ts; rc = tc; }
+        if (ls != k || rs >= k) continue;
+        DataType a = src[ls].ts->columns[lc].type, b = src[rs].ts->columns[rc].type;
+        bool same_class = (is_int_type(a) && is_int_type(b)) || (is_text_type(a) && is_text_type(b));
+        if (!same_class) continue;
+        *nk_col = lc; *other_src = rs; *other_col = rc;
+        return true;
+    }
+    return false;
+}
 
+// espressione deterministica sulle sole sorgenti < k (niente funzioni, sottoquery, aggregati, colonne esterne)
+static bool hash_expr_ok(const ASTExpr* e, int k) {
+    if (!e) return true;
+    if (e->nargs) return false;
+    switch (e->type) {
+    case EXPR_COLUMN: return e->bound > 0 && !e->outer && BOUND_SRC(e->bound) < k;
+    case EXPR_INT: case EXPR_FLOAT: case EXPR_STRING: case EXPR_NULL: return true;
+    case EXPR_BINARY: case EXPR_UNARY: return hash_expr_ok(e->left, k) && hash_expr_ok(e->right, k);
+    default: return false;
+    }
+}
+
+// "colonna INT/BIGINT della sorgente k = espressione delle sorgenti precedenti" (b.id = a.id + 4000): hash sulla
+// colonna, l'espressione si calcola per combinazione (expr_hash). Solo se find_hash_cond non trova nulla
+bool find_hash_expr(ExprVec* conds, int k, Source* src, int* nk_col, ASTExpr** oe) {
+    for (int i = 0; i < conds->n; i++) {
+        ASTExpr* on = conds->v[i];
+        if (on->type != EXPR_BINARY || on->op != OP_EQ) continue;
+        for (int side = 0; side < 2; side++) {
+            ASTExpr* c = side ? on->right : on->left, *o = side ? on->left : on->right;
+            if (!c || c->type != EXPR_COLUMN || c->bound <= 0 || c->outer || BOUND_SRC(c->bound) != k) continue;
+            DataType t = src[k].ts->columns[BOUND_COL(c->bound)].type;
+            if ((t != SV_TYPE_INT && t != SV_TYPE_BIGINT) || !hash_expr_ok(o, k)) continue;
+            *nk_col = BOUND_COL(c->bound); *oe = o;
+            return true;
+        }
+    }
+    return false;
+}

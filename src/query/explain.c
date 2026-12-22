@@ -279,7 +279,8 @@ static double explain_arm(PlanOut* po, SelectPlan* p, const char* indent, int de
         int a1, a2, a3;
         const char* kind = j->type == JOIN_LEFT ? "LEFT" : j->type == JOIN_RIGHT ? "RIGHT" : j->type == JOIN_FULL ? "FULL" :
                            j->type == JOIN_CROSS ? "CROSS" : "INNER";
-        bool hashed = find_hash_cond(&p->jcond[s], s, p->src, &a1, &a2, &a3);
+        ASTExpr* he;
+        bool hashed = find_hash_cond(&p->jcond[s], s, p->src, &a1, &a2, &a3) || find_hash_expr(&p->jcond[s], s, p->src, &a1, &he);
         if (p->jcond[s].n) xv_format(&p->jcond[s], buf, sizeof(buf)); else snprintf(buf, sizeof(buf), "every combination");
         if (j->type == JOIN_CROSS && p->jcond[s].n) kind = "INNER";
         snprintf(det, sizeof(det), "%s JOIN %.64s ON %s", kind, S->name, buf);

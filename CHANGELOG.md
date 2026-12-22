@@ -2,6 +2,17 @@
 
 ## Non rilasciato
 
+- Designer UML: le relazioni partono dalla riga della colonna FK e arrivano alla riga della colonna riferita
+  con tratti orizzontali e verticali, invece di una linea dritta tra i centri delle classi. Il nome del vincolo
+  sta a metà linea, la molteplicità del lato figlia è `0..*` (o `0..1` per l'1:1) e una relazione
+  identificante (la FK fa parte della PK della figlia) finisce con un rombo pieno al posto della freccia.
+- Prestazioni: un join su "colonna intera = espressione delle tabelle precedenti" (`ON b.id = a.id + 4000`) usa
+  la tabella hash invece di provare tutte le righe. Con 4600 righe per lato un RIGHT o FULL JOIN passa da ~840 ms
+  a meno di 1 ms. Se l'espressione è NULL non trova righe; se non è intera (`a.id / 2`) prova tutte le righe come
+  prima. EXPLAIN lo mostra come "Hash join".
+- Prestazioni: il testo della query per SHOW PROCESSLIST e per il registro delle richieste si prepara fuori dal
+  mutex delle connessioni, che è uno solo per tutto il server. Con 32 client in lettura per chiave: +15% (da
+  ~207k a ~237k query/s).
 - Corretto: il limite di tempo di una lettura (`max_execution_time`, `--query-timeout`) non fermava un join a
   tre tabelle senza condizioni proprie sull'ultimo passo: con 150 ms si fermava dopo ~46 s. Il controllo di
   annullamento si faceva una volta ogni 4096 chiamate, ora ogni 1024 righe provate.

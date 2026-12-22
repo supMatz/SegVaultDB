@@ -958,6 +958,9 @@ void log_entry_site(SvServer* s, const char* site, const char* client, const cha
     int cls = status >= 100 && status < 600 ? status / 100 - 1 : 5;
     int lb = 0;
     while (lb < LAT_N && ms > LAT_LE[lb]) lb++;
+    char opath[sizeof(((SvLogEntry*)0)->path)], odet[sizeof(((SvLogEntry*)0)->detail)];
+    one_line(opath, sizeof(opath), path);                // fuori dal lock: conn_mx è di tutte le connessioni
+    one_line(odet, sizeof(odet), detail);
     mx_lock(&s->conn_mx);
     s->n_requests++;
     if (status >= 400) s->n_errors++;
@@ -970,10 +973,10 @@ void log_entry_site(SvServer* s, const char* site, const char* client, const cha
     e->seq = s->n_requests;
     strftime(e->when, sizeof(e->when), "%H:%M:%S", &tmv);
     snprintf(e->method, sizeof(e->method), "%.7s", method);
-    one_line(e->path, sizeof(e->path), path);
+    memcpy(e->path, opath, sizeof(opath));
     snprintf(e->client, sizeof(e->client), "%s", client);
     snprintf(e->site, sizeof(e->site), "%.47s", site ? site : "");
-    one_line(e->detail, sizeof(e->detail), detail);
+    memcpy(e->detail, odet, sizeof(odet));
     snprintf(e->user, sizeof(e->user), "%s", user ? user : "");
     snprintf(e->svc, sizeof(e->svc), "%s", svc);
     e->status = status;

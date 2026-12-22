@@ -1074,6 +1074,7 @@ int key_cmp(const SortKey* a, const SortKey* b);
 bool is_text_type(DataType t);
 void gaggs_free(struct GroupAggs* g);
 bool find_hash_cond(ExprVec* conds, int k, Source* src, int* nk_col, int* other_src, int* other_col);
+bool find_hash_expr(ExprVec* conds, int k, Source* src, int* nk_col, ASTExpr** oe);
 bool expr_same(const ASTExpr* a, const ASTExpr* b);
 bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, ORows* res);
 

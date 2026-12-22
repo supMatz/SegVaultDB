@@ -188,6 +188,33 @@ int main(void) {
     printf("  frame without platform polygons: %.2f ms, %ld rects\n", ms, fill);
     CHECK(fill < 60000, "a frame without platform polygons stays under 60k rects (%ld; before the fix 238k)", fill);
 
+    // ── UML: tratti ortogonali dalla riga della colonna FK alla riga della colonna riferita ──
+    v->notation = NOT_UML;
+    v->sizes_dirty = true;
+    schema_view_draw(v, area);
+    CHECK(check_shapes(v) == 0, "UML relationship lines are orthogonal and start on a class side");
+    int rows_bad = 0;
+    for (int k = 0; k < v->m.nr; k++) {
+        const SmRel* rl = &v->m.r[k];
+        if (rl->child == rl->parent) continue;
+        RelGeo g;
+        rel_geo(v, k, &g);
+        bool ok = sm_col(&v->m.t[rl->child], rl->cols[0]) >= 0 && sm_col(&v->m.t[rl->parent], rl->pcols[0]) >= 0
+                  && near(g.p[0][1], col_y(v, rl->child, rl->cols[0])) && near(g.p[g.n - 1][1], col_y(v, rl->parent, rl->pcols[0]))
+                  && g.p[0][1] > v->m.t[rl->child].y + U_HEAD && !isnan(g.mx) && !isnan(g.my);
+        if (!ok && rows_bad++ < 3) printf("  %s -> %s: UML end not on the key row\n", v->m.t[rl->child].name, v->m.t[rl->parent].name);
+    }
+    CHECK(rows_bad == 0, "UML lines leave from the FK column row and reach the referenced column row");
+    if (c >= 0) {
+        int sw = 0;
+        float w = fmaxf(sweep(v, c, 1, 0, 700, &sw), sweep(v, c, 0, 1, 500, &sw));
+        w = fmaxf(w, sweep(v, c, -1, 0, 1400, &sw));
+        CHECK(w <= 8.0f, "UML: dragging a table one pixel moves no line point by more than 8 px (max %.1f)", w);
+        CHECK(check_shapes(v) == 0, "UML lines stay orthogonal after the drag");
+    }
+    ms = frame_ms(v, area, 10);
+    printf("  UML frame: %.2f ms\n", ms);
+
     // l'icona dei database (Designer, albero) e il logo seguono l'accento del tema
     theme_set_accent(true, (Color){245, 120, 20, 255});
     CHECK(TH_ICON_DB.r == 245 && TH_ICON_DB.g == 120 && TH_ICON_DB.b == 20, "db icon follows a custom accent");

@@ -357,10 +357,12 @@ static void proc_begin(SvServer* s, Conn* c, DbSession* ds, const char* sql) {
     MyProc* p = &s->procs[c->slot];
     char cd[SV_MAX_NAME_LEN];
     db_session_db(ds, cd, sizeof(cd));
+    char info[sizeof(p->info)];
+    one_line(info, sizeof(info), sql ? sql : "");         // fuori dal lock: conn_mx è di tutte le connessioni
     mx_lock(&s->conn_mx);
     p->busy = true;
     p->since = now_ms();
-    one_line(p->info, sizeof(p->info), sql ? sql : "");
+    memcpy(p->info, info, sizeof(info));
     snprintf(p->db, sizeof(p->db), "%s", cd);
     atomic_store(&p->cancel, 0);
     mx_unlock(&s->conn_mx);

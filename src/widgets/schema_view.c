@@ -471,18 +471,6 @@ typedef struct {
     float mx, my;        // punto per il rombo ER
 } RelGeo;
 
-// uscita dal rettangolo partendo da (cx, cy) in direzione (dx, dy)
-static void rect_exit(float x, float y, float w, float h, float cx, float cy, float dx, float dy, float* ox, float* oy) {
-    float t = 1e9f;
-    if (dx > 1e-6f) t = fminf(t, (x + w - cx) / dx);
-    if (dx < -1e-6f) t = fminf(t, (x - cx) / dx);
-    if (dy > 1e-6f) t = fminf(t, (y + h - cy) / dy);
-    if (dy < -1e-6f) t = fminf(t, (y - cy) / dy);
-    if (t > 1e8f) t = 0;
-    *ox = cx + dx * t;
-    *oy = cy + dy * t;
-}
-
 // mezze misure del rombo ER di una relazione (calcolate in measure_rels)
 static void diamond_half(const SchemaView* v, int k, float* hw, float* hh) {
     *hh = E_DIAM;
@@ -556,6 +544,13 @@ static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
     g->my = (ya + yb) / 2;
 }
 
+// UML: y del centro della riga di una colonna (l'intestazione se la colonna non c'è)
+static float col_y(const SchemaView* v, int i, const char* col) {
+    const SmTable* t = &v->m.t[i];
+    int c = sm_col(t, col);
+    return c < 0 ? (float)t->y + U_HEAD / 2.0f : (float)(t->y + U_HEAD + c * U_ROW + 2) + U_ROW / 2.0f;
+}
+
 static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
     const SmRel* r = &v->m.r[k];
     float ax, ay, aw, ah, bx, by, bw, bh;
@@ -572,21 +567,31 @@ static void rel_geo(const SchemaView* v, int k, RelGeo* g) {
         return;
     }
     if (v->notation == NOT_ER && v->ri) { rel_geo_er(v, k, g); return; }
-    // UML: linea dritta tra i centri; più relazioni tra le stesse tabelle: linee parallele
-    int same = v->ri ? SV_MAX(1, v->ri[k].same) : 1, idx = v->ri ? v->ri[k].idx : 0;
-    float acx = ax + aw / 2, acy = ay + ah / 2, bcx = bx + bw / 2, bcy = by + bh / 2;
-    float dx = bcx - acx, dy = bcy - acy, len = sqrtf(dx * dx + dy * dy);
-    if (len < 1) { dx = 1; dy = 0; len = 1; }
-    dx /= len; dy /= len;
-    float off = ((float)idx - (float)(same - 1) / 2) * 18;
-    float px = -dy * off, py = dx * off;
-    float sax = acx + fmaxf(-aw / 2 + 4, fminf(aw / 2 - 4, px)), say = acy + fmaxf(-ah / 2 + 4, fminf(ah / 2 - 4, py));
-    float sbx = bcx + fmaxf(-bw / 2 + 4, fminf(bw / 2 - 4, px)), sby = bcy + fmaxf(-bh / 2 + 4, fminf(bh / 2 - 4, py));
-    g->n = 2;
-    rect_exit(ax, ay, aw, ah, sax, say, dx, dy, &g->p[0][0], &g->p[0][1]);
-    rect_exit(bx, by, bw, bh, sbx, sby, -dx, -dy, &g->p[1][0], &g->p[1][1]);
-    g->mx = (g->p[0][0] + g->p[1][0]) / 2;
-    g->my = (g->p[0][1] + g->p[1][1]) / 2;
+    // UML: dalla riga della colonna FK della figlia alla riga della colonna riferita del genitore,
+    // a Z nel corridoio tra le due classi, a C sul lato destro se sono una sopra l'altra
+    RelInfo* ri = v->ri ? &v->ri[k] : NULL;
+    int same = ri ? SV_MAX(1, ri->same) : 1;
+    float c = (float)(ri ? ri->idx : 0) - (float)(same - 1) / 2;
+    float ya = col_y(v, r->child, r->cols[0]), yb = col_y(v, r->parent, r->pcols[0]);
+    bool a_left = ax + aw / 2 <= bx + bw / 2;
+    float gap = a_left ? bx - (ax + aw) : ax - (bx + bw);
+    float thr = 40 + (ri && ri->mode == 1 ? 0.0f : ri && ri->mode == 2 ? 24.0f : 12.0f);   // isteresi
+    g->n = 4;
+    if (gap >= thr) {
+        if (ri) ri->mode = 1;
+        float sx = a_left ? ax + aw : ax, ex = a_left ? bx : bx + bw;
+        float X = (sx + ex) / 2 + c * 10;
+        float pts[4][2] = { { sx, ya }, { X, ya }, { X, yb }, { ex, yb } };
+        memcpy(g->p, pts, sizeof(pts));
+        g->mx = X;
+    } else {
+        if (ri) ri->mode = 2;
+        float X = fmaxf(ax + aw, bx + bw) + 24 + (float)(ri ? ri->idx : 0) * 10;
+        float pts[4][2] = { { ax + aw, ya }, { X, ya }, { X, yb }, { bx + bw, yb } };
+        memcpy(g->p, pts, sizeof(pts));
+        g->mx = X;
+    }
+    g->my = (ya + yb) / 2;
 }
 
 // nome mostrato nel rombo ER: il nome del vincolo senza il prefisso "fk_"; i nomi automatici del
@@ -856,17 +861,37 @@ static void draw_rel(SchemaView* v, int k) {
     anchor(v, r->child, &cax, &cay, &caw, &cah);
     anchor(v, r->parent, &pbx, &pby, &pbw, &pbh);
     if (v->notation == NOT_UML) {
-        card_label(v, ax, ay, adx, ady, r->one_to_one ? "0..1" : "*", lc, cax, cay, caw, cah);
+        card_label(v, ax, ay, adx, ady, r->one_to_one ? "0..1" : "0..*", lc, cax, cay, caw, cah);
         card_label(v, bx, by, bdx, bdy, r->optional ? "0..1" : "1", lc, pbx, pby, pbw, pbh);
-        // freccia aperta verso la tabella riferita (navigabilità della chiave esterna)
+        // verso la tabella riferita: freccia aperta (navigabilità della chiave esterna), rombo pieno
+        // (composizione) se la chiave esterna sta tutta nella chiave primaria della figlia
         float len = sqrtf(bdx * bdx + bdy * bdy);
+        bool ident = r->child != r->parent;
+        for (int i = 0; i < r->ncols && ident; i++) {
+            int ci = sm_col(&v->m.t[r->child], r->cols[i]);
+            ident = ci >= 0 && v->m.t[r->child].cols[ci].pk;
+        }
         if (len > 1) {
             float ux = bdx / len, uy = bdy / len, s = 9;
             float tx = (float)SX(v, bx), ty = (float)SY(v, by);
             float l1x = (float)SX(v, bx + ux * s - uy * s * 0.55f), l1y = (float)SY(v, by + uy * s + ux * s * 0.55f);
             float l2x = (float)SX(v, bx + ux * s + uy * s * 0.55f), l2y = (float)SY(v, by + uy * s - ux * s * 0.55f);
-            canvas_line(v, tx, ty, l1x, l1y, th, c);
-            canvas_line(v, tx, ty, l2x, l2y, th, c);
+            if (ident) {
+                float d[8] = { tx, ty, l1x, l1y, (float)SX(v, bx + ux * s * 2), (float)SY(v, by + uy * s * 2), l2x, l2y };
+                ui_fill_polygon(v->win, d, 4, c);
+            } else {
+                canvas_line(v, tx, ty, l1x, l1y, th, c);
+                canvas_line(v, tx, ty, l2x, l2y, th, c);
+            }
+        }
+        // nome del vincolo sul tratto verticale, su uno sfondo che copre la linea
+        if (r->child != r->parent && v->zoom >= 0.6f) {
+            const char* lbl = rel_label(v, r);
+            int lw = platform_measure_text_ex(v->win, lbl, -1, FS(v, F_SMALL), FONT_UI);
+            int lh = platform_text_height(v->win, FS(v, F_SMALL), FONT_UI);
+            int cx = SX(v, g.mx), cy = SY(v, g.my);
+            platform_fill_rect_rounded(v->win, (Rect){cx - lw / 2 - 4, cy - lh / 2 - 1, lw + 8, lh + 2}, TH_SURFACE, 4);
+            text_at(v, lbl, cx - lw / 2, cy - lh / 2, lc, F_SMALL, FONT_UI);
         }
     } else if (er_link(v, r->child)) {
         card_label(v, bx, by, bdx, bdy, r->one_to_one ? "(0,1)" : "(0,N)", lc, pbx, pby, pbw, pbh);
