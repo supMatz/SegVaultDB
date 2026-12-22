@@ -236,7 +236,8 @@ int main(void) {
         mkdir("ab", 0700); mkdir("atmp", 0700);
         put("ab/curl", "#!/bin/sh\necho \"$@\" > argv.txt\n"
                        "while [ $# -gt 0 ]; do case \"$1\" in -o) out=$2; shift;; -K) cp \"$2\" cfg.txt; shift;;"
-                       " --data-binary) cp \"${2#@}\" body.txt; shift;; esac; shift; done\ncat reply.json > \"$out\"\n", 0700);
+                       " --data-binary) cp \"${2#@}\" body.txt; shift;; */models) m=1;; esac; shift; done\n"
+                       "if [ -n \"$m\" ]; then cat models.json > \"$out\"; else cat reply.json > \"$out\"; fi\n", 0700);
         put("reply.json", ok, 0600);
         snprintf(p2, sizeof(p2), "%s/ab:/usr/bin:/bin", cwd2);
         snprintf(tmpd, sizeof(tmpd), "%s/atmp", cwd2);
@@ -299,6 +300,19 @@ int main(void) {
         out = assistant_ask(&oc, "shop", "", "", "q", err, sizeof(err));
         f = fopen("cfg.txt", "rb"); cf2[0] = 0; if (f) { n = fread(cf2, 1, sizeof(cf2) - 1, f); cf2[n] = 0; fclose(f); }
         CHECK(out && strstr(cf2, "Authorization: Bearer sk-local"), "openai ask, bearer key: %s", cf2);
+        free(out);
+        // colibri: indirizzo senza /v1 e nome del modello sbagliato -> /v1 aggiunto, l'errore elenca i modelli
+        AssistConfig hc = { ASSIST_OPENAI, "http://127.0.0.1:8000", "Qwen4-35b-A3b", NULL };
+        put("reply.json", "{\"error\":{\"message\":\"The model `Qwen4-35b-A3b` does not exist.\"}}", 0600);
+        put("models.json", "{\"object\":\"list\",\"data\":[{\"id\":\"qwen4-35b-a3b-colibri\"},{\"id\":\"other\"}]}", 0600);
+        out = assistant_ask(&hc, "shop", "", "", "q", err, sizeof(err));
+        f = fopen("argv.txt", "rb"); av[0] = 0; if (f) { n = fread(av, 1, sizeof(av) - 1, f); av[n] = 0; fclose(f); }
+        CHECK(!out && strstr(err, "does not exist") && strstr(err, "Models on this server: qwen4-35b-a3b-colibri, other")
+              && strstr(av, "http://127.0.0.1:8000/v1/models"), "unknown model lists the server's models: %s | %s", err, av);
+        put("reply.json", oa, 0600);
+        out = assistant_ask(&hc, "shop", "", "", "q", err, sizeof(err));
+        f = fopen("argv.txt", "rb"); av[0] = 0; if (f) { n = fread(av, 1, sizeof(av) - 1, f); av[n] = 0; fclose(f); }
+        CHECK(out && strstr(av, "http://127.0.0.1:8000/v1/chat/completions"), "host:port gets /v1: %s", av);
         free(out);
         oc.model = "";
         out = assistant_ask(&oc, "shop", "", "", "q", err, sizeof(err));

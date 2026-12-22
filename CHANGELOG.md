@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Assistente: un server compatibile OpenAI indicato solo come host:porta (es. `http://127.0.0.1:8000`) riceve
+  le richieste su `/v1`. Se il modello non esiste, l'errore elenca i modelli che il server offre.
 - Chat dell'assistente (AS2): pannello a destra con Ctrl+Shift+A o dai menu Query e Learn, conversazione a più
   turni finché non si svuota. A ogni domanda il modello riceve la query e la selezione dell'editor, lo schema del
   designer, l'esercizio di Learn con l'ultimo esito e lo stato del server (mai token, password o soluzioni).
