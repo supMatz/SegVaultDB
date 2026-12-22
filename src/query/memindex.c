@@ -298,9 +298,8 @@ static void rl_remove_at(RidList* l, int i) {   // (chi chiama scala MemIndex.nr
 
 static bool mi_fault_in(MemIndex* ix, const char* key);
 
-static bool mi_add_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid) {
-    char key[KEY_BUF];
-    if (!tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key))) return true;
+// key: tuple_key della riga, già calcolata (B3: INSERT e UPDATE la riusano per il giornale)
+static bool mi_add_keyed(MemIndex* ix, const TableSchema* ts, const Tuple* t, const char* key, RID rid) {
     if (ix->base_root && !mi_fault_in(ix, key)) return false;
     int64_t pk = 0;
     bool has_pk = row_pk(ix, ts, t, &pk);
@@ -315,6 +314,11 @@ static bool mi_add_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t, RI
         }
     }
     return true;
+}
+
+static bool mi_add_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid) {
+    char key[KEY_BUF];
+    return !tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key)) || mi_add_keyed(ix, ts, t, key, rid);
 }
 
 static void mi_remove_tuple(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid) {
@@ -752,11 +756,9 @@ static void ij_mark_lost(uint64_t tx) {
     else g_ij_lost_all = true;
 }
 
-static void ij_note(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid, bool add) {
+static void ij_note_key(MemIndex* ix, const char* key, RID rid, bool add) {
     uint64_t tx = g_ij_tx ? g_ij_tx() : 0;
     if (!tx || ij_lost(tx)) return;
-    char key[KEY_BUF];
-    if (!tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key))) return;    // NULL: nella chiave non c'è
     if (g_nij == g_capij) {
         int nc = g_capij ? g_capij * 2 : 256;
         IjEnt* g = nc <= (1 << 22) ? sv_try_realloc(g_ij, sizeof(IjEnt) * (size_t)nc) : NULL;
@@ -768,6 +770,12 @@ static void ij_note(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid
     if (!kc) { ij_mark_lost(tx); return; }
     strcpy(kc, key);
     g_ij[g_nij++] = (IjEnt){ tx, g_ij_seq ? g_ij_seq() : 0, ix, kc, rid, add };
+}
+
+static void ij_note(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid, bool add) {
+    if (!g_ij_tx || !g_ij_tx()) return;
+    char key[KEY_BUF];
+    if (tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key))) ij_note_key(ix, key, rid, add);   // NULL: nella chiave non c'è
 }
 
 static void ij_forget_index(const MemIndex* ix) {
@@ -828,8 +836,10 @@ void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
-        if (!mi_add_tuple(ix, ts, t, rid)) lost = true;   // memoria esaurita: meglio ricostruire che usarlo incompleto
-        else ij_note(ix, ts, t, rid, true);
+        char key[KEY_BUF];
+        if (!tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key))) continue;    // NULL: nella chiave non c'è
+        if (!mi_add_keyed(ix, ts, t, key, rid)) lost = true;   // memoria esaurita: meglio ricostruire che usarlo incompleto
+        else ij_note_key(ix, key, rid, true);
     }
     sv_rw_rdunlock(&g_mi_lock);
     if (lost) mi_invalidate_table(db, ts->name);
@@ -862,8 +872,10 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
         }
         mi_remove_tuple(ix, ts, old, rid);
         ij_note(ix, ts, old, rid, false);
-        if (!mi_add_tuple(ix, ts, nt, nrid)) { lost = true; continue; }
-        ij_note(ix, ts, nt, nrid, true);
+        char key[KEY_BUF];
+        if (!tuple_key(ts, nt, ix->cols, ix->ncols, key, sizeof(key))) continue;
+        if (!mi_add_keyed(ix, ts, nt, key, nrid)) { lost = true; continue; }
+        ij_note_key(ix, key, nrid, true);
     }
     sv_rw_rdunlock(&g_mi_lock);
     if (lost) mi_invalidate_table(db, ts->name);

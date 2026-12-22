@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- Caricamenti in blocco (B3): la chiave di ogni indice si calcola una volta per riga inserita o aggiornata invece di due; bulk_load circa +1%.
 - Caricamenti in blocco un po' più veloci (B2): i valori di un INSERT non azzerano più circa 700 byte di nomi inutilizzati per ogni valore (le stringhe di ASTExpr sono in fondo alla struttura); bulk_load da circa 845 a 860 mila righe/s.
 
 ## 2.2.0 — 2026-12-22
