@@ -927,9 +927,9 @@ void draw_menubar(AppWindow* app) {
     int right = W - 12;
     {
         const char* lbl[2] = { tr("Server"), tr("Database") };
-        int fs = TH_FONT_SMALL + 1, h = MENUBAR_H - 8, w[2];
+        int fs = TH_FONT_SMALL + 1, h = MENUBAR_H - 6, w[2];
         for (int i = 0; i < 2; i++) w[i] = platform_measure_text_ex(win, lbl[i], -1, fs, FONT_UI_BOLD) + (i == 0 ? 34 : 22);
-        Rect all = { right - w[0] - w[1], 4, w[0] + w[1], h };
+        Rect all = { right - w[0] - w[1], 3, w[0] + w[1], h };     // alto come i riquadri dei menu
         app->mode_tabs[0] = app->mode_tabs[1] = (Rect){0, 0, 0, 0};
         if (all.x > x + 20) {
             ui_round_box(win, all, TH_ELEVATED, TH_BORDER, h / 2);
@@ -954,14 +954,15 @@ void draw_menubar(AppWindow* app) {
         }
     }
     if (app->mode == APP_MODE_SERVER) return;      // il pannello server mostra già stato e indirizzi
-    // file aperto e modifiche non salvate
+    // file aperto e modifiche non salvate: il pallino è disegnato, nel font dell'interfaccia il carattere ● manca
     char name[300];
-    snprintf(name, sizeof(name), "%.200s%s", app->file_path[0] ? base_name(app->file_path) : "untitled.sql",
-             app->modified ? "  \xe2\x97\x8f" : "");
-    int nw = platform_measure_text_ex(win, name, -1, TH_FONT_SMALL + 1, FONT_UI);
-    if (right - nw > x + 20)
-        platform_draw_text_ex(win, name, -1, (Point){right - nw, ui_text_y(win, (Rect){0, 0, 0, MENUBAR_H}, TH_FONT_SMALL + 1, FONT_UI)},
+    snprintf(name, sizeof(name), "%.200s", app->file_path[0] ? base_name(app->file_path) : "untitled.sql");
+    int nw = platform_measure_text_ex(win, name, -1, TH_FONT_SMALL + 1, FONT_UI), dot = app->modified ? 14 : 0;
+    if (right - nw - dot > x + 20) {
+        platform_draw_text_ex(win, name, -1, (Point){right - nw - dot, ui_text_y(win, (Rect){0, 0, 0, MENUBAR_H}, TH_FONT_SMALL + 1, FONT_UI)},
                               TH_TEXT_DIM, TH_FONT_SMALL + 1, FONT_UI);
+        if (dot) ui_circle(win, right - 4, MENUBAR_H / 2, 3, TH_TEXT_DIM);
+    }
 }
 
 // ── azioni ───────────────────────────────────────────────────────

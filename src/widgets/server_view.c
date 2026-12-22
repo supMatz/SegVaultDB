@@ -1395,7 +1395,7 @@ static void tooltip(PlatformWindow* win, int x, int y, const char* l1, const cha
 // al passaggio del mouse sui pulsanti della barra: perché "Copy address" è spento, cosa fa "Admin pages"
 static void draw_toolbar_tip(ServerPanel* p, int W, int H) {
     bool running = p->srv != NULL;
-    Rect all = { 0, 0, W, H };
+    Rect all = { 0, p->top, W, H - p->top };      // sopra il pannello c'è la barra dei menu, che lo coprirebbe
     if (p->btn_copy && !running && in_rect(p->btn_copy->base.bounds, p->mx, p->my))   // porta e prefisso si sanno solo dopo l'avvio
         tooltip(p->win, p->mx, p->my, tr("Server stopped"), tr("Start it to copy the API address"), all);
     else if (p->btn_admin && in_rect(p->btn_admin->base.bounds, p->mx, p->my))

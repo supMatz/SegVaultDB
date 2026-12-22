@@ -315,7 +315,9 @@ static void draw_new_card(SitesView* v, Rect c) {
     ui_round_box(win, c, hov ? TH_HOVER : TH_EDITOR_BG, hov ? TH_ACCENT : TH_BORDER_STRONG, 10);
     int cx = c.x + c.w / 2, cy = c.y + c.h / 2 - 12;
     ui_circle(win, cx, cy, 18, hov ? TH_ACCENT : TH_ACCENT_SOFT);
-    text_center(win, (Rect){cx - 18, cy - 18, 36, 36}, "+", hov ? TH_ON_ACCENT : TH_ACCENT_TEXT, 20, FONT_UI_BOLD);
+    Color pc = hov ? TH_ON_ACCENT : TH_ACCENT_TEXT;     // croce disegnata: il glifo «+» stava sopra il centro del cerchio
+    platform_fill_rect(win, (Rect){cx - 8, cy - 1, 16, 2}, pc);
+    platform_fill_rect(win, (Rect){cx - 1, cy - 8, 2, 16}, pc);
     text_center(win, (Rect){c.x, cy + 26, c.w, 22}, tr("New site"), hov ? TH_TEXT : TH_TEXT_MUTED, TH_FONT_UI, FONT_UI_BOLD);
 }
 
