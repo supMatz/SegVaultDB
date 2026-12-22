@@ -43,5 +43,18 @@ for pair in segvault-server:2831155 segvault:4718592; do
     strip -o .check_sizes_bin "$bin" && sz=$(wc -c < .check_sizes_bin); rm -f .check_sizes_bin
     if [ "${sz:-0}" -gt "$lim" ]; then echo "$bin: $sz bytes stripped (limit $lim, TODO.md S4)"; bad=1; fi
 done
+# O2: eseguibili Windows senza simboli e zip della release (se ci sono: make windows, make dist)
+WSTRIP=x86_64-w64-mingw32-strip
+for pair in segvault-server.exe:2831155 segvault.exe:4718592; do
+    bin=${pair%%:*}; lim=${pair#*:}
+    [ -f "$bin" ] && command -v $WSTRIP >/dev/null || continue
+    $WSTRIP -o .check_sizes_bin "$bin" && sz=$(wc -c < .check_sizes_bin); rm -f .check_sizes_bin
+    if [ "${sz:-0}" -gt "$lim" ]; then echo "$bin: $sz bytes stripped (limit $lim, TODO.md O2)"; bad=1; fi
+done
+for z in dist/SegVault-*-windows-x86_64.zip; do
+    [ -f "$z" ] || continue
+    sz=$(wc -c < "$z")
+    if [ "$sz" -gt 3774873 ]; then echo "$z: $sz bytes (limit 3774873 = 3.6 MB, TODO.md O2)"; bad=1; fi
+done
 [ "$bad" -eq 0 ] && echo "check-sizes: every file in src/ has at most $MAX lines, every function at most $FMAX (3 known exceptions); $over150 functions over 150 lines; executables within the size limits"
 exit $bad

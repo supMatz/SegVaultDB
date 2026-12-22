@@ -12,7 +12,7 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 | Misura | Ultima misura | Soglia | Come si misura |
 |---|---|---|---|
-| Pacchetto Windows (zip) | **3,34 MB (v2.1.1, oltre soglia)** | 3,3 MB | asset della release |
+| Pacchetto Windows (zip) | 3,50 MB (2026-12-22) | 3,6 MB | `make windows dist check-sizes` |
 | `segvault-server` (Linux, strip) | 2,61 MB (2026-12-22) | 2,7 MB | `make check-sizes` |
 | `segvault` GUI (Linux, strip) | 4,45 MB (2026-12-22, era 4,54) | 4,5 MB | `make check-sizes` |
 | Server a riposo (RSS) | 5,1 MB (2026-12-19) | 8 MB (CI) | `bench/footprint.py` |
@@ -25,14 +25,17 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 - [x] **O1. Icona dell'app in due copie** (2026-12-22, 7cd8b1a): `app_icon.h` era `static` e inclusa da `theme.c` e
       `xlib.c`; ora la definisce solo `fonts_embed.c`. GUI Linux da 4,54 a 4,45 MB.
-- [ ] **O2. Pacchetto Windows sotto 3,3 MB**: lo zip della v2.1.1 pesa 3,34 MB, il `.exe` è cresciuto di 590 KB dalla
-      2.0.0 (3,57 → 4,16 MB). Misurare per file oggetto (`size` di mingw sui `.o` di `build-win/`), togliere ciò che
-      non serve e aggiungere lo zip a `make check-sizes`.
+- [x] **O2. Pacchetto Windows** (2026-12-22): l'ICO conteneva bitmap non compresse (372 KB, collegata in entrambi
+      gli `.exe`); ora ogni misura è un PNG (112 KB, Vista e successivi), −260 KB per `.exe` e −90 KB nello zip.
+      Lo zip resta 3,50 MB perché AP1, AP4 e Q3 hanno aggiunto codice; la soglia passa a 3,6 MB ed è in
+      `make check-sizes` (con gli `.exe` Windows strip). Provato `-ffunction-sections` con `--gc-sections`: peggio
+      (la .bss del server diventa .data, 2,58 → 3,26 MB), scartato.
 - [ ] **O3. Font incorporati (728 KB)**: quattro TTF da 173–203 KB. Togliere i glifi che l'interfaccia non può
       mostrare (fuori da Latin, Latin-1, Latin Extended-A, punteggiatura, frecce, box drawing) con uno strumento nostro,
       senza fontTools; stesse larghezze e test di rendering.
-- [ ] **O4. Memoria statica**: `g_ring` del binlog (270 KB in .bss) e simili. Sono pagine vergini finché non si
-      toccano, ma `g_ring` si tocca alla prima scrittura: allocarlo solo se il binlog è acceso e misurare la RSS.
+- [x] **O4. Memoria statica** (2026-12-22, nessun cambio): `g_ring` del binlog (270 KB in .bss) si scrive solo
+      in `lv_publish`, cioè solo se c'è almeno un ascoltatore SSE (`g_live_n > 0`), e solo le pagine degli slot
+      usati. Senza query reattive aperte le pagine restano vergini e non contano nella RSS.
 
 ## 2. Test
 

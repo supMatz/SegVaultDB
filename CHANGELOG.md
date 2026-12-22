@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Peso: l'icona di Windows è fatta di PNG invece che di bitmap (372 -> 112 KB), 260 KB in meno in ciascun
+  eseguibile e 90 KB in meno nello zip; `make check-sizes` controlla anche gli `.exe` e lo zip (al più 3,6 MB).
 - Peso: l'icona dell'app era copiata due volte nell'eseguibile grafico (theme.c e xlib.c); ora una sola
   copia, 86 KB in meno (GUI Linux strip 4,54 -> 4,45 MB).
 - Accessibilità: l'albero degli oggetti non è più piatto. Righe e celle di alberi e tabelle sono figlie del

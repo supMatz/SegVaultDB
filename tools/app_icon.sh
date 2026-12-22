@@ -6,7 +6,21 @@
 set -e
 cd "$(dirname "$0")/.."
 src=assets/images/segvaultDB-icon.png
-magick "$src" -define icon:auto-resize=256,128,64,48,32,24,16 assets/images/segvault.ico
+# ogni misura come PNG dentro l'ICO (Vista e successivi): 110 KB invece dei 372 KB delle bitmap di magick
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+for s in 256 128 64 48 32 24 16; do magick "$src" -resize ${s}x${s} -strip PNG32:"$tmp/$s.png"; done
+python3 - "$tmp" assets/images/segvault.ico <<'PY'
+import struct, sys
+d, out = sys.argv[1], sys.argv[2]
+sizes = [256, 128, 64, 48, 32, 24, 16]
+pngs = [open(f"{d}/{s}.png", "rb").read() for s in sizes]
+head = struct.pack("<HHH", 0, 1, len(sizes))
+off = 6 + 16 * len(sizes)
+for s, b in zip(sizes, pngs):
+    head += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(b), off)
+    off += len(b)
+open(out, "wb").write(head + b"".join(pngs))
+PY
 out=src/platform/app_icon.h
 {
   echo "// Generato da tools/app_icon.sh: icona per _NET_WM_ICON (larghezza, altezza, pixel ARGB) per ogni misura"
