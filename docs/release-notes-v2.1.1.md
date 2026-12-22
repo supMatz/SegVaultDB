@@ -29,6 +29,8 @@ SHA-256 e sostituisce l'app e il server, se il server è nella stessa cartella d
 - **ALTER e OPTIMIZE (P7).** Un `ALTER TABLE` a una sola operazione lascia passare le letture semplici in autocommit
   della tabella, che la vedono com'era fino allo scambio, e ricostruisce gli indici in memoria mentre copia le righe.
   `OPTIMIZE TABLE` non butta più quegli indici: la prima lettura dopo passa da 60 a 0 ms su 500 mila righe.
+- **DISTINCT su un join (P10).** `SELECT DISTINCT` su un join di due tabelle legge la prima a blocchi, come il
+  `GROUP BY`: la prima tabella non si carica più tutta in memoria.
 - **Pacchetti (PD3).** `make packages` fa due deb: `segvault-server` (solo il server e il servizio systemd) e `segvault`
   (l'app con la voce di menu e l'icona). Fa anche gli rpm, il manifest di Scoop e quelli di winget, e la release li
   allega. Il servizio è `packaging/linux/segvault.service`: utente dinamico, dati in `/var/lib/segvault`, MySQL sulla
