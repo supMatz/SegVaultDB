@@ -119,6 +119,25 @@ static double contrast(Color a, Color b) {
 }
 
 // relazioni instradate dal router e quante passano sopra una tabella che non è un loro estremo
+static int box_overlaps(const SchemaView* v) {   // DS3: riquadri interi che si toccano
+    int n = 0;
+    for (int i = 0; i < v->m.nt; i++)
+        for (int j = i + 1; j < v->m.nt; j++) {
+            const SmTable *a = &v->m.t[i], *b = &v->m.t[j];
+            if (a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h) n++;
+        }
+    return n;
+}
+
+static int parents_right(const SchemaView* v) {   // figli a sinistra del genitore (anelli esclusi)
+    int n = 0;
+    for (int k = 0; k < v->m.nr; k++) {
+        const SmRel* r = &v->m.r[k];
+        if (r->child != r->parent && v->m.t[r->parent].x >= v->m.t[r->child].x) n++;
+    }
+    return n;
+}
+
 static int er_crossings(SchemaView* v, int* routed) {
     int bad = 0;
     *routed = 0;
@@ -312,6 +331,25 @@ int main(void) {
         before = n_fill + n_poly;
         er_bridged(v, 0, x0, y, x1, 1, TH_TEXT);
         CHECK(n_fill + n_poly - before == plain, "a segment that only touches the line gets no bridge");
+    }
+    // ── DS3: Arrange a strati senza sovrapposizioni, in ER e in UML ──
+    for (int pass = 0; pass < 2; pass++) {
+        v->notation = pass ? NOT_UML : NOT_ER;
+        v->sizes_dirty = true;
+        schema_view_draw(v, area);
+        sm_auto_layout(&v->m, true, GAP_X(v), GAP_Y(v));
+        schema_view_draw(v, area);
+        CHECK(box_overlaps(v) == 0, "%s Arrange: no block overlaps another (%d)", pass ? "UML" : "ER", box_overlaps(v));
+        CHECK(parents_right(v) == 0, "%s Arrange: parents sit left of their children (%d)", pass ? "UML" : "ER", parents_right(v));
+    }
+    v->notation = NOT_ER; v->sizes_dirty = true;   // UML -> ER: misure più grandi, stesse posizioni
+    schema_view_draw(v, area);
+    CHECK(box_overlaps(v) == 0, "switching UML to ER leaves no overlaps (%d)", box_overlaps(v));
+    {
+        SmTable *ta = &v->m.t[0], *tb = &v->m.t[1];
+        tb->x = ta->x; tb->y = ta->y;
+        sm_resolve_overlaps(&v->m, 1, 20);
+        CHECK(tb->x == ta->x && box_overlaps(v) == 0 && ta->y > tb->y, "a table dropped on another pushes the one below down");
     }
     schema_view_destroy(v);
     db_shutdown();

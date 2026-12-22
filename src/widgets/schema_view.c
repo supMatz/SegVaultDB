@@ -477,6 +477,7 @@ static void ensure_layout(SchemaView* v) {
         save_positions(v);
         v->had_positions = true;
     }
+    if (sm_resolve_overlaps(&v->m, -1, 20)) save_positions(v);   // misure cambiate (ER/UML, colonne nuove)
     if (v->need_fit) { fit(v); v->need_fit = false; }
     if (v->focus_table[0]) {
         int i = sm_find(&v->m, v->focus_table);
@@ -1943,7 +1944,7 @@ SchemaViewAction schema_view_event(SchemaView* v, sEvent* evt) {
             int d = v->drag;
             if (d == DRAG_MOVE) {
                 v->drag = DRAG_NONE;
-                if (v->drag_moved) save_positions(v);
+                if (v->drag_moved) { sm_resolve_overlaps(&v->m, v->drag_table, 20); save_positions(v); }
                 return SCV_REDRAW;
             }
             if (d == DRAG_PAN) { v->drag = DRAG_NONE; save_positions(v); return SCV_REDRAW; }

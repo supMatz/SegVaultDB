@@ -6,6 +6,10 @@
 #include <string.h>
 #include "harness.h"
 
+static int meet(const SmTable* a, const SmTable* b, int gap) {
+    return a->x < b->x + b->w + gap && b->x < a->x + a->w + gap && a->y < b->y + b->h + gap && b->y < a->y + a->h + gap;
+}
+
 
 
 static bool exec_all(const char* sql, char* err, size_t n) {
@@ -279,6 +283,43 @@ int main(void) {
         }
         CHECK(unplaced == 0 && overlaps == 0, "all 600 tables placed: %d unplaced, %d on top of the first", unplaced, overlaps);
         sm_free(&tm);
+    }
+
+    // DS3: componenti affiancate (la più grande a sinistra), isolate in fondo, sovrapposizioni risolte
+    {
+        run("CREATE DATABASE comp");
+        run("USE comp");
+        run("CREATE TABLE a1 (id INT PRIMARY KEY)");
+        run("CREATE TABLE a2 (id INT PRIMARY KEY, a INT, FOREIGN KEY (a) REFERENCES a1(id))");
+        run("CREATE TABLE b1 (id INT PRIMARY KEY)");
+        run("CREATE TABLE b2 (id INT PRIMARY KEY, b INT, FOREIGN KEY (b) REFERENCES b1(id))");
+        run("CREATE TABLE b3 (id INT PRIMARY KEY, b INT, FOREIGN KEY (b) REFERENCES b2(id))");
+        run("CREATE TABLE i1 (id INT PRIMARY KEY)");
+        run("CREATE TABLE i2 (id INT PRIMARY KEY)");
+        SchemaModel cm;
+        CHECK(sm_load(&cm, "comp") && cm.nt == 7, "components db loaded");
+        for (int i = 0; i < cm.nt; i++) { cm.t[i].w = 120 + 10 * i; cm.t[i].h = 60 + 15 * i; }
+        sm_auto_layout(&cm, true, 40, 20);
+        #define X0(n) cm.t[sm_find(&cm, n)].x
+        #define X1(n) (cm.t[sm_find(&cm, n)].x + cm.t[sm_find(&cm, n)].w)
+        CHECK(X0("b1") < X0("b2") && X0("b2") < X0("b3") && X0("a1") < X0("a2"), "parents left of children");
+        CHECK(X1("b3") < X0("a1") && X1("b1") < X0("a1"), "bigger component on the left");
+        CHECK(X0("i1") > X1("a2") && X0("i2") > X1("a2"), "isolated tables last");
+        int ov = 0;
+        for (int i = 0; i < cm.nt; i++) for (int j = 0; j < i; j++) ov += meet(&cm.t[i], &cm.t[j], 0);
+        CHECK(ov == 0, "no overlaps after layout: %d", ov);
+        int kb = sm_find(&cm, "b1"), u = sm_find(&cm, "a1");
+        cm.t[kb].x = cm.t[u].x + 5; cm.t[kb].y = cm.t[u].y + 5;       // b1 trascinata sopra a1
+        int kx = cm.t[kb].x, ky = cm.t[kb].y;
+        CHECK(sm_resolve_overlaps(&cm, kb, 20) > 0, "overlap resolved by moving");
+        ov = 0;
+        for (int i = 0; i < cm.nt; i++) for (int j = 0; j < i; j++) ov += meet(&cm.t[i], &cm.t[j], 19);
+        CHECK(ov == 0 && cm.t[kb].x == kx && cm.t[kb].y == ky && cm.t[u].y >= ky + cm.t[kb].h + 20,
+              "dragged table kept, the one below moved down: %d", ov);
+        CHECK(sm_resolve_overlaps(&cm, -1, 20) == 0, "nothing left to move");
+        #undef X0
+        #undef X1
+        sm_free(&cm);
     }
 
     db_shutdown();

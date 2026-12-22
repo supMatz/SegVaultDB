@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Designer (DS3): Arrange affianca le parti scollegate dello schema dalla più grande, con le tabelle isolate
+  in fondo, e nessun blocco ne copre un altro: lasciando una tabella sopra un'altra, quella sotto scende, e
+  lo stesso accade quando il passaggio ER/UML cambia le misure dei blocchi.
 - Designer ER (DS2): le linee delle relazioni girano attorno alle entità, ai loro attributi e ai rombi
   (A* su griglia, a costo di curve e incroci), le linee parallele stanno in corsie separate e un salto a mezzo
   cerchio segna dove due linee si incrociano. Spostando una tabella si rifanno solo le relazioni toccate, e

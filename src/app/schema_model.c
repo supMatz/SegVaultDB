@@ -194,6 +194,63 @@ static bool crosses(const SchemaModel* m, int i, const bool* done) {
     return false;
 }
 
+// colonne di una componente (comp[i] == c) a partire da x0: torna la x dopo l'ultima colonna
+static int layout_comp(SchemaModel* m, const int* level, const int* comp, int c, int x0, int GAP_X, int GAP_Y,
+                       bool* done, int* order, float* key) {
+    int maxl = 0;
+    for (int i = 0; i < m->nt; i++) if (comp[i] == c && level[i] > maxl) maxl = level[i];
+    int x = x0;
+    for (int l = 0; l <= maxl; l++) {
+        int colw = 0;
+        for (int i = 0; i < m->nt; i++) if (comp[i] == c && level[i] == l && m->t[i].w > colw) colw = m->t[i].w;
+        // ordine nella colonna: per la y media delle tabelle collegate già disposte (baricentro);
+        // al primo livello prima le tabelle con più relazioni, in fondo quelle isolate
+        int n = 0;
+        for (int i = 0; i < m->nt; i++) {
+            if (comp[i] != c || level[i] != l) continue;
+            float sum = 0;
+            int cnt = 0, deg = 0;
+            for (int k = 0; k < m->nr; k++) {
+                const SmRel* r = &m->r[k];
+                int o = r->child == i ? r->parent : r->parent == i ? r->child : -1;
+                if (o < 0 || o == i) continue;
+                deg++;
+                if (done[o]) { sum += (float)m->t[o].y + (float)m->t[o].h / 2; cnt++; }
+            }
+            key[n] = cnt ? sum / (float)cnt : deg ? 1e6f - (float)deg : 2e6f;
+            order[n++] = i;
+        }
+        for (int a = 1; a < n; a++)
+            for (int b = a; b > 0 && key[b] < key[b - 1]; b--) {
+                float tk = key[b]; key[b] = key[b - 1]; key[b - 1] = tk;
+                int to = order[b]; order[b] = order[b - 1]; order[b - 1] = to;
+            }
+        if (!n) continue;
+        int next_y = MARGIN;
+        for (int a = 0; a < n; a++) {
+            int i = order[a];
+            SmTable* t = &m->t[i];
+            t->x = x + (colw - t->w) / 2;
+            int y = next_y;
+            if (key[a] < 1e5f) y = SV_MAX(next_y, ((int)key[a] - t->h / 2) / 10 * 10);
+            // si scende finché le linee verso le tabelle già disposte non attraversano altri riquadri
+            for (int tries = 0; tries < 80; tries++) {
+                t->y = y;
+                if (!crosses(m, i, done)) break;
+                y += 20;
+            }
+            if (crosses(m, i, done)) t->y = SV_MAX(next_y, (int)key[a] < 1e5f ? ((int)key[a] - t->h / 2) / 10 * 10 : next_y);
+            t->placed = true;
+            done[i] = true;
+            next_y = t->y + t->h + GAP_Y;
+        }
+        x += colw + GAP_X;
+    }
+    return x;
+}
+
+static int uf_root(int* p, int i) { while (p[i] != i) i = p[i] = p[p[i]]; return i; }
+
 void sm_auto_layout(SchemaModel* m, bool all, int GAP_X, int GAP_Y) {
     if (m->nt == 0) return;
     int placed = 0;
@@ -236,58 +293,69 @@ void sm_auto_layout(SchemaModel* m, bool all, int GAP_X, int GAP_Y) {
         }
         if (!changed) break;
     }
-    int maxl = 0;
-    for (int i = 0; i < m->nt; i++) if (level[i] > maxl) maxl = level[i];
-    int x = MARGIN;
-    for (int l = 0; l <= maxl; l++) {
-        int colw = 0;
-        for (int i = 0; i < m->nt; i++) if (level[i] == l && m->t[i].w > colw) colw = m->t[i].w;
-        // ordine nella colonna: per la y media delle tabelle collegate già disposte (baricentro);
-        // al primo livello prima le tabelle con più relazioni, in fondo quelle isolate
-        int n = 0;
-        for (int i = 0; i < m->nt; i++) {
-            if (level[i] != l) continue;
-            float sum = 0;
-            int cnt = 0, deg = 0;
-            for (int k = 0; k < m->nr; k++) {
-                const SmRel* r = &m->r[k];
-                int o = r->child == i ? r->parent : r->parent == i ? r->child : -1;
-                if (o < 0 || o == i) continue;
-                deg++;
-                if (done[o]) { sum += (float)m->t[o].y + (float)m->t[o].h / 2; cnt++; }
-            }
-            key[n] = cnt ? sum / (float)cnt : deg ? 1e6f - (float)deg : 2e6f;
-            order[n++] = i;
-        }
-        for (int a = 1; a < n; a++)
-            for (int b = a; b > 0 && key[b] < key[b - 1]; b--) {
-                float tk = key[b]; key[b] = key[b - 1]; key[b - 1] = tk;
-                int to = order[b]; order[b] = order[b - 1]; order[b - 1] = to;
-            }
-        int next_y = MARGIN;
-        for (int a = 0; a < n; a++) {
-            int i = order[a];
-            SmTable* t = &m->t[i];
-            t->x = x + (colw - t->w) / 2;
-            int y = next_y;
-            if (key[a] < 1e5f) y = SV_MAX(next_y, ((int)key[a] - t->h / 2) / 10 * 10);
-            // si scende finché le linee verso le tabelle già disposte non attraversano altri riquadri
-            for (int tries = 0; tries < 80; tries++) {
-                t->y = y;
-                if (!crosses(m, i, done)) break;
-                y += 20;
-            }
-            if (crosses(m, i, done)) t->y = SV_MAX(next_y, (int)key[a] < 1e5f ? ((int)key[a] - t->h / 2) / 10 * 10 : next_y);
-            t->placed = true;
-            done[i] = true;
-            next_y = t->y + t->h + GAP_Y;
-        }
-        x += colw + GAP_X;
+    // componenti collegate affiancate, le più grandi a sinistra; le tabelle isolate in colonne in fondo
+    int* comp = malloc(sizeof(int) * (size_t)m->nt);
+    int* size = calloc((unsigned)m->nt, sizeof(int));
+    if (!comp || !size) { free(comp); free(size); free(level); free(done); free(order); free(key); return; }
+    for (int i = 0; i < m->nt; i++) comp[i] = i;
+    for (int k = 0; k < m->nr; k++) comp[uf_root(comp, m->r[k].child)] = uf_root(comp, m->r[k].parent);
+    for (int i = 0; i < m->nt; i++) size[comp[i] = uf_root(comp, i)]++;
+    int x = MARGIN, bottom = MARGIN;
+    for (;;) {
+        int c = -1;
+        for (int i = 0; i < m->nt; i++) if (size[i] > 1 && (c < 0 || size[i] > size[c])) c = i;
+        if (c < 0) break;
+        size[c] = 0;
+        x = layout_comp(m, level, comp, c, x, GAP_X, GAP_Y, done, order, key);
     }
+    for (int i = 0; i < m->nt; i++) if (done[i] && m->t[i].y + m->t[i].h > bottom) bottom = m->t[i].y + m->t[i].h;
+    int y = MARGIN, colw = 0, maxh = SV_MAX(bottom, 600);
+    for (int i = 0; i < m->nt; i++) {
+        if (done[i]) continue;
+        SmTable* t = &m->t[i];
+        if (y > MARGIN && y + t->h > maxh) { x += colw + GAP_X / 2; y = MARGIN; colw = 0; }
+        t->x = x; t->y = y; t->placed = done[i] = true;
+        y += t->h + GAP_Y;
+        colw = SV_MAX(colw, t->w);
+    }
+    free(comp);
+    free(size);
     free(level);
     free(done);
     free(order);
     free(key);
+}
+
+static bool boxes_meet(const SmTable* a, const SmTable* b, int gap) {
+    return a->x < b->x + b->w + gap && b->x < a->x + a->w + gap && a->y < b->y + b->h + gap && b->y < a->y + a->h + gap;
+}
+
+int sm_resolve_overlaps(SchemaModel* m, int keep, int gap) {
+    int n = m->nt, moved = 0;
+    int* ord = malloc(sizeof(int) * (size_t)(n ? n : 1));
+    bool* ok = calloc((unsigned)(n ? n : 1), sizeof(bool));
+    if (!ord || !ok) { free(ord); free(ok); return 0; }
+    for (int i = 0; i < n; i++) ord[i] = i;
+    for (int a = 1; a < n; a++)          // dall'alto in basso: chi sta sotto scende ancora
+        for (int b = a; b > 0 && m->t[ord[b]].y < m->t[ord[b - 1]].y; b--) { int t = ord[b]; ord[b] = ord[b - 1]; ord[b - 1] = t; }
+    if (keep >= 0 && keep < n) ok[keep] = true;
+    for (int a = 0; a < n; a++) {
+        int i = ord[a];
+        if (ok[i] || !m->t[i].placed) continue;
+        for (bool hit = true; hit;) {
+            hit = false;
+            for (int j = 0; j < n && !hit; j++)
+                if (ok[j] && boxes_meet(&m->t[i], &m->t[j], gap)) {
+                    m->t[i].y = m->t[j].y + m->t[j].h + gap;
+                    hit = true;
+                    moved++;
+                }
+        }
+        ok[i] = true;
+    }
+    free(ord);
+    free(ok);
+    return moved;
 }
 
 // ── SQL ────────────────────────────────────────────────────────

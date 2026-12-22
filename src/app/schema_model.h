@@ -59,6 +59,9 @@ bool sm_save_positions(const SchemaModel* m, const char* path);
 
 // dispone le tabelle non ancora posizionate: genitori a sinistra, figlie a destra (w, h già noti)
 void sm_auto_layout(SchemaModel* m, bool all, int gap_x, int gap_y);
+// fa scendere le tabelle che si sovrappongono (a meno di gap) a una più in alto o a keep (-1: nessuna fissa);
+// torna quante volte ne ha spostata una
+int sm_resolve_overlaps(SchemaModel* m, int keep, int gap);
 
 // ── SQL (malloc'd; NULL + messaggio in err se l'azione non è possibile) ──
 // relazione: col = colonna della figlia ("" = crea le colonne per la chiave del genitore, anche composta)

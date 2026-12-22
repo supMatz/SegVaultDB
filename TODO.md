@@ -144,10 +144,18 @@ Richiesta dell'utente (2026-12-22): con schemi più grandi di qualche tabella i 
       con le tabelle finché resta valido, si rifà solo per le relazioni toccate, con 10 ms a fotogramma (il resto
       arriva nei fotogrammi dopo); ponti a mezzo cerchio sui tratti orizzontali. Se il router non trova una strada
       resta la Z/C. Nel layout di prova da 302 tabelle trova il 58% dei percorsi: il resto va con DS3.
-- [ ] **DS3. Disposizione automatica senza sovrapposizioni.** `Arrange` e le nuove tabelle non devono mai mettere
+- [x] **DS3. Disposizione automatica senza sovrapposizioni.** `Arrange` e le nuove tabelle non devono mai mettere
       un blocco sopra un altro: va contato tutto il riquadro, cioè entità, attributi, rombi ed etichette. La
       disposizione va fatta a strati (Sugiyama: genitori sopra, figli sotto, ordine che riduce gli incroci), con le
       componenti separate affiancate. Se si trascina una tabella sopra un'altra, la tabella sotto deve spostarsi.
+      Fatto: `sm_auto_layout` divide lo schema in componenti connesse (union-find), le affianca dalla più grande
+      e mette le tabelle isolate in colonne in fondo; dentro una componente gli strati restano per livello con
+      ordine baricentrico. Gli strati vanno da sinistra a destra (genitori a sinistra), non dall'alto in basso:
+      il router aggancia le linee ai lati sinistro e destro delle entità. `sm_resolve_overlaps` spinge in basso
+      ogni riquadro intero che ne tocca un altro, dopo un trascinamento (la tabella trascinata resta ferma) e
+      a ogni cambio di misure (ER/UML, colonne nuove). Prove in test_schema_model e, sullo schema da 302
+      tabelle, in test_schema_view: 0 sovrapposizioni e genitori a sinistra dopo Arrange in ER e in UML.
+      shortcut: un solo giro di baricentri, più giri se DS4 mostra troppi incroci.
 - [ ] **DS4. Schemi grandi.** Ci vuole una prova con 30–60 tabelle (WordPress, Magento, uno schema finto a stella e
       uno a catena). Il test deve contare le sovrapposizioni tra blocchi e gli incroci linea/blocco, e controllare
       che restino a 0 dopo `Arrange` in ER e in UML, senza far peggiorare i tempi di disegno. Se servono, si
