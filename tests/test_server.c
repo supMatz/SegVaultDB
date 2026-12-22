@@ -5,6 +5,7 @@
 #include "src/server/json.h"
 #include "src/bridge/db_api.h"
 #include "src/bridge/auth.h"
+#include "src/app/remote_db.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -2590,6 +2591,50 @@ int main(void) {
             close(rp_.fd);
             my_query(&m, "DROP TABLE rpl", ro, sizeof(ro));
             my_query(&m, "SET GLOBAL log_bin = OFF", ro, sizeof(ro));
+        }
+        // AP1: l'editor collegato a un altro server MySQL (qui il server stesso) con remote_db
+        {
+            char u[64], pw[64], h[64], d[64];
+            int pt = 0;
+            CHECK(remote_parse_url("mysql://ann:p:w@x@db.local:3307/shop", u, sizeof(u), pw, sizeof(pw), h, sizeof(h), &pt, d, sizeof(d))
+                  && !strcmp(u, "ann") && !strcmp(pw, "p:w@x") && !strcmp(h, "db.local") && pt == 3307 && !strcmp(d, "shop"),
+                  "remote url: %s %s %s %d %s", u, pw, h, pt, d);
+            CHECK(remote_parse_url("root@[::1]", u, sizeof(u), pw, sizeof(pw), h, sizeof(h), &pt, d, sizeof(d))
+                  && !strcmp(h, "::1") && pt == 3306 && !pw[0] && !d[0], "remote url ipv6 default port: %s %d", h, pt);
+            CHECK(!remote_parse_url("root:x/db", u, sizeof(u), pw, sizeof(pw), h, sizeof(h), &pt, d, sizeof(d)), "remote url without @ refused");
+            CHECK(!remote_parse_url("root@h:99999", u, sizeof(u), pw, sizeof(pw), h, sizeof(h), &pt, d, sizeof(d)), "remote url bad port refused");
+            char re[300] = "";
+            RemoteDb* rdb = remote_open("127.0.0.1", mp, "root", "wrong", "t", re, sizeof(re));
+            CHECK(!rdb && re[0], "remote: wrong password refused: %s", re);
+            remote_close(rdb);
+            rdb = remote_open("127.0.0.1", mp, "root", "tok4", "t", re, sizeof(re));
+            CHECK(rdb && strstr(remote_label(rdb), "root@127.0.0.1"), "remote open: %s %s", re, remote_label(rdb));
+            if (rdb) {
+                QueryResult* x = remote_execute(rdb, "CREATE TABLE rem (id INT PRIMARY KEY AUTO_INCREMENT, s VARCHAR(10))");
+                CHECK(x && x->success, "remote create: %s", x ? x->error : "");
+                db_result_free(x);
+                x = remote_execute(rdb, "INSERT INTO rem (s) VALUES ('a'), (NULL)");
+                CHECK(x && x->success && x->rows_affected == 2 && x->last_insert_id == 1, "remote insert: %lld %lld %s",
+                      x ? x->rows_affected : -1, x ? x->last_insert_id : -1, x ? x->error : "");
+                db_result_free(x);
+                x = remote_execute(rdb, "SELECT id, s AS testo FROM rem ORDER BY id");
+                CHECK(x && x->success && x->num_cols == 2 && !strcmp(x->col_names[1], "testo") && x->num_rows == 2
+                      && !strcmp(x->rows[0].cells[1].value, "a") && x->rows[1].cells[1].is_null && !x->error[0],
+                      "remote select: %d %d %s", x ? x->num_cols : -1, x ? x->num_rows : -1, x ? x->error : "");
+                db_result_free(x);
+                x = remote_execute(rdb, "SELECT id FROM rem WHERE id > 99");
+                CHECK(x && x->success && x->num_cols == 1 && x->num_rows == 0, "remote empty select: %d", x ? x->num_cols : -1);
+                db_result_free(x);
+                x = remote_execute(rdb, "SELECT * FROM non_esiste");
+                CHECK(x && !x->success && x->error[0], "remote error result: %s", x ? x->error : "");
+                db_result_free(x);
+                x = remote_execute(rdb, "SELECT 1");
+                CHECK(x && x->success && x->num_rows == 1, "remote usable after an error");
+                db_result_free(x);
+                x = remote_execute(rdb, "DROP TABLE rem");
+                db_result_free(x);
+                remote_close(rdb);
+            }
         }
         close(m2.fd);
         close(m.fd);

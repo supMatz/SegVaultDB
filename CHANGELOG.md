@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Nuovo: **client verso altri server MySQL/MariaDB**. Menu Query › *Connect to a MySQL/MariaDB server…* con
+  `utente:password@host:porta/database`: l'editor esegue le istruzioni su quel server e la griglia ne mostra i
+  risultati; *Disconnect from the server* torna al motore locale. Si ricollega da solo se la connessione cade.
+  Niente TLS; al più 100 000 righe per risultato; albero, Explain e Designer restano locali. Il client MySQL
+  ora disattiva Nagle (`TCP_NODELAY`): ogni domanda costava ~41 ms di attesa, ora ~0,04 ms in locale; vale anche
+  per la replica e la migrazione da MySQL. Prove in test_server.
 - Nuovo: **query builder visuale** nel Designer. `Ctrl` + click sulle tabelle da aggiungere, poi tasto
   destro › *Write SELECT*: l'editor riceve la `SELECT` delle loro colonne unite con `JOIN` sulle chiavi
   esterne, anche attraverso le tabelle che stanno in mezzo (il percorso più corto). La query non viene

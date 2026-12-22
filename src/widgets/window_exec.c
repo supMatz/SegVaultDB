@@ -66,7 +66,7 @@ static void run_worker(void* arg) {
         stmt[slen] = '\0';
         atomic_store(&j->current, j->executed + 1);
 
-        QueryResult* res = db_execute(stmt);
+        QueryResult* res = j->remote ? remote_execute(j->remote, stmt) : db_execute(stmt);
         j->executed++;
         j->log[j->log_n++] = (RunLog){ stmt, res && res->success,
                                        res ? (res->num_cols > 0 ? res->num_rows : res->rows_affected) : 0,
@@ -161,6 +161,7 @@ void app_window_cancel(AppWindow* app) {
     if (!app || !app->job) return;
     atomic_store(&app->job->cancel, 1);
     db_request_cancel();
+    remote_cancel(app->job->remote);
     set_status(app, STATUS_INFO, "Cancelling\xe2\x80\xa6", "SELECT stops now, other statements finish first");
 }
 
@@ -266,6 +267,7 @@ void run_text(AppWindow* app, char* text, int base, bool from_editor, const char
     // avvio del thread di lavoro
     textbox_set_error_line(tb, -1);
     db_clear_cancel();
+    j->remote = app->remote;
     app->job = j;
     app->job_base_line = from_editor ? textbox_line_of_offset(tb, base) : -1;
     app->job_base_off = from_editor ? base : -1;
@@ -384,6 +386,10 @@ void finish_run(AppWindow* app) {
         if (ng > 1)          snprintf(msg, sizeof(msg), tr("%d statements executed \xc2\xb7 %d result sets"), j->executed, ng);
         else if (j->executed > 1) snprintf(msg, sizeof(msg), tr("%d statements executed"), j->executed);
         else                 snprintf(msg, sizeof(msg), tr("%d row%s returned"), grid->num_rows, grid->num_rows == 1 ? "" : "s");
+        if (j->remote && grid->error[0]) {                        // nota su un risultato riuscito (righe tagliate dal server remoto)
+            size_t ml = strlen(msg);
+            snprintf(msg + ml, sizeof(msg) - ml, " \xc2\xb7 %s", tr(grid->error));
+        }
         snprintf(meta, sizeof(meta), tr("%d rows  \xc2\xb7  %d cols  \xc2\xb7  %.1f ms"),
                  grid->num_rows, grid->num_cols, j->total_ms);
         set_status(app, STATUS_OK, msg, meta);
@@ -490,10 +496,13 @@ void app_window_destroy(AppWindow* app) {
     if (app->job) {   // chiusura durante un'esecuzione: annulla e attende il thread prima di chiudere il motore
         atomic_store(&app->job->cancel, 1);
         db_request_cancel();
+        remote_cancel(app->job->remote);
         if (app->job_thread) platform_thread_join(app->job_thread);
         app->job_thread = NULL;
         finish_run(app);
     }
+    remote_close(app->remote);
+    app->remote = NULL;
     for (int i = 0; i < app->num_tabs; i++) db_result_free(app->tabs[i]);
     widget_destroy((Widget*)app->btn_run);
     widget_destroy((Widget*)app->btn_run_current);

@@ -203,7 +203,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [x] **DI5. Database di esempio a un clic** (Sakila, università, e-commerce).
 
 **App desktop**
-- [ ] **AP1. Client verso altri server MySQL/MariaDB** (alla HeidiSQL): invertire il protocollo che c'è già.
+- [x] **AP1. Client verso altri server MySQL/MariaDB** (alla HeidiSQL): invertire il protocollo che c'è già. *(Fatto: Query › Connect to a MySQL/MariaDB server…, src/app/remote_db.c; niente TLS, albero/Explain/Designer restano locali.)*
 - [x] **AP2. Diff tra schemi** e generazione delle migrazioni. *(Fatto: Query › Compare schema with…, script nell'editor da rivedere; `design_diff_sql` in table_design.c. Mancano rinomine, FK su tabelle esistenti, viste/trigger/routine.)*
 - [x] **AP3. Query builder visuale** e grafici rapidi sui risultati. *(Fatto: Ctrl+click sulle tabelle nel
   Designer › Write SELECT con i JOIN sulle chiavi esterne; i grafici sui risultati c'erano già, tasto Chart.)*

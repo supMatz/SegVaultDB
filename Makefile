@@ -63,6 +63,7 @@ WIDGET_SRCS = \
 	src/app/devtools.c \
 	src/app/migrate.c \
 	src/app/migrate_db.c \
+	src/app/remote_db.c \
 	src/app/i18n.c \
 	src/widgets/users_view.c \
 	src/widgets/ui_script.c \
@@ -434,7 +435,7 @@ TEST_GRID_SRCS = tests/test_grid_edit.c src/app/grid_edit.c $(ENGINE_SRCS)
 test_grid_edit: $(TEST_GRID_SRCS) src/app/grid_edit.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_grid_edit $(filter-out $(ENGINE_SRCS),$(TEST_GRID_SRCS)) libsegvault.a -lm -pthread
 
-TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c $(ENGINE_SRCS)
+TEST_SERVER_SRCS = tests/test_server.c src/server/server.c src/server/mysql_server.c src/server/api.c src/server/sql_json.c src/server/web.c src/server/admin.c src/server/manifest.c src/server/login.c src/server/json.c src/server/mysql_wire.c src/server/fastcgi.c src/server/proxy.c src/server/mail.c src/server/live.c src/server/procs.c src/server/port_owner.c src/server/resp.c src/server/rewrite.c src/server/cgi.c src/server/tls.c src/server/h2.c src/app/png_write.c src/app/sql_text.c src/server/mysql_client.c src/app/remote_db.c $(ENGINE_SRCS)
 
 # il server HTTP: richieste reali su un socket locale
 test_server: $(TEST_SERVER_SRCS) src/server/server.h src/server/json.h libsegvault.a

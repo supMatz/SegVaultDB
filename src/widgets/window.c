@@ -102,6 +102,7 @@ static void sync_tree_db(AppWindow* app) {
 void update_session(AppWindow* app) {
     const char* db = db_current_database();
     label_set_text(app->lbl_db_name, db && db[0] ? db : "no database");
+    if (app->remote) label_set_text(app->lbl_db_name, remote_label(app->remote));   // shortcut: albero, Explain e Designer restano sul motore locale, finché serve un explorer remoto
     sync_tree_db(app);
     // Designer aperto: il diagramma segue il database in uso (click nell'albero, USE, import)
     if (app->schema && app->page == PAGE_DESIGNER && db && db[0] && strcmp(db, schema_view_db(app->schema)) != 0)
@@ -619,6 +620,7 @@ typedef enum {
     CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_TREE_BROWSE, CTX_TREE_USE_DB, CTX_TREE_COPY_NAME, CTX_TREE_SELECT_SQL,
     CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER,
     CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_GRADE, CTX_SEAL, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
+    CTX_REMOTE, CTX_REMOTE_OFF,
     // Settings / Help
     CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_UPDATE, CTX_ABOUT,
     CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL,     // nello stesso ordine di sample_db_sql()
@@ -734,6 +736,8 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_TREE_DESIGNER] = { "Show in the designer",      NULL },
     [CTX_SEARCH_DB]     = { "Search in database\xe2\x80\xa6", "Ctrl+Shift+G" },
     [CTX_SCHEMA_DIFF]   = { "Compare schema with\xe2\x80\xa6", "" },
+    [CTX_REMOTE]        = { "Connect to a MySQL/MariaDB server\xe2\x80\xa6", "" },
+    [CTX_REMOTE_OFF]    = { "Disconnect from the server", "" },
     [CTX_DB_OVERVIEW]   = { "Database overview",         NULL },
     [CTX_GRADE]         = { "Grade exercises",           NULL },
     [CTX_SEAL]          = { "Copy exercises for students", NULL },
@@ -813,7 +817,8 @@ static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_EXPLAIN_S
                                CTX_SEP, CTX_SNIP_SELECT, CTX_SNIP_JOIN, CTX_SNIP_GROUP, CTX_SNIP_INSERT, CTX_SNIP_UPDATE,
                                CTX_SNIP_DELETE, CTX_SNIP_CREATE, CTX_SEP, CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_SEP,
                                CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
-                               CTX_SAVED_EXPORT, CTX_SAVED_IMPORT, CTX_SEP, CTX_GRADE, CTX_SEAL };
+                               CTX_SAVED_EXPORT, CTX_SAVED_IMPORT, CTX_SEP, CTX_GRADE, CTX_SEAL, CTX_SEP,
+                               CTX_REMOTE, CTX_REMOTE_OFF };
 static const int M_IMPORT[] = { CTX_IMPORT_CSV, CTX_SEP, CTX_OPEN, CTX_RUN_FILE };
 static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV, CTX_EXPORT_TSV, CTX_EXPORT_JSON, CTX_EXPORT_MD,
                                 CTX_EXPORT_HTML, CTX_EXPORT_SQL, CTX_SEP, CTX_COPY_ALL, CTX_COPY_JSON, CTX_COPY_MD, CTX_COPY_SQL, CTX_SEP,
@@ -938,6 +943,8 @@ static bool ctx_enabled(AppWindow* app, int a) {
         case CTX_TBL_OPTIMIZE: return idle && !app->in_transaction;
         case CTX_BACKUP: case CTX_RESTORE: return idle && !app->in_transaction;
         case CTX_USERS: return idle;
+        case CTX_REMOTE: return idle && !app->remote;
+        case CTX_REMOTE_OFF: return idle && app->remote;
         case CTX_SEARCH_DB: case CTX_SCHEMA_DIFF: case CTX_DB_OVERVIEW: { char d[64]; return idle && design_db(app, d, sizeof(d)); }
         case CTX_BEGIN: return idle && !app->in_transaction;
         case CTX_COMMIT: case CTX_ROLLBACK: return idle;
@@ -1841,6 +1848,16 @@ static bool ctx_run_query_file_tree(AppWindow* app, int a, TableView* tv) {
             bar_open(app, BAR_SCHEMA_DIFF, false);
             break;
         }
+        case CTX_REMOTE:                                 // AP1: l'editor esegue sul server indicato nella barra
+            set_page(app, PAGE_SQL);
+            bar_open(app, BAR_REMOTE, false);
+            break;
+        case CTX_REMOTE_OFF:
+            remote_close(app->remote);
+            app->remote = NULL;
+            update_session(app);
+            set_status(app, STATUS_OK, "Disconnected: the editor runs on SegVault again", "");
+            break;
         default: return false;
     }
     return true;

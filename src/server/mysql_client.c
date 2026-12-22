@@ -9,6 +9,7 @@
   #include <fcntl.h>
   #include <netdb.h>
   #include <netinet/in.h>
+  #include <netinet/tcp.h>
   #include <poll.h>
   #include <sys/socket.h>
   #include <sys/time.h>
@@ -158,6 +159,10 @@ bool mc_connect(Mc* m, const char* host, int port, int timeout_s, bool* refused)
         if (connect_wait(s, a->ai_addr, (socklen_t)a->ai_addrlen)) m->fd = s;
         else sclose(s);
     }
+    if (m->fd != MC_NOSOCK) {
+        int one = 1;            // mc_wr manda intestazione e dati a parte: con Nagle ogni domanda aspetta l'ACK ritardato (~40 ms)
+        setsockopt(m->fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
+    }
     freeaddrinfo(res);
     if (m->fd == MC_NOSOCK) {
         *refused = made;
@@ -242,23 +247,25 @@ bool mc_login(Mc* m, const char* user, const char* pw) {
     return ok;
 }
 
-bool mc_query(Mc* m, const char* sql, McRowFn fn, void* ud) {
-    size_t sl = strlen(sql);
-    uint8_t* q = malloc(sl + 1);
-    if (!q) { snprintf(m->err, sizeof(m->err), "out of memory"); return false; }
-    q[0] = 3;
-    memcpy(q + 1, sql, sl);
-    m->seq = 0;
-    bool sent = mc_wr(m, q, sl + 1);
-    free(q);
-    uint8_t* p; size_t n;
-    if (!sent || !mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "connection lost"); return false; }
-    if (p[0] == 0) { free(p); return true; }
+#define MC_MORE_RESULTS 0x0008                     // SERVER_MORE_RESULTS_EXISTS nello stato di OK/EOF
+
+// una risposta già letta in p: OK, errore o un insieme di righe; *status = lo stato finale (per i risultati in più)
+static bool mc_result(Mc* m, uint8_t* p, size_t n, McHeadFn head, McRowFn fn, void* ud, uint16_t* status) {
+    *status = 0;
+    if (p[0] == 0) {
+        size_t pos = 1;
+        m->affected = mc_lenenc(p, n, &pos);
+        m->insert_id = mc_lenenc(p, n, &pos);
+        if (pos + 2 <= n) *status = (uint16_t)(p[pos] | p[pos + 1] << 8);
+        free(p);
+        return true;
+    }
     if (p[0] == 0xff) { mc_set_err(m, p, n); free(p); return false; }
     size_t pos = 0;
     int nc = (int)mc_lenenc(p, n, &pos);
     free(p);
     if (nc <= 0 || nc > 4096) { snprintf(m->err, sizeof(m->err), "bad column count"); return false; }
+    m->affected = m->insert_id = 0;
     McCol* c = calloc((size_t)nc, sizeof(*c));
     const char** v = calloc((size_t)nc, sizeof(*v));
     size_t* l = calloc((size_t)nc, sizeof(*l));
@@ -266,15 +273,20 @@ bool mc_query(Mc* m, const char* sql, McRowFn fn, void* ud) {
     for (int i = 0; ok && i < nc; i++) {
         if (!mc_rd(m, &p, &n)) { ok = false; break; }
         pos = 0;
-        for (int k = 0; k < 6; k++) { uint64_t s = mc_lenenc(p, n, &pos); pos += (size_t)s; }   // catalog ... org_name
+        for (int k = 0; k < 6; k++) {                                                            // catalog ... org_name
+            uint64_t s = mc_lenenc(p, n, &pos);
+            if (k == 4 && pos <= n) snprintf(c[i].name, sizeof(c[i].name), "%.*s", (int)(s < n - pos ? s : n - pos), (const char*)p + pos);
+            pos += (size_t)s;
+        }
         pos++;                                                                                   // 0x0c
         if (pos + 7 <= n) { c[i].charset = (uint16_t)(p[pos] | p[pos + 1] << 8); c[i].type = p[pos + 6]; }
         free(p);
     }
     if (ok && mc_rd(m, &p, &n)) free(p); else ok = false;  // EOF dopo le colonne
+    if (ok && head && !head(ud, nc, c)) stop = true;
     while (ok) {
         if (!mc_rd(m, &p, &n)) { ok = false; break; }
-        if (p[0] == 0xfe && n < 9) { free(p); break; }
+        if (p[0] == 0xfe && n < 9) { if (n >= 5) *status = (uint16_t)(p[3] | p[4] << 8); free(p); break; }
         if (p[0] == 0xff) { mc_set_err(m, p, n); free(p); ok = false; stop = true; break; }
         pos = 0;
         for (int i = 0; i < nc; i++) {
@@ -292,3 +304,28 @@ bool mc_query(Mc* m, const char* sql, McRowFn fn, void* ud) {
     free(c); free(v); free(l);
     return ok && !stop;
 }
+
+bool mc_query_cols(Mc* m, const char* sql, McHeadFn head, McRowFn fn, void* ud) {
+    size_t sl = strlen(sql);
+    uint8_t* q = malloc(sl + 1);
+    if (!q) { snprintf(m->err, sizeof(m->err), "out of memory"); return false; }
+    q[0] = 3;
+    memcpy(q + 1, sql, sl);
+    m->seq = 0;
+    bool sent = mc_wr(m, q, sl + 1);
+    free(q);
+    uint8_t* p; size_t n;
+    if (!sent || !mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "connection lost"); return false; }
+    uint16_t st;
+    bool ok = mc_result(m, p, n, head, fn, ud, &st);
+    // shortcut: i risultati dopo il primo (CALL, più istruzioni) si leggono e si scartano; se servono, mostrarli in schede
+    while (st & MC_MORE_RESULTS) {
+        uint64_t af = m->affected, id = m->insert_id;
+        if (!mc_rd(m, &p, &n)) { snprintf(m->err, sizeof(m->err), "connection lost"); return false; }
+        if (!mc_result(m, p, n, NULL, NULL, NULL, &st) && ok) { ok = false; }
+        m->affected = af; m->insert_id = id;
+    }
+    return ok;
+}
+
+bool mc_query(Mc* m, const char* sql, McRowFn fn, void* ud) { return mc_query_cols(m, sql, NULL, fn, ud); }

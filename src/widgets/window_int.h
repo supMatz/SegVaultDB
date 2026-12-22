@@ -15,6 +15,7 @@
 #include "schema_view.h"
 #include "../app/schema_model.h"
 #include "../app/db_tools.h"
+#include "../app/remote_db.h"
 #include "users_view.h"
 #include "sites_view.h"
 #include "mysql_import.h"
@@ -60,6 +61,7 @@ typedef struct RunJob {
     atomic_int   done;
     atomic_int   cancel;
     atomic_int   current;         // statement in esecuzione (1-based)
+    struct RemoteDb* remote;      // AP1: statement mandati al server esterno invece che al motore
 } RunJob;
 
 typedef SvStrBuf SBuf;   // buffer comune (CR-B2); oom: un pezzo è andato perso e i successivi sono ignorati

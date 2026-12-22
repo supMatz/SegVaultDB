@@ -401,6 +401,15 @@ cambio password, permessi sulle singole tabelle; ogni clic è un `GRANT` / `REVO
 Gli stessi comandi si scrivono in SQL: `CREATE USER`, `GRANT`, `REVOKE`, `SHOW GRANTS`
 ([dettagli](docs/API.md#utenti-e-permessi)).
 
+**Collegarsi a un altro server MySQL/MariaDB** (alla HeidiSQL): menu *Query › Connect to a MySQL/MariaDB
+server…*, poi `utente:password@host:porta/database` (porta 3306 e database facoltativi; la password non viene
+salvata). Da quel momento l'editor manda le istruzioni a quel server e la griglia mostra i suoi risultati
+(righe modificate, ultimo id inserito, errori del server); l'indicatore del database mostra `utente@host:porta`
+e la versione. *Query › Disconnect from the server* torna al motore di SegVault. Se la connessione cade, la
+prossima istruzione si ricollega da sola; `Esc` interrompe quella in corso. Limiti: niente TLS (usarlo in
+locale o dentro un tunnel SSH), al più 100 000 righe per risultato, e l'albero dei database, *Explain* e il
+Designer restano sul motore locale.
+
 **Strumenti sul database** (tasto destro su un database nell'explorer, o menu *Query*):
 - *Search in database…* (`Ctrl+Shift+G`): cerca un testo in tutte le colonne di tutte le tabelle, senza
   distinguere maiuscole e minuscole (anche numeri e date; `%` e `_` sono cercati come caratteri); il risultato ha una riga per valore trovato

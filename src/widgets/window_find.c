@@ -24,6 +24,7 @@ const char* bar_label(const AppWindow* app) {
         case BAR_RESTORE: return "Restore backup";
         case BAR_SEARCH_DB: return "Search in database";
         case BAR_SCHEMA_DIFF: return "Compare schema";
+        case BAR_REMOTE: return "Connect to server";
         case BAR_SAVE_QUERY: return "Save query as";
         case BAR_SAVED_EXPORT: return "Export saved queries";
         case BAR_SAVED_IMPORT: return "Import saved queries";
@@ -120,6 +121,10 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
         static char ph[120];
         snprintf(ph, sizeof(ph), tr("Text to find in every table of %.60s (any column, any case)"), app->search_db);
         app->bar_input->placeholder = ph;
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_REMOTE) {
+        line_edit_set_text(app->bar_input, "");
+        app->bar_input->placeholder = tr("user:password@host:port/database (the password is not saved)");
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_SCHEMA_DIFF) {
         line_edit_set_text(app->bar_input, "");
@@ -297,6 +302,27 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             free(sql);
             set_status(app, STATUS_OK, "Migration script inserted into the editor: review it, then run it", in->text);
             bar_close(app);
+            break;
+        }
+        case BAR_REMOTE: {
+            if (busy_guard(app)) return;
+            char user[64], pw[128], host[256], db[64], err[300];
+            int port;
+            if (!remote_parse_url(in->text, user, sizeof(user), pw, sizeof(pw), host, sizeof(host), &port, db, sizeof(db))) {
+                set_status(app, STATUS_ERROR, "Write user:password@host:port/database", "");
+                in->error = true;
+                return;
+            }
+            // shortcut: connessione nel thread della GUI (si blocca fino al timeout del server), finché serve un connect asincrono
+            RemoteDb* r = remote_open(host, port, user, pw, db, err, sizeof(err));
+            memset(pw, 0, sizeof(pw));
+            if (!r) { set_status(app, STATUS_ERROR, err, ""); in->error = true; return; }
+            remote_close(app->remote);
+            app->remote = r;
+            line_edit_set_text(in, "");                  // la password non resta nel campo
+            bar_close(app);
+            update_session(app);
+            set_status(app, STATUS_OK, "Connected: the editor now runs on the server (Query > Disconnect to go back)", remote_label(r));
             break;
         }
         case BAR_SEARCH_DB: {

@@ -57,7 +57,7 @@ typedef enum { STATUS_IDLE, STATUS_OK, STATUS_ERROR, STATUS_INFO } StatusKind;
 // barra comandi sovrapposta all'editor
 typedef enum { BAR_NONE, BAR_FIND, BAR_GOTO, BAR_OPEN, BAR_SAVE_AS, BAR_EXPORT,
                BAR_IMPORT_CSV, BAR_RUN_FILE, BAR_DUMP, BAR_SEARCH_DB, BAR_BACKUP, BAR_RESTORE, BAR_SAVE_QUERY,
-               BAR_SAVED_EXPORT, BAR_SAVED_IMPORT, BAR_SCHEMA_DIFF } BarMode;
+               BAR_SAVED_EXPORT, BAR_SAVED_IMPORT, BAR_SCHEMA_DIFF, BAR_REMOTE } BarMode;
 
 #define HISTORY_MAX 500
 
@@ -190,6 +190,7 @@ typedef struct {
 
     // -- esecuzione in background --
     struct RunJob*  job;            // != NULL mentre una query è in esecuzione
+    struct RemoteDb* remote;        // AP1: != NULL = l'editor esegue su un server MySQL/MariaDB esterno
     PlatformThread* job_thread;
     struct UpdJob*  upd;            // U9: controllo o aggiornamento dalle release di GitHub in corso
     PlatformThread* upd_thread;

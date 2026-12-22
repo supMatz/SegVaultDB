@@ -14,8 +14,8 @@
   #define MC_NOSOCK (-1)
 #endif
 
-typedef struct { msock fd; uint8_t seq; char version[64]; char err[300]; } Mc;
-typedef struct { uint8_t type; uint16_t charset; } McCol;
+typedef struct { msock fd; uint8_t seq; char version[64]; char err[300]; uint64_t affected, insert_id; } Mc;  // affected/insert_id: ultimo OK
+typedef struct { uint8_t type; uint16_t charset; char name[64]; } McCol;
 
 // una riga: v[i] NULL per NULL, l[i] la lunghezza; false ferma la lettura (con err già scritto)
 typedef bool (*McRowFn)(void* ud, int nc, const McCol* c, const char* const* v, const size_t* l);
@@ -27,6 +27,9 @@ void mc_close(Mc* m);
 void mc_abort(Mc* m);                                   // da un altro thread: sblocca una lettura in corso
 bool mc_login(Mc* m, const char* user, const char* pw);
 bool mc_query(Mc* m, const char* sql, McRowFn fn, void* ud);   // query testuale; le righe vanno a fn (NULL: si scartano)
+// come mc_query, e head (se c'è) riceve le colonne prima delle righe, anche quando le righe sono zero (AP1)
+typedef bool (*McHeadFn)(void* ud, int nc, const McCol* c);
+bool mc_query_cols(Mc* m, const char* sql, McHeadFn head, McRowFn fn, void* ud);
 bool mc_rd(Mc* m, uint8_t** out, size_t* n);            // un pacchetto logico; *out da liberare
 bool mc_wr(Mc* m, const uint8_t* p, size_t n);
 uint64_t mc_lenenc(const uint8_t* p, size_t n, size_t* pos);
