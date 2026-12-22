@@ -2748,6 +2748,23 @@ int main(void) {
     t("EXPLAIN SELECT a FROM calcv WHERE a + 1 = 8", "1|Index lookup|calcv using calcv.v (in-memory index)|1;2|Filter|WHERE calcv.v = 8 (on calcv, before the joins)|1;3|Projection|a|1");
     t("EXPLAIN SELECT a FROM calcv WHERE a * 2 = 14", "1|Table scan|calcv (about 3 rows)|3;2|Filter|WHERE (a * 2) = 14 (on calcv, before the joins)|1;3|Projection|a|1");            // w senza indice: resta l'espressione
     t("DELETE FROM calcv WHERE a > 4", "OK:2");
+    // MO3: indici sui percorsi JSON (-> e ->> restano attaccati nel testo salvato e si riparsano)
+    t("CREATE TABLE jdoc (id INT PRIMARY KEY, doc JSON, nm VARCHAR(20) AS (doc->>'$.name'), INDEX (nm))", "OK:0");
+    t("INSERT INTO jdoc (id, doc) VALUES (1, '{\"name\":\"ann\",\"age\":30}'), (2, '{\"name\":\"bob\",\"age\":40}'), (3, '{\"name\":\"cy\",\"age\":50}')", "OK:3");
+    t("CREATE INDEX jdoc_age ON jdoc ((CAST(doc->>'$.age' AS UNSIGNED)))", "OK:0");
+    t("EXPLAIN SELECT id FROM jdoc WHERE doc->>'$.name' = 'bob'", "1|Index lookup|jdoc using jdoc.nm (in-memory index)|1;2|Filter|WHERE jdoc.nm = 'bob' (on jdoc, before the joins)|1;3|Projection|id|1");
+    t("EXPLAIN SELECT id FROM jdoc WHERE CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.age')) AS UNSIGNED) = 40",
+      "1|Index lookup|jdoc using jdoc.!hidden!jdoc_age!0 (in-memory index)|1;2|Filter|WHERE jdoc.!hidden!jdoc_age!0 = 40 (on jdoc, before the joins)|1;3|Projection|id|1");
+    t("UPDATE jdoc SET doc = JSON_SET(doc, '$.name', 'bo', '$.age', 45) WHERE id = 2", "OK:1");
+    t("SELECT id FROM jdoc WHERE doc->>'$.name' = 'bob'", "");
+    t("SELECT id, nm FROM jdoc WHERE doc->>'$.name' = 'bo'", "2|bo");
+    t("SELECT id FROM jdoc WHERE CAST(doc->>'$.age' AS UNSIGNED) = 45", "2");
+    t("SELECT id FROM jdoc WHERE CAST(doc->>'$.age' AS UNSIGNED) > 40 ORDER BY id", "2;3");
+    t("CREATE VIEW jdoc_v AS SELECT id, doc->'$.age' AS age FROM jdoc", "OK:0");
+    t("SELECT age FROM jdoc_v WHERE id = 3", "50");
+    t("SELECT COLUMN_NAME, GENERATION_EXPRESSION FROM information_schema.COLUMNS WHERE TABLE_NAME = 'jdoc' AND COLUMN_NAME = 'nm'", "nm|doc ->> '$.name'");
+    t("DROP VIEW jdoc_v", "OK:0");
+    t("DROP TABLE jdoc", "OK:0");
     t("SELECT COLUMN_NAME, EXTRA FROM information_schema.COLUMNS WHERE TABLE_NAME = 'calcv' AND COLUMN_NAME <> 'a' ORDER BY ORDINAL_POSITION",
       "v|VIRTUAL GENERATED;w|VIRTUAL GENERATED;s|STORED GENERATED;p|STORED GENERATED");
     t("SHOW CREATE TABLE calcv", "calcv|CREATE TABLE `calcv` (\n  `a` int,\n  `v` int GENERATED ALWAYS AS (a + 1) VIRTUAL,\n"

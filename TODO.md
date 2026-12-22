@@ -216,7 +216,10 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
   ci sono già (P4.26), anche su una colonna calcolata, e la WHERE con l'espressione di una colonna calcolata indicizzata
   usa il suo indice. Prove in `test_sql`. *shortcut annotato: il valore VIRTUAL sta
   comunque nella riga (stesse letture, più spazio), da calcolare in lettura se lo spazio pesa.*
-- [ ] **MO3. Tipo JSON con indici sui percorsi** (il lato "NoSQL" senza un altro motore).
+- [x] **MO3. Tipo JSON con indici sui percorsi** (il lato "NoSQL" senza un altro motore). Fatto con gli indici
+  funzionali (`CREATE INDEX ... ((CAST(doc->>'$.age' AS UNSIGNED)))`) e le colonne calcolate indicizzate
+  (`nm VARCHAR(20) AS (doc->>'$.name')`): la WHERE con `->>` o con `JSON_UNQUOTE(JSON_EXTRACT(...))` usa l'indice.
+  Gli indici multivalore (`CAST(... AS CHAR(20) ARRAY)`) restano fuori, con un errore chiaro.
 - [ ] **MO4. Tipo VECTOR** con ricerca per similarità (RAG, ricerca semantica).
 - [ ] **MO5. Indicizzazione colonnare opzionale** per l'analisi, alla DuckDB.
 

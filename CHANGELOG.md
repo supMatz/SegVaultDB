@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Correzione: `->` e `->>` si salvavano staccati (`doc - >> '$.name'`) nel testo di indici funzionali, colonne
+  calcolate, viste e trigger, e il testo non si riparsava: `CREATE INDEX ((doc->>'$.name'))` falliva. Ora restano
+  attaccati.
+- Prestazioni: indici sui percorsi JSON, con un indice funzionale o una colonna calcolata indicizzata su `doc->>'$.x'`;
+  la WHERE con `->>` o `JSON_UNQUOTE(JSON_EXTRACT(...))` li usa. Gli indici multivalore (`... ARRAY`) non ci sono.
 - Compatibilità: le colonne calcolate `VIRTUAL` (anche senza parola, il predefinito di MySQL) restano `VIRTUAL` in
   `SHOW CREATE TABLE`, nel dump e in `information_schema.COLUMNS.EXTRA` (`VIRTUAL GENERATED`); prima diventavano tutte
   `STORED`. Il valore si tiene comunque nella riga. `PERSISTENT` di MariaDB vale `STORED`.

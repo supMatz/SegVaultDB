@@ -41,6 +41,8 @@ bool tokens_text(ParserState* ps, int from, int to, char* out, size_t cap) {
         }
         size_t pl = strlen(piece);
         bool tight = t->type == TOK_DOT || t->type == TOK_RPAREN || t->type == TOK_COMMA || t->type == TOK_SEMICOLON ||
+                     // -> e ->> restano attaccati: staccati non si riparsano (indici funzionali, colonne calcolate, viste)
+                     (i > from && (t->type == TOK_GT || t->type == TOK_SHR) && ps->tokens->tokens[i - 1].type == TOK_MINUS) ||
                      (i > from && (ps->tokens->tokens[i - 1].type == TOK_DOT || ps->tokens->tokens[i - 1].type == TOK_LPAREN)) ||
                      (i > from && t->type == TOK_LPAREN && (ps->tokens->tokens[i - 1].type == TOK_IDENTIFIER ||
                                                              ps->tokens->tokens[i - 1].type == TOK_LEFT || ps->tokens->tokens[i - 1].type == TOK_RIGHT ||
