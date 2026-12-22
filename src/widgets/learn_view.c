@@ -20,8 +20,9 @@ struct LearnView {
     char*        script;             // copia dello script dell'editor
     DbtExercise* ex;
     int          n, sel, list_scroll;
-    // shortcut: gli esiti stanno solo in memoria, IM2 li salverà in un file dei progressi
     signed char* verdict;            // -1 = non ancora corretto, altrimenti DbtVerdict
+    unsigned long long course;       // dbt_course_key del corso caricato (0 = nessuno)
+    char         data_dir[512];      // dove sta learn_<corso>.txt; vuota = esiti solo in memoria
     char         db[128], err[256];
     size_t       span_off, span_len; // la risposta scelta nello script
     TextBox*     box;
@@ -91,6 +92,19 @@ bool learn_view_tick(LearnView* v, uint64_t now_ms) {
     return v && v->box->base.state == WIDGET_STATE_FOCUSED && textbox_tick(v->box, now_ms);
 }
 
+// file dell'avanzamento del corso caricato: false se manca la cartella dei dati
+static bool progress_path(const LearnView* v, char* out, size_t n) {
+    return v->data_dir[0] && v->n > 0 && (size_t)snprintf(out, n, "%s/learn_%016llx.txt", v->data_dir, v->course) < n;
+}
+static void load_progress(LearnView* v) { char p[600]; if (progress_path(v, p, sizeof(p))) dbt_progress_load(p, v->ex, v->verdict, v->n); }
+static void save_progress(const LearnView* v) { char p[600]; if (progress_path(v, p, sizeof(p))) dbt_progress_save(p, v->ex, v->verdict, v->n); }
+
+void learn_view_set_data_dir(LearnView* v, const char* dir) {
+    if (!v) return;
+    snprintf(v->data_dir, sizeof(v->data_dir), "%s", dir ? dir : "");
+    load_progress(v);
+}
+
 // prende lo script s (malloc) e i suoi esercizi. keep_off = offset della risposta da tenere scelta
 // (l'esercizio che la contiene), o (size_t)-1 = tiene quello con lo stesso titolo
 static void install(LearnView* v, char* s, size_t keep_off) {
@@ -121,6 +135,8 @@ static void install(LearnView* v, char* s, size_t keep_off) {
     v->sel = sel;
     snprintf(v->db, sizeof(v->db), "%s", db);
     snprintf(v->err, sizeof(v->err), "%s", err);
+    unsigned long long key = n > 0 ? dbt_course_key(ex, n) : 0;
+    if (key != v->course) { v->course = key; load_progress(v); }   // solo a corso cambiato: non a ogni tasto
     if (!same) { free_results(v); v->msg_kind = 0; v->msg[0] = 0; }
 }
 
@@ -373,6 +389,7 @@ void learn_view_check(LearnView* v) {
     DbtVerdict r = dbt_check_one(x, v->db, textbox_get_text(v->box), &v->mine, &v->expected, d, sizeof(d));
     v->verdict[v->sel] = (signed char)r;
     v->ran = true;
+    save_progress(v);
     table_view_set_result(v->mine_tv, v->mine);
     table_view_set_result(v->exp_tv, v->expected);
     if (!v->mine) {

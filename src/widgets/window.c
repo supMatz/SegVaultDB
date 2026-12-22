@@ -2760,6 +2760,7 @@ void app_window_set_data_dir(AppWindow* app, const char* dir) {
     apply_settings(app);
     server_panel_set_paths(app->server, dir, app->settings_path);
     schema_view_set_data_dir(app->schema, dir);
+    learn_view_set_data_dir(app->learn, dir);
     history_load(app);
     saved_load(app);
     if (!g_settings.restore_session) {

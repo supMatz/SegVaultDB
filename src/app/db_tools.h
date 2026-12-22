@@ -52,6 +52,13 @@ const char* dbt_verdict_name(DbtVerdict v);   // "correct", "wrong", ... in ingl
 DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
                          QueryResult** mine, QueryResult** expected, char* detail, size_t detn);
 
+// avanzamento della pagina Learn: un file per corso (chiave = impronta dei titoli), una riga
+// "<DbtVerdict> <impronta della risposta> <titolo>" per esercizio corretto. load ripristina solo dove
+// verdict[i] < 0 e la risposta è ancora la stessa; dice quanti. I numeri sono i valori di DbtVerdict: solo aggiunte in fondo
+unsigned long long dbt_course_key(const DbtExercise* ex, int n);
+bool dbt_progress_save(const char* path, const DbtExercise* ex, const signed char* verdict, int n);
+int dbt_progress_load(const char* path, const DbtExercise* ex, signed char* verdict, int n);
+
 // piano passo per passo: EXPLAIN ANALYZE dello statement con la colonna "What happens" (frase semplice per passo,
 // in inglese da tradurre); NULL + err
 QueryResult* dbt_plan_steps(const char* stmt, char* err, size_t errn);

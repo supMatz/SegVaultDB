@@ -28,6 +28,7 @@ typedef struct LearnView LearnView;
 LearnView*  learn_view_create(PlatformWindow* win);
 void        learn_view_destroy(LearnView* v);
 void        learn_view_load(LearnView* v, const char* script);   // rilegge gli esercizi (tiene quello scelto)
+void        learn_view_set_data_dir(LearnView* v, const char* dir); // gli esiti si salvano in dir/learn_<corso>.txt
 const char* learn_view_script(LearnView* v);                     // lo script come lo vede la pagina
 const char* learn_view_answer(LearnView* v);                     // testo della casella della risposta
 size_t      learn_view_answer_offset(LearnView* v);              // dove inizia la risposta nello script

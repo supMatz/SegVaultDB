@@ -1,5 +1,7 @@
 #include "db_tools.h"
 #include "i18n.h"
+#include "../../include/common.h"
+#include "../platform_compat.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -382,6 +384,45 @@ static bool expect_digest(DbtExercise* x, QueryResult** keep, char* err, size_t 
 const char* dbt_verdict_name(DbtVerdict v) {
     static const char* const N[] = { "correct", "wrong", "missing", "error", "not graded" };
     return (unsigned)v < sizeof(N) / sizeof(*N) ? N[v] : "?";
+}
+
+// ── avanzamento della pagina Learn (IM1) ────────────────────────
+
+#define FNV0 1469598103934665603ULL
+// shortcut: la chiave sono i titoli, aggiungere un esercizio fa ripartire il corso; legarla a "-- @course" con IM5
+unsigned long long dbt_course_key(const DbtExercise* ex, int n) {
+    unsigned long long h = FNV0;
+    for (int i = 0; i < n; i++) h = fnv(h, ex[i].title, strlen(ex[i].title) + 1);   // lo \0 separa i titoli
+    return h;
+}
+static unsigned long long answer_key(const DbtExercise* x) { return fnv(FNV0, x->answer, x->ans_len); }
+
+bool dbt_progress_save(const char* path, const DbtExercise* ex, const signed char* verdict, int n) {
+    char tmp[1200];
+    if ((size_t)snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= sizeof(tmp)) return false;
+    FILE* f = fopen(tmp, "w" SV_FE);
+    if (!f) return false;
+    fprintf(f, "# SegVault Learn progress: <result> <answer fingerprint> <exercise>\n");
+    for (int i = 0; i < n; i++)
+        if (verdict[i] >= 0) fprintf(f, "%d %016llx %s\n", verdict[i], answer_key(&ex[i]), ex[i].title);
+    return sv_fclose_replace(f, tmp, path);
+}
+
+int dbt_progress_load(const char* path, const DbtExercise* ex, signed char* verdict, int n) {
+    FILE* f = fopen(path, "r" SV_FE);
+    if (!f) return 0;
+    char line[256];
+    int got = 0;
+    while (fgets(line, sizeof(line), f)) {
+        int v, at = 0;
+        unsigned long long k;
+        if (sscanf(line, "%d %llx %n", &v, &k, &at) != 2 || !at || v < DBT_CORRECT || v > DBT_NOT_GRADED) continue;
+        line[strcspn(line, "\r\n")] = '\0';
+        for (int i = 0; i < n; i++)   // vale solo se la risposta è ancora quella corretta allora
+            if (verdict[i] < 0 && !strcmp(ex[i].title, line + at) && answer_key(&ex[i]) == k) { verdict[i] = (signed char)v; got++; break; }
+    }
+    fclose(f);
+    return got;
 }
 
 DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,

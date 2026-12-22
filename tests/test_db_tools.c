@@ -237,6 +237,30 @@ int main(void) {
     CHECK(r && r->num_rows == 1 && !strcmp(r->rows[0].cells[0].value, "3"), "DELETE not run");
     db_result_free(r);
 
+    // avanzamento della pagina Learn: riletto solo dove la risposta è la stessa (spazi in fondo a parte)
+    {
+        const char* c1 = "-- @exercise Uno\nSELECT 1;\n\n-- @exercise Due\nSELECT 2;\n";
+        const char* c2 = "-- @exercise Uno\nSELECT 1;  \n-- @exercise Due\nSELECT 3;\n";
+        char pdb[64], perr[128];
+        int n1 = 0, n2 = 0;
+        DbtExercise* a = dbt_exercises_parse(c1, &n1, pdb, sizeof(pdb), perr, sizeof(perr));
+        DbtExercise* b = dbt_exercises_parse(c2, &n2, pdb, sizeof(pdb), perr, sizeof(perr));
+        signed char va[2] = { DBT_CORRECT, DBT_WRONG }, vb[2] = { -1, -1 };
+        const char* pf = "sv_tools_test/learn.txt";
+        CHECK(a && b && n1 == 2 && n2 == 2 && dbt_course_key(a, 2) == dbt_course_key(b, 2), "course key ignores answers");
+        CHECK(a && dbt_progress_save(pf, a, va, 2), "progress saved");
+        CHECK(b && dbt_progress_load(pf, b, vb, 2) == 1 && vb[0] == DBT_CORRECT && vb[1] == -1,
+              "progress: changed answer not restored (%d %d)", vb[0], vb[1]);
+        vb[0] = vb[1] = -1;
+        CHECK(a && dbt_progress_load(pf, a, vb, 2) == 2 && vb[1] == DBT_WRONG, "progress restored");
+        CHECK(a && dbt_progress_load(pf, a, vb, 2) == 0, "progress keeps results already there");
+        CHECK(a && dbt_progress_load("sv_tools_test/none.txt", a, vb, 2) == 0, "no progress file");
+        if (a) snprintf(a[1].title, sizeof(a[1].title), "Tre");
+        CHECK(a && b && dbt_course_key(a, 2) != dbt_course_key(b, 2), "course key follows titles");
+        dbt_exercises_free(a, n1);
+        dbt_exercises_free(b, n2);
+    }
+
     db_shutdown();
     if (system("rm -rf sv_tools_test")) {}
     if (g_fail) { printf("db tools tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

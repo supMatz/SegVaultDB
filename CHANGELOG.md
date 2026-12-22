@@ -2,14 +2,15 @@
 
 ## Non rilasciato
 
-- Pagina Learn (IM1, prima parte): una terza scheda dell'editor accanto a SQL editor e Designer, e un menu Learn
+- Pagina Learn (IM1): una terza scheda dell'editor accanto a SQL editor e Designer, e un menu Learn
   (Alt+L) con *Explain step by step* (il piano dell'istruzione sotto il cursore), *Ask the assistant*, *Open the
   Learn page*, *Grade exercises*, *Copy exercises for students* e i corsi di esempio. La pagina mostra a sinistra
   gli esercizi dello script (`-- @exercise`) con l'esito (fatto, sbagliato, da fare); a destra la consegna, la
   risposta, *Check*, *Explain step by step* e *Ask the assistant*, con il proprio risultato accanto a quello
   atteso. La risposta è la stessa dello script: ogni modifica torna nell'editor come una scrittura a mano, con un
-  solo passo da annullare per le scritture vicine. Per ora gli esiti restano in memoria: l'avanzamento salvato per
-  corso arriva con la parte successiva.
+  solo passo da annullare per le scritture vicine. Gli esiti si salvano per corso nella cartella dei dati
+  (`learn_<impronta dei titoli>.txt`, una riga per esercizio corretto) e tornano alla riapertura finché la
+  risposta è la stessa; cambiare un titolo o aggiungere un esercizio fa ripartire il corso.
 - Pagine admin: l'accesso da browser funziona anche su HTTPS. Il modulo "Sign in" rispondeva sempre "Sign in from
   the SegVault page" perché le pagine mandavano `Referrer-Policy: no-referrer` e il browser inviava il modulo con
   `Origin: null`; ora la regola è `same-origin`. Il link HTTPS della dashboard http (`/.segvault/https`) fa entrare

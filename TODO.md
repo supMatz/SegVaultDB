@@ -156,17 +156,19 @@ motore o di sicurezza andrebbe portata due volte, con due rilasci. La parte dida
 righe sopra lo stesso motore; un'impostazione la nasconde a chi usa SegVault come server. Se un giorno serve un
 nome a parte, basta un secondo eseguibile dallo stesso repository (`segvault-learn`), senza fork.
 
-Oggi: *Grade exercises* e *Copy exercises for students* sono voci del menu Query che lavorano sullo script
+Prima di IM1: *Grade exercises* e *Copy exercises for students* sono voci del menu Query che lavorano sullo script
 nell'editor (`-- @exercise`, `-- @expect`, `-- @hash`). Si corregge solo un SELECT per esercizio, confrontando
 l'impronta del risultato. L'esito dice solo quante righe o colonne non tornano. Un compito sigillato funziona solo
 sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non usano i marcatori.
 
-- [ ] **IM1. La pagina.** Una nuova pagina accanto a Server e Database. A sinistra gli esercizi del corso (fatto,
+- [x] **IM1. La pagina.** Una nuova pagina accanto a Server e Database. A sinistra gli esercizi del corso (fatto,
       sbagliato, da fare). A destra il testo, l'editor della risposta e *Verifica*, con il proprio risultato
       accanto a quello atteso. *Spiega passo passo* (`dbt_plan_steps`) e *Chiedi all'assistente* stanno sulla
       risposta. L'avanzamento si salva per corso nella cartella dei dati.
       Fatto: la pagina (terza scheda dell'editor), il menu Learn (Alt+L), Check, Explain e Ask sulla risposta, la
-      risposta che torna nell'editor (`textbox_sync_typed`). Manca: l'avanzamento salvato.
+      risposta che torna nell'editor (`textbox_sync_typed`), l'avanzamento in `learn_<corso>.txt` nella cartella
+      dei dati (`dbt_progress_save`/`dbt_progress_load`, torna solo se la risposta è la stessa). Limite: la chiave
+      del corso sono i titoli, aggiungere un esercizio fa ripartire il corso; con IM5 si lega a `-- @course`.
 - [ ] **IM2. Correzione che spiega.** Invece della sola impronta, si confrontano i risultati e si mostrano le
       righe mancanti e quelle in più (le prime 20). Si dicono anche le colonne mancanti o con il nome diverso, e
       l'ordine sbagliato solo se l'atteso ha `ORDER BY`. Un suggerimento (`-- @hint`) compare dopo il secondo
