@@ -1295,8 +1295,10 @@ QueryResult* exec_load_data(ExecCtx* ctx, ASTNode* n) {
     memset(&ins, 0, sizeof(ins));
     ins.type = NODE_INSERT;
     sv_strlcpy(ins.insert_stmt.table_name, sizeof(ins.insert_stmt.table_name), ts->name);
-    ins.insert_stmt.columns = colown;
-    ins.insert_stmt.num_cols = ncols;
+    // senza elenco né SET: INSERT posizionale (le stesse colonne visibili), niente ricerca dei nomi a ogni riga (MO1)
+    bool positional = !n->load_stmt.num_cols && !nset;
+    ins.insert_stmt.columns = positional ? NULL : colown;
+    ins.insert_stmt.num_cols = positional ? 0 : ncols;
     ins.insert_stmt.num_values = ncols;
     ins.insert_stmt.num_rows = 1;
     ins.insert_stmt.mode = n->load_stmt.mode;

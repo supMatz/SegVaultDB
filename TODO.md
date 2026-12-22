@@ -210,7 +210,9 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [ ] **AP5. Cronologia con preferiti** e snippet condivisibili.
 
 **Motore**
-- [ ] **MO1. Bulk load più veloce** di SQLite: scrivere direttamente le pagine dell'indice durante `LOAD DATA`.
+- [x] **MO1. Bulk load più veloce** di SQLite: 300 000 righe con un indice secondario in ~530 ms (SQLite `.import` ~540 ms),
+  prima ~690 ms. Senza scrivere le pagine dell'indice a mano: controllo di date e DECIMAL senza sscanf/pow, niente
+  mappa dei doppioni per una riga sola, INSERT posizionale senza elenco di colonne.
 - [x] **MO2. Colonne VIRTUAL vere** e indici sulle espressioni. `VIRTUAL` (anche senza parola, come MySQL) e `STORED`
   restano distinte in `SHOW CREATE TABLE`, nel dump e in `information_schema.COLUMNS.EXTRA`; gli indici sulle espressioni
   ci sono già (P4.26), anche su una colonna calcolata, e la WHERE con l'espressione di una colonna calcolata indicizzata

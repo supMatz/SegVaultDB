@@ -554,9 +554,16 @@ int utf8_len(const char* s) {
     return n;
 }
 
+// due cifre in s, -1 se non lo sono (sscanf qui era il 10% di LOAD DATA, MO1)
+static int dig2(const char* s) {
+    return isdigit((unsigned char)s[0]) && isdigit((unsigned char)s[1]) ? (s[0] - '0') * 10 + s[1] - '0' : -1;
+}
+
 static bool valid_date(const char* s, const char** rest) {
-    int y, m, d, k = 0;
-    if (sscanf(s, "%4d-%2d-%2d%n", &y, &m, &d, &k) != 3 || k != 10) return false;
+    int y, m, d;
+    if (dig2(s) < 0 || dig2(s + 2) < 0 || s[4] != '-' || (m = dig2(s + 5)) < 0 || s[7] != '-' || (d = dig2(s + 8)) < 0)
+        return false;
+    y = dig2(s) * 100 + dig2(s + 2);
     if (y == 0 && m == 0 && d == 0) { if (rest) *rest = s + 10; return true; }   // data zero di MySQL (0000-00-00)
     static const int DAYS[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     if (m < 1 || m > 12 || d < 1) return false;
@@ -698,7 +705,10 @@ const char* check_value(const Column* c, const char* v, char* msg, size_t n) {
             // 999.95 e salvava 1000.0, oltre la precisione dichiarata)
             if (c->type == SV_TYPE_DECIMAL && c->size > 0 && c->decimal_prec > 0 && c->size >= c->decimal_prec - 1) {
                 int s = c->decimal_prec - 1, ip = c->size - s;
-                double lim = pow(10.0, ip) - 0.5 * pow(10.0, -s);
+                static const double P10[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
+                                              1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+                // pow era il 2% di LOAD DATA (MO1); le potenze fino a 1e22 sono esatte in double
+                double lim = (ip <= 22 ? P10[ip] : pow(10.0, ip)) - (s <= 22 ? 0.5 / P10[s] : 0.5 * pow(10.0, -s));
                 if (ip < 300 && fabs(d) >= lim) {
                     snprintf(msg, n, "Value %.40s is out of range for column '%s' (%s)", v, c->name, c->sqltype);
                     return msg;
@@ -732,6 +742,9 @@ const char* check_value(const Column* c, const char* v, char* msg, size_t n) {
         case SV_TYPE_DATETIME: {
             const char* rest = NULL;
             int hh = 0, mm = 0, ss = 0, k = 0;
+            if (valid_date(p, &rest) && rest[0] == ' ' && (hh = dig2(rest + 1)) >= 0 && rest[3] == ':' &&
+                (mm = dig2(rest + 4)) >= 0 && rest[6] == ':' && (ss = dig2(rest + 7)) >= 0 && frac_secs_ok(rest + 9))
+                return hh < 24 && mm < 60 && ss < 60 ? NULL : (snprintf(msg, n, "Column '%s' expects a date-time YYYY-MM-DD HH:MM:SS, got '%.40s'", c->name, v), msg);
             if (valid_date(p, &rest) &&
                 (!*rest || ((sscanf(rest, " %2d:%2d:%2d%n", &hh, &mm, &ss, &k) == 3 ||
                              (ss = 0, sscanf(rest, " %2d:%2d%n", &hh, &mm, &k) == 2)) && frac_secs_ok(rest + k) &&
@@ -1796,7 +1809,8 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
                 continue;
             }
             const RidList* l = mi_lookup(ix, key);
-            SMSlot* sl = sm_slot(&batch, key, true);
+            // una riga sola (INSERT di una riga, LOAD DATA): nessun doppione nel lotto, niente mappa (era il 7% di MO1)
+            SMSlot* sl = nrows > 1 ? sm_slot(&batch, key, true) : &(SMSlot){ NULL, -1 };
             if (!sl) { fail = "Out of memory"; break; }
             if ((l && l->n > 0) || sl->val >= 0) {
                 dup_message(ts, &keys[k], key, msg, mn);

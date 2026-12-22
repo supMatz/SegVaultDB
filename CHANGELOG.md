@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Prestazioni: `LOAD DATA` più veloce di circa il 23% (300 000 righe con un indice: da ~690 a ~530 ms, alla pari
+  con l'import CSV di SQLite). Il controllo di DATE, DATETIME e DECIMAL non usa più sscanf e pow.
 - Correzione: `->` e `->>` si salvavano staccati (`doc - >> '$.name'`) nel testo di indici funzionali, colonne
   calcolate, viste e trigger, e il testo non si riparsava: `CREATE INDEX ((doc->>'$.name'))` falliva. Ora restano
   attaccati.

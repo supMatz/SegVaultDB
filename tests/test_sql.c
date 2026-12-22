@@ -394,6 +394,18 @@ int main(void) {
     t("INSERT INTO dtf VALUES (3, '2024-03-01 09:00:00.1234567')", "ERR:date-time");
     t("INSERT INTO dtf VALUES (3, '2024-03-01 09:00:00.')", "ERR:date-time");
     t("SELECT id FROM dtf ORDER BY d", "2;1");
+    // MO1: controllo senza sscanf, gli stessi bordi (ore, giorni del mese, cifre al posto giusto)
+    t("INSERT INTO dtf VALUES (4, '2024-02-29 23:59:59')", "OK:1");
+    t("INSERT INTO dtf VALUES (5, '2023-02-29 10:00:00')", "ERR:");
+    t("INSERT INTO dtf VALUES (5, '2024-03-01 24:00:00')", "ERR:date-time");
+    t("INSERT INTO dtf VALUES (5, '2024-03-01 09:60:00')", "ERR:date-time");
+    t("INSERT INTO dtf VALUES (5, '2024-3-01 09:00:00')", "ERR:");
+    t("INSERT INTO dtf VALUES (5, '2024-03-01 9:00:00')", "OK:1");       // ora di una cifra: la via lenta, come MySQL
+    t("INSERT INTO dtf VALUES (6, '2024-03-01')", "OK:1");               // la sola data resta valida
+    t("CREATE TABLE dcm (id INT PRIMARY KEY, v DECIMAL(5,2))", "OK:0");
+    t("INSERT INTO dcm VALUES (1, 999.99), (2, -999.99), (3, 999.994)", "OK:3");
+    t("INSERT INTO dcm VALUES (4, 999.995)", "ERR:");
+    t("DROP TABLE dcm", "OK:0");
     t("DROP TABLE dtf", "OK:0");
     // indici: UNIQUE (= vincolo) e su più colonne (accelera con la prima), sintassi di MySQL
     t("CREATE TABLE ux (id INT PRIMARY KEY, a INT, b VARCHAR(10))", "OK:0");
