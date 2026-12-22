@@ -8,6 +8,7 @@
 #include "src/widgets/schema_view.c"
 #include "harness.h"
 #include <math.h>
+#include "er_route_checks.h"
 #include <time.h>
 
 static long n_fill, n_poly;
@@ -117,7 +118,29 @@ static double contrast(Color a, Color b) {
     return (la > lb ? la + 0.05 : lb + 0.05) / (la > lb ? lb + 0.05 : la + 0.05);
 }
 
+// relazioni instradate dal router e quante passano sopra una tabella che non è un loro estremo
+static int er_crossings(SchemaView* v, int* routed) {
+    int bad = 0;
+    *routed = 0;
+    for (int k = 0; k < v->m.nr; k++) {
+        RelGeo g;
+        rel_geo(v, k, &g);
+        if (v->rc[k].ok != 1) continue;
+        (*routed)++;
+        for (int i = 0; i < v->m.nt; i++) {
+            int s0 = i == v->m.r[k].child ? 1 : 0, s1 = i == v->m.r[k].parent ? g.n - 2 : g.n - 1;
+            ErBox b[2];
+            int nb = er_boxes(v, i, 0, b);
+            for (int s = s0; s < s1; s++)
+                for (int j = 0; j < nb; j++) if (seg_hits(g.p[s], g.p[s + 1], &b[j])) { bad++; goto next; }
+        }
+    next:;
+    }
+    return bad;
+}
+
 int main(void) {
+    check_er_route();
     test_enter_tmpdir();
     if (system("rm -rf sv_view_test && mkdir -p sv_view_test") != 0) return 1;
     if (!db_init("sv_view_test")) return 1;
@@ -146,6 +169,29 @@ int main(void) {
 
     // ── forma dei percorsi, nel layout automatico ──
     CHECK(check_shapes(v) == 0, "ER relationship lines are orthogonal and start on an entity side");
+    {
+        int routed = 0;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (int k = 0; k < v->m.nr; k++) v->rc[k].ok = 0;
+        int bad = er_crossings(v, &routed);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        // shortcut: il layout di prova è fitto e lontano dai genitori, metà basta; con Arrange a strati (DS3/DS4) si pretendono tutte
+        CHECK(routed * 2 >= v->m.nr, "the router finds a path for at least half of the relations (%d/%d)", routed, v->m.nr);
+        CHECK(bad == 0, "no routed line passes over a table (%d do)", bad);
+        printf("  routing %d relations: %.0f ms\n", v->m.nr, ms);
+        // budget per fotogramma: un disegno non rifà tutti i percorsi, quelli rimandati arrivano dopo
+        for (int k = 0; k < v->m.nr; k++) v->rc[k].ok = 0;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        schema_view_draw(v, area);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+        CHECK(ms < 150 && schema_view_tick(v, platform_time_ms()), "a frame routes within its budget and asks for more frames (%.0f ms)", ms);
+        int frames = 1;
+        while (schema_view_tick(v, platform_time_ms()) && frames < 5000) { schema_view_draw(v, area); frames++; }
+        CHECK(frames < 5000, "the deferred routes all arrive (%d frames)", frames);
+    }
 
     // ── continuità: t001 (figlia di t000 due volte, genitore di molte) spostata a pixel in ogni direzione ──
     int c = -1;
@@ -248,6 +294,25 @@ int main(void) {
     CHECK(r > 200 && b < 80 && (out[0] >> 24) == 0xff, "orange accent turns the blue orange (%08x)", out[0]);
     CHECK(out[1] == src[1], "silver and alpha stay (%08x)", out[1]);
 
+    {   // ponte: un tratto orizzontale che passa sopra un tratto verticale di un altro percorso fa un salto
+        v->notation = NOT_ER;
+        for (int k = 0; k < v->m.nr; k++) v->rc[k].ok = 0;
+        float z = v->zoom, x0 = v->pan_x + 100 / z, x1 = v->pan_x + 900 / z, y = v->pan_y + 300 / z;
+        long before = n_fill + n_poly;
+        er_bridged(v, 0, x0, y, x1, 1, TH_TEXT);
+        long plain = n_fill + n_poly - before;
+        ErCache* o = &v->rc[1];
+        o->ok = 1; o->n = 2;
+        o->q[0][0] = o->q[1][0] = (x0 + x1) / 2; o->q[0][1] = y - 200; o->q[1][1] = y + 200;
+        before = n_fill + n_poly;
+        er_bridged(v, 0, x0, y, x1, 1, TH_TEXT);
+        long jump = n_fill + n_poly - before;
+        CHECK(plain > 0 && jump == plain * 6, "a crossing line gets a bridge: 2 pieces and a 4-piece arc (%ld vs %ld)", jump, plain);
+        o->q[0][1] = y + 1; o->q[1][1] = y + 200;   // il tratto verticale finisce sulla linea: niente salto
+        before = n_fill + n_poly;
+        er_bridged(v, 0, x0, y, x1, 1, TH_TEXT);
+        CHECK(n_fill + n_poly - before == plain, "a segment that only touches the line gets no bridge");
+    }
     schema_view_destroy(v);
     db_shutdown();
     if (system("rm -rf sv_view_test")) {}

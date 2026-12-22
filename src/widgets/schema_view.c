@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "../app/i18n.h"
 #include "line_edit.h"
+#include "er_route.h"
 #include "../app/png_write.h"
 #include "../bridge/db_api.h"
 #include "../../include/common.h"
@@ -64,6 +65,16 @@ typedef struct {
     int   mode;          // percorso scelto l'ultima volta: 0 nessuno, 1 a Z, 2 a C (isteresi)
 } RelInfo;
 
+// ER: percorso calcolato dal router, con le posizioni di figlia e genitore di quando è stato fatto
+typedef struct {
+    float p[ER_ROUTE_MAX][2];
+    int   n, ok, dseg;           // ok: 1 percorso valido, 2 router fallito qui (si riprova lontano)
+    float cx, cy, px, py, cost, mx, my;
+    float q[ER_ROUTE_MAX][2];    // p stirato sulle posizioni qcx..qpy, già controllato
+    float qcx, qcy, qpx, qpy;
+} ErCache;
+typedef struct { float x, y, w, h; } TSnap;   // tabella com'era al controllo precedente
+
 struct SchemaView {
     PlatformWindow* win;
     char        data_dir[512];
@@ -71,6 +82,8 @@ struct SchemaView {
     SchemaModel m;
     int*        entw;                 // ER: larghezza del rettangolo dell'entità (per tabella)
     RelInfo*    ri;                   // una per relazione
+    ErCache*    rc;                   // ER: percorso per relazione
+    TSnap*      ts;                   // ER: posizioni viste dai percorsi, per tabella
     bool        loaded, invalid, sizes_dirty, need_fit, had_positions;
     int         notation;
     float       zoom, pan_x, pan_y;
@@ -194,6 +207,8 @@ void schema_view_destroy(SchemaView* v) {
     sm_free(&v->m);
     free(v->entw);
     free(v->ri);
+    free(v->rc);
+    free(v->ts);
     free(v->sql);
     if (v->newdb) widget_destroy((Widget*)v->newdb);
     if (v->exp_path) widget_destroy((Widget*)v->exp_path);
@@ -264,6 +279,10 @@ void schema_view_sync(SchemaView* v) {
     v->entw = NULL;
     free(v->ri);
     v->ri = NULL;
+    free(v->rc);
+    v->rc = NULL;
+    free(v->ts);
+    v->ts = NULL;
     v->loaded = v->db[0] && sm_load(&v->m, v->db);
     v->sel_rel = -1;
     v->sel_table = v->loaded && sel[0] ? sm_find(&v->m, sel) : -1;
@@ -273,6 +292,8 @@ void schema_view_sync(SchemaView* v) {
     if (!v->loaded) return;
     v->entw = calloc((size_t)(v->m.nt ? v->m.nt : 1), sizeof(int));
     v->ri = calloc((size_t)(v->m.nr ? v->m.nr : 1), sizeof(RelInfo));
+    v->rc = calloc((size_t)(v->m.nr ? v->m.nr : 1), sizeof(ErCache));
+    v->ts = calloc((size_t)(v->m.nt ? v->m.nt : 1), sizeof(TSnap));
     char p[600];
     positions_path(v, p, sizeof(p));
     v->had_positions = sm_load_positions(&v->m, p);
@@ -330,6 +351,7 @@ static void measure_rels(SchemaView* v) {
         v->ri[k].hw = v->notation == NOT_ER && !v->m.t[r->child].link
                     ? diamond_hw((float)tw(v, rel_label(v, r), F_ROW, FONT_UI_BOLD), th, E_DIAM) : 0;
         v->ri[k].mode = 0;
+        if (v->rc) v->rc[k].ok = 0;   // misure cambiate: percorsi da rifare
     }
     rel_sort_m = &v->m;
     qsort(ord, (size_t)nr, sizeof(int), rel_pair_cmp);
@@ -466,7 +488,7 @@ static void ensure_layout(SchemaView* v) {
 // ── geometria delle relazioni ───────────────────────────────────
 
 typedef struct {
-    float p[6][2];       // spezzata dalla figlia al genitore
+    float p[ER_ROUTE_MAX][2];   // spezzata dalla figlia al genitore
     int   n;
     float mx, my;        // punto per il rombo ER
 } RelGeo;
@@ -484,7 +506,7 @@ static void diamond_half(const SchemaView* v, int k, float* hw, float* hh) {
 //  - a Z, se tra le due entità c'è posto per il rombo: dal lato destro di quella a sinistra
 //    al lato sinistro dell'altra, con il tratto verticale nel corridoio tra le due;
 //  - a C, altrimenti (una sopra l'altra): dal lato sinistro di entrambe, dove non ci sono attributi.
-static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
+static void rel_geo_zc(const SchemaView* v, int k, RelGeo* g) {
     const SmRel* r = &v->m.r[k];
     RelInfo* ri = &v->ri[k];
     int same = SV_MAX(1, ri->same);
@@ -542,6 +564,175 @@ static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
     g->n = 4;
     g->mx = X;
     g->my = (ya + yb) / 2;
+}
+
+// tempo per i nuovi percorsi in un fotogramma: quelli in più restano a Z/C e arrivano nei fotogrammi dopo
+static uint64_t er_deadline;   // 0: senza limite (fuori dal disegno)
+static bool er_pending;        // qualche percorso rimandato: schema_view_tick chiede un altro disegno
+static int er_gen = 100;   // ri->mode di un percorso nuovo: mai 1 o 2, le modalità di rel_geo_zc
+
+// riquadri da non attraversare di una tabella, allargati di pad: entità e, sotto, gli attributi
+static int er_boxes(const SchemaView* v, int i, float pad, ErBox* b) {
+    const SmTable* t = &v->m.t[i];
+    float x = (float)t->x, y = (float)t->y, eh = (float)EH(t);
+    b[0] = (ErBox){ x - pad, y - pad, x + (float)v->entw[i] + pad, y + eh + pad };
+    if ((float)t->h <= eh + 1) return 1;
+    b[1] = (ErBox){ x - pad, y + eh - 2, x + (float)t->w + pad, y + (float)t->h + pad };
+    return 2;
+}
+
+static bool seg_hits(const float* a, const float* b, const ErBox* o) {
+    return fminf(a[0], b[0]) < o->x1 && fmaxf(a[0], b[0]) > o->x0 && fminf(a[1], b[1]) < o->y1 && fmaxf(a[1], b[1]) > o->y0;
+}
+
+static bool path_hits_table(const float (*p)[2], int n, int i, const SchemaView* v, float pad) {
+    ErBox b[2];
+    int nb = er_boxes(v, i, pad, b);
+    for (int s = 0; s + 1 < n; s++)
+        for (int j = 0; j < nb; j++) if (seg_hits(p[s], p[s + 1], &b[j])) return true;
+    return false;
+}
+
+// tabelle spostate dall'ultima volta: i percorsi degli altri che ora le attraversano vanno rifatti
+static void er_sync(const SchemaView* v) {
+    int nt = v->m.nt, moved = 0;
+    for (int i = 0; i < nt; i++) {
+        const SmTable* t = &v->m.t[i]; const TSnap* s = &v->ts[i];
+        if (s->x != (float)t->x || s->y != (float)t->y || s->w != (float)t->w || s->h != (float)t->h) moved++;
+    }
+    if (!moved) return;
+    for (int i = 0; i < nt; i++) {
+        const SmTable* t = &v->m.t[i]; TSnap* s = &v->ts[i];
+        if (s->x == (float)t->x && s->y == (float)t->y && s->w == (float)t->w && s->h == (float)t->h) continue;
+        *s = (TSnap){ (float)t->x, (float)t->y, (float)t->w, (float)t->h };
+        for (int k = 0; k < v->m.nr; k++) {
+            ErCache* c = &v->rc[k];
+            if (c->ok != 1 || v->m.r[k].child == i || v->m.r[k].parent == i) continue;
+            if (moved > 8 || path_hits_table((const float (*)[2])c->q, c->n, i, v, 4)) c->ok = 0;
+        }
+    }
+}
+
+static float sgnf(float x) { return x > 0.01f ? 1.0f : x < -0.01f ? -1.0f : 0.0f; }
+
+// sposta le estremità del percorso salvato con le due tabelle (sempre dall'originale, così non
+// deriva); vale se resta ortogonale, nessun tratto si gira e non entra in altre tabelle
+static bool er_stretch(const SchemaView* v, int k, float (*q)[2]) {
+    const ErCache* c = &v->rc[k];
+    const SmRel* r = &v->m.r[k];
+    int n = c->n;
+    float dcx = (float)v->m.t[r->child].x - c->cx, dcy = (float)v->m.t[r->child].y - c->cy;
+    float dpx = (float)v->m.t[r->parent].x - c->px, dpy = (float)v->m.t[r->parent].y - c->py;
+    memcpy(q, c->p, sizeof(float) * 2 * (size_t)n);
+    q[0][0] += dcx; q[0][1] += dcy; q[n - 1][0] += dpx; q[n - 1][1] += dpy;
+    if (n > 2) {
+        q[1][0] += dcx; q[1][1] += dcy; q[2][0] += dcx;
+        q[n - 2][0] += dpx; q[n - 2][1] += dpy; q[n - 3][0] += dpx;
+    }
+    for (int s = 0; s + 1 < n; s++) {
+        float ox = c->p[s + 1][0] - c->p[s][0], oy = c->p[s + 1][1] - c->p[s][1];
+        float nx = q[s + 1][0] - q[s][0], ny = q[s + 1][1] - q[s][1];
+        if (fabsf(nx) > 0.01f && fabsf(ny) > 0.01f) return false;
+        if ((sgnf(ox) && sgnf(nx) != sgnf(ox)) || (sgnf(oy) && sgnf(ny) != sgnf(oy))) return false;
+        if (!sgnf(ox) && !sgnf(oy) && (sgnf(nx) || sgnf(ny))) return false;
+    }
+    if (fabsf(q[1][0] - q[0][0]) < 4 || fabsf(q[n - 1][0] - q[n - 2][0]) < 4) return false;
+    for (int i = 0; i < v->m.nt; i++) {   // i tratti s0..s1-1: quello che tocca la propria tabella è escluso
+        int s0 = i == r->child ? 1 : 0, s1 = i == r->parent ? n - 2 : n - 1;
+        if (s1 > s0 && path_hits_table((const float (*)[2])(q + s0), s1 - s0 + 1, i, v, 4)) return false;
+    }
+    return true;
+}
+
+// porte di una tabella: lati sinistro e destro, le parallele tra le stesse tabelle a 6 px l'una dall'altra
+static void er_ports(const SchemaView* v, int k, int i, ErPort* pp) {
+    const RelInfo* ri = &v->ri[k];
+    float ax, ay, aw, ah;
+    anchor(v, i, &ax, &ay, &aw, &ah);
+    float c = (float)ri->idx - (float)(SV_MAX(1, ri->same) - 1) / 2;
+    float y = er_link(v, i) ? ay + ah / 2 : fmaxf(ay + 4, fminf(ay + ah - 4, ay + ah / 2 + c * 6));
+    pp[0] = (ErPort){ ax, y, -1 };
+    pp[1] = (ErPort){ ax + aw, y, 1 };
+}
+
+// rombo sul tratto interno più lungo che non lo fa finire sopra una tabella
+static int er_diamond_seg(const SchemaView* v, int k, const float (*q)[2], int n) {
+    int best = 0;
+    float bs = -1;
+    for (int s = n > 2 ? 1 : 0; s <= (n > 2 ? n - 3 : 0); s++) {
+        float len = fabsf(q[s + 1][0] - q[s][0]) + fabsf(q[s + 1][1] - q[s][1]);
+        float mx = (q[s][0] + q[s + 1][0]) / 2, my = (q[s][1] + q[s + 1][1]) / 2;
+        float m[2][2] = { { mx - v->ri[k].hw, my - E_DIAM }, { mx + v->ri[k].hw, my + E_DIAM } };
+        bool free_ = true;
+        for (int i = 0; i < v->m.nt && free_; i++) free_ = !path_hits_table((const float (*)[2])m, 2, i, v, 0);
+        float sc = len + (free_ ? 1e6f : 0);
+        if (sc > bs) { bs = sc; best = s; }
+    }
+    return best;
+}
+
+// nuovo percorso dal router; false se non ne trova (resta ok = 2 con le posizioni del tentativo)
+static bool er_reroute(const SchemaView* v, int k) {
+    const SmRel* r = &v->m.r[k];
+    ErCache* c = &v->rc[k];
+    int nt = v->m.nt, nr = v->m.nr, no = 0, ns = 0;
+    ErBox* ob = malloc(sizeof(ErBox) * (size_t)(2 * nt + nr));
+    ErSeg* sg = malloc(sizeof(ErSeg) * (size_t)nr * (ER_ROUTE_MAX - 1));
+    c->cx = (float)v->m.t[r->child].x; c->cy = (float)v->m.t[r->child].y;
+    c->px = (float)v->m.t[r->parent].x; c->py = (float)v->m.t[r->parent].y;
+    c->ok = 2;
+    if (!ob || !sg) { free(ob); free(sg); return false; }
+    for (int i = 0; i < nt; i++) no += er_boxes(v, i, ER_PAD, ob + no);
+    for (int j = 0; j < nr; j++) {
+        const ErCache* o = &v->rc[j];
+        if (j == k || o->ok != 1) continue;
+        for (int s = 0; s + 1 < o->n; s++) sg[ns++] = (ErSeg){ o->q[s][0], o->q[s][1], o->q[s + 1][0], o->q[s + 1][1] };
+        float hw = v->ri[j].hw;
+        if (hw > 0) ob[no++] = (ErBox){ o->mx - hw - 4, o->my - E_DIAM - 4, o->mx + hw + 4, o->my + E_DIAM + 4 };
+    }
+    ErPort a[2], b[2];
+    er_ports(v, k, r->child, a);
+    er_ports(v, k, r->parent, b);
+    float pts[ER_ROUTE_MAX][2];
+    int n = er_route(ob, no, sg, ns, a, 2, b, 2, 20, pts, ER_ROUTE_MAX);
+    free(ob); free(sg);
+    if (!n) return false;
+    memcpy(c->p, pts, sizeof(pts));
+    memcpy(c->q, pts, sizeof(pts));
+    c->n = n; c->ok = 1;
+    c->cost = er_route_cost((const float (*)[2])pts, n);
+    c->qcx = c->cx; c->qcy = c->cy; c->qpx = c->px; c->qpy = c->py;
+    c->dseg = er_diamond_seg(v, k, (const float (*)[2])pts, n);
+    v->ri[k].mode = ++er_gen;
+    return true;
+}
+
+// ER: percorso del router, tenuto finché stirarlo con le tabelle resta valido e non costa troppo di più
+// shortcut: se il router fallisce si usa la Z/C che non vede gli ostacoli, finché una delle due
+// tabelle non si allontana di 16 px; rivedere se nei test con schemi grandi (DS4) capita spesso
+static void rel_geo_er(const SchemaView* v, int k, RelGeo* g) {
+    er_sync(v);
+    ErCache* c = &v->rc[k];
+    const SmRel* r = &v->m.r[k];
+    float cx = (float)v->m.t[r->child].x, cy = (float)v->m.t[r->child].y;
+    float px = (float)v->m.t[r->parent].x, py = (float)v->m.t[r->parent].y;
+    if (c->ok == 1 && (cx != c->qcx || cy != c->qcy || px != c->qpx || py != c->qpy)) {
+        float q[ER_ROUTE_MAX][2];
+        if (er_stretch(v, k, q) && er_route_cost((const float (*)[2])q, c->n) <= c->cost + 60) {
+            memcpy(c->q, q, sizeof(q));
+            c->qcx = cx; c->qcy = cy; c->qpx = px; c->qpy = py;
+        } else c->ok = 0;
+    }
+    if (c->ok == 2 && fmaxf(fmaxf(fabsf(cx - c->cx), fabsf(cy - c->cy)), fmaxf(fabsf(px - c->px), fabsf(py - c->py))) >= 16)
+        c->ok = 0;
+    if (c->ok == 0 && er_deadline && platform_time_ms() > er_deadline) er_pending = true;
+    else if (c->ok == 0) er_reroute(v, k);
+    if (c->ok != 1) { rel_geo_zc(v, k, g); return; }
+    g->n = c->n;
+    memcpy(g->p, c->q, sizeof(g->p));
+    int d = c->dseg;
+    g->mx = c->mx = (c->q[d][0] + c->q[d + 1][0]) / 2;
+    g->my = c->my = (c->q[d][1] + c->q[d + 1][1]) / 2;
 }
 
 // UML: y del centro della riga di una colonna (l'intestazione se la colonna non c'è)
@@ -844,6 +1035,37 @@ static bool rel_visible(const SchemaView* v, int k, const RelGeo* g) {
     return on_canvas(v, fminf(x0, g->mx - hw), fminf(y0, g->my - E_DIAM), fmaxf(x1, g->mx + hw), fmaxf(y1, g->my + E_DIAM), 50);
 }
 
+// ER: tratto orizzontale con un salto dove passa sopra un tratto verticale di un altro percorso del router
+// shortcut: 16 salti per tratto e confronto con tutti i percorsi, rivedere se DS4 mostra fotogrammi lenti
+static void er_bridged(SchemaView* v, int k, float x0, float y, float x1, float th, Color c) {
+    float xs[16], R = 5, lo = fminf(x0, x1), hi = fmaxf(x0, x1);
+    int n = 0;
+    for (int j = 0; j < v->m.nr && n < 16; j++) {
+        const ErCache* o = &v->rc[j];
+        if (j == k || o->ok != 1) continue;
+        for (int s = 0; s + 1 < o->n && n < 16; s++) {
+            float ox = o->q[s][0];
+            if (o->q[s + 1][0] != ox || ox <= lo + R || ox >= hi - R) continue;
+            if (y > fminf(o->q[s][1], o->q[s + 1][1]) + 1 && y < fmaxf(o->q[s][1], o->q[s + 1][1]) - 1) xs[n++] = ox;
+        }
+    }
+    for (int a = 1; a < n; a++)
+        for (int b = a; b > 0 && xs[b - 1] > xs[b]; b--) { float t = xs[b]; xs[b] = xs[b - 1]; xs[b - 1] = t; }
+    float at = lo, sy = (float)SY(v, y), r = R * v->zoom;
+    for (int i = 0; i < n; i++) {
+        if (xs[i] - R < at) continue;   // due salti troppo vicini: il secondo resta una linea
+        canvas_line(v, (float)SX(v, at), sy, (float)SX(v, xs[i] - R), sy, th, c);
+        float cx = (float)SX(v, xs[i]), px = cx - r, py = sy;
+        for (int q = 1; q <= 4; q++) {   // mezzo cerchio sopra l'incrocio
+            float t = 3.14159265f * (1 - q / 4.0f), nx = cx + r * cosf(t), ny = sy - r * sinf(t);
+            canvas_line(v, px, py, nx, ny, th, c);
+            px = nx; py = ny;
+        }
+        at = xs[i] + R;
+    }
+    canvas_line(v, (float)SX(v, at), sy, (float)SX(v, hi), sy, th, c);
+}
+
 static void draw_rel(SchemaView* v, int k) {
     const SmRel* r = &v->m.r[k];
     RelGeo g;
@@ -852,8 +1074,13 @@ static void draw_rel(SchemaView* v, int k) {
     bool sel = k == v->sel_rel, hov = k == v->hover_rel;
     Color c = sel ? TH_ACCENT : hov ? TH_TEXT : TH_TEXT_DIM;
     float th = fmaxf(1.0f, v->zoom * (sel ? 2.2f : 1.4f));
-    for (int s = 0; s + 1 < g.n; s++)
-        canvas_line(v, (float)SX(v, g.p[s][0]), (float)SY(v, g.p[s][1]), (float)SX(v, g.p[s + 1][0]), (float)SY(v, g.p[s + 1][1]), th, c);
+    bool br = v->notation == NOT_ER && v->zoom >= 0.5f && v->rc[k].ok == 1;
+    for (int s = 0; s + 1 < g.n; s++) {
+        if (br && g.p[s][1] == g.p[s + 1][1] && fabsf(g.p[s + 1][0] - g.p[s][0]) > 20)
+            er_bridged(v, k, g.p[s][0], g.p[s][1], g.p[s + 1][0], th, c);
+        else
+            canvas_line(v, (float)SX(v, g.p[s][0]), (float)SY(v, g.p[s][1]), (float)SX(v, g.p[s + 1][0]), (float)SY(v, g.p[s + 1][1]), th, c);
+    }
     float ax = g.p[0][0], ay = g.p[0][1], bx = g.p[g.n - 1][0], by = g.p[g.n - 1][1];
     float adx = g.p[1][0] - ax, ady = g.p[1][1] - ay, bdx = g.p[g.n - 2][0] - bx, bdy = g.p[g.n - 2][1] - by;
     Color lc = sel ? TH_ACCENT_TEXT : TH_TEXT_MUTED;
@@ -1266,7 +1493,10 @@ void schema_view_draw(SchemaView* v, Rect r) {
         draw_empty(v, "No tables yet", "Create the first table, or double-click anywhere on the canvas", "+ New table");
     } else {
         draw_grid(v);
+        er_pending = false;
+        er_deadline = platform_time_ms() + 10;
         draw_diagram(v);
+        er_deadline = 0;
         // pallini per trascinare le relazioni (sulla tabella sotto il mouse)
         int ht = v->drag == DRAG_NONE ? v->hover_table : v->drag == DRAG_LINK ? v->link_src : -1;
         if (ht >= 0 && ht < v->m.nt) {
@@ -1563,6 +1793,11 @@ static int bring_to_front(SchemaView* v, int t) {
     memmove(&v->entw[t], &v->entw[t + 1], sizeof(int) * (size_t)(v->m.nt - t - 1));
     v->m.t[v->m.nt - 1] = tmp;
     v->entw[v->m.nt - 1] = ew;
+    if (v->ts) {
+        TSnap st = v->ts[t];
+        memmove(&v->ts[t], &v->ts[t + 1], sizeof(TSnap) * (size_t)(v->m.nt - t - 1));
+        v->ts[v->m.nt - 1] = st;
+    }
     for (int r = 0; r < v->m.nr; r++) {
         SmRel* q = &v->m.r[r];
         q->child = q->child == t ? v->m.nt - 1 : q->child > t ? q->child - 1 : q->child;
@@ -1864,5 +2099,5 @@ bool schema_view_tick(SchemaView* v, uint64_t now_ms) {
     if (v->exp_open) r = line_edit_tick(v->exp_path, now_ms) || r;
     if (v->msg[0] && now_ms >= v->msg_until) { v->msg[0] = '\0'; r = true; }
     if (v->view_dirty && now_ms - v->view_changed > 800) save_positions(v);
-    return r;
+    return r || er_pending;
 }

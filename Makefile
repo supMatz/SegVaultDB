@@ -58,6 +58,7 @@ WIDGET_SRCS = \
 	src/widgets/table_designer.c \
 	src/app/schema_model.c \
 	src/widgets/schema_view.c \
+	src/widgets/er_route.c \
 	src/widgets/learn_view.c \
 	src/app/db_tools.c \
 	src/app/sites.c \
@@ -290,10 +291,10 @@ TEST_SCHEMA_SRCS = tests/test_schema_model.c src/app/schema_model.c $(ENGINE_SRC
 test_schema_model: $(TEST_SCHEMA_SRCS) src/app/schema_model.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_schema_model $(filter-out $(ENGINE_SRCS),$(TEST_SCHEMA_SRCS)) libsegvault.a -lm -pthread
 
-TEST_SVIEW_SRCS = tests/test_schema_view.c src/app/i18n.c src/widgets/theme.c src/platform/fonts_embed.c src/widgets/line_edit.c src/widgets/widget.c src/app/schema_model.c src/app/png_write.c
+TEST_SVIEW_SRCS = tests/test_schema_view.c src/app/i18n.c src/widgets/theme.c src/platform/fonts_embed.c src/widgets/line_edit.c src/widgets/widget.c src/app/schema_model.c src/app/png_write.c src/widgets/er_route.c
 
 # Designer ER: linee ortogonali e continue spostando le tabelle, costo di un frame con 300 tabelle
-test_schema_view: $(TEST_SVIEW_SRCS) src/widgets/schema_view.c src/widgets/schema_view.h libsegvault.a
+test_schema_view: $(TEST_SVIEW_SRCS) src/widgets/schema_view.c src/widgets/schema_view.h src/widgets/er_route.h tests/er_route_checks.h libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_schema_view $(TEST_SVIEW_SRCS) libsegvault.a -lm -pthread
 
 TEST_LEARN_SRCS = tests/test_learn_view.c src/app/db_tools.c src/app/i18n.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c src/app/sql_text.c src/widgets/textbox.c src/widgets/table_view.c src/widgets/widget.c src/widgets/theme.c src/platform/fonts_embed.c

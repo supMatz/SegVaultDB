@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Designer ER (DS2): le linee delle relazioni girano attorno alle entità, ai loro attributi e ai rombi
+  (A* su griglia, a costo di curve e incroci), le linee parallele stanno in corsie separate e un salto a mezzo
+  cerchio segna dove due linee si incrociano. Spostando una tabella si rifanno solo le relazioni toccate, e
+  un fotogramma ne rifà al più per 10 ms. Dove non c'è strada resta il percorso a Z o a C di prima.
 - Test della pagina Learn (IM6): `test_learn_view` scrive una risposta nella casella e la ritrova nello
   script e nell'editor, la corregge sbagliata (righe in più e mancanti, suggerimento solo dal secondo errore)
   e giusta con il bottone Verifica, e ritrova gli esiti salvati in una pagina nuova con lo stesso corso.

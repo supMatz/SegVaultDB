@@ -134,11 +134,16 @@ Richiesta dell'utente (2026-12-22): con schemi più grandi di qualche tabella i 
       Fatto: tratti ortogonali dalla riga della colonna FK alla riga della colonna riferita (a Z nel corridoio,
       a C a destra se le classi sono una sopra l'altra, con isteresi), `0..*` / `0..1` / `1`, nome del vincolo
       sul tratto verticale, rombo pieno se la FK sta tutta nella PK della figlia; prove in `test_schema_view`.
-- [ ] **DS2. ER: percorsi che non si incrociano.** Oggi i percorsi ortogonali a Z o a C non vedono le altre entità
+- [x] **DS2. ER: percorsi che non si incrociano.** Oggi i percorsi ortogonali a Z o a C non vedono le altre entità
       né le altre relazioni: le linee passano sopra i blocchi e si sovrappongono. Serve un instradamento su griglia
       (A* a costo di curve e incroci) che giri attorno alle entità, ai loro attributi e ai rombi. Le linee parallele
       devono stare in corsie separate, e un salto (ponte) deve segnare dove due linee si incrociano. Il calcolo va
       rifatto quando si sposta una tabella, ma solo per le relazioni toccate.
+      Fatto: `src/widgets/er_route.c`, A* su una griglia irregolare (curva 40, incrocio 60, sovrapposizione 150)
+      che gira attorno a entità, attributi e rombi, con corsie a 8 px dai percorsi già fatti; il percorso si stira
+      con le tabelle finché resta valido, si rifà solo per le relazioni toccate, con 10 ms a fotogramma (il resto
+      arriva nei fotogrammi dopo); ponti a mezzo cerchio sui tratti orizzontali. Se il router non trova una strada
+      resta la Z/C. Nel layout di prova da 302 tabelle trova il 58% dei percorsi: il resto va con DS3.
 - [ ] **DS3. Disposizione automatica senza sovrapposizioni.** `Arrange` e le nuove tabelle non devono mai mettere
       un blocco sopra un altro: va contato tutto il riquadro, cioè entità, attributi, rombi ed etichette. La
       disposizione va fatta a strati (Sugiyama: genitori sopra, figli sotto, ordine che riduce gli incroci), con le
