@@ -95,8 +95,6 @@ typedef enum { OP_EQ, OP_NEQ, OP_LT, OP_GT, OP_LE, OP_GE,
 typedef struct ASTExpr {
     ExprType type;
     OpType   op;
-    char     col_name[SV_MAX_NAME_LEN];
-    char     table_name[SV_MAX_NAME_LEN];
     union {
         int64_t  int_val;
         double   float_val;
@@ -110,8 +108,6 @@ typedef struct ASTExpr {
     int16_t  agg_slot;        // EXPR_AGG: posizione + 1 negli aggregati calcolati durante la scansione (executor, P1.14)
     int16_t  fmine;           // EXPR_FUNC: cache dell'executor (0 = da calcolare, k > 0 = g_my_funcs[k - 1], -1 = fuori da
                               // eval_mysql): prima 115 strcmp per riga per ogni funzione fuori elenco (CR-M2)
-    char     func[32];        // EXPR_AGG / EXPR_FUNC: nome della funzione (maiuscolo)
-    char     alias[SV_MAX_ALIAS_LEN];       // SELECT ... AS alias
     bool     alias_auto;      // alias = nome della colonna come MySQL (testo scritto), non scritto con AS: ORDER BY /
                               // GROUP BY / HAVING non lo usano per risolvere i nomi
     bool     slab;            // letterale di VALUES dentro un ExprSlab del nodo INSERT: ast_expr_free non lo libera
@@ -126,6 +122,11 @@ typedef struct ASTExpr {
     WindowSpec* win;          // EXPR_WINDOW
     int      param;           // > 0: segnaposto '?' numero param (1 = il primo nel testo) di un prepared
                               // statement; il nodo è un letterale (EXPR_NULL finché non riceve un valore)
+    // le stringhe in fondo (B2): un letterale di VALUES azzera solo i campi prima di col_name e il primo byte di queste
+    char     col_name[SV_MAX_NAME_LEN];
+    char     table_name[SV_MAX_NAME_LEN];
+    char     func[32];        // EXPR_AGG / EXPR_FUNC: nome della funzione (maiuscolo)
+    char     alias[SV_MAX_ALIAS_LEN];       // SELECT ... AS alias
 } ASTExpr;
 
 // blocchi dei letterali di VALUES (R5): una calloc ogni tanti valori invece di una a valore, liberati con il nodo

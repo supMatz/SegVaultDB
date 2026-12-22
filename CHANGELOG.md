@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Caricamenti in blocco un po' più veloci (B2): i valori di un INSERT non azzerano più circa 700 byte di nomi inutilizzati per ogni valore (le stringhe di ASTExpr sono in fondo alla struttura); bulk_load da circa 845 a 860 mila righe/s.
+
 ## 2.2.0 — 2026-12-22
 
 - Chat dell'assistente più pulita: il pannello si allarga o si stringe trascinando il bordo sinistro (fino al

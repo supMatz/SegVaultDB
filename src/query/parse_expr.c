@@ -12,12 +12,14 @@ ASTExpr* new_expr(ExprType type) {
         ExprSlab* s = *g_expr_slab;
         if (!s || s->used == s->cap) {
             int cap = s ? (s->cap < 256 ? s->cap * 2 : 256) : 8;   // cresce: un INSERT di una riga non paga 200 KB
-            ExprSlab* b = sv_calloc(1, sizeof(ExprSlab) + sizeof(ASTExpr) * (size_t)cap);
+            ExprSlab* b = sv_malloc(sizeof(ExprSlab) + sizeof(ASTExpr) * (size_t)cap);
             if (!b) return NULL;
-            b->next = s; b->cap = cap;
+            b->next = s; b->cap = cap; b->used = 0;
             *g_expr_slab = s = b;
         }
         ASTExpr* e = &s->e[s->used++];
+        memset(e, 0, offsetof(ASTExpr, col_name));   // B2: non i 700 byte di nomi, solo stringhe vuote
+        e->col_name[0] = e->table_name[0] = e->func[0] = e->alias[0] = '\0';
         e->type = type;
         e->slab = true;
         return e;
