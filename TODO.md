@@ -94,8 +94,8 @@ oltre la soglia è un bug.
       partizioni di P6; gruppi e aggregati restano fra un blocco e l'altro (una riga copiata per gruppo) ed escono
       dall'ultimo, con HAVING, ORDER BY e LIMIT. 1,5 M × 1,5 M, 997 gruppi: picco da +481 a +305 MB, quanto il join
       in streaming (il lato hash). *2026-12-22:* anche `SELECT DISTINCT` su un join di due tabelle va a blocchi (le firme delle righe uscite restano
-      fra un blocco e l'altro). Anche STD/VAR, BIT_* e BOOL_* passano per il pozzo.
-      Restano i join di tre o più tabelle, `JSON_ARRAYAGG`/`JSON_OBJECTAGG` e le funzioni finestra (test in `test_durability`, 13c).
+      fra un blocco e l'altro). Anche STD/VAR, BIT_*, BOOL_* e JSON_*AGG passano per il pozzo.
+      Restano i join di tre o più tabelle e le funzioni finestra (test in `test_durability`, 13c).
 
 ## 4. Memoria
 

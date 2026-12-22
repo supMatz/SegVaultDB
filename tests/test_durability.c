@@ -2430,6 +2430,7 @@ int main(void) {
             // P10: statistici, bit a bit e booleani nel pozzo del join (ROUND: l'ordine delle righe cambia l'ultima cifra)
             "SELECT t.name, ROUND(STDDEV(s.id), 6), BIT_OR(s.id), BIT_AND(s.id), BIT_XOR(s.a), BOOL_AND(s.id > 0), ROUND(VAR_SAMP(s.a), 6) FROM s JOIN t ON s.a = t.k GROUP BY t.name",
             "SELECT t.k, ROUND(VARIANCE(DISTINCT s.a), 6), BIT_XOR(DISTINCT s.id % 4), BOOL_OR(s.b IS NULL) FROM s LEFT JOIN t ON s.a = t.k GROUP BY t.k",
+            "SELECT t.name, JSON_LENGTH(JSON_ARRAYAGG(s.b)), JSON_LENGTH(JSON_OBJECTAGG(s.id, s.a)) FROM s JOIN t ON s.a = t.k GROUP BY t.name",
         };
         for (int bud = 0; bud < 2; bud++) {
             executor_set_join_budget(bud);

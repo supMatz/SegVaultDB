@@ -515,7 +515,7 @@ extern int  g_nseq;
 extern const char* const SYSVARS[][2];   // variabili di sistema (@@x), in fondo { NULL, NULL }
 
 // ── accumulatori degli aggregati (eval.c) ──
-enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX, AGG_GCONCAT, AGG_STAT, AGG_BIT, AGG_BOOL };
+enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX, AGG_GCONCAT, AGG_STAT, AGG_BIT, AGG_BOOL, AGG_JSON };
 typedef struct {
     int64_t count, isum;
     double  sum;
@@ -524,7 +524,7 @@ typedef struct {
     Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
     EvalVal best;
     StrMap* seen;                                 // agg(DISTINCT ...): valori già contati (P1.14, malloc'd)
-    TextBuf gc;                                   // GROUP_CONCAT: testo finora, o il risultato finale (P1.14)
+    TextBuf gc;                                   // GROUP_CONCAT, JSON_*AGG: testo finora, o il risultato finale (P1.14)
     bool    gc_any, gc_full;
     struct GcHeap* gch;                           // GROUP_CONCAT ... ORDER BY: pezzi in attesa (malloc'd)
     double  mean, m2;                             // STD / VAR: Welford, media e somma dei quadrati degli scarti

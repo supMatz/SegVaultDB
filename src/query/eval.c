@@ -2009,46 +2009,6 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     ev_null(out);
 }
 
-// JSON_ARRAYAGG / JSON_OBJECTAGG (gli statistici, bit a bit e booleani passano per l'accumulatore, agg_acc_step)
-static bool eval_agg_extra(ASTExpr* e, EvalCtx* c, EvalVal* out) {
-    const char* f = e->func;
-    const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
-    bool jarr = FIS("JSON_ARRAYAGG"), jobj = FIS("JSON_OBJECTAGG");
-    if (!jarr && !jobj) return false;
-    Tuple** saved = c->cur;
-    int64_t n = 0;
-    TextBuf tb = {0};
-    tb_put(&tb, jarr ? "[" : "{", 1);
-    for (int k = 0; k < c->ngrp && !c->err[0]; k++) {
-        c->cur = c->grp[k];
-        EvalVal v, val;
-        eval_expr(e->args[0], c, &v);
-        if (jobj) {
-            if (v.null) { ctx_error(c, "%s", "JSON_OBJECTAGG key is NULL"); break; }
-            eval_expr(e->args[1], c, &val);
-            char* q = sj_quote(ev_s(&v));
-            if (n) tb_put(&tb, ", ", 2);
-            if (q) { tb_put(&tb, q, strlen(q)); free(q); }
-            tb_put(&tb, ": ", 2);
-        } else {
-            ev_copy(&val, &v);
-            if (n) tb_put(&tb, ", ", 2);
-        }
-        if (val.null) tb_put(&tb, "null", 4);
-        else {
-            const char* sv = ev_s(&val);
-            if (val.is_num || (sj_valid(sv) && (*sv == '{' || *sv == '['))) tb_put(&tb, sv, strlen(sv));
-            else { char* q = sj_quote(sv); if (q) { tb_put(&tb, q, strlen(q)); free(q); } }
-        }
-        n++;
-    }
-    c->cur = saved;
-    tb_put(&tb, jarr ? "]" : "}", 1);
-    if (n == 0) { free(tb.p); ev_null(out); return true; }
-    tb_result(c, out, &tb);
-    return true;
-}
-
 // chiave di DISTINCT negli aggregati: i numeri uguali hanno la stessa chiave (5 e 5.0), i testi restano distinti dai
 // numeri; colonna _ci: 'Città' e 'CITTA' sono lo stesso valore
 static void distinct_key(EvalVal* v, char* key, size_t kn) {
@@ -2171,7 +2131,8 @@ int agg_kind(const char* f) {
     return !strcmp(f, "COUNT") ? AGG_COUNT : !strcmp(f, "SUM") ? AGG_SUM : !strcmp(f, "AVG") ? AGG_AVG
          : !strcmp(f, "MIN") ? AGG_MIN : !strcmp(f, "MAX") ? AGG_MAX
          : !strncmp(f, "STD", 3) || !strncmp(f, "VAR", 3) ? AGG_STAT : !strncmp(f, "BIT_", 4) ? AGG_BIT
-         : !strncmp(f, "BOOL_", 5) || !strcmp(f, "EVERY") ? AGG_BOOL : AGG_OTHER;
+         : !strncmp(f, "BOOL_", 5) || !strcmp(f, "EVERY") ? AGG_BOOL
+         : !strcmp(f, "JSON_ARRAYAGG") || !strcmp(f, "JSON_OBJECTAGG") ? AGG_JSON : AGG_OTHER;
 }
 void agg_acc_init(AggAcc* a, const ASTExpr* e) {
     memset(a, 0, sizeof(*a));
@@ -2199,6 +2160,7 @@ bool agg_streamable(const ASTExpr* e) {
     }
     int k = agg_kind(e->func);
     if (k == AGG_OTHER) return false;
+    if (k == AGG_JSON) return e->nargs == (!strcmp(e->func, "JSON_OBJECTAGG") ? 2 : 1);
     if (e->nargs == 0) return k == AGG_COUNT;
     if (e->nargs > 1) return k == AGG_COUNT && e->agg_distinct;
     return true;
@@ -2257,6 +2219,30 @@ bool agg_acc_row(AggAcc* a, ASTExpr* e, EvalCtx* c) {
         free(tb.p);
         if (!ok) ctx_error(c, "%s", "Out of memory in GROUP_CONCAT");
         return ok;
+    }
+    if (a->kind == AGG_JSON) {                                   // JSON_ARRAYAGG(v), JSON_OBJECTAGG(k, v): anche i NULL
+        EvalVal val;
+        eval_expr(e->args[0], c, &v);
+        if (c->err[0]) return false;
+        tb_put(&a->gc, a->count ? ", " : !strcmp(e->func, "JSON_OBJECTAGG") ? "{" : "[", a->count ? 2 : 1);
+        if (e->nargs == 2) {
+            if (v.null) { ctx_error(c, "%s", "JSON_OBJECTAGG key is NULL"); return false; }
+            char* q = sj_quote(ev_s(&v));
+            if (!q) { ctx_error(c, "%s", "Out of memory"); return false; }
+            tb_put(&a->gc, q, strlen(q));
+            free(q);
+            tb_put(&a->gc, ": ", 2);
+            eval_expr(e->args[1], c, &val);
+        } else ev_copy(&val, &v);
+        if (val.null) tb_put(&a->gc, "null", 4);
+        else {
+            const char* sv = ev_s(&val);
+            if (val.is_num || (sj_valid(sv) && (*sv == '{' || *sv == '['))) tb_put(&a->gc, sv, strlen(sv));
+            else { char* q = sj_quote(sv); if (q) { tb_put(&a->gc, q, strlen(q)); free(q); } else a->gc.oom = true; }
+        }
+        a->count++;
+        if (a->gc.oom) { ctx_error(c, "%s", a->gc.toolong ? "String result longer than 16 MB" : "Out of memory"); return false; }
+        return true;
     }
     if (e->nargs == 0) { a->count++; return true; }              // COUNT(*)
     if (e->nargs > 1) {                                          // COUNT(DISTINCT a, b, ...): righe con un NULL escluse
@@ -2345,6 +2331,14 @@ static void agg_acc_final(AggAcc* a, const ASTExpr* e, EvalCtx* c, EvalVal* out)
         out->str = a->gc.p ? a->gc.p : "";
         return;
     }
+    if (a->kind == AGG_JSON) {                                   // chiusa una volta sola (HAVING e SELECT la rileggono)
+        if (!a->count) { ev_null(out); return; }
+        if (!a->gc_full) { tb_put(&a->gc, !strcmp(e->func, "JSON_OBJECTAGG") ? "}" : "]", 1); a->gc_full = true; }
+        if (a->gc.oom) { ctx_error(c, "%s", "Out of memory"); ev_null(out); return; }
+        out->null = false; out->is_num = out->is_int = false; out->is_dec = false; out->is_unsigned = false;
+        out->str = a->gc.p;
+        return;
+    }
     if (a->kind == AGG_COUNT) { ev_int(out, a->count); return; }
     if (a->kind == AGG_BIT) { ev_unsigned(c, out, a->bits); return; }   // nessun valore: BIT_AND = tutti 1, gli altri 0
     if (a->count == 0) { ev_null(out); return; }                 // SUM/AVG/MIN/MAX di nessun valore = NULL
@@ -2386,7 +2380,20 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     }
     if (!c->grp) { ctx_error(c, "%s", "Aggregate used outside of a group"); ev_null(out); return; }
     if (!strcmp(e->func, "GROUP_CONCAT")) { eval_group_concat(e, c, out); return; }
-    if (eval_agg_extra(e, c, out)) return;
+    if (agg_kind(e->func) == AGG_JSON) {
+        Tuple** saved = c->cur;
+        AggAcc acc;
+        agg_acc_init(&acc, e);
+        for (int k = 0; k < c->ngrp && !c->err[0]; k++) { c->cur = c->grp[k]; if (!agg_acc_row(&acc, e, c)) break; }
+        c->cur = saved;
+        if (c->err[0]) ev_null(out);
+        else {
+            agg_acc_final(&acc, e, c, out);
+            if (!out->null) ev_set_text(c, out, out->str, strlen(out->str));   // il testo è dell'accumulatore
+        }
+        agg_acc_free(&acc);
+        return;
+    }
     bool count_star = e->nargs == 0;
     if (count_star) { ev_int(out, c->ngrp); return; }
 

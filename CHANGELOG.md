@@ -2,7 +2,8 @@
 
 ## Non rilasciato
 
-- Memoria: `STDDEV`/`VARIANCE` e le varianti `_POP`/`_SAMP`, `BIT_AND`/`BIT_OR`/`BIT_XOR` e `BOOL_AND`/`BOOL_OR`/`EVERY`
+- Memoria: `STDDEV`/`VARIANCE` e le varianti `_POP`/`_SAMP`, `BIT_AND`/`BIT_OR`/`BIT_XOR` e `BOOL_AND`/`BOOL_OR`/`EVERY`,
+  `JSON_ARRAYAGG` e `JSON_OBJECTAGG`
   si calcolano riga per riga anche nel `GROUP BY` su un join a blocchi (P10) e nell'aggregazione in streaming di una
   tabella; prima facevano caricare tutto il join. Il `DISTINCT` dentro questi aggregati confronta i testi secondo la
   collazione, come gli altri.

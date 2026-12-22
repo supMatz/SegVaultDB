@@ -1960,6 +1960,10 @@ int main(void) {
     t("SELECT VAR_SAMP(stip), VAR_POP(stip), STDDEV_SAMP(stip) FROM dip WHERE id = 1", "NULL|0|NULL");
     t("SELECT rep, VARIANCE(DISTINCT stip), BIT_OR(DISTINCT id % 2), COUNT(stip) FROM dip GROUP BY rep ORDER BY rep", "HR|0|1|1;IT|46666.6666666667|1|3");
     t("SELECT JSON_ARRAYAGG(nome), JSON_OBJECTAGG(id, rep) FROM dip WHERE id < 3", "[\"Ada\", \"Bruno\"]|{\"1\": \"IT\", \"2\": \"IT\"}");
+    t("SELECT rep, JSON_ARRAYAGG(stip), JSON_OBJECTAGG(nome, id) FROM dip GROUP BY rep HAVING JSON_LENGTH(JSON_ARRAYAGG(stip)) > 1 ORDER BY rep",
+      "HR|[2800.00, null]|{\"Carla\": 3, \"Dario\": 4};IT|[3000.00, 2500.00, 2600.00]|{\"Ada\": 1, \"Bruno\": 2, \"Elena\": 5}");
+    t("SELECT JSON_ARRAYAGG(id) FROM dip WHERE id > 9", "NULL");
+    t("SELECT JSON_OBJECTAGG(stip, id) FROM dip", "ERR:JSON_OBJECTAGG key is NULL");
     t("SELECT COUNT(*) FILTER (WHERE stip > 2500), SUM(stip) FILTER (WHERE rep = 'IT') FROM dip", "3|8100.00");
     t("SELECT nome, PERCENT_RANK() OVER (ORDER BY id), CUME_DIST() OVER (ORDER BY id), NTH_VALUE(nome, 2) OVER (ORDER BY id) FROM dip WHERE id <= 3 ORDER BY id",
       "Ada|0|0.333333333333333|NULL;Bruno|0.5|0.666666666666667|Bruno;Carla|1|1|Bruno");
