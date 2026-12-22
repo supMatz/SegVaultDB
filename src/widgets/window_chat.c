@@ -228,7 +228,7 @@ bool chat_event(AppWindow* app, sEvent* evt) {
         case EVT_MOUSE_UP: case EVT_MOUSE_MOVE:
             if (c->drag) {
                 if (evt->type == EVT_MOUSE_UP) { c->drag = false; if (app->settings_path[0]) settings_save(app->settings_path); }
-                else g_settings.chat_width = SV_CLAMP(app->win_w - evt->mouse_x, 280, 4000);
+                else g_settings.side_size[DOCK_RIGHT] = SV_CLAMP(app->win_w - evt->mouse_x, 120, 4000);
                 platform_set_cursor(app->win, CURSOR_RESIZE_H);
                 return true;
             }
@@ -264,7 +264,7 @@ bool chat_tick(AppWindow* app, uint64_t now_ms) {
 
 static void chat_layout(AppWindow* app) {
     ChatPanel* c = app->chat;
-    int mx = app->win_w * 70 / 100, w = g_settings.chat_width;
+    int mx = app->win_w * 70 / 100, w = g_settings.side_size[DOCK_RIGHT];
     if (w > mx) w = mx;
     if (w < 280) w = 280 < app->win_w / 2 ? 280 : app->win_w / 2;
     c->r = (Rect){ app->win_w - w, TOP_H, w, app->win_h - TOP_H - app->footer_h };

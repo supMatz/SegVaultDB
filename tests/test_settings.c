@@ -41,11 +41,24 @@ int main(void) {
           !strcmp(g_settings.assist_url, "http://localhost:8080/v1") && !strcmp(g_settings.assist_key, "sk-secret-123"),
           "round trip: %d %s %s", g_settings.assist_provider, g_settings.assist_model, g_settings.assist_key);
 
-    CHECK(g_settings.chat_width == 400, "chat width default %d", g_settings.chat_width);
-    g_settings.chat_width = 612;
-    CHECK(settings_save("settings.ini") && file_has("settings.ini", "chat_width=612"), "chat width in the ini");
+    // layout_defaults: Explorer a sinistra, assistente a destra, quattro dimensioni; il lato torna dall'ini
     settings_reset();
-    CHECK(settings_load("settings.ini") && g_settings.chat_width == 612, "chat width round trip %d", g_settings.chat_width);
+    CHECK(g_settings.explorer_side == DOCK_LEFT && g_settings.chat_side == DOCK_RIGHT, "layout sides %d %d",
+          g_settings.explorer_side, g_settings.chat_side);
+    CHECK(g_settings.side_size[DOCK_LEFT] == 264 && g_settings.side_size[DOCK_RIGHT] == 400 &&
+          g_settings.side_size[DOCK_TOP] == 200 && g_settings.side_size[DOCK_BOTTOM] == 200, "side sizes");
+    g_settings.chat_side = DOCK_BOTTOM;
+    g_settings.side_size[DOCK_BOTTOM] = 333;
+    CHECK(settings_save("settings.ini") && file_has("settings.ini", "side_bottom=333"), "layout in the ini");
+    settings_reset();
+    CHECK(settings_load("settings.ini") && g_settings.chat_side == DOCK_BOTTOM && g_settings.side_size[DOCK_BOTTOM] == 333,
+          "layout round trip %d %d", g_settings.chat_side, g_settings.side_size[DOCK_BOTTOM]);
+    FILE* bad = fopen("bad.ini", "w");
+    if (bad) { fputs("[Layout]\nchat_side=Nowhere\n", bad); fclose(bad); }
+    settings_reset();
+    settings_load("bad.ini");
+    CHECK(g_settings.chat_side == DOCK_RIGHT, "unknown side keeps the default %d", g_settings.chat_side);
+    settings_load("settings.ini");
 
     // minimappa: spenta in partenza, resta accesa dopo salva e ricarica
     CHECK(!g_settings.minimap, "minimap off by default");

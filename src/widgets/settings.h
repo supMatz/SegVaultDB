@@ -9,6 +9,7 @@ SCOPO: impostazioni dell'applicazione (Settings).
 #define SETTINGS_H
 
 #include <stdbool.h>
+#include "dock.h"
 
 typedef enum { SET_BOOL, SET_CHOICE, SET_INT, SET_TEXT } SettingKind;
 
@@ -84,7 +85,8 @@ typedef struct {
     char assist_url[512];   // indirizzo base (vuoto = quello del fornitore)
     char assist_model[128];
     char assist_key[512];   // non va in settings.ini: sta in assistant.key (0600) accanto
-    int  chat_width;        // T3: larghezza della chat laterale, scelta trascinando il bordo
+    int  explorer_side, chat_side;   // DockSide di Explorer e dell'assistente
+    int  side_size[DOCK_SIDES];      // larghezza (sinistra/destra) o altezza (sopra/sotto) dei lati
 } Settings;
 
 typedef struct {

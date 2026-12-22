@@ -1803,9 +1803,11 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
         // settings / aiuto
         case CTX_SETTINGS:       settings_open_panel(app); break;
         case CTX_SETTINGS_RESET: {
-            int sidebar = app->sidebar_w;
-            settings_reset();
-            app->sidebar_w = sidebar;
+            int es = g_settings.explorer_side, cs = g_settings.chat_side, sz[DOCK_SIDES];
+            memcpy(sz, g_settings.side_size, sizeof sz);
+            settings_reset();   // la disposizione dei pannelli resta com'era
+            g_settings.explorer_side = es; g_settings.chat_side = cs;
+            memcpy(g_settings.side_size, sz, sizeof sz);
             apply_settings(app);
             settings_store(app);
             set_status(app, STATUS_OK, "All settings restored to their defaults", "");
@@ -2141,9 +2143,8 @@ void layout_widgets(AppWindow* app) {
     int H = app->win_h;
 
     // sidebar: larghezza scelta dall'utente, ridotta se la finestra è stretta
-    if (app->sidebar_w <= 0) app->sidebar_w = SIDEBAR_W;
     app->side_w = g_settings.show_sidebar
-                ? SV_CLAMP(app->sidebar_w, SIDEBAR_MIN_W, SV_MAX(SIDEBAR_MIN_W, W - CENTER_MIN_W)) : 0;
+                ? SV_CLAMP(g_settings.side_size[DOCK_LEFT], SIDEBAR_MIN_W, SV_MAX(SIDEBAR_MIN_W, W - CENTER_MIN_W)) : 0;
     app->footer_h = g_settings.show_footer ? FOOTER_H : 0;
     app->tree->base.visible = app->tree_scroll->base.visible = app->btn_refresh->base.visible = app->side_w > 0;
 
@@ -2655,7 +2656,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         app->sidebar_hover = app->side_w > 0 && abs(evt->mouse_x - app->side_w) <= 3 &&
                              evt->mouse_y > TOP_H && evt->mouse_y < app->win_h - app->footer_h;
         if (app->sidebar_drag) {
-            app->sidebar_w = SV_CLAMP(evt->mouse_x, SIDEBAR_MIN_W, SV_MAX(SIDEBAR_MIN_W, app->win_w - CENTER_MIN_W));
+            g_settings.side_size[DOCK_LEFT] = SV_CLAMP(evt->mouse_x, SIDEBAR_MIN_W, SV_MAX(SIDEBAR_MIN_W, app->win_w - CENTER_MIN_W));
             layout_widgets(app);
             platform_set_cursor(app->win, CURSOR_RESIZE_H);
             return;
@@ -2667,6 +2668,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
     }
     if (evt->type == EVT_MOUSE_UP && app->sidebar_drag) {
         app->sidebar_drag = false;
+        if (app->settings_path[0]) settings_save(app->settings_path);
         return;
     }
 
@@ -2827,7 +2829,8 @@ void app_window_set_data_dir(AppWindow* app, const char* dir) {
             else if (!strncmp(line, "cursor=", 7))   cursor = atoi(line + 7);
             else if (!strncmp(line, "modified=", 9)) modified = atoi(line + 9);
             else if (!strncmp(line, "font=", 5) && !have_settings) tb->font_size = SV_CLAMP(atoi(line + 5), 10, 28);
-            else if (!strncmp(line, "sidebar=", 8)) { app->sidebar_w = atoi(line + 8); layout_widgets(app); }
+            else if (!strncmp(line, "sidebar=", 8)) {   // vecchie sessioni: la larghezza passa nelle impostazioni se non è già stata cambiata
+                if (g_settings.side_size[DOCK_LEFT] == 264) { g_settings.side_size[DOCK_LEFT] = SV_CLAMP(atoi(line + 8), 120, 4000); layout_widgets(app); } }
             else if (!strncmp(line, "server_side=", 12)) {
                 int sw = 0, closed = 0;
                 if (sscanf(line + 12, "%d,%d", &sw, &closed) >= 1) server_panel_set_layout(app->server, sw, closed);
@@ -2933,8 +2936,8 @@ void app_window_save_session(AppWindow* app) {
     if (!f) return;
     int side_w, closed;
     server_panel_get_layout(app->server, &side_w, &closed);
-    fprintf(f, "file=%s\ncursor=%d\nmodified=%d\nfont=%d\ntheme=%s\nsidebar=%d\nserver_side=%d,%d\n",
+    fprintf(f, "file=%s\ncursor=%d\nmodified=%d\nfont=%d\ntheme=%s\nserver_side=%d,%d\n",
             app->file_path, app->editor->cursor_pos, app->modified ? 1 : 0, app->editor->font_size,
-            theme_get(theme_current())->name, app->sidebar_w, side_w, closed);
+            theme_get(theme_current())->name, side_w, closed);
     sv_fclose_replace(f, tmp, path);
 }

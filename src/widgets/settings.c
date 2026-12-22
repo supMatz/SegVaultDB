@@ -35,6 +35,7 @@ static const char* const LANGS[]     = { "Automatic (system)", "English", "Itali
 static const char* const STARTUP[]   = { "Ask every time", "SQL editor", "API server" };
 static const char* const ASSISTP[]   = { "Not connected", "Claude (API key)", "Claude (ant auth login)",
                                          "Local / OpenAI-compatible" };   // ordine = AP_*
+static const char* const SIDES[]     = { "Left", "Right", "Top", "Bottom" };   // ordine = DockSide
 #define T(f) SET_TEXT, NULL, 0, 0, 0, NULL, 0, g_settings.f, (int)sizeof(g_settings.f)
 
 #define N(a) ((int)(sizeof(a) / sizeof(a[0])))
@@ -148,8 +149,18 @@ static SettingDef DEFS[] = {
       T(assist_url), false },
     { "Assistant", "assist_key", "API key", "Kept in assistant.key next to settings.ini, readable only by you. Not needed for local models or ant auth login",
       T(assist_key), true },
-    { "Assistant", "chat_width", "Chat width", "Width of the side chat in pixels; dragging its left edge changes it too",
-      SET_INT, S(chat_width), 400, 280, 4000, NULL, 0, NULL, 0, false },
+    { "Layout", "explorer_side", "Explorer side", "Side where the Explorer panel sits",
+      SET_CHOICE, S(explorer_side), DOCK_LEFT, 0, 0, SIDES, N(SIDES), NULL, 0, false },
+    { "Layout", "chat_side", "Assistant side", "Side where the Assistant panel sits",
+      SET_CHOICE, S(chat_side), DOCK_RIGHT, 0, 0, SIDES, N(SIDES), NULL, 0, false },
+    { "Layout", "side_left", "Left side width", "Width of the left side in pixels; dragging its edge changes it too",
+      SET_INT, S(side_size[DOCK_LEFT]), 264, 120, 4000, NULL, 0, NULL, 0, false },
+    { "Layout", "side_right", "Right side width", "Width of the right side in pixels; dragging its edge changes it too",
+      SET_INT, S(side_size[DOCK_RIGHT]), 400, 120, 4000, NULL, 0, NULL, 0, false },
+    { "Layout", "side_top", "Top side height", "Height of the top side in pixels; dragging its edge changes it too",
+      SET_INT, S(side_size[DOCK_TOP]), 200, 120, 4000, NULL, 0, NULL, 0, false },
+    { "Layout", "side_bottom", "Bottom side height", "Height of the bottom side in pixels; dragging its edge changes it too",
+      SET_INT, S(side_size[DOCK_BOTTOM]), 200, 120, 4000, NULL, 0, NULL, 0, false },
 };
 
 int settings_count(void) { return N(DEFS); }
