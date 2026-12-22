@@ -2295,7 +2295,14 @@ bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
     if (v->is_num || !mm) {
         double d = ev_as_num(v);
         a->sum += d;
-        if (a->dec_ok && !mm) {
+        // MO5: solo interi senza overflow: la somma esatta è isum, il decimale si costruisce quando serve
+        bool int_only = v->is_int && a->all_int && !a->overflow && !a->dfold;
+        if (int_only && !mm) {
+            int64_t t;
+            if (__builtin_add_overflow(a->isum, v->inum, &t)) int_only = false;
+        }
+        if (a->dec_ok && !mm && !int_only) {
+            if (!a->dfold) { dec_from_i64(a->isum, &a->dsum); a->dfold = true; }   // isum è ancora esatto qui
             Dec vd;
             if (ev_get_dec(v, &vd)) {
                 if (v->is_dec) a->any_dec = true;
@@ -2353,15 +2360,16 @@ static void agg_acc_final(AggAcc* a, const ASTExpr* e, EvalCtx* c, EvalVal* out)
     }
     if (a->kind == AGG_SUM) {
         if (a->all_int && !a->overflow) ev_int(out, a->isum);
-        else if (a->any_dec && a->dec_ok) ev_dec(out, &a->dsum);   // SUM di DECIMAL: esatto, con la scala della colonna
+        else if (a->dec_ok) ev_dec(out, &a->dsum);   // DECIMAL o interi oltre BIGINT: esatto, con la scala della colonna (come MySQL)
         else ev_num(out, a->sum);
         return;
     }
     if (a->kind == AGG_AVG) {
         Dec cnt, q, ds = a->dsum;
+        if (!a->dfold) dec_from_i64(a->isum, &ds);
         dec_from_i64(a->count, &cnt);
         // DECIMAL e anche interi: AVG(int) = DECIMAL con scala 4 in MySQL (7.3333, non 7.33333333333333)
-        if ((a->any_dec || (a->all_int && !a->overflow)) && a->dec_ok && dec_div(&ds, &cnt, a->max_scale + DEC_DIV_INC, &q)) { ev_dec(out, &q); return; }
+        if (a->dec_ok && dec_div(&ds, &cnt, a->max_scale + DEC_DIV_INC, &q)) { ev_dec(out, &q); return; }
         ev_num(out, a->sum / (double)a->count);
         return;
     }

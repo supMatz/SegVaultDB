@@ -530,6 +530,7 @@ typedef struct {
     bool    all_int, overflow, have_best, any_dec, dec_ok;
     int     max_scale, kind;
     Dec     dsum;                                 // somma esatta se i valori sono decimali e interi (P1.9)
+    bool    dfold;                                // dsum contiene già gli interi (finché sono tutti interi bastano isum)
     EvalVal best;
     StrMap* seen;                                 // agg(DISTINCT ...): valori già contati (P1.14, malloc'd)
     TextBuf gc;                                   // GROUP_CONCAT, JSON_*AGG: testo finora, o il risultato finale (P1.14)

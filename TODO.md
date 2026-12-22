@@ -225,7 +225,10 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [x] **MO4. Tipo VECTOR** con ricerca per similarità (RAG, ricerca semantica). `VECTOR(N)` salvato come testo
   `[n,...]`, le funzioni di MySQL 9 e MariaDB 11.7 (STRING_TO_VECTOR, VECTOR_TO_STRING, VECTOR_DIM, DISTANCE,
   VEC_DISTANCE_*); ricerca a forza bruta con `ORDER BY ... LIMIT`, senza indice HNSW.
-- [ ] **MO5. Indicizzazione colonnare opzionale** per l'analisi, alla DuckDB.
+- [x] **MO5. Analisi più veloce** (al posto dell'indicizzazione colonnare alla DuckDB): SUM/AVG di interi senza il
+  decimale a ogni riga (GROUP BY su 1M righe ~86 -> ~69 ms, SUM ~55 -> ~42 ms; SQLite 130 e 31 ms). shortcut: niente
+  memoria colonnare persistente (MVCC, righe delle transazioni, catalogo), da fare se l'analisi su decine di milioni
+  di righe diventa un uso vero.
 
 **Ecosistema**
 - [ ] **EC1. Binding in-process** per Python, Node e .NET, al posto di SQLite.

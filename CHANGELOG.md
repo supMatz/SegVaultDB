@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Prestazioni: `SUM` e `AVG` di interi non fanno più la somma decimale a ogni riga: un GROUP BY con SUM/AVG su un
+  milione di righe passa da ~86 a ~69 ms, una SUM da ~55 a ~42 ms.
+- Correzione: `SUM` e `AVG` di BIGINT che superano 2^63 restituiscono il valore esatto (DECIMAL), come MySQL; prima
+  diventavano un numero in virgola mobile approssimato.
 - Nuovo: il tipo `VECTOR(N)` per gli embedding (RAG, ricerca semantica), come in MySQL 9 e MariaDB 11.7. Il valore è
   il testo `[1,2.5,-3]` con al più N numeri; `STRING_TO_VECTOR`, `VECTOR_TO_STRING`, `VECTOR_DIM`,
   `DISTANCE(a, b, 'COSINE'|'EUCLIDEAN'|'DOT')`, `VEC_DISTANCE_EUCLIDEAN` e `VEC_DISTANCE_COSINE`. I vicini si trovano

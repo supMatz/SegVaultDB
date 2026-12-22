@@ -2806,6 +2806,17 @@ int main(void) {
       ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin");
     t("SELECT DATA_TYPE, COLUMN_TYPE FROM information_schema.columns WHERE table_name='emb' AND column_name='v'", "vector|vector(3)");
     t("DROP TABLE emb", "OK:0");
+    // MO5: SUM / AVG di interi senza il decimale a ogni riga; oltre BIGINT la somma resta esatta (DECIMAL, come MySQL)
+    t("CREATE TABLE mo5 (id INT PRIMARY KEY, g INT, b BIGINT, d DECIMAL(6,2), f DOUBLE)", "OK:0");
+    t("INSERT INTO mo5 VALUES (1,1,9223372036854775807,1.25,0.5),(2,1,1,NULL,1.5),(3,2,-5,2.50,NULL),(4,2,NULL,-0.75,2),(5,1,3,0.01,1)", "OK:5");
+    t("SELECT g, SUM(id), AVG(id), SUM(b), AVG(b), SUM(d), AVG(d) FROM mo5 GROUP BY g ORDER BY g",
+      "1|8|2.6667|9223372036854775811|3074457345618258603.6667|1.26|0.630000;2|7|3.5000|-5|-5.0000|1.75|0.875000");
+    t("SELECT SUM(b), AVG(b), SUM(id + d), AVG(id + d), SUM(f), AVG(id * 1.5) FROM mo5", "9223372036854775806|2305843009213693951.5000|16.01|4.002500|5|4.50000");
+    t("SELECT SUM(x), AVG(x) FROM (SELECT 7 AS x UNION ALL SELECT d FROM mo5 WHERE id = 1) t", "8.25|4.125000");
+    t("SELECT SUM(x), AVG(x) FROM (SELECT 7 AS x UNION ALL SELECT 0.5e0) t", "7.5|3.75");
+    t("SELECT SUM(x), AVG(x) FROM (SELECT 9223372036854775807 AS x UNION ALL SELECT 10 UNION ALL SELECT 2.5) t", "9223372036854775819.5|3074457345618258606.50000");
+    t("SELECT SUM(b) FROM mo5 WHERE b > 0 AND id > 1", "4");
+    t("DROP TABLE mo5", "OK:0");
     // LATERAL, APPLY, GENERATE_SERIES, JSON_TABLE
     t("CREATE TABLE lrep (id INT PRIMARY KEY, nome VARCHAR(10))", "OK:0");
     t("INSERT INTO lrep VALUES (1,'IT'),(2,'HR'),(3,'Vuoto')", "OK:3");
