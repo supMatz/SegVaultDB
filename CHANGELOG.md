@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- Esercizi su INSERT, UPDATE, DELETE e DDL (IM3): `-- @check SELECT …` sotto gli `-- @expect` (anche più
+  righe, una istruzione per riga) corregge sullo stato finale. L'atteso e la risposta girano ciascuno su
+  una copia del database (`_svlearn_tmp`, scritta in una cartella temporanea privata) che poi si butta: i
+  dati veri non cambiano, nemmeno con un DDL che altrimenti confermerebbe la transazione. Nella risposta
+  sono rifiutati gli altri database, `CREATE`/`DROP DATABASE` e utenti (anche dentro una procedura),
+  `GRANT` e `SET @@…`; con una transazione aperta l'esercizio non si corregge e lo dice. La copia sigillata
+  per gli studenti tiene il `@check`.
 - Correzione che spiega (IM2): una risposta sbagliata non dice più solo "valori diversi", ma le colonne
   mancanti o con il nome diverso, quante righe mancano e quante sono in più, e l'ordine sbagliato solo se la
   query attesa ha `ORDER BY` (vale anche per *Grade exercises*). Nella pagina Learn la tabella di destra

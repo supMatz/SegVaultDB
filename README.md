@@ -432,7 +432,11 @@ Designer restano sul motore locale.
   uno alla volta. *Check* (`Ctrl+Enter`) esegue la risposta e la confronta con l'atteso: se è sbagliata dice
   le colonne mancanti o con il nome diverso, quante righe mancano e quante sono in più (le prime 20 nella
   tabella *Differences*) e l'ordine sbagliato solo se l'atteso ha `ORDER BY`; dal secondo tentativo
-  sbagliato compare l'`@hint`. Gli esercizi corretti restano segnati nella cartella dei dati;
+  sbagliato compare l'`@hint`. Gli esercizi corretti restano segnati nella cartella dei dati. Un esercizio
+  su `INSERT`, `UPDATE`, `DELETE` o DDL ha uno o più `-- @expect` con le istruzioni giuste e un
+  `-- @check SELECT …` che legge lo stato finale: ogni tentativo (e l'atteso) gira su una copia del database
+  che poi si butta, quindi i dati veri non cambiano. Nella risposta non sono ammessi altri database, la
+  creazione di database o utenti, `GRANT` e `SET` di variabili di sistema;
 - *Explain step by step*: con il cursore su una `SELECT`, mostra il suo piano in ordine di esecuzione, una
   riga per passo (lettura della tabella, uso di un indice o del B+tree, filtro, join con tabella hash,
   ordinamento, …) con una frase semplice su cosa succede, le righe stimate e quelle contate davvero

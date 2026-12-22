@@ -43,13 +43,17 @@ static bool dump_begin(void* ud, const QueryResult* r) { (void)ud; (void)r; retu
 // il dump va direttamente nel file, a blocchi: prima (in window.c) tutto il testo stava in memoria e ogni tabella era
 // letta con un SELECT * intero (un database da 2 GB voleva più di 4 GB di RAM)
 bool sql_dump_database(const char* dbname, const char* path, SqlDumpStats* st, char* err, size_t errn) {
+    return sql_dump_database_as(dbname, dbname, path, st, err, errn);
+}
+
+bool sql_dump_database_as(const char* dbname, const char* as, const char* path, SqlDumpStats* st, char* err, size_t errn) {
     SqlDumpStats none;
     if (!st) st = &none;
     memset(st, 0, sizeof(*st));
     if (errn) err[0] = '\0';
-    char qdb[SQL_IDENT_MAX];
+    char qdb[SQL_IDENT_MAX], qas[SQL_IDENT_MAX];
     // ogni nome tra backtick: il dump si riesegue, un nome come "x; DROP DATABASE y; --" non deve diventare SQL
-    if (!sql_ident(qdb, sizeof(qdb), dbname)) { snprintf(err, errn, "the database name has a backtick or a control character"); return false; }
+    if (!sql_ident(qdb, sizeof(qdb), dbname) || !sql_ident(qas, sizeof(qas), as)) { snprintf(err, errn, "the database name has a backtick or a control character"); return false; }
     NameList* nl = db_list_tables(dbname);
     if (!nl) { snprintf(err, errn, "unknown database '%.200s'", dbname); return false; }   // NULL = non esiste
     char tmp[1200], when[32], line[512];
@@ -61,7 +65,7 @@ bool sql_dump_database(const char* dbname, const char* path, SqlDumpStats* st, c
     time_t t = time(NULL);
     struct tm* tm = localtime(&t);
     if (!tm || !strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", tm)) snprintf(when, sizeof(when), "-");
-    snprintf(line, sizeof(line), "-- SegVault dump of database %s, %s\n\nCREATE DATABASE %s;\nUSE %s;\n\n", qdb, when, qdb, qdb);
+    snprintf(line, sizeof(line), "-- SegVault dump of database %s, %s\n\nCREATE DATABASE %s;\nUSE %s;\n\n", qdb, when, qas, qas);
     dout(&o, line);
     bool oom = false;
     for (int i = 0; nl && i < nl->count && !st->failed[0] && !o.err; i++) {

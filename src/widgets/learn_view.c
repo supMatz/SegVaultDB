@@ -274,7 +274,8 @@ void learn_view_draw(LearnView* v, Rect r) {
         y += ui_text_wrap(win, v->err[0] ? tr(v->err) : tr("Open a course with File > Open or write one in the editor."),
                           x0, y, w, TH_TEXT_DIM, TH_FONT_UI) + 8;
         ui_text_wrap(win, tr("Each exercise starts with a line \"-- @exercise <task>\", then \"-- @expect <query>\" "
-                             "with the query that gives the right result, then your answer."),
+                             "with the query that gives the right result, then your answer. For changes (INSERT, UPDATE, DELETE, "
+                             "CREATE...) add \"-- @check <SELECT>\": it reads the final state on a copy of the database."),
                      x0, y, w, TH_TEXT_DIM, TH_FONT_UI);
         return;
     }
@@ -389,7 +390,7 @@ LearnAction learn_view_event(LearnView* v, sEvent* e) {
     return act ? act : edited ? LV_EDIT : used ? LV_REDRAW : LV_NONE;
 }
 
-// Verifica: dbt_check_one esegue la risposta (solo una SELECT) e la confronta con l'atteso
+// Verifica: dbt_check_one esegue la risposta (una SELECT, o con -- @check le modifiche su una copia) e la confronta con l'atteso
 void learn_view_check(LearnView* v) {
     if (!v || v->sel >= v->n) return;
     DbtExercise* x = &v->ex[v->sel];

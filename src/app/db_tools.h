@@ -41,6 +41,7 @@ typedef struct {
     const char* head;        // inizio della riga "-- @exercise" nello script passato
     size_t ans_off, ans_len; // la risposta nello script, senza gli spazi e gli a capo finali
     char* hint;              // "-- @hint" (malloc) o NULL: la pagina Learn lo mostra dopo il secondo errore
+    char* check;             // "-- @check SELECT" (malloc) o NULL: con questo expect e risposta cambiano i dati di una copia (IM3)
 } DbtExercise;
 // NULL + err se lo script non ha esercizi; *db = database di "-- @database" (o "")
 DbtExercise* dbt_exercises_parse(const char* script, int* n, char* db, size_t dbn, char* err, size_t errn);

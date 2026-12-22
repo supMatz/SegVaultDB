@@ -310,7 +310,7 @@ test_sites: $(TEST_SITES_SRCS) src/app/sites.h libsegvault.a
 test_devtools: tests/test_devtools.c src/app/devtools.c src/app/assistant.c src/app/devtools.h src/app/assistant.h src/app/sites.c src/app/sites.h src/server/json.c src/server/procs.c libsegvault.a
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_devtools tests/test_devtools.c src/app/devtools.c src/app/assistant.c src/app/sites.c src/server/json.c src/server/procs.c libsegvault.a -lm -pthread
 
-TEST_TOOLS_SRCS = tests/test_db_tools.c src/app/db_tools.c src/app/i18n.c $(ENGINE_SRCS)
+TEST_TOOLS_SRCS = tests/test_db_tools.c src/app/db_tools.c src/app/i18n.c src/app/mysql_import.c src/app/sql_import.c src/app/gunzip.c src/app/sql_dump.c src/app/grid_edit.c src/app/sql_text.c $(ENGINE_SRCS)
 
 # ricerca in tutto il database e panoramica delle tabelle
 test_db_tools: $(TEST_TOOLS_SRCS) src/app/db_tools.h libsegvault.a

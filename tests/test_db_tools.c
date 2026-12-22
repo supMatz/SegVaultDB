@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <dirent.h>
 #include "harness.h"
 
 
@@ -13,6 +15,30 @@ static void run(const char* sql) {
     QueryResult* r = db_execute(sql);
     if (!r || !r->success) printf("setup failed: %s -> %s\n", sql, r ? r->error : "null");
     db_result_free(r);
+}
+
+// cartelle della copia (IM3) rimaste nella cartella del test, che è anche $TMPDIR
+static int leftover_temp(void) {
+    DIR* d = opendir(".");
+    int k = 0;
+    for (struct dirent* e; d && (e = readdir(d));) k += !strncmp(e->d_name, "segvault-learn-", 15);
+    if (d) closedir(d);
+    return k;
+}
+
+static bool has_db(const char* name) {
+    NameList* l = db_list_databases();
+    bool f = false;
+    for (int i = 0; l && i < l->count; i++) f = f || !strcasecmp(l->names[i], name);
+    db_namelist_free(l);
+    return f;
+}
+
+static bool open_tx(void) {
+    SessionInfo* si = db_session_info();
+    bool tx = si && si->in_transaction;
+    if (si) db_session_free(si);
+    return tx;
 }
 
 static int find_row(const QueryResult* r, int col, const char* v) {
@@ -323,6 +349,110 @@ int main(void) {
         ex = dbt_exercises_parse("-- @exercise b\nSELECT 1\n-- @hint tardi\n", &n, db, sizeof(db), gerr, sizeof(gerr));
         CHECK(ex && n == 1 && !ex[0].hint, "a hint after the answer belongs to the answer");
         dbt_exercises_free(ex, n);
+    }
+
+    // esercizi che cambiano i dati (IM3): atteso e risposta girano su una copia buttata, si confronta -- @check
+    {
+        setenv("TMPDIR", test_enter_tmpdir(), 1);   // la cartella privata della copia nasce qui: sotto si guarda che sparisca
+        run("USE s");
+        const char* sc = "-- @database s\n-- @exercise ins\n"
+                         "-- @expect INSERT INTO cliente VALUES (4, 'Luca', 'Bari', NULL);\n"
+                         "-- @check SELECT id, nome FROM cliente ORDER BY id\n"
+                         "INSERT INTO cliente (id, nome, citta) VALUES (4, 'Luca', 'Bari');\n";
+        int n = 0, gok = 0, gtot = 0;
+        char db[80], det[400];
+        DbtExercise* ex = dbt_exercises_parse(sc, &n, db, sizeof(db), gerr, sizeof(gerr));
+        CHECK(ex && n == 1 && ex[0].check && ex[0].ordered && !strcmp(db, "s"), "check parsed: %s", ex ? "" : gerr);
+        QueryResult *mine = NULL, *exp = NULL;
+        DbtVerdict v = ex ? dbt_check_one(&ex[0], db, ex[0].answer, &mine, &exp, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_CORRECT, "insert graded on the copy: %s %s", dbt_verdict_name(v), det);
+        CHECK(mine && exp && mine->num_rows == 4 && exp->num_rows == 4 && !strcmp(mine->rows[3].cells[1].value, "Luca")
+              && !strcmp(exp->rows[3].cells[1].value, "Luca"), "results readable after the copy is gone");
+        db_result_free(mine);
+        db_result_free(exp);
+        QueryResult* c = db_execute("SELECT COUNT(*) FROM cliente");
+        CHECK(c && c->success && !strcmp(c->rows[0].cells[0].value, "3"), "the original keeps its 3 rows");
+        db_result_free(c);
+        const char* cur = db_current_database();
+        CHECK(cur && !strcmp(cur, "s") && !has_db("_svlearn_tmp") && leftover_temp() == 0,
+              "back on s, copy and temporary folder gone: %s", cur ? cur : "(none)");
+        QueryResult* g = dbt_grade(sc, &gok, &gtot, gerr, sizeof(gerr));
+        CHECK(g && gok == 1 && gtot == 1, "whole script graded: %d/%d %s", gok, gtot, g ? "" : gerr);
+        db_result_free(g);
+        // SET @variabile e USE sono ammessi; la risposta può anche solo leggere
+        v = ex ? dbt_check_one(&ex[0], db, "USE s;\nSET @n = 'Luca';\nINSERT INTO cliente (id, nome) VALUES (4, @n);",
+                               NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_CORRECT, "USE skipped, SET @var allowed: %s %s", dbt_verdict_name(v), det);
+        v = ex ? dbt_check_one(&ex[0], db, "SELECT * FROM cliente", NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_WRONG && strstr(det, "1 missing, 0 extra"), "a read changes nothing: %s %s", dbt_verdict_name(v), det);
+        // istruzioni rifiutate prima di girare: il perché arriva con il numero dell'istruzione
+        static const char* const bad[][2] = {
+            { "INSERT INTO s.ordine VALUES (13, 1, NULL, 0);", "statement 1: an exercise works only on its own database" },
+            { "SET @a = 1;\nDROP DATABASE s;", "statement 2: an exercise cannot create or drop databases" },
+            { "CREATE PROCEDURE p() BEGIN DROP DATABASE s; END;", "cannot create or drop databases" },
+            { "CREATE USER u;", "cannot create or drop databases and users" },
+            { "SET autocommit = 0;", "SET changes only @variables" },
+            { "SET @a = 1, @@autocommit = 0;", "SET changes only @variables" },
+            { "GRANT SELECT ON *.* TO u;", "this statement is not allowed in an exercise" },
+            { "INSERT INTO nessuna VALUES (1);", "statement 1: " },
+        };
+        for (size_t k = 0; ex && k < sizeof(bad) / sizeof(*bad); k++) {
+            v = dbt_check_one(&ex[0], db, bad[k][0], NULL, NULL, det, sizeof(det));
+            CHECK(v == DBT_ERROR && strstr(det, bad[k][1]), "refused %s -> %s %s", bad[k][0], dbt_verdict_name(v), det);
+        }
+        c = db_execute("SELECT (SELECT COUNT(*) FROM cliente) + (SELECT COUNT(*) FROM ordine)");
+        CHECK(has_db("s") && c && c->success && !strcmp(c->rows[0].cells[0].value, "6") && !has_db("_svlearn_tmp")
+              && leftover_temp() == 0, "refusals leave everything as it was: %d %s %d %d", has_db("s"),
+              c && c->success && c->num_rows ? c->rows[0].cells[0].value : "?", has_db("_svlearn_tmp"), leftover_temp());
+        db_result_free(c);
+        // una transazione aperta: la copia la confermerebbe, quindi niente voto; una lasciata aperta dalla risposta si annulla
+        run("BEGIN");
+        v = ex ? dbt_check_one(&ex[0], db, ex[0].answer, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_NOT_GRADED && !strncmp(det, "finish the open transaction", 27) && open_tx(),
+              "open transaction: %s %s", dbt_verdict_name(v), det);
+        run("ROLLBACK");
+        v = ex ? dbt_check_one(&ex[0], db, "BEGIN;\nINSERT INTO cliente (id, nome) VALUES (4, 'Luca');", NULL, NULL,
+                               det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_WRONG && !open_tx(), "uncommitted work is rolled back: %s %s", dbt_verdict_name(v), det);
+        v = ex ? dbt_check_one(&ex[0], db, "BEGIN;\nINSERT INTO cliente (id, nome) VALUES (4, 'Luca');\nCOMMIT;", NULL,
+                               NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_CORRECT && !open_tx(), "committed work counts: %s %s", dbt_verdict_name(v), det);
+        dbt_exercises_free(ex, n);
+        // UPDATE sbagliato con la spiegazione, DDL con un atteso su più righe, sigillo che tiene -- @check
+        const char* s2 = "-- @database s\n-- @exercise upd\n"
+                         "-- @expect UPDATE cliente SET citta = 'Napoli' WHERE id = 2;\n"
+                         "-- @check SELECT id, citta FROM cliente\n"
+                         "UPDATE cliente SET citta = 'Napoli';\n"
+                         "-- @exercise ddl\n"
+                         "-- @expect CREATE TABLE premio (id INT PRIMARY KEY, cliente INT);\n"
+                         "-- @expect INSERT INTO premio VALUES (1, 1);\n"
+                         "-- @check SELECT id FROM premio\n"
+                         "CREATE TABLE premio (\n  id INT PRIMARY KEY,\n  cliente INT\n);\nINSERT INTO premio VALUES (1, 3);\n";
+        ex = dbt_exercises_parse(s2, &n, db, sizeof(db), gerr, sizeof(gerr));
+        CHECK(ex && n == 2 && !ex[0].ordered && ex[1].expect && strstr(ex[1].expect, "cliente INT);"),
+              "multi-line expect keeps its inner ';': %s", ex && ex[1].expect ? ex[1].expect : gerr);
+        v = ex ? dbt_check_one(&ex[0], db, ex[0].answer, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_WRONG && strstr(det, "3 rows expected, 3 returned: 2 missing, 2 extra"), "update explained: %s %s",
+              dbt_verdict_name(v), det);
+        v = ex ? dbt_check_one(&ex[1], db, ex[1].answer, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        QueryResult* p = db_execute("SELECT 1 FROM premio");
+        CHECK(v == DBT_CORRECT && p && !p->success, "DDL graded, the table stays in the copy: %s %s", dbt_verdict_name(v), det);
+        db_result_free(p);
+        dbt_exercises_free(ex, n);
+        char* sl = dbt_seal(s2, gerr, sizeof(gerr));
+        CHECK(sl && strstr(sl, "-- @check SELECT id, citta FROM cliente\n") && strstr(sl, "-- @check SELECT id FROM premio\n")
+              && !strstr(sl, "@expect") && !strstr(sl, "Napoli' WHERE"), "seal keeps -- @check: %s", sl ? sl : gerr);
+        ex = sl ? dbt_exercises_parse(sl, &n, db, sizeof(db), gerr, sizeof(gerr)) : NULL;
+        DbtVerdict v0 = ex ? dbt_check_one(&ex[0], db, ex[0].answer, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        DbtVerdict v1 = ex ? dbt_check_one(&ex[1], db, ex[1].answer, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(ex && n == 2 && ex[0].sealed && ex[0].check && v0 == DBT_WRONG && v1 == DBT_CORRECT,
+              "sealed grades match: %s %s %s", dbt_verdict_name(v0), dbt_verdict_name(v1), det);
+        v0 = ex ? dbt_check_one(&ex[0], db, "UPDATE cliente SET citta = 'Napoli' WHERE nome = 'Marco'", NULL, NULL,
+                                det, sizeof(det)) : DBT_ERROR;
+        CHECK(v0 == DBT_CORRECT, "another right update on the sealed copy: %s %s", dbt_verdict_name(v0), det);
+        dbt_exercises_free(ex, n);
+        free(sl);
+        CHECK(!has_db("_svlearn_tmp") && leftover_temp() == 0, "nothing left behind");
     }
 
     db_shutdown();
