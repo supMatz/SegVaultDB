@@ -122,6 +122,11 @@ int main(void) {
     learn_view_destroy(w);
     learn_view_destroy(v);
     widget_destroy((Widget*)ed);
+    // una parola più larga della riga va a capo invece di uscire dal bordo, senza spezzare un carattere UTF-8
+    Color none = { 0, 0, 0, 0 };
+    CHECK(ui_text_wrap(NULL, "abcdefghijkl", 0, 0, 30, none, 10) == 34, "long word wraps on two lines");
+    CHECK(ui_text_wrap(NULL, "\xc3\xa0\xc3\xa0", 0, 0, 17, none, 10) == 34, "UTF-8 not cut in half");
+    CHECK(ui_text_wrap(NULL, "ab cd", 0, 0, 100, none, 10) == 17, "short text on one line");
     db_shutdown();
     if (system("rm -rf sv_learn_test")) {}
     return test_summary("learn_view");

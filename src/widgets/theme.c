@@ -73,7 +73,11 @@ int ui_text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color 
         int n = 0, last_space = -1;
         while (t[n] && t[n] != '\n') {
             if (t[n] == ' ') last_space = n;
-            if (platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w && last_space > 0) { n = last_space; break; }
+            if (platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w && n > 0) {
+                if (last_space > 0) n = last_space;
+                else while (n > 1 && (t[n] & 0xc0) == 0x80) n--;   // parola più larga della riga: si spezza, senza tagliare un carattere UTF-8
+                break;
+            }
             n++;
         }
         if (c.a) platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);   // a 0: solo misura

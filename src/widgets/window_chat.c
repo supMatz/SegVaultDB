@@ -10,19 +10,21 @@ SCOPO: AS2, chat laterale dell'assistente: conversazione a più turni in un pann
 #include "learn_view.h"
 #include "../app/sql_text.h"
 #include <ctype.h>
+#include <math.h>
 
 #define CHAT_W     400
 #define CHAT_TURNS 40        // domande e risposte tenute; oltre si scartano le più vecchie a coppie
 #define CHAT_HEAD  38
 #define CHAT_FOOT  56
-#define CHAT_LABEL 18        // "Tu" / "Assistente" sopra la bolla
+#define CHAT_LABEL 18        // "Assistente" sopra la risposta
 
 struct ChatPanel {
     bool      open;
     char*     turns[CHAT_TURNS];   // pari: domande, dispari: risposte
     bool      has_sql[CHAT_TURNS];
     int       h[CHAT_TURNS];       // altezza del testo a capo, per la larghezza hw
-    int       hw, n, scroll, content_h;
+    int       hw, n, scroll, content_h, w;   // w: larghezza scelta trascinando il bordo sinistro
+    bool      drag;
     LineEdit* input;
     struct ChatJob* job;           // risposta in arrivo: l'app resta usabile, Invia e Clear aspettano
     PlatformThread* th;
@@ -215,6 +217,7 @@ bool chat_event(AppWindow* app, sEvent* evt) {
     bool inside = rect_has(c->r, evt->mouse_x, evt->mouse_y);
     switch (evt->type) {
         case EVT_MOUSE_DOWN:
+            if (abs(evt->mouse_x - c->r.x) <= 4 && evt->mouse_y >= c->r.y && evt->mouse_y < c->r.y + c->r.h) { c->drag = true; return true; }
             if (!inside) { line_edit_focus(c->input, false); return false; }
             if (rect_has(c->btn_close, evt->mouse_x, evt->mouse_y)) { chat_toggle(app); return true; }
             if (rect_has(c->btn_clear, evt->mouse_x, evt->mouse_y)) { if (!c->job) chat_clear(c); return true; }
@@ -224,6 +227,13 @@ bool chat_event(AppWindow* app, sEvent* evt) {
             widget_handle_event((Widget*)c->input, evt);
             return true;
         case EVT_MOUSE_UP: case EVT_MOUSE_MOVE:
+            if (c->drag) {
+                if (evt->type == EVT_MOUSE_UP) c->drag = false;
+                else c->w = app->win_w - evt->mouse_x;
+                platform_set_cursor(app->win, CURSOR_RESIZE_H);
+                return true;
+            }
+            if (evt->type == EVT_MOUSE_MOVE && abs(evt->mouse_x - c->r.x) <= 4 && inside) { platform_set_cursor(app->win, CURSOR_RESIZE_H); return true; }
             if (line_edit_focused(c->input)) widget_handle_event((Widget*)c->input, evt);
             return inside;
         case EVT_MOUSE_WHEEL:
@@ -249,7 +259,7 @@ bool chat_tick(AppWindow* app, uint64_t now_ms) {
     if (c && c->job && atomic_load(&c->job->done)) { chat_done(app); return true; }
     if (!chat_visible(app)) return false;
     bool r = line_edit_tick(c->input, now_ms);
-    if (c->job && now_ms - c->typing_ms >= 120) { c->typing_ms = now_ms; r = true; }   // puntini animati
+    if (c->job && now_ms - c->typing_ms >= 30) { c->typing_ms = now_ms; r = true; }   // puntini animati
     return r;
 }
 
@@ -279,6 +289,14 @@ static void code_line(PlatformWindow* win, const char* s, int n, int x, int y, i
     }
 }
 
+// quanti byte di una riga di codice entrano in maxc colonne, senza spezzare un carattere UTF-8
+static int code_chunk(const char* p, int m, int maxc) {
+    if (m <= maxc) return m;
+    int k = maxc;
+    while (k > 1 && (p[k] & 0xc0) == 0x80) k--;
+    return k;
+}
+
 // markdown minimo delle risposte: ```blocchi``` scuri, # titoli, - elenchi, ** e ` tolti; draw=false misura soltanto
 static int chat_md(PlatformWindow* win, const char* t, int x, int y, int w, Color fg, bool draw) {
     int y0 = y, px = TH_FONT_UI - 1, ch = platform_text_height(win, px, FONT_MONO) + 3;
@@ -287,16 +305,26 @@ static int chat_md(PlatformWindow* win, const char* t, int x, int y, int w, Colo
         size_t n = strcspn(t, "\n");
         const char* p = t[n] ? t + n + 1 : t + n;
         if (!strncmp(t, "```", 3)) {
-            int lines = 0, lab = n > 3 ? 16 : 0;
-            for (const char* q = p; *q && strncmp(q, "```", 3); q += *q == '\n') { lines++; q += strcspn(q, "\n"); }
+            int lines = 0, lab = n > 3 ? 16 : 0, cw = platform_measure_text_ex(win, "M", 1, px, FONT_MONO);
+            int maxc = (w - 20) / (cw > 0 ? cw : 7);
+            if (maxc < 8) maxc = 8;
+            for (const char* q = p; *q && strncmp(q, "```", 3); q += *q == '\n') {
+                int m = (int)strcspn(q, "\n"), o = 0;
+                do { o += code_chunk(q + o, m - o, maxc); lines++; } while (o < m);
+                q += m;
+            }
             int bh = lines * ch + 16 + lab;
             if (draw) {
                 ui_round_box(win, (Rect){ x, y, w, bh }, CODE_BG, CODE_EDGE, 6);
                 if (lab) platform_draw_text_ex(win, t + 3, (int)n - 3, (Point){ x + 10, y + 5 }, CODE_CMT, TH_FONT_SMALL, FONT_MONO);
             }
-            for (int ly = y + 8 + lab; *p && strncmp(p, "```", 3); ly += ch) {
-                size_t m = strcspn(p, "\n");
-                if (draw) code_line(win, p, (int)m, x + 10, ly, x + w - 10, px);   // shortcut: righe lunghe tagliate, non a capo
+            for (int ly = y + 8 + lab; *p && strncmp(p, "```", 3);) {
+                int m = (int)strcspn(p, "\n"), o = 0;
+                do {                                           // le righe lunghe vanno a capo (shortcut: anche dentro una parola)
+                    int k = code_chunk(p + o, m - o, maxc);
+                    if (draw) code_line(win, p + o, k, x + 10, ly, x + w - 10, px);
+                    o += k; ly += ch;
+                } while (o < m);
                 p += m + (p[m] == '\n');
             }
             if (*p) { p += strcspn(p, "\n"); p += *p == '\n'; }
@@ -328,7 +356,9 @@ static int chat_md(PlatformWindow* win, const char* t, int x, int y, int w, Colo
 
 static void chat_layout(AppWindow* app) {
     ChatPanel* c = app->chat;
-    int w = app->win_w * 45 / 100 < CHAT_W ? app->win_w * 45 / 100 : CHAT_W;
+    int mx = app->win_w * 70 / 100, w = c->w ? c->w : CHAT_W;
+    if (w > mx) w = mx;
+    if (w < 280) w = 280 < app->win_w / 2 ? 280 : app->win_w / 2;
     c->r = (Rect){ app->win_w - w, TOP_H, w, app->win_h - TOP_H - app->footer_h };
     c->btn_close = (Rect){ c->r.x + w - 32, c->r.y + 7, 24, 24 };
     c->btn_clear = (Rect){ c->btn_close.x - 70, c->r.y + 7, 64, 24 };
@@ -350,14 +380,15 @@ void draw_chat(AppWindow* app) {
     ui_icon_cross(win, c->btn_close.x + 12, c->btn_close.y + 12, 8, TH_TEXT_MUTED);
     platform_fill_rect(win, (Rect){ c->r.x, c->list.y - 1, c->r.w, 1 }, TH_BORDER);
 
-    int tw = c->list.w - 44;                                   // testo dentro la bolla
-    if (c->hw != tw) { c->hw = tw; for (int i = 0; i < c->n; i++) c->h[i] = -1; }
-    c->content_h = 10;
+    // domande: bolla a destra larga quanto il testo; risposte: testo libero a tutta larghezza
+    int ta = c->list.w - 28, mw = c->list.w * 82 / 100, tu = mw - 24;
+    if (c->hw != c->list.w) { c->hw = c->list.w; for (int i = 0; i < c->n; i++) c->h[i] = -1; }
+    c->content_h = 12;
     for (int i = 0; i < c->n; i++) {                           // shortcut: altezze rifatte solo al cambio di larghezza
-        if (c->h[i] < 0) c->h[i] = chat_md(win, c->turns[i], 0, 0, tw, TH_TEXT, false);
-        c->content_h += CHAT_LABEL + c->h[i] + 20 + (c->has_sql[i] ? 32 : 0) + 10;
+        if (c->h[i] < 0) c->h[i] = chat_md(win, c->turns[i], 0, 0, i & 1 ? ta : tu, TH_TEXT, false);
+        c->content_h += i & 1 ? CHAT_LABEL + c->h[i] + (c->has_sql[i] ? 34 : 0) + 16 : c->h[i] + 16 + 12;
     }
-    if (c->job) c->content_h += CHAT_LABEL + 34 + 10;
+    if (c->job) c->content_h += CHAT_LABEL + 24;
     int max_scroll = c->content_h - c->list.h > 0 ? c->content_h - c->list.h : 0;
     if (c->scroll > max_scroll) c->scroll = max_scroll;
     if (c->scroll < 0) c->scroll = 0;
@@ -366,32 +397,40 @@ void draw_chat(AppWindow* app) {
         ui_text_wrap(win, tr("Ask about the query in the editor, the tables in the designer, the Learn exercise or the "
                              "server. The assistant sees what is open in the window."),
                      c->list.x + 16, c->list.y + 16, c->list.w - 32, TH_TEXT_DIM, TH_FONT_UI);
-    int y = c->list.y + 10 - c->scroll;
+    int y = c->list.y + 12 - c->scroll, x = c->list.x + 14;
     for (int i = 0; i < c->n; i++) {
-        int bh = c->h[i] + 20 + (c->has_sql[i] ? 32 : 0);
         bool q = !(i & 1);
-        Rect b = { q ? c->list.x + 30 : c->list.x + 10, y + CHAT_LABEL, c->list.w - 40, bh };
+        int bh = q ? c->h[i] + 16 : CHAT_LABEL + c->h[i] + (c->has_sql[i] ? 34 : 0);
         c->btn_ins[i] = (Rect){ 0, 0, 0, 0 };
-        if (y + CHAT_LABEL + bh >= c->list.y && y <= c->list.y + c->list.h) {
-            platform_draw_text_ex(win, q ? tr("You") : tr("Assistant"), -1, (Point){ b.x + 4, y + 1 }, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
-            ui_round_box(win, b, q ? TH_ACCENT_SOFT : TH_ELEVATED, q ? TH_ACCENT : TH_BORDER, 8);
-            chat_md(win, c->turns[i], b.x + 12, b.y + 10, tw, q ? TH_ACCENT_TEXT : TH_TEXT, true);
-            if (c->has_sql[i]) {
-                c->btn_ins[i] = (Rect){ b.x + 10, b.y + bh - 32, 150, 24 };
-                draw_bar_button(app, c->btn_ins[i], "Insert into editor", false);
+        if (y + bh >= c->list.y && y <= c->list.y + c->list.h) {
+            if (q) {
+                int bw = mw;
+                if (!strchr(c->turns[i], '\n')) {
+                    int tw = platform_measure_text_ex(win, c->turns[i], (int)strlen(c->turns[i]), TH_FONT_UI, FONT_UI) + 24;
+                    if (tw < bw) bw = tw;
+                }
+                Rect b = { c->list.x + c->list.w - 14 - bw, y, bw, bh };
+                ui_round_box(win, b, TH_ACCENT_SOFT, TH_ACCENT_SOFT, 12);
+                chat_md(win, c->turns[i], b.x + 12, b.y + 8, tu, TH_ACCENT_TEXT, true);
+            } else {
+                platform_draw_text_ex(win, tr("Assistant"), -1, (Point){ x, y }, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+                chat_md(win, c->turns[i], x, y + CHAT_LABEL, ta, TH_TEXT, true);
+                if (c->has_sql[i]) {
+                    c->btn_ins[i] = (Rect){ x, y + bh - 28, 150, 24 };
+                    draw_bar_button(app, c->btn_ins[i], "Insert into editor", false);
+                }
             }
         }
-        y += CHAT_LABEL + bh + 10;
+        y += bh + (q ? 12 : 16);
     }
-    if (c->job) {                                              // l'assistente sta scrivendo: tre puntini che pulsano
-        Rect b = { c->list.x + 10, y + CHAT_LABEL, 70, 34 };
-        platform_draw_text_ex(win, tr("Assistant"), -1, (Point){ b.x + 4, y + 1 }, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
-        ui_round_box(win, b, TH_ELEVATED, TH_BORDER, 8);
-        int ph = (int)(platform_time_ms() / 120 % 9);
+    if (c->job) {                                              // l'assistente sta scrivendo: tre puntini che ondeggiano
+        platform_draw_text_ex(win, tr("Assistant"), -1, (Point){ x, y }, TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
+        float t = (float)(platform_time_ms() % 1200) / 1200.0f * 6.2831853f;
         for (int k = 0; k < 3; k++) {
-            bool up = ph / 3 == k;
-            ui_round_box(win, (Rect){ b.x + 17 + k * 14, b.y + (up ? 11 : 14), 8, 8 }, up ? TH_ACCENT : TH_TEXT_DIM,
-                         up ? TH_ACCENT : TH_TEXT_DIM, 4);
+            float v = (sinf(t - k * 0.9f) + 1) / 2;            // 0..1: altezza e colore di ciascun puntino
+            Color d = TH_TEXT_DIM, a = TH_ACCENT, col = { (uint8_t)(d.r + (a.r - d.r) * v), (uint8_t)(d.g + (a.g - d.g) * v),
+                                                          (uint8_t)(d.b + (a.b - d.b) * v), 0xff };
+            platform_fill_rect_rounded(win, (Rect){ x + 2 + k * 13, y + CHAT_LABEL + 6 - (int)(v * 4), 7, 7 }, col, 3);
         }
     }
     platform_reset_clip(win);

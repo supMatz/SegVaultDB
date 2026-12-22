@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Chat dell'assistente più pulita: il pannello si allarga o si stringe trascinando il bordo sinistro (fino al
+  70% della finestra), le risposte occupano tutta la larghezza senza fumetto, le domande stanno in un fumetto a
+  destra; parole lunghe e righe di codice vanno a capo invece di uscire dal bordo (anche in tutto il resto
+  dell'interfaccia che usa `ui_text_wrap`); i puntini di attesa ondeggiano in modo fluido (~25 fotogrammi al
+  secondo).
 - Chat dell'assistente: risposte più leggibili (blocchi di codice scuri con l'SQL colorato e l'etichetta del
   linguaggio, titoli, elenchi puntati, nomi "Tu"/"Assistente" sopra i fumetti). La risposta arriva in un thread:
   l'app resta usabile, al posto dell'attesa "un'altra sessione potrebbe tenere un lock" compaiono tre puntini
