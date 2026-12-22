@@ -866,6 +866,25 @@ static void index_keep_test(void) {
     CHECK(ok("REPAIR TABLE t") && mi_peek("ik", "t", "id") == NULL && num("SELECT v FROM t WHERE id = 3999") == 3999 % 7, "REPAIR rebuilds it");
 }
 
+// una radice liberata dal VACUUM e riusata da una tabella nuova: le righe vanno nella sua catena, non in quella di
+// prima (la coda della tabella abbandonata da un ALTER restava nota e l'heap si apriva da lì)
+static void reused_root_test(void) {
+    CHECK(ok("CREATE DATABASE rz") && ok("USE rz") && ok("CREATE TABLE t (id INT PRIMARY KEY, s VARCHAR(200))") &&
+          ok("INSERT INTO t SELECT x, REPEAT('x', 150) FROM GENERATE_SERIES(1, 60) AS g(x)") &&
+          ok("ALTER TABLE t ADD COLUMN z INT") && ok("VACUUM"), "abandoned chain freed");
+    int bad = 0;
+    for (int k = 0; k < 8; k++) {
+        char q[160];
+        snprintf(q, sizeof q, "CREATE TABLE n%d (id INT PRIMARY KEY, v INT)", k);
+        ok(q);
+        snprintf(q, sizeof q, "INSERT INTO n%d SELECT x, x FROM GENERATE_SERIES(1, 20) AS g(x)", k);
+        ok(q);
+        snprintf(q, sizeof q, "SELECT COUNT(*) FROM n%d WHERE v > 0", k);
+        if (num(q) != 20) bad++;
+    }
+    CHECK(bad == 0 && num("SELECT COUNT(*) FROM t WHERE id > 0") == 60, "new tables on reused pages see their rows (%d wrong)", bad);
+}
+
 static atomic_int g_lw_alt;
 static atomic_long g_lw_treads;
 // a NULL: letture di u; altrimenti di t stessa (P7: entrano mentre l'ALTER copia, vedono la tabella di prima)
@@ -1086,6 +1105,7 @@ int main(void) {
     test_enter_tmpdir();                                  // cartella privata (CR-M9)
     if (system("rm -rf sv_sess_test && mkdir -p sv_sess_test") != 0) return 1;
     if (!db_init("sv_sess_test")) return 1;
+    reused_root_test();                                   // per primo: nessuna pagina libera di altre prove
     ok("CREATE DATABASE a"); ok("CREATE DATABASE b");
     ok("USE a"); ok("CREATE TABLE t (id INT PRIMARY KEY, v INT)"); ok("INSERT INTO t VALUES (1, 10)");
     ok("USE b"); ok("CREATE TABLE t (id INT PRIMARY KEY, v INT)");

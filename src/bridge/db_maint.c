@@ -145,6 +145,10 @@ bool do_vacuum(int* freed) {
                            !(treeu[id / 8] & (1u << (id % 8)));
         overflow_unused = overflow_unused || heap_unused || tree_unused;
         bool was_free = (p->flags & PAGE_FLAG_FREE) != 0;
+        if (heap_unused) {                              // radice abbandonata: né mappa né coda, la pagina tornerà radice di altri
+            heap_cache_forget(g_db.bp, id);
+            heap_tail_forget(g_db.bp, id);              // (heap_cache_forget ne registra una dalla mappa)
+        }
         if (overflow_unused) {
             p->flags = PAGE_FLAG_FREE;                  // anche il "successivo" della catena azzerato
             p->next_page_id = 0;

@@ -2,6 +2,10 @@
 
 ## Non rilasciato
 
+- Correzione (dati): dopo un `ALTER TABLE` o un `TRUNCATE` seguiti da un `VACUUM` (anche quello automatico), una
+  tabella nuova nata su una pagina liberata poteva scrivere le righe nella catena di un'altra tabella: la prima
+  risultava vuota, l'altra con righe in più. Il `VACUUM` ora dimentica anche la coda nota della catena abbandonata.
+  Prova in `test_sessions`. Corretto anche un avviso di cppcheck in `memindex.c`.
 - Replica (PD1): `segvault-server --replica-of HOST[:PORT]` segue il binlog a righe di un SegVault, un MySQL 8 o un
   MariaDB e ne applica le modifiche (righe, DDL, trigger e procedure come testo; trigger e cascate non rigirano).
   Password in `SEGVAULT_REPLICA_PASSWORD(_FILE)`, `--replica-user`, `--replica-from FILE:POS`; la posizione resta in

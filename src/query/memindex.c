@@ -672,7 +672,7 @@ MiRebuild* mi_rebuild_begin(ExecCtx* ctx, const char* db, const TableSchema* ts,
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix && mr->n < MI_REBUILD_MAX; ix = ix->next) {
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
-        int nc[SV_MAX_KEY_COLS];
+        int nc[SV_MAX_KEY_COLS] = {0};
         bool ok = ix->ncols >= 1 && ix->ncols <= SV_MAX_KEY_COLS;
         for (int k = 0; ok && k < ix->ncols; k++) {            // la colonna vecchia nel nuovo schema (tolta: niente)
             nc[k] = -1;
