@@ -199,7 +199,7 @@ int main(void) {
 
     // AP4: assistente SQL (richiesta, risposta, chiamata con un curl finto)
     {
-        char* rq = assistant_request_json(NULL, "shop", "CREATE TABLE `t` (\n  `a` int\n);\n", "SELECT \"x\"\nFROM t", "Quanti \"ordini\"?");
+        char* rq = assistant_request_json(ASSIST_CLAUDE, NULL, "shop", "CREATE TABLE `t` (\n  `a` int\n);\n", "SELECT \"x\"\nFROM t", "Quanti \"ordini\"?");
         JsonVal* j = rq ? json_parse(rq, strlen(rq), err, sizeof(err)) : NULL;
         const JsonVal* m = j ? json_get(j, "model") : NULL;
         const JsonVal* sy = j ? json_get(j, "system") : NULL;
@@ -211,7 +211,7 @@ int main(void) {
         CHECK(ct && strstr(ct->str, "SELECT \"x\"\nFROM t") && strstr(ct->str, "Quanti \"ordini\"?"), "request: statement and question escaped");
         CHECK(j && !json_get(j, "temperature") && !json_get(j, "thinking"), "request: no sampling or thinking fields");
         json_free(j); free(rq);
-        rq = assistant_request_json("claude-sonnet-5-5", "", NULL, NULL, "q");
+        rq = assistant_request_json(ASSIST_CLAUDE, "claude-sonnet-5-5", "", NULL, NULL, "q");
         CHECK(rq && strstr(rq, "\"claude-sonnet-5-5\"") && strstr(rq, "(no tables)") && !strstr(rq, "Statement in the editor"), "request: model override, no schema, no stmt");
         free(rq);
 
@@ -243,7 +243,7 @@ int main(void) {
         char* sp = strdup(getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
         setenv("PATH", p2, 1); setenv("TMPDIR", tmpd, 1);
         setenv("ANTHROPIC_API_KEY", "sk-test-\"key", 1); setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9/", 1);
-        out = assistant_ask("shop", "CREATE TABLE t (a int);\n", "", "Quanti?", err, sizeof(err));
+        out = assistant_ask(NULL, "shop", "CREATE TABLE t (a int);\n", "", "Quanti?", err, sizeof(err));
         CHECK(out && strstr(out, "SELECT COUNT(*)"), "ask: answer through curl: %s", out ? "ok" : err);
         free(out);
         size_t n = 0;
@@ -258,18 +258,60 @@ int main(void) {
         if (d) closedir(d);
         CHECK(left == 0, "ask: temp files removed (%d left)", left);
         put("reply.json", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", 0600);
-        out = assistant_ask("shop", "", "", "q", err, sizeof(err));
+        out = assistant_ask(NULL, "shop", "", "", "q", err, sizeof(err));
         CHECK(!out && strstr(err, "Overloaded"), "ask: API error shown: %s", err);
         unsetenv("ANTHROPIC_API_KEY");
         put("ab/ant", "#!/bin/sh\necho tok-123\n", 0700);
         put("reply.json", ok, 0600);
-        out = assistant_ask("shop", "", "", "q", err, sizeof(err));
+        out = assistant_ask(NULL, "shop", "", "", "q", err, sizeof(err));
         f = fopen("cfg.txt", "rb"); cf2[0] = 0; if (f) { n = fread(cf2, 1, sizeof(cf2) - 1, f); cf2[n] = 0; fclose(f); }
         CHECK(out && strstr(cf2, "Authorization: Bearer tok-123") && !strstr(cf2, "x-api-key"), "ask: ant login token: %s", cf2);
         free(out);
         put("ab/ant", "#!/bin/sh\nexit 1\n", 0700);
-        out = assistant_ask("shop", "", "", "q", err, sizeof(err));
+        out = assistant_ask(NULL, "shop", "", "", "q", err, sizeof(err));
         CHECK(!out && strstr(err, "ant auth login"), "ask: no login: %s", err);
+        // compatibile OpenAI (Ollama, LM Studio, colibri…): niente chiamate vere, curl finto
+        rq = assistant_request_json(ASSIST_OPENAI, "qwen4:35b", "shop", "CREATE TABLE t (a int);\n", NULL, "q?");
+        CHECK(rq && strstr(rq, "\"model\":\"qwen4:35b\"") && strstr(rq, "\"role\":\"system\"") && strstr(rq, "\"stream\":false")
+              && !strstr(rq, "max_tokens") && !strstr(rq, "fallbacks"), "openai request: %s", rq ? rq : "null");
+        free(rq);
+        const char* oa = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"<think>hmm segreto</think>\\nConta.\\n```sql\\nSELECT 1;\\n```\"},\"finish_reason\":\"stop\"}]}";
+        out = assistant_parse_reply(oa, strlen(oa), err, sizeof(err));
+        CHECK(out && !strcmp(out, "-- Conta.\nSELECT 1;"), "openai reply, think skipped: [%s]", out ? out : err);
+        free(out);
+        const char* ob[] = { "{\"error\":\"model 'x' not found\"}", "{\"choices\":[{\"message\":{\"content\":\"\"},\"finish_reason\":\"content_filter\"}]}" };
+        const char* ow[] = { "model 'x' not found", "declined" };
+        for (int i = 0; i < 2; i++) {
+            out = assistant_parse_reply(ob[i], strlen(ob[i]), err, sizeof(err));
+            CHECK(!out && strstr(err, ow[i]), "openai error %d: %s", i, err);
+            free(out);
+        }
+        put("reply.json", oa, 0600);
+        AssistConfig oc = { ASSIST_OPENAI, "http://127.0.0.1:9/v1/", "qwen4:35b", NULL };
+        remove("cfg.txt");
+        out = assistant_ask(&oc, "shop", "", "", "q", err, sizeof(err));
+        f = fopen("argv.txt", "rb"); av[0] = 0; if (f) { n = fread(av, 1, sizeof(av) - 1, f); av[n] = 0; fclose(f); }
+        f = fopen("cfg.txt", "rb"); cf2[0] = 0; if (f) { n = fread(cf2, 1, sizeof(cf2) - 1, f); cf2[n] = 0; fclose(f); }
+        CHECK(out && strstr(av, "http://127.0.0.1:9/v1/chat/completions") && !strstr(cf2, "Authorization") && !strstr(cf2, "anthropic"),
+              "openai ask, no key: %s | %s", av, cf2);
+        free(out);
+        oc.key = "sk-local";
+        out = assistant_ask(&oc, "shop", "", "", "q", err, sizeof(err));
+        f = fopen("cfg.txt", "rb"); cf2[0] = 0; if (f) { n = fread(cf2, 1, sizeof(cf2) - 1, f); cf2[n] = 0; fclose(f); }
+        CHECK(out && strstr(cf2, "Authorization: Bearer sk-local"), "openai ask, bearer key: %s", cf2);
+        free(out);
+        oc.model = "";
+        out = assistant_ask(&oc, "shop", "", "", "q", err, sizeof(err));
+        CHECK(!out && strstr(err, "Settings"), "openai ask, no model: %s", err);
+        setenv("SEGVAULT_ASSIST_MODEL", "env-model", 1);   // AS1: dalle impostazioni nessun ripiego sull'ambiente
+        AssistConfig cc = { ASSIST_CLAUDE, "http://127.0.0.1:9", "", "k" };
+        out = assistant_ask(&cc, "shop", "", "", "q", err, sizeof(err));
+        CHECK(!out && strstr(err, "Settings"), "claude ask from settings, no model: %s", err);
+        unsetenv("SEGVAULT_ASSIST_MODEL");
+        d = opendir("atmp"); left = 0;
+        while (d && (e = readdir(d))) if (e->d_name[0] != '.') left++;
+        if (d) closedir(d);
+        CHECK(left == 0, "openai ask: temp files removed (%d left)", left);
         setenv("PATH", sp, 1); free(sp);
         unsetenv("TMPDIR"); unsetenv("ANTHROPIC_BASE_URL");
     }

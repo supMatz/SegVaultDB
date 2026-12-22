@@ -10,11 +10,11 @@ SCOPO: barra comandi: trova, sostituisci, vai alla riga e le altre richieste di 
 // ── barra comandi: trova / sostituisci / vai alla riga ───────────
 
 
-typedef struct { const char* db; char* schema; const char* stmt; const char* question; char* out; char* err; size_t errn; } AssistJob;
+typedef struct { AssistConfig cfg; const char* db; char* schema; const char* stmt; const char* question; char* out; char* err; size_t errn; } AssistJob;
 
 static void assist_job(void* a) {
     AssistJob* j = a;
-    j->out = assistant_ask(j->db, j->schema, j->stmt, j->question, j->err, j->errn);
+    j->out = assistant_ask(&j->cfg, j->db, j->schema, j->stmt, j->question, j->err, j->errn);
 }
 
 bool bar_visible(const AppWindow* app) { return app->bar_mode != BAR_NONE; }
@@ -34,6 +34,7 @@ const char* bar_label(const AppWindow* app) {
         case BAR_SCHEMA_DIFF: return "Compare schema";
         case BAR_REMOTE: return "Connect to server";
         case BAR_ASSIST: return "Ask the assistant";
+        case BAR_SETTING_TEXT: return settings_get(app->bar_setting)->label;
         case BAR_SAVE_QUERY: return "Save query as";
         case BAR_SAVED_EXPORT: return "Export saved queries";
         case BAR_SAVED_IMPORT: return "Import saved queries";
@@ -96,6 +97,7 @@ void bar_apply_search(AppWindow* app, bool select_first) {
 void bar_open(AppWindow* app, BarMode mode, bool replace) {
     bool was_find = app->bar_mode == BAR_FIND;
     app->bar_mode = mode;
+    app->bar_input->secret = false;
     if (mode == BAR_FIND) app->bar_replace = replace || (was_find && app->bar_replace);
     const char* lbl = bar_label(app);
     app->bar_label_w = lbl ? platform_measure_text_ex(app->win, lbl, -1, TH_FONT_UI, FONT_UI_BOLD) : 0;
@@ -134,6 +136,18 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
     } else if (mode == BAR_REMOTE) {
         line_edit_set_text(app->bar_input, "");
         app->bar_input->placeholder = tr("user:password@host:port/database (the password is not saved)");
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_ASSIST && g_settings.assist_provider == AP_NONE) {
+        app->bar_mode = BAR_NONE;                        // AS1: nessun modello prestabilito, prima si collega
+        settings_open_panel(app);
+        app->settings_section = 6;
+        set_status(app, STATUS_ERROR, "Connect a model first: Settings > Assistant", "");
+        return;
+    } else if (mode == BAR_SETTING_TEXT) {
+        const SettingDef* d = settings_get(app->bar_setting);
+        line_edit_set_text(app->bar_input, d->text);
+        app->bar_input->secret = d->secret;
+        app->bar_input->placeholder = tr(d->help);
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_ASSIST) {
         line_edit_set_text(app->bar_input, "");
@@ -208,6 +222,8 @@ void bar_close(AppWindow* app) {
     line_edit_focus(app->bar_input, false);
     line_edit_focus(app->bar_replace_input, false);
     app->bar_input->error = false;
+    if (app->bar_input->secret) line_edit_set_text(app->bar_input, "");   // la chiave non resta nel campo
+    app->bar_input->secret = false;
     layout_bar(app);
     textbox_focus(app->editor, true);
 }
@@ -323,7 +339,16 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             char err[400] = "";
             char* stmt = NULL;
             if (textbox_get_run_text(app->editor, &stmt) < 0) stmt = NULL;
-            AssistJob aj = { app->search_db, design_schema_sql(app->search_db, 200u << 10), stmt, in->text, NULL, err, sizeof(err) };
+            int ap = g_settings.assist_provider;        // AS1: AP_CLAUDE_LOGIN usa il token di ant auth login
+            if (ap == AP_CLAUDE_KEY && !g_settings.assist_key[0]) {
+                set_status(app, STATUS_ERROR, "Write the API key in Settings > Assistant", "");
+                in->error = true;
+                return;
+            }
+            AssistJob aj = { .cfg = { ap == AP_LOCAL ? ASSIST_OPENAI : ASSIST_CLAUDE, g_settings.assist_url,
+                                      g_settings.assist_model, ap == AP_CLAUDE_LOGIN ? "" : g_settings.assist_key },
+                             .db = app->search_db, .schema = design_schema_sql(app->search_db, 200u << 10),
+                             .stmt = stmt, .question = in->text, .err = err, .errn = sizeof(err) };
             ui_call(assist_job, &aj);                    // fino a 5 minuti: fuori dal thread dell'interfaccia
             free(aj.schema);
             free(stmt);
@@ -332,6 +357,15 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             free(aj.out);
             set_status(app, STATUS_OK, "Assistant's answer inserted into the editor: review it, then run it", "");
             bar_close(app);
+            break;
+        }
+        case BAR_SETTING_TEXT: {                         // AS1: modello, indirizzo o chiave dell'assistente
+            const SettingDef* d = settings_get(app->bar_setting);
+            snprintf(d->text, (size_t)d->textn, "%s", in->text);
+            settings_store(app);
+            bar_close(app);
+            settings_open_panel(app);
+            app->settings_section = 6;
             break;
         }
         case BAR_REMOTE: {

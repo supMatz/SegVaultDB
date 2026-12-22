@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Assistente (AS1): in Impostazioni > Assistant si collega un modello locale o compatibile OpenAI (Ollama,
+  LM Studio, llama.cpp, vLLM, colibri), oppure Claude con una chiave API o con `ant auth login`. Nessun modello è
+  prestabilito. La chiave resta in `assistant.key`, leggibile solo dal proprietario, mai in `settings.ini`.
 - Designer (DS4): in UML le relazioni girano attorno alle tabelle come in ER, con i ponti sugli incroci;
   in ER le tabelle molto referenziate non restano più murate dai rombi. Provato su schemi da 12 a 50 tabelle
   (WordPress, Magento, stella, catena): nessun blocco sovrapposto e nessuna linea sopra una tabella.

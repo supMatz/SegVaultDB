@@ -203,6 +203,30 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
 - [x] **IM6. Test.** `test_db_tools` copre le righe mancanti e in più, i suggerimenti, la copia che si butta, il
       sigillo con dati diversi e l'avanzamento salvato. Un test della pagina è fatto come quelli dei widget.
 
+## 5b. Assistente collegabile
+
+- [x] **AS1. Assistente scelto nelle Impostazioni.** Una sezione "Assistant" con il fornitore (Claude oppure
+      "OpenAI-compatible", cioè `/v1/chat/completions`: Ollama, LM Studio, llama.cpp, vLLM, colibri con Qwen4 35B
+      se espone quell'indirizzo), l'indirizzo, il modello e la chiave. Claude funziona con la chiave o con il login
+      `ant auth login`; per un modello locale la chiave non serve. La chiave sta in un file 0600 a parte, mai in
+      `settings.ini` né nella riga di comando. "Test connection" manda una domanda minima e dice com'è andata.
+      Test con un curl finto, nessuna chiamata vera.
+
+      Fatto: Impostazioni > Assistant con fornitore (Non collegato, Claude con chiave API, Claude con
+      `ant auth login`, Locale / compatibile OpenAI), modello, indirizzo e chiave; nessun modello prestabilito:
+      "Ask the assistant" senza fornitore apre le Impostazioni. Le righe di testo si scrivono nella barra in basso
+      (la chiave nascosta). La chiave sta in `assistant.key` (0600) accanto a `settings.ini`, tolta quando si
+      svuota. Le risposte OpenAI saltano i blocchi `<think>`. Prove in test_devtools (curl finto, niente
+      ripiego sull'ambiente) e nel nuovo test_settings. Rimandato: il bottone "Test connection".
+
+- [ ] **AS2. Chat laterale dell'assistente.** Un pannello a destra, apribile dal menu e con una scorciatoia,
+  dove si chiede di tutto in una conversazione a più turni (la cronologia resta finché non si svuota). A ogni
+  domanda l'assistente riceve il contesto della finestra: la query nell'editor e la selezione, lo schema e le
+  tabelle aperte nel designer (ER/UML), l'esercizio della pagina Learn con l'ultimo esito, e lo stato del
+  server (servizi accesi, porte, ultimi errori del log). Le risposte con SQL hanno "Inserisci nell'editor".
+  Usa il fornitore di AS1. Prove con il curl finto: contesto presente nel corpo, più turni, nessuna chiave
+  nei file temporanei.
+
 ## 6. Bloccate o rimandate (dal piano precedente)
 
 - [~] **P5. Prova di scala da 8 ore con 100 milioni di righe**: serve una macchina dedicata (30 minuti con 22 SIGKILL

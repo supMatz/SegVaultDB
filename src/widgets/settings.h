@@ -10,7 +10,7 @@ SCOPO: impostazioni dell'applicazione (Settings).
 
 #include <stdbool.h>
 
-typedef enum { SET_BOOL, SET_CHOICE, SET_INT } SettingKind;
+typedef enum { SET_BOOL, SET_CHOICE, SET_INT, SET_TEXT } SettingKind;
 
 // scelte (indici) delle opzioni a elenco
 enum { ACCENT_THEME = 0 };                                         // 0 = accento del tema, poi i colori
@@ -23,6 +23,7 @@ enum { ONERR_STOP = 0, ONERR_CONTINUE };
 enum { DELIM_COMMA = 0, DELIM_SEMICOLON, DELIM_TAB };
 enum { CSVNULL_EMPTY = 0, CSVNULL_TEXT };
 enum { START_ASK = 0, START_EDITOR, START_SERVER };
+enum { AP_NONE = 0, AP_CLAUDE_KEY, AP_CLAUDE_LOGIN, AP_LOCAL };   // assistente collegato (AS1)
 
 typedef struct {
     // aspetto
@@ -77,6 +78,11 @@ typedef struct {
     int server_mail_port;
     int server_https_port;
     int server_max_mysql;   // connessioni MySQL contemporanee, @@max_connections (P2.16, default 151 come MariaDB)
+    // assistente (AS1): nessun modello predefinito, va collegato
+    int  assist_provider;   // AP_*
+    char assist_url[512];   // indirizzo base (vuoto = quello del fornitore)
+    char assist_model[128];
+    char assist_key[512];   // non va in settings.ini: sta in assistant.key (0600) accanto
 } Settings;
 
 typedef struct {
@@ -90,6 +96,9 @@ typedef struct {
     int         min, max;   // SET_INT
     const char* const* choices;   // SET_CHOICE
     int         nchoices;
+    char*       text;       // SET_TEXT (value NULL)
+    int         textn;
+    bool        secret;     // SET_TEXT mostrato mascherato e salvato a parte
 } SettingDef;
 
 extern Settings g_settings;

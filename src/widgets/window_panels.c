@@ -7,8 +7,8 @@ SCOPO: pannelli della finestra: impostazioni, About, SQL supportato, scorciatoie
 
 // ── Settings ─────────────────────────────────────────────────────
 
-static const char* const SETTINGS_SECTIONS[] = { "Appearance", "Editor", "Results", "Execution", "Export", "Server" };
-#define SETTINGS_NSECT 6
+static const char* const SETTINGS_SECTIONS[] = { "Appearance", "Editor", "Results", "Execution", "Export", "Server", "Assistant" };
+#define SETTINGS_NSECT 7
 #define SET_ROW_H 54
 
 // indici (in settings_get) delle voci della sezione
@@ -142,7 +142,14 @@ void draw_settings(AppWindow* app) {
             Rect box = {cx + cw - ctrl_w, row.y + (row.h - 30) / 2, ctrl_w, 30};
             g_set_ctrl[k] = box;
             ui_round_box(win, box, TH_SURFACE, TH_BORDER_STRONG, 6);
-            const char* v = tr(settings_value_text(rows[k], vb, sizeof(vb)));
+            const char* v = settings_value_text(rows[k], vb, sizeof(vb));
+            bool text = d->kind == SET_TEXT;
+            if (!text || !d->text[0]) v = tr(v);           // il testo scritto dall'utente non si traduce
+            if (text) {                                      // AS1: campo di testo, si modifica nella barra
+                ui_text_clipped(win, v, box.x + 10, ui_text_y(win, box, TH_FONT_UI, FONT_UI), box.w - 20,
+                                d->text[0] ? TH_TEXT : TH_TEXT_FAINT, TH_FONT_UI, FONT_UI);
+                continue;
+            }
             bool accent = d->value == &g_settings.accent && *d->value > 0;
             int tw = platform_measure_text_ex(win, v, -1, TH_FONT_UI, FONT_UI);
             int tx = box.x + (box.w - tw) / 2 + (accent ? 9 : 0);
@@ -180,6 +187,12 @@ static void settings_change(AppWindow* app, int k, int dir) {
     int rows[32];
     int n = settings_rows(app->settings_section, rows, 32);
     if (k < 0 || k >= n) return;
+    if (settings_get(rows[k])->kind == SET_TEXT) {   // AS1: modello, indirizzo, chiave
+        app->settings_open = false;
+        app->bar_setting = rows[k];
+        bar_open(app, BAR_SETTING_TEXT, false);
+        return;
+    }
     settings_step(rows[k], dir);
     settings_changed(app);
 }
@@ -199,7 +212,11 @@ void settings_handle_event(AppWindow* app, sEvent* evt) {
             int x = evt->mouse_x, y = evt->mouse_y;
             if (!rect_has(app->settings_rect, x, y) || rect_has(g_set_done, x, y)) { app->settings_open = false; break; }
             if (rect_has(g_set_reset, x, y)) {
-                for (int k = 0; k < n; k++) *settings_get(rows[k])->value = settings_get(rows[k])->def;
+                for (int k = 0; k < n; k++) {
+                    const SettingDef* d = settings_get(rows[k]);
+                    if (d->kind == SET_TEXT) d->text[0] = '\0';
+                    else *d->value = d->def;
+                }
                 settings_changed(app);
                 set_status(app, STATUS_OK, "Section restored to its defaults", "");
                 break;
