@@ -1,6 +1,6 @@
 pkgbase = segvault
 	pkgdesc = SQL database compatible with the MySQL protocol: server with HTTP/JSON API and desktop app
-	pkgver = 2.1.1
+	pkgver = 2.2.0
 	pkgrel = 1
 	url = https://github.com/supMatz/SegVaultDB
 	arch = x86_64
@@ -12,7 +12,7 @@ pkgbase = segvault
 	depends = fontconfig
 	optdepends = openssl: TLS for the MySQL protocol and HTTPS
 	optdepends = php: PHP sites in the local web server
-	source = segvault-2.1.1.tar.gz::https://github.com/supMatz/SegVaultDB/archive/refs/tags/v2.1.1.tar.gz
+	source = segvault-2.2.0.tar.gz::https://github.com/supMatz/SegVaultDB/archive/refs/tags/v2.2.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = segvault

@@ -2,7 +2,7 @@
   "name": "segvault",
   "displayName": "SegVault",
   "description": "Explorer ed esecuzione delle query per SegVault (database compatibile con MySQL)",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "publisher": "segvault",
   "license": "MIT",
   "engines": { "vscode": "^1.82.0" },

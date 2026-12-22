@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+## 2.2.0 — 2026-12-22
+
 - Chat dell'assistente più pulita: il pannello si allarga o si stringe trascinando il bordo sinistro (fino al
   70% della finestra), le risposte occupano tutta la larghezza senza fumetto, le domande stanno in un fumetto a
   destra; parole lunghe e righe di codice vanno a capo invece di uscire dal bordo (anche in tutto il resto

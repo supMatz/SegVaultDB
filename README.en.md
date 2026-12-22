@@ -24,9 +24,11 @@ MariaDB source (row binlog), with its position kept across restarts. See [docs/r
 (Italian). Reactive queries: `POST /api/v1/live` with a `/query` body (reads only), or `SegVaultLive.query(sql, {...})`
 in `live.js`, sends the result at once and again whenever it changes.
 
-**New in 2.1.1**: deb, rpm, Scoop, winget and AUR packages, the `ghcr.io/supmatz/segvault` image for Docker, Podman
-and Kubernetes, `/api/v1/healthz` and `/api/v1/readyz` probes, `--verify-backup`, and a MySQL-format slow query log.
-Same catalog as 2.0.0. Notes in [docs/release-notes-v2.1.1.md](docs/release-notes-v2.1.1.md) (Italian).
+**New in 2.2.0**: an SQL assistant with a side chat (local models, OpenAI-compatible servers or Claude), a Learn page
+with courses and graded exercises, teacher mode, a visual query builder, schema diff, a client for other MySQL/MariaDB
+servers, the `VECTOR(N)` type, an in-process engine for Python, Node and .NET, cleaner ER and UML designers, and faster
+bulk loads, rollbacks and joins. Same catalog as 2.0.0. Notes in
+[docs/release-notes-v2.2.0.md](docs/release-notes-v2.2.0.md) (Italian).
 
 **New in 2.1.0**: live sites (pages hear rows other clients change, over SSE, and `live.js` fades out deleted
 rows), screen readers on Linux and Windows, joins and `GROUP BY` larger than memory with lower peaks, shorter
