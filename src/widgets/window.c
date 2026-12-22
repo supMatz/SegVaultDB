@@ -618,7 +618,7 @@ typedef enum {
     // struttura ed explorer
     CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_TREE_BROWSE, CTX_TREE_USE_DB, CTX_TREE_COPY_NAME, CTX_TREE_SELECT_SQL,
     CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER,
-    CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
+    CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
     // Settings / Help
     CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_UPDATE, CTX_ABOUT,
     CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL,     // nello stesso ordine di sample_db_sql()
@@ -732,6 +732,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_TREE_DDL]      = { "Insert CREATE TABLE into editor", NULL },
     [CTX_TREE_DESIGNER] = { "Show in the designer",      NULL },
     [CTX_SEARCH_DB]     = { "Search in database\xe2\x80\xa6", "Ctrl+Shift+G" },
+    [CTX_SCHEMA_DIFF]   = { "Compare schema with\xe2\x80\xa6", "" },
     [CTX_DB_OVERVIEW]   = { "Database overview",         NULL },
     [CTX_TRUNCATE_TABLE] = { "Empty table\xe2\x80\xa6",   NULL },
     [CTX_DROP_TABLE]    = { "Drop table\xe2\x80\xa6",     NULL },
@@ -808,7 +809,7 @@ static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGG
 static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
                                CTX_SEP, CTX_SNIP_SELECT, CTX_SNIP_JOIN, CTX_SNIP_GROUP, CTX_SNIP_INSERT, CTX_SNIP_UPDATE,
                                CTX_SNIP_DELETE, CTX_SNIP_CREATE, CTX_SEP, CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_SEP,
-                               CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
+                               CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
                                CTX_SAVED_EXPORT, CTX_SAVED_IMPORT };
 static const int M_IMPORT[] = { CTX_IMPORT_CSV, CTX_SEP, CTX_OPEN, CTX_RUN_FILE };
 static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV, CTX_EXPORT_TSV, CTX_EXPORT_JSON, CTX_EXPORT_MD,
@@ -934,7 +935,7 @@ static bool ctx_enabled(AppWindow* app, int a) {
         case CTX_TBL_OPTIMIZE: return idle && !app->in_transaction;
         case CTX_BACKUP: case CTX_RESTORE: return idle && !app->in_transaction;
         case CTX_USERS: return idle;
-        case CTX_SEARCH_DB: case CTX_DB_OVERVIEW: { char d[64]; return idle && design_db(app, d, sizeof(d)); }
+        case CTX_SEARCH_DB: case CTX_SCHEMA_DIFF: case CTX_DB_OVERVIEW: { char d[64]; return idle && design_db(app, d, sizeof(d)); }
         case CTX_BEGIN: return idle && !app->in_transaction;
         case CTX_COMMIT: case CTX_ROLLBACK: return idle;
         case CTX_DUMP_DB: {   // il motore si interroga solo se libero (il thread di lavoro lo tiene occupato)
@@ -1022,7 +1023,7 @@ static void ctx_open(AppWindow* app, int kind, int x, int y) {
         CTX_CUT, CTX_COPY, CTX_PASTE, CTX_SELECT_ALL, CTX_SEP,
         CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_SEP, CTX_FORMAT, CTX_COMMENT,
     };
-    static const int TREE_DB[] = { CTX_TREE_DESIGNER, CTX_TREE_USE_DB, CTX_DB_OVERVIEW, CTX_SEARCH_DB, CTX_NEW_TABLE, CTX_SEP,
+    static const int TREE_DB[] = { CTX_TREE_DESIGNER, CTX_TREE_USE_DB, CTX_DB_OVERVIEW, CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_NEW_TABLE, CTX_SEP,
                                    CTX_TREE_COPY_NAME, CTX_REFRESH_TREE, CTX_SEP, CTX_DROP_DB };
     static const int TREE_TABLE[] = {
         CTX_TREE_BROWSE, CTX_EDIT_STRUCTURE, CTX_TREE_DESIGNER, CTX_SEP,
@@ -1488,7 +1489,7 @@ void draw_confirm(AppWindow* app) {
 }
 
 // testo in fondo all'editor (su righe nuove), con il cursore alla fine
-static void editor_append(AppWindow* app, const char* text) {
+void editor_append(AppWindow* app, const char* text) {
     TextBox* tb = app->editor;
     textbox_focus(tb, true);
     tb->cursor_pos = tb->text_len;
@@ -1796,6 +1797,14 @@ static bool ctx_run_query_file_tree(AppWindow* app, int a, TableView* tv) {
             snprintf(app->search_db, sizeof(app->search_db), "%s", d);
             set_page(app, PAGE_SQL);
             bar_open(app, BAR_SEARCH_DB, false);
+            break;
+        }
+        case CTX_SCHEMA_DIFF: {                          // AP2: il database scelto è il modello, la barra chiede l'altro
+            char d[64];
+            if (!design_db(app, d, sizeof(d))) break;
+            snprintf(app->search_db, sizeof(app->search_db), "%s", d);
+            set_page(app, PAGE_SQL);
+            bar_open(app, BAR_SCHEMA_DIFF, false);
             break;
         }
         default: return false;

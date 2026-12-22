@@ -943,3 +943,7 @@
 { "The number of values is different from the number of columns. Count both lists and make them equal.", "Il numero dei valori \xc3\xa8 diverso da quello delle colonne. Conta le due liste e rendile uguali." },
 { "A subquery used as a single value returned several rows. Add a WHERE, a LIMIT 1, or use IN instead of =.", "Una sottoquery usata come valore singolo ha restituito pi\xc3\xb9 righe. Aggiungi un WHERE, un LIMIT 1, o usa IN al posto di =." },
 { "No function has this name. Check the spelling, or create it with CREATE FUNCTION.", "Nessuna funzione ha questo nome. Controlla come \xc3\xa8 scritta, o creala con CREATE FUNCTION." },
+{ "Compare schema with\xe2\x80\xa6", "Confronta lo schema con\xe2\x80\xa6" },
+{ "Compare schema", "Confronta schema" },
+{ "Database to migrate: it gets the tables of %.60s", "Database da migrare: avr\xc3\xa0 le tabelle di %.60s" },
+{ "Migration script inserted into the editor: review it, then run it", "Script di migrazione inserito nell'editor: controllalo, poi eseguilo" },

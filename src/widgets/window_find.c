@@ -4,6 +4,7 @@ SCOPO: barra comandi: trova, sostituisci, vai alla riga e le altre richieste di 
 */
 #include "../app/i18n.h"
 #include "window_int.h"
+#include "../app/table_design.h"
 
 // ── barra comandi: trova / sostituisci / vai alla riga ───────────
 
@@ -22,6 +23,7 @@ const char* bar_label(const AppWindow* app) {
         case BAR_BACKUP:  return "Backup all data";
         case BAR_RESTORE: return "Restore backup";
         case BAR_SEARCH_DB: return "Search in database";
+        case BAR_SCHEMA_DIFF: return "Compare schema";
         case BAR_SAVE_QUERY: return "Save query as";
         case BAR_SAVED_EXPORT: return "Export saved queries";
         case BAR_SAVED_IMPORT: return "Import saved queries";
@@ -117,6 +119,12 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
         free(w);
         static char ph[120];
         snprintf(ph, sizeof(ph), tr("Text to find in every table of %.60s (any column, any case)"), app->search_db);
+        app->bar_input->placeholder = ph;
+        textbox_set_search(app->editor, NULL, false, false);
+    } else if (mode == BAR_SCHEMA_DIFF) {
+        line_edit_set_text(app->bar_input, "");
+        static char ph[140];
+        snprintf(ph, sizeof(ph), tr("Database to migrate: it gets the tables of %.60s"), app->search_db);
         app->bar_input->placeholder = ph;
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_BACKUP || mode == BAR_RESTORE) {
@@ -275,6 +283,20 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             if (!pl || path[pl - 1] == '/' || path[pl - 1] == '\\') { in->error = true; return; }
             bool ok = app->bar_mode == BAR_SAVED_EXPORT ? saved_export(app, path) : saved_import(app, path);
             if (ok) bar_close(app); else in->error = true;
+            break;
+        }
+        case BAR_SCHEMA_DIFF: {                          // lo script va nell'editor da rivedere: non si esegue da qui
+            if (!in->text[0]) { in->error = true; return; }
+            if (busy_guard(app)) return;
+            char err[200];
+            char* sql = design_diff_sql(app->search_db, in->text, err, sizeof(err));
+            if (!sql) { set_status(app, STATUS_ERROR, err, ""); in->error = true; return; }
+            size_t n = strlen(sql);
+            while (n && sql[n - 1] == '\n') sql[--n] = '\0';   // editor_append aggiunge il ";" solo se manca
+            editor_append(app, sql);
+            free(sql);
+            set_status(app, STATUS_OK, "Migration script inserted into the editor: review it, then run it", in->text);
+            bar_close(app);
             break;
         }
         case BAR_SEARCH_DB: {

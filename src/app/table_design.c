@@ -298,3 +298,113 @@ char* design_sql(const DesignTable* orig, const DesignTable* cur, char* err, siz
     if (!b.p) { snprintf(err, errn, "No changes"); return NULL; }
     return b.p;
 }
+
+// ── diff tra schemi (AP2) ──
+
+static bool name_in(const NameList* l, const char* n) {
+    for (int i = 0; l && i < l->count; i++) if (!strcasecmp(l->names[i], n)) return true;
+    return false;
+}
+
+// testo in un commento "-- ...": a capo lo chiuderebbe e il resto diventerebbe SQL
+static void comment_text(SvStrBuf* b, const char* s) {
+    for (; *s; s++) svsb_putc(b, *s == '\n' || *s == '\r' ? ' ' : *s);
+}
+
+// CREATE TABLE come lo scrive SHOW CREATE TABLE (con chiavi esterne e indici), seguito da ";\n"
+static bool show_create(SvStrBuf* b, const char* db, const char* table) {
+    SvStrBuf q = {0};
+    svsb_puts(&q, "SHOW CREATE TABLE "); sql_ident_sb(&q, db); svsb_puts(&q, "."); sql_ident_sb(&q, table);
+    QueryResult* r = q.p && !q.oom ? db_execute(q.p) : NULL;
+    free(q.p);
+    bool ok = r && r->success && r->num_rows > 0 && r->num_cols > 1 && !r->rows[0].cells[1].is_null;
+    if (ok) { svsb_puts(b, r->rows[0].cells[1].value); svsb_puts(b, ";\n"); }
+    db_result_free(r);
+    return ok;
+}
+
+// i tipi come li dà il catalogo: il designer ne conosce solo alcuni (gli altri diventano TEXT)
+static void raw_type(const ColumnInfo* c, int n, const char* name, char* out, size_t on) {
+    out[0] = '\0';
+    for (int i = 0; i < n; i++) if (!strcasecmp(c[i].name, name)) { snprintf(out, on, "%s", c[i].type); return; }
+}
+
+// shortcut: niente rinomine (una colonna rinominata è tolta e aggiunta), chiavi esterne di tabelle già
+// presenti, viste, trigger e routine; tabelle nuove nell'ordine del catalogo (di solito quello giusto per
+// le chiavi esterne). Da fare se qualcuno migra schemi con questi oggetti.
+char* design_diff_sql(const char* src, const char* dst, char* err, size_t errn) {
+    NameList* ts = db_list_tables(src);
+    NameList* td = db_list_tables(dst);
+    if (!ts || !td) {
+        snprintf(err, errn, "Database '%.60s' not found", ts ? dst : src);
+        db_namelist_free(ts); db_namelist_free(td);
+        return NULL;
+    }
+    DesignTable* o = malloc(sizeof(*o));
+    DesignTable* c = malloc(sizeof(*c));
+    SvStrBuf b = {0};
+    int changes = 0;
+    svsb_puts(&b, "-- Migration: makes the schema of "); comment_text(&b, dst);
+    svsb_puts(&b, " like "); comment_text(&b, src); svsb_puts(&b, " (review it before running it)\nUSE ");
+    sql_ident_sb(&b, dst);
+    svsb_puts(&b, ";\n");
+    for (int i = 0; o && c && i < ts->count; i++) {
+        const char* t = ts->names[i];
+        if (!name_in(td, t)) {
+            if (!show_create(&b, src, t)) { svsb_puts(&b, "-- "); comment_text(&b, t); svsb_puts(&b, ": cannot read CREATE TABLE\n"); }
+            changes++;
+            continue;
+        }
+        if (!design_load(c, src, t) || !design_load(o, dst, t)) continue;
+        int ns = 0, nd = 0;
+        ColumnInfo* cs = db_list_columns(src, t, &ns);
+        ColumnInfo* cd = db_list_columns(dst, t, &nd);
+        SvStrBuf types = {0};
+        for (int k = 0; k < c->ncols; k++) {
+            DesignCol* col = &c->cols[k];
+            col->orig = -1;
+            for (int j = 0; j < o->ncols; j++) if (!strcasecmp(o->cols[j].name, col->name)) { col->orig = j; break; }
+            if (col->orig < 0) continue;
+            snprintf(col->name, sizeof(col->name), "%s", o->cols[col->orig].name);   // stesse lettere: niente RENAME
+            char a[64], d[64];
+            raw_type(cs, ns, col->name, a, sizeof(a));
+            raw_type(cd, nd, col->name, d, sizeof(d));
+            if (strcasecmp(a, d)) {
+                if (types.n) svsb_puts(&types, ";\n");
+                svsb_puts(&types, "ALTER TABLE "); sql_ident_sb(&types, t); svsb_puts(&types, " ALTER COLUMN ");
+                sql_ident_sb(&types, col->name); svsb_puts(&types, " TYPE "); svsb_puts(&types, a);
+            }
+            col->type = o->cols[col->orig].type;               // il tipo l'ha già confrontato chi sta sopra
+            snprintf(col->size, sizeof(col->size), "%s", o->cols[col->orig].size);
+        }
+        if (cs) db_columns_free(cs, ns);
+        if (cd) db_columns_free(cd, nd);
+        snprintf(c->name, sizeof(c->name), "%s", o->name);
+        char e[300];
+        char* alter = design_sql(o, c, e, sizeof(e));
+        if (types.p) { svsb_puts(&b, types.p); svsb_puts(&b, ";\n"); changes++; }
+        if (alter) { svsb_puts(&b, alter); svsb_puts(&b, ";\n"); changes++; }
+        else if (strcmp(e, "No changes")) {
+            svsb_puts(&b, "-- "); comment_text(&b, t); svsb_puts(&b, ": "); comment_text(&b, e); svsb_puts(&b, "\n");
+            changes++;
+        }
+        free(alter);
+        free(types.p);
+    }
+    bool header = false;
+    for (int i = td->count - 1; i >= 0; i--) {               // al contrario: le figlie prima dei genitori
+        if (name_in(ts, td->names[i])) continue;
+        if (!header) { svsb_puts(&b, "-- Only in "); comment_text(&b, dst); svsb_puts(&b, ": dropping deletes their data\n"); header = true; }
+        svsb_puts(&b, "DROP TABLE "); sql_ident_sb(&b, td->names[i]); svsb_puts(&b, ";\n");
+        changes++;
+    }
+    bool oom = !o || !c || b.oom;
+    free(o); free(c);
+    db_namelist_free(ts); db_namelist_free(td);
+    if (oom || !changes) {
+        snprintf(err, errn, oom ? "Out of memory" : "No differences: %.60s and %.60s have the same tables and columns", src, dst);
+        free(b.p);
+        return NULL;
+    }
+    return b.p;
+}

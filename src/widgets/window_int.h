@@ -119,6 +119,7 @@ void on_bar_input_change(LineEdit* le, void* ud);
 void now_str(char* buf, size_t n);
 void layout_bar(AppWindow* app);
 void join_path(char* out, size_t n, const char* dir, const char* name);
+void editor_append(AppWindow* app, const char* text);
 bool import_csv(AppWindow* app, const char* path);
 bool file_pick_tick(AppWindow* app);
 void file_pick_start(AppWindow* app);

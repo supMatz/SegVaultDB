@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Nuovo: **diff tra schemi**. Tasto destro su un database (o menu Query) › *Confronta lo schema con…*,
+  poi il nome di un altro database: l'editor riceve lo script di migrazione che porta il secondo uguale al
+  primo (tabelle nuove con il loro `CREATE TABLE`, colonne aggiunte e tolte, tipi, `NOT NULL`, `DEFAULT`,
+  `UNIQUE`, indici, tabelle in più da eliminare in fondo e commentate). Lo script non viene eseguito da solo.
+  Non confronta rinomine, chiavi esterne nuove su tabelle già presenti, viste, trigger e routine. Prove in
+  test_table_design: dopo lo script il confronto non trova più differenze e i dati restano.
 - Nuovo: **query salvate da condividere**. Query › *Esporta query salvate…* scrive tutte le query salvate in
   un file `.sql` (righe `-- @saved nome` prima di ogni query) da mandare a chi si vuole; *Importa query
   salvate…* le aggiunge alle proprie, e una query con lo stesso nome viene sostituita invece che duplicata.

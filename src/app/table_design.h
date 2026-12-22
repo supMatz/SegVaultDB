@@ -44,4 +44,9 @@ void design_add_column(DesignTable* t);
 // NULL + messaggio in err se la struttura non è valida.
 char* design_sql(const DesignTable* orig, const DesignTable* cur, char* err, size_t errn);
 
+// diff tra schemi (AP2): lo script che porta le tabelle di dst uguali a quelle di src (USE dst, CREATE TABLE
+// per le tabelle nuove, ALTER TABLE per le colonne, DROP TABLE per quelle in più), statement chiusi da ";\n".
+// malloc'd; NULL + messaggio in err se un database non esiste o non ci sono differenze.
+char* design_diff_sql(const char* src, const char* dst, char* err, size_t errn);
+
 #endif

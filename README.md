@@ -405,6 +405,11 @@ Gli stessi comandi si scrivono in SQL: `CREATE USER`, `GRANT`, `REVOKE`, `SHOW G
 - *Search in database…* (`Ctrl+Shift+G`): cerca un testo in tutte le colonne di tutte le tabelle, senza
   distinguere maiuscole e minuscole (anche numeri e date; `%` e `_` sono cercati come caratteri); il risultato ha una riga per valore trovato
   con tabella, colonna, valore e chiave della riga (`id=3`), fino a 1000 valori;
+- *Compare schema with…*: confronta le tabelle del database scelto con quelle di un altro e scrive
+  nell'editor lo script che rende il secondo uguale al primo (`CREATE TABLE` per le tabelle che mancano,
+  `ALTER TABLE` per colonne, tipi, `NOT NULL`, `DEFAULT`, `UNIQUE` e indici, `DROP TABLE` per quelle in più);
+  lo script non parte da solo: si legge e si esegue con `F5`. Rinomine, chiavi esterne nuove su tabelle che
+  esistono già, viste, trigger e routine non sono confrontate;
 - *Database overview*: una riga per tabella con righe, colonne, chiave primaria, indici, chiavi esterne,
   tabelle che la riferiscono e spazio su disco, più i totali (oltre ~1,5 s di conteggi le righe
   delle tabelle restanti vengono dal catalogo, segnate con `~`);

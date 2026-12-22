@@ -184,6 +184,41 @@ int main(void) {
         CHECK(design_load(&after, "d", "larga") && after.ncols == 101, "101 columns after the change: %d", after.ncols);
     }
 
+    // ── diff tra schemi (AP2): lo script porta "dst" uguale a "src", poi il diff è vuoto ──
+    {
+        const char* setup[] = {
+            "CREATE DATABASE src", "CREATE DATABASE dst",
+            "CREATE TABLE src.autore (id INT PRIMARY KEY AUTO_INCREMENT, nome VARCHAR(80) NOT NULL)",
+            "CREATE TABLE src.libro (id INT PRIMARY KEY, titolo VARCHAR(200) NOT NULL, pagine BIGINT DEFAULT 100, "
+                "isbn VARCHAR(20) UNIQUE, autore_id INT, FOREIGN KEY (autore_id) REFERENCES src.autore(id))",
+            "CREATE TABLE dst.Libro (id INT PRIMARY KEY, titolo VARCHAR(200), pagine INT, vecchia TEXT, isbn VARCHAR(20))",
+            "CREATE TABLE dst.scarto (id INT PRIMARY KEY)",
+            "INSERT INTO dst.Libro VALUES (1, 'Uno', 50, 'x', '978')",
+        };
+        for (size_t i = 0; i < sizeof(setup) / sizeof(*setup); i++) {
+            QueryResult* sr = db_execute(setup[i]);
+            CHECK(sr && sr->success, "diff setup %s: %s", setup[i], sr ? sr->error : "null");
+            db_result_free(sr);
+        }
+        char* mig = design_diff_sql("src", "dst", err, sizeof(err));
+        CHECK(mig && strstr(mig, "USE `dst`") && strstr(mig, "CREATE TABLE") && strstr(mig, "`autore`")
+              && strstr(mig, "ADD COLUMN `autore_id`") && strstr(mig, "DROP COLUMN `vecchia`")
+              && strstr(mig, "ALTER COLUMN `pagine` TYPE BIGINT") && strstr(mig, "DROP TABLE `scarto`")
+              && !strstr(mig, "DROP TABLE `Libro`") && !strstr(mig, "RENAME"),
+              "migration script: %s", mig ? mig : err);
+        CHECK(mig && strstr(mig, "autore") < strstr(mig, "DROP TABLE"), "new tables before drops: %s", mig ? mig : err);
+        CHECK(mig && exec_all(mig, err, sizeof(err)), "migration runs: %s", err);
+        free(mig);
+        CHECK(!strcmp(scalar("SELECT pagine FROM dst.Libro WHERE id = 1"), "50"), "data kept: %s",
+              scalar("SELECT pagine FROM dst.Libro WHERE id = 1"));
+        mig = design_diff_sql("src", "dst", err, sizeof(err));
+        CHECK(!mig && strstr(err, "No differences"), "diff empty after migrating: %s", mig ? mig : err);
+        free(mig);
+        mig = design_diff_sql("src", "manca", err, sizeof(err));
+        CHECK(!mig && strstr(err, "not found"), "missing database: %s", mig ? mig : err);
+        free(mig);
+    }
+
     db_shutdown();
     if (system("rm -rf sv_design_test")) {}
     if (g_fail) { printf("table design tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

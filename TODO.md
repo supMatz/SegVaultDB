@@ -204,7 +204,7 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 
 **App desktop**
 - [ ] **AP1. Client verso altri server MySQL/MariaDB** (alla HeidiSQL): invertire il protocollo che c'è già.
-- [ ] **AP2. Diff tra schemi** e generazione delle migrazioni.
+- [x] **AP2. Diff tra schemi** e generazione delle migrazioni. *(Fatto: Query › Compare schema with…, script nell'editor da rivedere; `design_diff_sql` in table_design.c. Mancano rinomine, FK su tabelle esistenti, viste/trigger/routine.)*
 - [ ] **AP3. Query builder visuale** e grafici rapidi sui risultati.
 - [ ] **AP4. Assistente SQL con LLM** (locale o via API): linguaggio naturale → SQL, spiegazioni, consigli sugli indici.
 - [x] **AP5. Cronologia con preferiti** e snippet condivisibili. *(fatto: Query › Esporta/Importa query salvate, stesso nome sostituito)*
