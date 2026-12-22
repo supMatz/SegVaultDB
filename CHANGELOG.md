@@ -2,6 +2,11 @@
 
 ## Non rilasciato
 
+- Memoria: `STDDEV`/`VARIANCE` e le varianti `_POP`/`_SAMP`, `BIT_AND`/`BIT_OR`/`BIT_XOR` e `BOOL_AND`/`BOOL_OR`/`EVERY`
+  si calcolano riga per riga anche nel `GROUP BY` su un join a blocchi (P10) e nell'aggregazione in streaming di una
+  tabella; prima facevano caricare tutto il join. Il `DISTINCT` dentro questi aggregati confronta i testi secondo la
+  collazione, come gli altri.
+
 ## 2.1.1 — 2026-12-22
 
 - Memoria: `SELECT DISTINCT` su un join di due tabelle legge la prima a blocchi come il `GROUP BY` (P10): le righe

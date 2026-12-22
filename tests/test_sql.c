@@ -1955,6 +1955,10 @@ int main(void) {
     t("SELECT LISTAGG(nome, '/') WITHIN GROUP (ORDER BY nome) FROM dip WHERE rep = 'HR'", "Carla/Dario");
     t("SELECT ROUND(STDDEV(stip), 2), ROUND(STDDEV_SAMP(stip), 2), VARIANCE(stip), VAR_SAMP(stip) FROM dip WHERE rep = 'IT'", "216.02|264.58|46666.6666666667|70000");
     t("SELECT BIT_AND(id), BIT_OR(id), BIT_XOR(id), BOOL_AND(id > 0), BOOL_OR(id > 4), EVERY(id > 1) FROM dip", "0|7|1|1|1|0");
+    // insieme vuoto, una sola riga, NULL e DISTINCT, per gruppo e senza (passano dallo stesso accumulatore del join a blocchi)
+    t("SELECT BIT_AND(id), BIT_OR(id), BIT_XOR(id), STDDEV(stip), BOOL_AND(id > 0) FROM dip WHERE id > 9", "18446744073709551615|0|0|NULL|NULL");
+    t("SELECT VAR_SAMP(stip), VAR_POP(stip), STDDEV_SAMP(stip) FROM dip WHERE id = 1", "NULL|0|NULL");
+    t("SELECT rep, VARIANCE(DISTINCT stip), BIT_OR(DISTINCT id % 2), COUNT(stip) FROM dip GROUP BY rep ORDER BY rep", "HR|0|1|1;IT|46666.6666666667|1|3");
     t("SELECT JSON_ARRAYAGG(nome), JSON_OBJECTAGG(id, rep) FROM dip WHERE id < 3", "[\"Ada\", \"Bruno\"]|{\"1\": \"IT\", \"2\": \"IT\"}");
     t("SELECT COUNT(*) FILTER (WHERE stip > 2500), SUM(stip) FILTER (WHERE rep = 'IT') FROM dip", "3|8100.00");
     t("SELECT nome, PERCENT_RANK() OVER (ORDER BY id), CUME_DIST() OVER (ORDER BY id), NTH_VALUE(nome, 2) OVER (ORDER BY id) FROM dip WHERE id <= 3 ORDER BY id",

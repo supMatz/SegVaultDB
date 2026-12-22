@@ -2009,88 +2009,43 @@ static void eval_func(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     ev_null(out);
 }
 
-// aggregati statistici, bit a bit, booleani e JSON
+// JSON_ARRAYAGG / JSON_OBJECTAGG (gli statistici, bit a bit e booleani passano per l'accumulatore, agg_acc_step)
 static bool eval_agg_extra(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     const char* f = e->func;
     const size_t flen = strlen(f);                       // per FIS: confronti per lunghezza prima (CR-M2)
-    bool stat = !strncmp(f, "STD", 3) || !strncmp(f, "VAR", 3);
-    bool bit = !strncmp(f, "BIT_", 4);
-    bool boo = !strncmp(f, "BOOL_", 5) || FIS("EVERY");
     bool jarr = FIS("JSON_ARRAYAGG"), jobj = FIS("JSON_OBJECTAGG");
-    if (!stat && !bit && !boo && !jarr && !jobj) return false;
+    if (!jarr && !jobj) return false;
     Tuple** saved = c->cur;
     int64_t n = 0;
-    double mean = 0, m2 = 0;                                   // Welford: media e somma dei quadrati degli scarti
-    uint64_t acc = FIS("BIT_AND") ? UINT64_MAX : 0;
-    int truth = -1;
     TextBuf tb = {0};
-    if (jarr || jobj) tb_put(&tb, jarr ? "[" : "{", 1);
-    StrMap seen = {0};
+    tb_put(&tb, jarr ? "[" : "{", 1);
     for (int k = 0; k < c->ngrp && !c->err[0]; k++) {
         c->cur = c->grp[k];
-        EvalVal v;
+        EvalVal v, val;
         eval_expr(e->args[0], c, &v);
-        if (jarr || jobj) {
-            EvalVal val;
-            if (jobj) {
-                if (v.null) { ctx_error(c, "%s", "JSON_OBJECTAGG key is NULL"); break; }
-                eval_expr(e->args[1], c, &val);
-                char* q = sj_quote(ev_s(&v));
-                if (n) tb_put(&tb, ", ", 2);
-                if (q) { tb_put(&tb, q, strlen(q)); free(q); }
-                tb_put(&tb, ": ", 2);
-            } else {
-                ev_copy(&val, &v);
-                if (n) tb_put(&tb, ", ", 2);
-            }
-            if (val.null) tb_put(&tb, "null", 4);
-            else {
-                const char* sv = ev_s(&val);
-                if (val.is_num || (sj_valid(sv) && (*sv == '{' || *sv == '['))) tb_put(&tb, sv, strlen(sv));
-                else { char* q = sj_quote(sv); if (q) { tb_put(&tb, q, strlen(q)); free(q); } }
-            }
-            n++;
-            continue;
+        if (jobj) {
+            if (v.null) { ctx_error(c, "%s", "JSON_OBJECTAGG key is NULL"); break; }
+            eval_expr(e->args[1], c, &val);
+            char* q = sj_quote(ev_s(&v));
+            if (n) tb_put(&tb, ", ", 2);
+            if (q) { tb_put(&tb, q, strlen(q)); free(q); }
+            tb_put(&tb, ": ", 2);
+        } else {
+            ev_copy(&val, &v);
+            if (n) tb_put(&tb, ", ", 2);
         }
-        if (v.null) continue;
-        if (e->agg_distinct) {
-            char key[KEY_BUF];
-            if (v.is_num) snprintf(key, sizeof(key), "n%.17g", ev_as_num(&v));
-            else { key[0] = 's'; key_text(key + 1, sizeof(key) - 1, ev_s(&v)); }
-            SMSlot* sl = sm_slot(&seen, key, true);
-            if (!sl || sl->val >= 0) continue;
-            sl->val = 1;
+        if (val.null) tb_put(&tb, "null", 4);
+        else {
+            const char* sv = ev_s(&val);
+            if (val.is_num || (sj_valid(sv) && (*sv == '{' || *sv == '['))) tb_put(&tb, sv, strlen(sv));
+            else { char* q = sj_quote(sv); if (q) { tb_put(&tb, q, strlen(q)); free(q); } }
         }
         n++;
-        if (stat) {
-            double x = ev_as_num(&v), d = x - mean;
-            mean += d / (double)n;
-            m2 += d * (x - mean);
-        } else if (bit) {
-            uint64_t x = bit_operand(&v);
-            if (FIS("BIT_AND")) acc &= x; else if (FIS("BIT_OR")) acc |= x; else acc ^= x;
-        } else {
-            int t = ev_truth(&v);
-            if (truth < 0) truth = t;
-            else if (FIS("BOOL_OR")) truth = truth || t;
-            else truth = truth && t;
-        }
     }
     c->cur = saved;
-    sm_free(&seen);
-    if (jarr || jobj) {
-        tb_put(&tb, jarr ? "]" : "}", 1);
-        if (n == 0) { free(tb.p); ev_null(out); return true; }
-        tb_result(c, out, &tb);
-        return true;
-    }
-    if (bit) { ev_unsigned(c, out, n || (!FIS("BIT_AND")) ? acc : UINT64_MAX); return true; }
-    if (boo) { if (truth < 0) ev_null(out); else ev_int(out, truth); return true; }
-    // varianza / deviazione: _POP (e STD, STDDEV, VARIANCE come MySQL) divide per n, _SAMP per n - 1
-    bool samp = strstr(f, "SAMP") != NULL;
-    if (n == 0 || (samp && n < 2)) { ev_null(out); return true; }
-    double var = m2 / (double)(samp ? n - 1 : n);
-    ev_num(out, !strncmp(f, "VAR", 3) ? var : sqrt(var));
+    tb_put(&tb, jarr ? "]" : "}", 1);
+    if (n == 0) { free(tb.p); ev_null(out); return true; }
+    tb_result(c, out, &tb);
     return true;
 }
 
@@ -2214,13 +2169,18 @@ static bool gc_finish(AggAcc* a, const char* sep) {
 
 int agg_kind(const char* f) {
     return !strcmp(f, "COUNT") ? AGG_COUNT : !strcmp(f, "SUM") ? AGG_SUM : !strcmp(f, "AVG") ? AGG_AVG
-         : !strcmp(f, "MIN") ? AGG_MIN : !strcmp(f, "MAX") ? AGG_MAX : AGG_OTHER;
+         : !strcmp(f, "MIN") ? AGG_MIN : !strcmp(f, "MAX") ? AGG_MAX
+         : !strncmp(f, "STD", 3) || !strncmp(f, "VAR", 3) ? AGG_STAT : !strncmp(f, "BIT_", 4) ? AGG_BIT
+         : !strncmp(f, "BOOL_", 5) || !strcmp(f, "EVERY") ? AGG_BOOL : AGG_OTHER;
 }
 void agg_acc_init(AggAcc* a, const ASTExpr* e) {
     memset(a, 0, sizeof(*a));
     a->all_int = true;
     a->dec_ok = true;
     a->kind = !strcmp(e->func, "GROUP_CONCAT") ? AGG_GCONCAT : agg_kind(e->func);
+    a->op = !strcmp(e->func, "BIT_XOR") ? 'X' : !strcmp(e->func, "BIT_OR") || !strcmp(e->func, "BOOL_OR") ? 'O' : 'A';
+    a->bits = a->op == 'A' ? UINT64_MAX : 0;
+    a->truth = -1;
     dec_from_i64(0, &a->dsum);
 }
 void agg_acc_free(AggAcc* a) {
@@ -2330,6 +2290,22 @@ bool agg_acc_row(AggAcc* a, ASTExpr* e, EvalCtx* c) {
 bool agg_acc_step(AggAcc* a, EvalVal* v, EvalCtx* c) {
     bool mm = a->kind == AGG_MIN || a->kind == AGG_MAX;
     a->count++;
+    if (a->kind == AGG_STAT) {
+        double x = ev_as_num(v), d = x - a->mean;
+        a->mean += d / (double)a->count;
+        a->m2 += d * (x - a->mean);
+        return true;
+    }
+    if (a->kind == AGG_BIT) {
+        uint64_t x = bit_operand(v);
+        if (a->op == 'A') a->bits &= x; else if (a->op == 'O') a->bits |= x; else a->bits ^= x;
+        return true;
+    }
+    if (a->kind == AGG_BOOL) {
+        int t = ev_truth(v);
+        a->truth = a->truth < 0 ? t : a->op == 'O' ? (a->truth || t) : (a->truth && t);
+        return true;
+    }
     if (v->is_num || !mm) {
         double d = ev_as_num(v);
         a->sum += d;
@@ -2370,7 +2346,17 @@ static void agg_acc_final(AggAcc* a, const ASTExpr* e, EvalCtx* c, EvalVal* out)
         return;
     }
     if (a->kind == AGG_COUNT) { ev_int(out, a->count); return; }
+    if (a->kind == AGG_BIT) { ev_unsigned(c, out, a->bits); return; }   // nessun valore: BIT_AND = tutti 1, gli altri 0
     if (a->count == 0) { ev_null(out); return; }                 // SUM/AVG/MIN/MAX di nessun valore = NULL
+    if (a->kind == AGG_BOOL) { ev_int(out, a->truth); return; }
+    if (a->kind == AGG_STAT) {
+        // varianza / deviazione: _POP (e STD, STDDEV, VARIANCE come MySQL) divide per n, _SAMP per n - 1
+        bool samp = strstr(e->func, "SAMP") != NULL;
+        if (samp && a->count < 2) { ev_null(out); return; }
+        double var = a->m2 / (double)(samp ? a->count - 1 : a->count);
+        ev_num(out, !strncmp(e->func, "VAR", 3) ? var : sqrt(var));
+        return;
+    }
     if (a->kind == AGG_SUM) {
         if (a->all_int && !a->overflow) ev_int(out, a->isum);
         else if (a->any_dec && a->dec_ok) ev_dec(out, &a->dsum);   // SUM di DECIMAL: esatto, con la scala della colonna

@@ -515,7 +515,7 @@ extern int  g_nseq;
 extern const char* const SYSVARS[][2];   // variabili di sistema (@@x), in fondo { NULL, NULL }
 
 // ── accumulatori degli aggregati (eval.c) ──
-enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX, AGG_GCONCAT };
+enum { AGG_OTHER, AGG_COUNT, AGG_SUM, AGG_AVG, AGG_MIN, AGG_MAX, AGG_GCONCAT, AGG_STAT, AGG_BIT, AGG_BOOL };
 typedef struct {
     int64_t count, isum;
     double  sum;
@@ -527,6 +527,10 @@ typedef struct {
     TextBuf gc;                                   // GROUP_CONCAT: testo finora, o il risultato finale (P1.14)
     bool    gc_any, gc_full;
     struct GcHeap* gch;                           // GROUP_CONCAT ... ORDER BY: pezzi in attesa (malloc'd)
+    double  mean, m2;                             // STD / VAR: Welford, media e somma dei quadrati degli scarti
+    uint64_t bits;                                // BIT_AND / OR / XOR
+    int     truth;                                // BOOL_AND / OR, EVERY: -1 = nessun valore
+    char    op;                                   // BIT_ e BOOL_: 'A' (AND, EVERY), 'O' (OR), 'X' (XOR)
 } AggAcc;
 #define GAGG_BLOCK 256
 struct GroupAggs {
