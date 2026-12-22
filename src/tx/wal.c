@@ -588,6 +588,10 @@ static int read_log_ex(const char* path, const WAL* mem, int64_t from, uint64_t 
     // la copia del file + il buffer non ancora scritto, uno dopo l'altro nell'area della copia (che non li conta)
     bool inmem = mem && mem->ver == 2 && mem->tail && !mem->inflight && from >= mem->base && mem->tlen + mem->blen <= mem->tcap &&
                  mem->tpos + (int64_t)mem->tlen == mem->fsize && mem->contig + (from - mem->base) >= mem->tpos;
+    // tutta la transazione ancora nel buffer (ROLLBACK senza write): il buffer in prestito, senza copiarlo in tail
+    bool inbuf = mem && mem->ver == 2 && mem->buf && !mem->inflight && from >= mem->base &&
+                 mem->contig + (from - mem->base) >= mem->fsize;
+    if (inbuf) inmem = true;
     if (inmem) {
         memset(&lf, 0, sizeof(lf));
         lf.fd = -1;
@@ -596,11 +600,17 @@ static int read_log_ex(const char* path, const WAL* mem, int64_t from, uint64_t 
         lf.base = mem->base;
         lf.contig = mem->contig;
         lf.start = WAL_HDR;
-        if (mem->blen) memcpy(mem->tail + mem->tlen, mem->buf, mem->blen);
         lf.fsize = mem->fsize + (int64_t)mem->blen;
-        lf.win = mem->tail;                              // in prestito: tolto prima di lf_close
-        lf.win_pos = mem->tpos;
-        lf.win_len = mem->tlen + mem->blen;
+        if (inbuf) {
+            lf.win = mem->buf;                           // in prestito: tolto prima di lf_close
+            lf.win_pos = mem->fsize;
+            lf.win_len = mem->blen;
+        } else {
+            if (mem->blen) memcpy(mem->tail + mem->tlen, mem->buf, mem->blen);
+            lf.win = mem->tail;                          // in prestito: tolto prima di lf_close
+            lf.win_pos = mem->tpos;
+            lf.win_len = mem->tlen + mem->blen;
+        }
         rc = SV_OK;
     } else {
         if (mem && wal_write_buffer((WAL*)mem) != SV_OK) return SV_IO_ERROR;   // i record da leggere: nel file

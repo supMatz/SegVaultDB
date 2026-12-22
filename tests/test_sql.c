@@ -1687,6 +1687,23 @@ int main(void) {
         t(i % 2 ? "COMMIT" : "ROLLBACK", "OK:0");
     }
     t("SELECT v FROM c WHERE id = 2", "50");
+    // ROLLBACK letto dal buffer del log (non scritto) e di una transazione più grande del buffer (1 MiB, in parte nel file)
+    t("CREATE TABLE rbig (id INT PRIMARY KEY, s TEXT)", "OK:0");
+    for (int i = 0; i < 30; i++) {
+        t("BEGIN", "OK:0");
+        t("INSERT INTO rbig VALUES (1, 'a'), (2, 'b')", "OK:2");
+        t("ROLLBACK", "OK:0");
+    }
+    t("BEGIN", "OK:0");
+    for (int i = 0; i < 400; i++) {
+        char q[96];
+        snprintf(q, sizeof q, "INSERT INTO rbig VALUES (%d, REPEAT('x', 4000))", i);
+        t(q, "OK:1");
+    }
+    t("ROLLBACK", "OK:0");
+    t("SELECT COUNT(*) FROM rbig", "0");
+    t("INSERT INTO rbig VALUES (1, 'a')", "OK:1");
+    t("SELECT s FROM rbig", "a");
     // DISTINCT + ORDER BY: solo colonne restituite (posizione, alias, stessa colonna o espressione)
     t("SELECT DISTINCT v FROM c ORDER BY v", "30;50;100");
     t("SELECT DISTINCT v AS w FROM c ORDER BY w DESC", "100;50;30");

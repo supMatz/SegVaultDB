@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- ROLLBACK non scrive più il log: i suoi record di annullamento restano nel buffer, perché dopo un crash il recupero
+  annulla comunque la transazione; l'annullamento legge il buffer senza copiarlo. BEGIN, INSERT di 10 righe e
+  ROLLBACK: da 41,8k a 63,3k cicli al secondo.
 - `bench/footprint.py` misura l'avvio del server fino a `/api/v1/readyz` (non solo la porta MySQL) e, se c'è un
   display, la GUI fino al primo fotogramma a freddo e a caldo e la sua RSS a riposo. Con `--max-start-ms N`
   esce con errore se l'avvio supera N ms: la CI lo usa con 500 (oggi 5 ms a freddo, 3 ms a caldo).

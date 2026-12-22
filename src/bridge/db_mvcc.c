@@ -270,9 +270,10 @@ QueryResult* exec_one_in(ASTNode* stmt) {
         int64_t now_us = db_now_us();
         wal_write(g_db.wal, LOG_TIME, 0, 0, (SVRID){0, 0}, (const uint8_t*)&now_us, 8, NULL, 0);
     }
-    // scrittura in autocommit: su disco secondo synchronous
+    // scrittura in autocommit: su disco secondo synchronous. ROLLBACK no (tx_id è già 0): i suoi CLR e l'ABORT non
+    // servono dopo un crash (vedi db_rollback_impl), una write per ROLLBACK in meno
     if (result && result->success && !g_db.exec_ctx.tx_id && g_db.wal && g_db.wal->unsynced && !io_failed() &&
-        stmt->type != NODE_SELECT && stmt->type != NODE_SHOW && stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN) {
+        stmt->type != NODE_ROLLBACK && stmt->type != NODE_SELECT && stmt->type != NODE_SHOW && stmt->type != NODE_DESCRIBE && stmt->type != NODE_EXPLAIN) {
         double now = get_time_ms();
         if (g_sync_mode == 2) {                       // FULL: fsync di gruppo fuori dal motore (P1.20)
             if (log_durable(NULL)) g_last_sync = now;

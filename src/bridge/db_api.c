@@ -1030,7 +1030,8 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     }
     free(ls);
     *out_count = parsed->count;
-    stmt_tail(!g_db.exec_ctx.tx_id);   // (vedi db_execute_impl)
+    ASTNode* last = parsed->statements[parsed->count - 1];
+    stmt_tail(!g_db.exec_ctx.tx_id && !(last && last->type == NODE_ROLLBACK));   // (vedi db_execute_impl)
 
     parse_result_free(parsed);
     lexer_free(tokens);
@@ -1869,7 +1870,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         p->broken = true;
     }
     if (result) { result->exec_time_ms = get_time_ms() - t_start; __atomic_add_fetch(&g_prep_runs, 1, __ATOMIC_RELAXED); }
-    stmt_tail(true);
+    stmt_tail(!g_db.exec_ctx.tx_id);   // (vedi db_execute_impl: dentro una transazione lo scrive il COMMIT)
     db_unlock();
     return result;
 }

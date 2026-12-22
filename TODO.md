@@ -93,7 +93,12 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 Richiesta dell'utente (2026-12-22): migliorare gli scenari di `make bench` dove SegVault è sotto SQLite.
 
-- [ ] **R4. `rollback`** (41,8k contro 82,9k rollback/s, 0,50×): BEGIN, 10 INSERT, ROLLBACK sul database caricato.
+- [x] **R4. `rollback`** (41,8k contro 82,9k rollback/s, 0,50×): BEGIN, 10 INSERT, ROLLBACK sul database caricato.
+      Fatto: dopo ROLLBACK `tx_id` è già 0 e `exec_one_in` lo trattava come una scrittura in autocommit (una
+      write del log per ROLLBACK); ora i CLR e l'ABORT restano nel buffer (dopo un crash il recupero annulla comunque
+      la transazione). L'annullamento legge il buffer in prestito invece di copiarlo tutto in `tail` (con il buffer
+      che cresceva verso 1 MiB la copia costava più della write). 41,8k -> 63,3k rollback/s (0,71× contro 89,8k);
+      il resto è sparso (parser 15%, `mi_on_insert` 13%, lock di riga 7%): il parser si accorcia con R5.
 - [ ] **R5. `bulk_load`** (698k contro 1,23M righe/s, 0,57×): INSERT a blocchi di 500 righe in una transazione;
       dal profilo di R2 il tempo va in parser e AST (`ast_expr_free`, `bind_expr`, `lexer_tokenize`).
 - [ ] **R6. `readers_16`** (2,35M contro 2,54M op/s, 0,92×): 16 lettori per chiave, ognuno con la sua connessione.
