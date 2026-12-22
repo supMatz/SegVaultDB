@@ -250,7 +250,7 @@ void ast_expr_free(ASTExpr* e) {
     ast_expr_free(e->right);
     for (int i = 0; i < e->nargs; i++) ast_expr_free(e->args[i]);
     free(e->args);
-    free(e);
+    if (!e->slab) free(e);
 }
 
 ASTExpr* ast_expr_clone(const ASTExpr* e) {
@@ -258,6 +258,7 @@ ASTExpr* ast_expr_clone(const ASTExpr* e) {
     ASTExpr* c = sv_malloc(sizeof(ASTExpr));
     if (!c) return NULL;
     *c = *e;
+    c->slab = false;
     if (e->type == EXPR_STRING) {
         c->str_val = e->str_val ? sv_strdup(e->str_val) : NULL;
         if (e->str_val && !c->str_val) { free(c); return NULL; }
@@ -1433,7 +1434,9 @@ static void parse_insert(ParserState* ps, ASTNode* n) {
             // la decina di livelli di precedenza delle espressioni (stesso nodo di parse_primary)
             TokenType t0 = peek(ps).type, t1 = ps->pos + 1 < ps->tokens->count ? ps->tokens->tokens[ps->pos + 1].type : TOK_EOF;
             bool lit = (t0 == TOK_INTEGER || t0 == TOK_FLOAT || t0 == TOK_STRING || t0 == TOK_NULL) && (t1 == TOK_COMMA || t1 == TOK_RPAREN);
-            ASTExpr* v = lit ? parse_primary(ps) : parse_expr(ps);
+            ASTExpr* v;
+            if (lit) { g_expr_slab = &n->insert_stmt.slab; v = parse_primary(ps); g_expr_slab = NULL; }
+            else v = parse_expr(ps);
             if (!v) { ok = false; break; }
             n->insert_stmt.values[total + count++] = v;
         } while (match(ps, TOK_COMMA));
@@ -2802,6 +2805,7 @@ void free_node(ASTNode* n) {
             for (int j = 0; j < n->insert_stmt.num_rows * n->insert_stmt.num_values; j++)
                 ast_expr_free(n->insert_stmt.values[j]);
             free(n->insert_stmt.values);
+            for (ExprSlab* s = n->insert_stmt.slab; s; ) { ExprSlab* nx = s->next; free(s); s = nx; }
             free_node(n->insert_stmt.select);
             for (int j = 0; j < n->insert_stmt.num_dup; j++) ast_expr_free(n->insert_stmt.dup_exprs[j]);
             free(n->insert_stmt.dup_exprs);

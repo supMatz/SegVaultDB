@@ -588,6 +588,8 @@ static bool frac_secs_ok(const char* p) {
 static bool narrow_int_bounds(const Column* c, long long* lo, long long* hi) {
     static const struct { const char* name; long long lo, hi, uhi; } T[] = {
         { "tinyint", -128, 127, 255 }, { "smallint", -32768, 32767, 65535 }, { "mediumint", -8388608, 8388607, 16777215 } };
+    int c0 = tolower((unsigned char)c->sqltype[0]);   // per riga e colonna INT nei bulk load (R5): "int" esce subito
+    if (c0 != 't' && c0 != 's' && c0 != 'm') return false;
     for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
         size_t l = strlen(T[i].name);
         if (strncasecmp(c->sqltype, T[i].name, l) || isalnum((unsigned char)c->sqltype[l])) continue;
@@ -1809,7 +1811,15 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
     for (int k = 0; k < nk && !fail; k++) {
         MemIndex* ix = mi_get_cols(ctx, db->name, ts, keys[k].cols, keys[k].n);
         if (!ix) return "Out of memory (key index)";
-        StrMap batch = {0};
+        // chiavi del lotto nell'arena e mappa già grande quanto il lotto: prima una strdup per riga e 5 crescite (R5)
+        StrMap batch = { .borrowed = true };
+        Arena bk = {0};
+        if (nrows > 1) {
+            size_t cap = 64;
+            while (cap * 7 <= (size_t)nrows * 10) cap *= 2;
+            batch.s = sv_calloc(cap, sizeof(SMSlot));
+            if (batch.s) batch.cap = cap; else fail = "Out of memory";
+        }
         for (int r = 0; r < nrows && !fail; r++) {
             if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (controlli: niente scritto)
             char key[KEY_BUF];
@@ -1819,7 +1829,12 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
             }
             const RidList* l = mi_lookup(ix, key);
             // una riga sola (INSERT di una riga, LOAD DATA): nessun doppione nel lotto, niente mappa (era il 7% di MO1)
-            SMSlot* sl = nrows > 1 ? sm_slot(&batch, key, true) : &(SMSlot){ NULL, -1 };
+            SMSlot* sl = nrows > 1 ? sm_slot(&batch, key, false) : &(SMSlot){ NULL, -1 };
+            if (!sl && nrows > 1) {
+                size_t kl = strlen(key) + 1;
+                char* kc = arena_alloc(&bk, kl);
+                sl = kc ? sm_slot(&batch, memcpy(kc, key, kl), true) : NULL;
+            }
             if (!sl) { fail = "Out of memory"; break; }
             if ((l && l->n > 0) || sl->val >= 0) {
                 dup_message(ts, &keys[k], key, msg, mn);
@@ -1830,6 +1845,7 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
             sl->val = r;
         }
         sm_free(&batch);
+        arena_free(&bk);
     }
     for (int fi = 0; g_fk_checks && fi < ts->num_constraints && !fail; fi++) {   // FOREIGN_KEY_CHECKS = 0: niente
         const Constraint* f = &ts->constraints[fi];

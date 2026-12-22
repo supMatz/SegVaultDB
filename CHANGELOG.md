@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- INSERT con molte righe in VALUES: i letterali vengono allocati a blocchi insieme al comando invece che uno per
+  volta, e il controllo dei duplicati nel lotto non ricostruisce più la sua tabella mentre cresce. Blocchi di 500
+  righe in una transazione: da 711k a 830k righe al secondo.
 - ROLLBACK non scrive più il log: i suoi record di annullamento restano nel buffer, perché dopo un crash il recupero
   annulla comunque la transazione; l'annullamento legge il buffer senza copiarlo. BEGIN, INSERT di 10 righe e
   ROLLBACK: da 41,8k a 63,3k cicli al secondo.

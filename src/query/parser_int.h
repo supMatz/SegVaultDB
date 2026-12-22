@@ -97,6 +97,7 @@ int  parse_key_list(ParserState* ps, char names[][SV_MAX_NAME_LEN], int max);   
 void parse_index_opts(ParserState* ps, bool* invisible);       // parse_ddl.c: USING, COMMENT, [IN]VISIBLE
 bool next_is(ParserState* ps, int ahead, TokenType tt);
 ASTExpr* new_expr(ExprType type);
+extern _Thread_local ExprSlab** g_expr_slab;   // non NULL: new_expr prende i nodi da questi blocchi
 ASTExpr* new_binary(OpType op, ASTExpr* l, ASTExpr* r);
 bool names_push(ParserState* ps, char (**arr)[SV_MAX_NAME_LEN], int* n, int* cap, const char* text);
 bool ident_is(ParserState* ps, const char* word);

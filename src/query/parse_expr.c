@@ -5,7 +5,23 @@ SCOPO: espressioni: operatori con le loro precedenze, funzioni, forme speciali (
 #include "parser_int.h"
 
 // ── espressioni ──
+_Thread_local ExprSlab** g_expr_slab;
+
 ASTExpr* new_expr(ExprType type) {
+    if (g_expr_slab) {
+        ExprSlab* s = *g_expr_slab;
+        if (!s || s->used == s->cap) {
+            int cap = s ? (s->cap < 256 ? s->cap * 2 : 256) : 8;   // cresce: un INSERT di una riga non paga 200 KB
+            ExprSlab* b = sv_calloc(1, sizeof(ExprSlab) + sizeof(ASTExpr) * (size_t)cap);
+            if (!b) return NULL;
+            b->next = s; b->cap = cap;
+            *g_expr_slab = s = b;
+        }
+        ASTExpr* e = &s->e[s->used++];
+        e->type = type;
+        e->slab = true;
+        return e;
+    }
     ASTExpr* e = sv_calloc(1, sizeof(ASTExpr));
     if (e) e->type = type;
     return e;

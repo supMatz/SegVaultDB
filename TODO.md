@@ -99,8 +99,14 @@ Richiesta dell'utente (2026-12-22): migliorare gli scenari di `make bench` dove 
       la transazione). L'annullamento legge il buffer in prestito invece di copiarlo tutto in `tail` (con il buffer
       che cresceva verso 1 MiB la copia costava più della write). 41,8k -> 63,3k rollback/s (0,71× contro 89,8k);
       il resto è sparso (parser 15%, `mi_on_insert` 13%, lock di riga 7%): il parser si accorcia con R5.
-- [ ] **R5. `bulk_load`** (698k contro 1,23M righe/s, 0,57×): INSERT a blocchi di 500 righe in una transazione;
+- [x] **R5. `bulk_load`** (698k contro 1,23M righe/s, 0,57×): INSERT a blocchi di 500 righe in una transazione;
       dal profilo di R2 il tempo va in parser e AST (`ast_expr_free`, `bind_expr`, `lexer_tokenize`).
+      Fatto: i letterali di VALUES vengono da blocchi del nodo INSERT (una calloc per blocco invece che per valore,
+      liberati insieme al nodo); la mappa dei duplicati del lotto in `validate_inserts` nasce già della misura giusta
+      con le chiavi in un'arena; `narrow_int_bounds` esce subito per `INT`. 711k -> 830k righe/s (0,66× contro
+      1,25M, A/B sulla stessa macchina). Restano: il memset di 784 byte per letterale (~4%), `tuple_key` calcolata
+      tre volte per riga (`validate_inserts`, `mi_add_tuple`, `ij_note`, ~6%), il lexer (per token, non si toglie)
+      e il checkpoint dentro la transazione (I/O).
 - [ ] **R6. `readers_16`** (2,35M contro 2,54M op/s, 0,92×): 16 lettori per chiave, ognuno con la sua connessione.
 - [ ] **R7. `cold_lookup`** (67k contro 88k/s, 0,76×): prima ricerca per chiave dopo aver riaperto il database.
 

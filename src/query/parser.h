@@ -114,6 +114,7 @@ typedef struct ASTExpr {
     char     alias[SV_MAX_ALIAS_LEN];       // SELECT ... AS alias
     bool     alias_auto;      // alias = nome della colonna come MySQL (testo scritto), non scritto con AS: ORDER BY /
                               // GROUP BY / HAVING non lo usano per risolvere i nomi
+    bool     slab;            // letterale di VALUES dentro un ExprSlab del nodo INSERT: ast_expr_free non lo libera
     // risoluzione fatta dall'executor prima di eseguire (EXPR_COLUMN):
     //   > 0  BOUND_MAKE(sorgente, colonna)      < 0  alias della SELECT numero -(bound + 1)
     int      bound;
@@ -126,6 +127,9 @@ typedef struct ASTExpr {
     int      param;           // > 0: segnaposto '?' numero param (1 = il primo nel testo) di un prepared
                               // statement; il nodo è un letterale (EXPR_NULL finché non riceve un valore)
 } ASTExpr;
+
+// blocchi dei letterali di VALUES (R5): una calloc ogni tanti valori invece di una a valore, liberati con il nodo
+typedef struct ExprSlab { struct ExprSlab* next; int used, cap; ASTExpr e[]; } ExprSlab;
 
 // libera un'espressione e tutti i suoi figli
 void ast_expr_free(ASTExpr* e);
@@ -327,6 +331,7 @@ typedef struct ASTNode {
             ASTExpr**  dup_exprs;
             int        num_dup, cap_dup;
             char       row_alias[SV_MAX_NAME_LEN];  // VALUES (...) AS nuovo: nuovo.col = il valore proposto
+            ExprSlab*  slab;           // dove stanno i letterali di values
         } insert_stmt;
         // P4.6: LOAD DATA [LOCAL] INFILE 'file' [REPLACE | IGNORE] INTO TABLE t [FIELDS ...] [LINES ...]
         //        [IGNORE n LINES] [(colonne)] [SET colonna = espressione, ...]

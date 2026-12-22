@@ -1704,6 +1704,21 @@ int main(void) {
     t("SELECT COUNT(*) FROM rbig", "0");
     t("INSERT INTO rbig VALUES (1, 'a')", "OK:1");
     t("SELECT s FROM rbig", "a");
+    // INSERT a più righe (R5): mappa dei duplicati del lotto presa grande e letterali in blocchi; il duplicato in fondo a
+    // 1500 righe e uno su un UNIQUE fanno fallire tutto il lotto
+    t("CREATE TABLE blk (id INT PRIMARY KEY, u VARCHAR(10) UNIQUE, n TINYINT)", "OK:0");
+    {
+        static char q[64000];
+        for (int dup = 0; dup < 3; dup++) {
+            int o = snprintf(q, sizeof q, "INSERT INTO blk VALUES ");
+            for (int i = 0; i < 1500; i++)
+                o += snprintf(q + o, sizeof q - (size_t)o, "%s(%d, 'u%d', %d)", i ? ", " : "",
+                              dup == 0 && i == 1499 ? 0 : i, dup == 1 && i == 1499 ? 3 : i, i % 100);
+            t(q, dup == 0 ? "ERR:Duplicate entry '0'" : dup == 1 ? "ERR:Duplicate entry 'u3'" : "OK:1500");
+        }
+    }
+    t("SELECT COUNT(*), SUM(id), MAX(u), SUM(n) FROM blk", "1500|1124250|u999|74250");
+    t("INSERT INTO blk VALUES (2000, 'z', 128)", "ERR:Value 128 is out of range for column 'n' (tinyint)");
     // DISTINCT + ORDER BY: solo colonne restituite (posizione, alias, stessa colonna o espressione)
     t("SELECT DISTINCT v FROM c ORDER BY v", "30;50;100");
     t("SELECT DISTINCT v AS w FROM c ORDER BY w DESC", "100;50;30");
