@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- `bench/footprint.py` misura l'avvio del server fino a `/api/v1/readyz` (non solo la porta MySQL) e, se c'è un
+  display, la GUI fino al primo fotogramma a freddo e a caldo e la sua RSS a riposo. Con `--max-start-ms N`
+  esce con errore se l'avvio supera N ms: la CI lo usa con 500 (oggi 5 ms a freddo, 3 ms a caldo).
 - Designer UML: le relazioni partono dalla riga della colonna FK e arrivano alla riga della colonna riferita
   con tratti orizzontali e verticali, invece di una linea dritta tra i centri delle classi. Il nome del vincolo
   sta a metà linea, la molteplicità del lato figlia è `0..*` (o `0..1` per l'1:1) e una relazione

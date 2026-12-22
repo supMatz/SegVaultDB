@@ -50,8 +50,8 @@ jobs:
       - name: VS Code extension against a real server (EC2)
         run: make test-vscode
 
-      - name: Server memory at rest under 8 MB (M2)
-        run: python3 -I bench/footprint.py --mariadb /nonexistent --php '' --runs 3 --max-rss-mb 8
+      - name: Server memory at rest under 8 MB (M2) and start until /readyz under 500 ms (R3)
+        run: python3 -I bench/footprint.py --mariadb /nonexistent --php '' --runs 3 --no-gui --max-rss-mb 8 --max-start-ms 500
 
       - name: Engine tests under AddressSanitizer + UBSan
         run: make test-asan

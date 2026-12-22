@@ -15,10 +15,12 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 | Pacchetto Windows (zip) | 3,50 MB (2026-12-22) | 3,6 MB | `make windows dist check-sizes` |
 | `segvault-server` (Linux, strip) | 2,61 MB (2026-12-22) | 2,7 MB | `make check-sizes` |
 | `segvault` GUI (Linux, strip) | 4,45 MB (2026-12-22, era 4,54) | 4,5 MB | `make check-sizes` |
-| Server a riposo (RSS) | 5,1 MB (2026-12-19) | 8 MB (CI) | `bench/footprint.py` |
-| GUI alla schermata iniziale (RSS) | 15,6 MB (2026-12-18) | 20 MB | `smaps_rollup` dopo 7 s |
-| Ricerca per chiave, 8 conn. | 181 k q/s, 1,6× MariaDB (2026-12-18) | ≥ MariaDB | `make bench-wire` |
-| 4 scrittori sulla stessa tabella | 300 k op/s, 2,2× uno (2026-12-18) | ≥ 2× uno | `make bench` (`writers_4`) |
+| Server a riposo (RSS) | 5,2 MB (2026-12-22) | 8 MB (CI) | `bench/footprint.py` |
+| Avvio del server fino a `/readyz` | 5 ms a freddo, 3 ms a caldo (2026-12-22) | 500 ms (CI) | `bench/footprint.py --max-start-ms` |
+| GUI fino al primo fotogramma | 320 ms a freddo, 220 ms a caldo (2026-12-22) | 1 s | `bench/footprint.py` (con un display) |
+| GUI alla schermata iniziale (RSS) | 17,0 MB (2026-12-22) | 20 MB | `bench/footprint.py` (VmRSS dopo 7 s) |
+| Ricerca per chiave, 8 conn. | 178 k q/s (2026-12-22; 1,6× MariaDB il 2026-12-18) | ≥ MariaDB | `make bench-wire` |
+| 4 scrittori sulla stessa tabella | 266 k op/s, 2,1× uno (2026-12-22) | ≥ 2× uno | `make bench` (`writers_4`) |
 | Copertura delle righe (suite intera) | 86,9 % (51211/58923 righe, 2026-12-22) | ≥ 86,4 % totale, nessun file giù di 5 punti | `make coverage` (T1) |
 
 ## 1. Ottimizzazione del peso
@@ -71,8 +73,12 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 ## 3. Prestazioni
 
-- [ ] **R1. Rimisurare la tabella in alto** con `make bench`, `make bench-wire`, `bench/footprint.py` e la RSS della
-      GUI; confrontare con `bench/baseline*.json` (`bench/compare.py`).
+- [x] **R1. Rimisurare la tabella in alto** (2026-12-22, SegVault 2.1.1 contro SQLite 3.55.0): `make bench` tutto
+      entro la soglia di `bench/baseline.json`; `make bench-wire` point_32 232k q/s; tabella aggiornata. Da sapere:
+      con `BENCH_DIR` su tmpfs fsync non costa nulla e SQLite guadagna molto più di SegVault (9 scenari "lenti"
+      falsi): il confronto con la baseline va fatto su disco, nella cartella predefinita `build-bench/`.
+      Sotto SQLite restano: `rollback` 0,50×, `bulk_load` 0,57×, `cold_lookup` 0,76×, `range_scan` 0,84×,
+      `readers_16` 0,92× (vedi R4-R7).
 - [x] **R2. Profilo dei benchmark**: build con `-pg` (perf e valgrind non ci sono), le tre funzioni più care di
       `bench_suite` e del filo; correggere ciò che si può senza cambiare il formato su disco.
       Fatto: hash join su "colonna = espressione" (842 -> <1 ms), `one_line` fuori da `conn_mx` (point_32
@@ -80,8 +86,18 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
       9,9%, `bind_expr` 7,6%: serve un'arena per l'AST), `readers_16` frenato dal lock sulle letture
       (architettura), `lexer_tokenize` e `sv_strlcpy` (26M chiamate da `ident_is`/`match`). Il 10% di
       `topg_compact` nel filo era gprof che attribuiva male la scansione di `COUNT(*)`.
-- [ ] **R3. Tempo di avvio**: server fino a `/readyz` e GUI fino alla prima finestra, a freddo e a caldo; soglia
+- [x] **R3. Tempo di avvio** (2026-12-22): `bench/footprint.py` aspetta `/api/v1/readyz` 200 (non solo la porta
+      MySQL) e misura la GUI fino al primo fotogramma (comando `shot` di `SEGVAULT_UI_SCRIPT`), a freddo e a caldo,
+      più la RSS a riposo senza script. `--max-start-ms 500` in CI fa fallire se il server ci mette di più; soglie
       nella tabella.
+
+Richiesta dell'utente (2026-12-22): migliorare gli scenari di `make bench` dove SegVault è sotto SQLite.
+
+- [ ] **R4. `rollback`** (41,8k contro 82,9k rollback/s, 0,50×): BEGIN, 10 INSERT, ROLLBACK sul database caricato.
+- [ ] **R5. `bulk_load`** (698k contro 1,23M righe/s, 0,57×): INSERT a blocchi di 500 righe in una transazione;
+      dal profilo di R2 il tempo va in parser e AST (`ast_expr_free`, `bind_expr`, `lexer_tokenize`).
+- [ ] **R6. `readers_16`** (2,35M contro 2,54M op/s, 0,92×): 16 lettori per chiave, ognuno con la sua connessione.
+- [ ] **R7. `cold_lookup`** (67k contro 88k/s, 0,76×): prima ricerca per chiave dopo aver riaperto il database.
 
 ## 4. Designer dello schema (`src/widgets/schema_view.c`, `sm_auto_layout`)
 

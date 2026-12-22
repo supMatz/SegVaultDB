@@ -3,11 +3,13 @@
 
 Uso:  python3 -I bench/footprint.py [--mariadb build-bench/mariadb] [--mariadb-libs build-bench/mariadb-shim]
                                      [--php /usr/bin/php-cgi] [--runs 5] [--json] [--max-rss-mb 8]
+                                     [--max-start-ms 500] [--no-gui]
 
 Misura, per ognuno, la mediana di --runs esecuzioni:
   - prima messa in servizio: cartella dati vuota -> server pronto (SegVault crea i file da sé; MariaDB:
     mariadb-install-db + primo avvio)
-  - avvio con dati esistenti: processo lanciato -> handshake MySQL letto (SegVault: anche HTTP 200)
+  - avvio con dati esistenti: processo lanciato -> handshake MySQL letto (SegVault: anche /api/v1/readyz 200)
+  - GUI (se c'è un display e ./segvault): lancio -> primo fotogramma, a freddo (cartella vuota) e a caldo, e RSS
   - arresto: SIGTERM -> processo uscito
   - memoria a riposo (RSS) 2 s dopo l'avvio; con PHP, a parte la RSS dei processi php-cgi
   - disco: cartella dati appena creata, eseguibili
@@ -123,7 +125,7 @@ class SegVault:
             args += ["--php", self.php, "--php-version", f"8.1={www}/../php81/php-cgi", "--php-workers", "4"]
         t0 = time.perf_counter()
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        wait(lambda: mysql_ready(self.my) and http_ok(self.http, "/api/v1/") in (200, 401, 404))
+        wait(lambda: mysql_ready(self.my) and http_ok(self.http, "/api/v1/readyz") == 200)   # R3: pronto davvero
         return time.perf_counter() - t0
 
     def provision(self, data):
@@ -172,6 +174,60 @@ def measure(srv, runs, work, www):
     return {k: statistics.median(v) for k, v in res.items()}
 
 
+def gui_env(work, **extra):
+    home = os.path.join(work, "home")                    # mai la configurazione vera di chi lancia la misura
+    return dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"), SEGVAULT_NO_UPDATE_CHECK="1", **extra)
+
+
+def gui_rss(exe, data, work):
+    """RSS della GUI alla schermata iniziale dopo 7 s, senza script: lo screenshot gonfia l'heap (~35 contro ~17 MB)."""
+    proc = subprocess.Popen([exe, data], env=gui_env(work), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(7.0)
+        return rss_kb(proc.pid) if proc.poll() is None else 0
+    finally:
+        stop(proc)
+
+
+def gui_start(exe, data, work):
+    """R3: lancio della GUI -> primo fotogramma disegnato (comando shot di SEGVAULT_UI_SCRIPT), in secondi."""
+    ctl = tempfile.mkdtemp(dir=work)
+    env = gui_env(work, SEGVAULT_UI_SCRIPT=ctl)
+    with open(os.path.join(ctl, "cmd"), "w") as f:
+        f.write(f"shot {ctl}/f.png\n")                  # shortcut: include la codifica del PNG (~ms), per ora trascurabile
+    done = os.path.join(ctl, "done")
+    t0 = time.perf_counter()
+    proc = subprocess.Popen([exe, data], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait(lambda: os.path.exists(done) or proc.poll() is not None)
+        took = time.perf_counter() - t0
+        with open(done) as f:
+            if not f.read().startswith("ok"):
+                raise RuntimeError("GUI script failed")
+        os.unlink(done)
+        with open(os.path.join(ctl, "cmd"), "w") as f:
+            f.write("quit\n")
+        proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return took
+
+
+def measure_gui(runs, work):
+    exe = os.path.join(ROOT, "segvault")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) or not os.access(exe, os.X_OK):
+        return None
+    res = {"cold_s": [], "warm_s": [], "rss_kb": []}
+    for i in range(runs):
+        data = os.path.join(work, f"gui-{i}")
+        res["cold_s"].append(gui_start(exe, data, work))
+        res["warm_s"].append(gui_start(exe, data, work))
+        res["rss_kb"].append(gui_rss(exe, data, work))
+    return {k: statistics.median(v) for k, v in res.items()}
+
+
 def measure_php(sv, runs, work, www):
     res = {"rss_kb": [], "php_rss_kb": [], "first_php_ms": [], "next_php_ms": [], "other_version_first_ms": []}
     for i in range(runs):
@@ -196,6 +252,8 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--max-rss-mb", type=float, help="exit 1 if the server's RSS at rest is over this (M2, CI budget)")
+    ap.add_argument("--max-start-ms", type=float, help="exit 1 if the server's start (cold or warm) until /readyz is over this (R3)")
+    ap.add_argument("--no-gui", action="store_true", help="skip the GUI start measurement")
     a = ap.parse_args()
     os.makedirs(os.path.join(ROOT, "build-bench"), exist_ok=True)
     work = tempfile.mkdtemp(prefix="svfoot", dir=os.path.join(ROOT, "build-bench"))
@@ -215,6 +273,9 @@ def main():
             out["mariadb"] = measure(MariaDB(a.mariadb, a.mariadb_libs), a.runs, work, None)
         if a.php:
             out["segvault_php"] = measure_php(SegVault(a.php), a.runs, work, www)
+        gui = None if a.no_gui else measure_gui(a.runs, work)
+        if gui:
+            out["gui"] = gui
         out["binary_kb"] = {"segvault-server": os.path.getsize(os.path.join(ROOT, "segvault-server")) // 1024}
         if shutil.which("strip"):                         # senza simboli di debug (come i pacchetti di rilascio)
             st = os.path.join(work, "sv-stripped")
@@ -224,12 +285,17 @@ def main():
         if os.path.exists(f"{a.mariadb}/bin/mariadbd"):
             out["binary_kb"]["mariadbd"] = os.path.getsize(f"{a.mariadb}/bin/mariadbd") // 1024
             out["binary_kb"]["mariadb_install_dir"] = du_kb(a.mariadb)
-        if a.max_rss_mb is not None:
-            mb = out["segvault"]["rss_kb"] / 1024
-            print(f"segvault-server RSS at rest: {mb:.1f} MB (budget {a.max_rss_mb:.1f} MB)")
-            if mb > a.max_rss_mb:
-                sys.exit(1)
-            return
+        if a.max_rss_mb is not None or a.max_start_ms is not None:
+            over = False
+            if a.max_rss_mb is not None:
+                mb = out["segvault"]["rss_kb"] / 1024
+                print(f"segvault-server RSS at rest: {mb:.1f} MB (budget {a.max_rss_mb:.1f} MB)")
+                over |= mb > a.max_rss_mb
+            if a.max_start_ms is not None:
+                cold, warm = out["segvault"]["provision_s"] * 1e3, out["segvault"]["start_s"] * 1e3
+                print(f"segvault-server start until /readyz: cold {cold:.1f} ms, warm {warm:.1f} ms (budget {a.max_start_ms:.0f} ms)")
+                over |= max(cold, warm) > a.max_start_ms
+            return 1 if over else 0
         if a.json:
             print(json.dumps(out, indent=1))
             return
@@ -242,6 +308,9 @@ def main():
             sv = out["segvault"][k] * f
             mv = f"{m[k] * f:.1f} {unit}" if m else "-"
             print(f"{label:34}{sv:>11.1f} {unit}{mv:>16}")
+        if gui:
+            print(f"\nGUI (./segvault) until the first frame: cold {gui['cold_s'] * 1e3:.0f} ms, warm {gui['warm_s'] * 1e3:.0f} ms, "
+                  f"RSS at rest {gui['rss_kb'] / 1024:.1f} MB")
         if "segvault_php" in out:
             p = out["segvault_php"]
             print(f"\nSegVault + PHP ({a.php}, 4 workers): server {p['rss_kb'] / 1024:.1f} MB, php-cgi processes {p['php_rss_kb'] / 1024:.1f} MB")
