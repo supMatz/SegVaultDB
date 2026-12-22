@@ -824,7 +824,8 @@ extern _Thread_local bool g_mysql_mode;
 typedef SortKey OVal;
 // sarena: i testi delle righe stanno tutti in sa (righe del risultato di una SELECT, orows_set): niente free per
 // valore. Chi sposta righe in un altro ORows ne copia i testi (rows_append)
-typedef struct { OVal* v; int nrows, ncols, cap; Arena sa; bool sarena; } ORows;
+// sref: i testi delle colonne di una SELECT su una tabella restano quelli delle righe lette (vivono fino a plan_free)
+typedef struct { OVal* v; int nrows, ncols, cap; Arena sa; bool sarena, sref; } ORows;
 typedef struct {
     ASTExpr* e;
     bool     owned;          // creata per espandere *
@@ -933,6 +934,7 @@ static inline bool int_signed_order(const Column* c) {
 void need_minus(uint8_t* need, int s, const struct ASTExpr* e);
 static inline OVal* orow(const ORows* r, int i) { return r->v + (size_t)i * (size_t)(r->ncols > 0 ? r->ncols : 1); }
 void orows_free(ORows* r);
+void orows_put(ORows* r, SortKey* k, const EvalVal* v, bool ref);   // ref: il testo non si copia (sref)
 void orows_set(ORows* r, SortKey* k, const EvalVal* v);   // nell'arena di r se sarena, altrimenti key_set
 bool plan_add_window(SelectPlan* p, ASTExpr* w);
 void plan_free(SelectPlan* p);

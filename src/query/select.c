@@ -279,13 +279,15 @@ OVal* orows_add(ORows* r) {
 
 // key_set per una riga di r: il testo nell'arena di r se r usa l'arena (una malloc e una free in meno per valore:
 // un intervallo di 1 000 righe passava un terzo del tempo in malloc / free)
-void orows_set(ORows* r, SortKey* k, const EvalVal* v) {
+void orows_set(ORows* r, SortKey* k, const EvalVal* v) { orows_put(r, k, v, false); }
+void orows_put(ORows* r, SortKey* k, const EvalVal* v, bool ref) {
     if (!r->sarena) { key_set(k, v); return; }
     k->null = v->null; k->is_num = v->is_num; k->is_int = v->is_int; k->inum = v->inum; k->num = v->num; k->ci = v->ci && !v->is_num;
     k->is_dec = !v->null && v->is_dec;
     k->is_unsigned = !v->null && v->is_unsigned;
     k->str = NULL;
     if (v->null || (v->is_num && !v->str)) return;
+    if (ref && v->str && (v->str < v->buf || v->str > v->buf + EV_STR_MAX)) { k->str = (char*)v->str; return; }   // non il buf locale
     const char* t = ev_s(v);
     size_t n = strlen(t) + 1;
     char* d = arena_alloc(&r->sa, n);
@@ -2436,7 +2438,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                 EvalVal v;
                 if (j < MAX_OUT_KEYS && out_key[j] >= 0) ev_from_oval(&v, &st.keys[(size_t)k * (size_t)nkeys + (size_t)out_key[j]]);
                 else eval_expr(p->out[j].e, &ec, &v);
-                orows_set(res, &row[j], &v);
+                orows_put(res, &row[j], &v, res->sref && p->out[j].e && p->out[j].e->type == EXPR_COLUMN && !p->out[j].e->outer && p->out[j].e->bound > 0 && !p->out[j].e->rt_const);
             }
             if (p->sort_keys_out)
                 for (int kk = 0; kk < nkeys; kk++) {
@@ -2971,6 +2973,7 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
         return cr ? cr : result_error_msg("Out of memory");
     }
     ORows rows = {0};
+    rows.sref = p->nsrc == 1 && !p->src[0].is_view && !p->compound && !p->next_arm && !p->grouped && !p->correlated && !p->nwins;   // (righe vive fino a plan_free)
     if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
         sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
         orows_free(&rows);

@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- SELECT su intervalli più veloci (B8): in una SELECT semplice su una sola tabella i testi delle colonne non si copiano una seconda volta; range_scan da circa 7,1–7,9 a 8,1 milioni di righe/s.
 - Prima ricerca dopo l'avvio più veloce (B6): all'apertura entra in cache la radice di ogni indice su disco (al massimo 64); cold_lookup da circa 90,6 K a 95–99 K ricerche/s (SQLite 89–95 K), cold_start invariato.
 - Letture (B5): la struttura dei lock di uno statement (22 KB) viene da uno slot del thread invece di un malloc a ogni statement; readers_16 invariato entro il rumore (circa 2,5 milioni di letture/s).
 - Caricamenti in blocco (B3): la chiave di ogni indice si calcola una volta per riga inserita o aggiornata invece di due; bulk_load circa +1%.
