@@ -14,7 +14,7 @@ SCOPO: AS2, chat laterale dell'assistente: conversazione a più turni in un pann
 
 #define CHAT_TURNS 40        // domande e risposte tenute; oltre si scartano le più vecchie a coppie
 #define CHAT_HEAD  38
-#define CHAT_FOOT  56
+#define CHAT_FOOT  64
 #define CHAT_LABEL 18        // "Assistente" sopra la risposta
 
 struct ChatPanel {
@@ -344,6 +344,6 @@ void draw_chat(AppWindow* app) {
     platform_reset_clip(win);
     platform_fill_rect(win, (Rect){ c->r.x, c->list.y + c->list.h, c->r.w, 1 }, TH_BORDER);
     widget_draw((Widget*)c->input, win);
-    platform_draw_text_ex(win, tr("Enter to send"), -1, (Point){ c->r.x + 12, c->r.y + c->r.h - 14 },
+    platform_draw_text_ex(win, tr("Enter to send"), -1, (Point){ c->r.x + 12, c->r.y + c->r.h - 22 },
                           TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI);
 }
