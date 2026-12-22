@@ -2015,7 +2015,7 @@ int db_pill_text_w(AppWindow* app) {
 }
 
 int theme_pill_w(AppWindow* app) {
-    if (app->compact >= 2) return 44;   // solo campione + freccia
+    if (app->compact >= 2) return 52;   // solo campione + freccia, con aria tra i due
     const Theme* t = theme_get(theme_current());
     return platform_measure_text_ex(app->win, tr(t->name), -1, TH_FONT_UI, FONT_UI) + 58;
 }
@@ -2037,10 +2037,12 @@ void layout_toolbar(AppWindow* app) {
     int bh = 32, by = MENUBAR_H + (TOOLBAR_H - bh) / 2;
     Button* b[5];
     toolbar_buttons(app, b);
-    for (int level = g_settings.toolbar_style == TOOLBAR_ICONS ? 2 : 0; level <= 3; level++) {
+    for (int level = g_settings.toolbar_style == TOOLBAR_ICONS ? 2 : 0; level <= 4; level++) {
         app->compact = level;
         apply_toolbar_level(app, level);
-        int x = SV_MAX(app->side_w, 200) + 14;   // a sinistra c'è il logo
+        // a sinistra c'è il logo; all'ultimo livello senza la versione, e la barra parte subito dopo il nome
+        int x = level >= 4 ? 52 + platform_measure_text_ex(app->win, SV_NAME, -1, 16, FONT_UI_BOLD) + 20
+                           : SV_MAX(app->side_w, 200) + 14;
         // selettore di pagina: SQL / Designer / Learn
         for (int p = 0; p < PAGE_COUNT; p++) {
             const char* lbl = page_label(p, level);

@@ -2,6 +2,8 @@
 
 ## Non rilasciato
 
+- Barra degli strumenti: con la finestra stretta il selettore del tema lascia spazio tra il pallino e la freccetta, che prima si toccavano.
+- Barra degli strumenti: con la finestra stretta (sotto i 915 px circa) il selettore del tema e la pillola del database coprivano gli ultimi pulsanti («Fmt» e rollback); ora alla larghezza minima la barra parte subito dopo il nome e il badge della versione si nasconde.
 - Chat: più spazio sotto «Invio per mandare», che prima toccava quasi il bordo in fondo.
 - Eseguibili Linux più piccoli (O1): senza tabelle di unwind, che il codice non usa; GUI da 4,33 a 4,08 MiB, segvault-server da 2,49 a 2,31 MiB.
 - Chat: la larghezza scelta trascinando il bordo resta dopo il riavvio (`chat_width` in settings.ini, anche nelle Impostazioni → Assistente).

@@ -322,13 +322,15 @@ static void draw_toolbar(AppWindow* app) {
     ui_icon_logo(win, 30, (MENUBAR_H + TOOLBAR_H / 2), 26);
     int ty = ui_text_y(win, (Rect){0, MENUBAR_H, 0, TOOLBAR_H}, 16, FONT_UI_BOLD);
     int nw = platform_draw_text_ex(win, SV_NAME, -1, (Point){52, ty}, TH_TEXT, 16, FONT_UI_BOLD);
-    Rect vr = {52 + nw + 8, (MENUBAR_H + TOOLBAR_H / 2) - 9, 0, 18};
-    char ver[32];
-    snprintf(ver, sizeof(ver), "v%s", SV_VERSION_STR);
-    vr.w = platform_measure_text_ex(win, ver, -1, TH_FONT_SMALL, FONT_MONO) + 12;
-    platform_fill_rect_rounded(win, vr, TH_ELEVATED, 9);
-    platform_draw_text_ex(win, ver, -1, (Point){vr.x + 6, ui_text_y(win, vr, TH_FONT_SMALL, FONT_MONO)},
-                          TH_TEXT_DIM, TH_FONT_SMALL, FONT_MONO);
+    if (app->compact < 4) {   // con la finestra al minimo la versione lascia posto alla barra
+        Rect vr = {52 + nw + 8, (MENUBAR_H + TOOLBAR_H / 2) - 9, 0, 18};
+        char ver[32];
+        snprintf(ver, sizeof(ver), "v%s", SV_VERSION_STR);
+        vr.w = platform_measure_text_ex(win, ver, -1, TH_FONT_SMALL, FONT_MONO) + 12;
+        platform_fill_rect_rounded(win, vr, TH_ELEVATED, 9);
+        platform_draw_text_ex(win, ver, -1, (Point){vr.x + 6, ui_text_y(win, vr, TH_FONT_SMALL, FONT_MONO)},
+                              TH_TEXT_DIM, TH_FONT_SMALL, FONT_MONO);
+    }
 
     // selettore di pagina (segmenti)
     {
