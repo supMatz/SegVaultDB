@@ -101,7 +101,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     // (16 lettori: 1,2 milioni di letture al secondo invece di 2,5)
     LockSet* rls = NULL;
     if (ok) {
-        rls = sv_malloc(sizeof(LockSet));
+        rls = ls_take();
         if (rls) stmt_locks(parsed->statements[0], tokens, rls, idx);   // nomi non qualificati: il database della richiesta
         if (!rls) { ok = false; *refused = true; }
         // P1.17: tabelle in scrittura in transazioni aperte: la versione confermata dalle loro modifiche registrate,
@@ -205,7 +205,7 @@ static QueryResult* readonly_run(TokenList* tokens, ParseResult* parsed, const c
     }
     if (ry) ry_end();                                    // (prima di snapshot_clear: libera le versioni private)
     if (g_nsnaps) snapshot_clear();
-    free(rls);
+    if (rls) ls_give(rls);
     return r;
 }
 

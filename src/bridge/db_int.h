@@ -270,6 +270,9 @@ bool uq_lock_deleted(uint64_t after);
 uint64_t tx_now(void);
 void tx_end(bool committed);
 bool try_snapshot(const LockSet* ls);
+// B5: la LockSet di uno statement (22 KB) da uno slot del thread, sv_malloc solo se è già in uso (rientro)
+LockSet* ls_take(void);
+void ls_give(LockSet* ls);
 void trees_write(void);
 void trees_free_garbage(void);
 bool stmt_safe(const ASTNode* st, const TokenList* tokens);

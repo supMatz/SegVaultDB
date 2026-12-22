@@ -822,6 +822,18 @@ static bool ls_add_mdl(LockSet* ls, uint8_t mode) {
     return true;
 }
 
+static _Thread_local LockSet g_ls_slot;
+static _Thread_local bool g_ls_busy;
+LockSet* ls_take(void) {
+    if (g_ls_busy) return sv_malloc(sizeof(LockSet));
+    g_ls_busy = true;
+    return &g_ls_slot;
+}
+void ls_give(LockSet* ls) {
+    if (ls == &g_ls_slot) g_ls_busy = false;
+    else free(ls);
+}
+
 void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
     g_uq.on = false;
     ls->n = 0;

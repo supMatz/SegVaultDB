@@ -940,7 +940,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
     // Esegui il primo statement (multi-statement gestito da db_execute_multi), con i suoi lock
     QueryResult* result;
     if (parsed->count > 0) {
-        LockSet* ls = sv_malloc(sizeof(LockSet));
+        LockSet* ls = ls_take();
         if (!ls) result = result_error("Out of memory");
         else {
             // passo B: uno statement non sicuro aspetta le letture sospese. Senza letture che possono cedere si prende il
@@ -960,7 +960,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
             if (why == 3) snapshot_clear();
             if (snap) release_plain_read(ls, prior);
             release_if_autocommit();
-            free(ls);
+            ls_give(ls);
         }
         schema_maybe_changed(parsed->statements[0]);
     } else result = result_ok(0);
@@ -1003,7 +1003,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
     }
 
     QueryResult** results = SV_ALLOC_N(QueryResult*, parsed->count);
-    LockSet* ls = sv_malloc(sizeof(LockSet));
+    LockSet* ls = ls_take();
     for (int i = 0; i < parsed->count; i++) {
         // un RESTORE non riuscito ha lasciato il motore fermo: gli statement dopo non girano
         if (!g_db.initialized) { results[i] = result_error("Database not initialized"); continue; }
@@ -1028,7 +1028,7 @@ static QueryResult** db_execute_multi_impl(const char* sql, int* out_count) {
         if (results[i])
             results[i]->exec_time_ms = get_time_ms() - t_start;
     }
-    free(ls);
+    ls_give(ls);
     *out_count = parsed->count;
     ASTNode* last = parsed->statements[parsed->count - 1];
     stmt_tail(!g_db.exec_ctx.tx_id && !(last && last->type == NODE_ROLLBACK));   // (vedi db_execute_impl)
@@ -1844,7 +1844,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
     double t_start = get_time_ms();
     ASTNode* st = p->parsed->statements[0];
     QueryResult* result;
-    LockSet* ls = sv_malloc(sizeof(LockSet));
+    LockSet* ls = ls_take();
     bool live0 = atomic_load(&g_ry_live) > 0;
     if (!live0 || !stmt_safe(st, p->tokens)) stmt_gate();
     if (!ls) result = result_error("Out of memory");
@@ -1861,7 +1861,7 @@ QueryResult* db_prepared_exec(DbPrepared* p, const char* const* lits, int n) {
         if (why == 3) snapshot_clear();
         if (plain) release_plain_read(ls, prior);
         release_if_autocommit();
-        free(ls);
+        ls_give(ls);
     }
     // un pezzo dello statement rianalizzato dal testo dall'executor ha trovato un '?': si torna al testo
     if (result && !result->success && strstr(result->error, "placeholders work only in prepared statements")) {
