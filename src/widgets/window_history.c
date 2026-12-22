@@ -101,34 +101,40 @@ void history_load(AppWindow* app) {
 #define SAVED_FILE "saved_queries.sql"
 #define SAVED_MARK "-- @saved "
 
-static void saved_write(AppWindow* app) {
-    if (!app->data_dir[0]) return;
-    char path[1100], tmp[1110];
-    join_path(path, sizeof(path), app->data_dir, SAVED_FILE);
+static bool saved_write_path(AppWindow* app, const char* path) {
+    char tmp[1110];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     FILE* f = fopen(tmp, "wb" SV_FE);
-    if (!f) return;
+    if (!f) return false;
     fprintf(f, "-- SegVault saved queries (Query > Saved queries)\n");
     for (int i = 0; i < app->saved_count; i++) fprintf(f, SAVED_MARK "%s\n%s\n", app->saved[i].name, app->saved[i].sql);
-    sv_fclose_replace(f, tmp, path);                 // (remove + rename lasciava un istante senza file)
+    return sv_fclose_replace(f, tmp, path);           // (remove + rename lasciava un istante senza file)
 }
 
-void saved_load(AppWindow* app) {
+static void saved_write(AppWindow* app) {
+    if (!app->data_dir[0]) return;
     char path[1100];
     join_path(path, sizeof(path), app->data_dir, SAVED_FILE);
+    saved_write_path(app, path);
+}
+
+// legge un file "-- @saved nome" e unisce le voci: un nome uguale (maiuscole a parte) sostituisce
+// la query; -1 se il file non si legge, altrimenti quante voci sono entrate
+static int saved_merge_file(AppWindow* app, const char* path) {
     FILE* f = fopen(path, "rb" SV_FE);
-    if (!f) return;
+    if (!f) return -1;
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char* buf = size > 0 && size < (16 << 20) ? malloc((size_t)size + 1) : NULL;
+    char* buf = size >= 0 && size < (16 << 20) ? malloc((size_t)size + 1) : NULL;
     size_t n = buf ? fread(buf, 1, (size_t)size, f) : 0;
     fclose(f);
-    if (!buf) return;
+    if (!buf) return -1;
     buf[n] = '\0';
+    int merged = 0;
     size_t ml = strlen(SAVED_MARK);
     char* p = strstr(buf, SAVED_MARK);
-    while (p && app->saved_count < SAVED_MAX) {
+    while (p) {
         char* name = p + ml;
         char* body = strchr(name, '\n');
         if (!body) break;
@@ -136,13 +142,59 @@ void saved_load(AppWindow* app) {
         char* next = strstr(body, "\n" SAVED_MARK);
         char* end = next ? next : body + strlen(body);
         while (end > body && isspace((unsigned char)end[-1])) end--;
-        SavedQuery* q = &app->saved[app->saved_count];
-        snprintf(q->name, sizeof(q->name), "%.79s", name);
-        q->sql = malloc((size_t)(end - body) + 1);
-        if (q->sql) { memcpy(q->sql, body, (size_t)(end - body)); q->sql[end - body] = '\0'; app->saved_count++; }
+        size_t nl = strlen(name);
+        while (nl && (name[nl - 1] == '\r' || name[nl - 1] == ' ')) name[--nl] = '\0';
+        int idx = -1;
+        for (int i = 0; i < app->saved_count; i++) if (!strncasecmp(app->saved[i].name, name, sizeof(app->saved[i].name) - 1)) idx = i;
+        char* sql = nl && end > body ? malloc((size_t)(end - body) + 1) : NULL;
+        if (sql && (idx >= 0 || app->saved_count < SAVED_MAX)) {
+            memcpy(sql, body, (size_t)(end - body));
+            sql[end - body] = '\0';
+            if (idx < 0) { idx = app->saved_count++; snprintf(app->saved[idx].name, sizeof(app->saved[idx].name), "%.79s", name); }
+            else free(app->saved[idx].sql);
+            app->saved[idx].sql = sql;
+            merged++;
+        } else free(sql);
         p = next ? next + 1 : NULL;
     }
     free(buf);
+    return merged;
+}
+
+void saved_load(AppWindow* app) {
+    char path[1100];
+    join_path(path, sizeof(path), app->data_dir, SAVED_FILE);
+    saved_merge_file(app, path);
+}
+
+// AP5: le query salvate in un file da passare ad altri (stesso formato di saved_queries.sql)
+bool saved_export(AppWindow* app, const char* path) {
+    char msg[1200];
+    if (!app->saved_count) { set_status(app, STATUS_INFO, "No saved queries to export: Query \xe2\x80\xba Save query\xe2\x80\xa6 first", ""); return false; }
+    if (!saved_write_path(app, path)) {
+        snprintf(msg, sizeof(msg), tr("Cannot write %s: %s"), path, strerror(errno));
+        set_status(app, STATUS_ERROR, msg, "");
+        return false;
+    }
+    snprintf(msg, sizeof(msg), tr("%d saved queries exported to %.900s"), app->saved_count, path);
+    set_status(app, STATUS_OK, msg, "");
+    return true;
+}
+
+bool saved_import(AppWindow* app, const char* path) {
+    char msg[1200];
+    int n = saved_merge_file(app, path);
+    if (n < 0) {
+        snprintf(msg, sizeof(msg), tr("Cannot read %s: %s"), path, strerror(errno));
+        set_status(app, STATUS_ERROR, msg, "");
+        return false;
+    }
+    if (n == 0) { set_status(app, STATUS_ERROR, "No saved queries in the file (lines '-- @saved name' before each query)", path); return false; }
+    saved_write(app);
+    saved_show(app);
+    snprintf(msg, sizeof(msg), tr("%d saved queries imported (same names replaced)"), n);
+    set_status(app, STATUS_OK, msg, "");
+    return true;
 }
 
 static QueryResult* make_grid(const char* const* cols, const char* const* types, int ncols, int nrows);

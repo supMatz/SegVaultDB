@@ -27,7 +27,8 @@ int main(int argc, char** argv) {
     bool verbose = argc > 1 && !strcmp(argv[1], "-v");
     test_enter_tmpdir();                                  // cartella privata (CR-M9); gli esempi dal sorgente
     const char* files[] = { "examples/01_universita.sql", "examples/02_query_bd1.sql", "examples/03_vincoli.sql",
-                            "examples/04_bd2_ottimizzazione.sql", "examples/05_bd2_transazioni_trigger.sql" };
+                            "examples/04_bd2_ottimizzazione.sql", "examples/05_bd2_transazioni_trigger.sql", "examples/06_negozio.sql",
+                            "examples/07_noleggio.sql" };
     if (system("rm -rf sv_examples_test && mkdir -p sv_examples_test") != 0) return 1;
     if (!db_init("sv_examples_test")) { printf("FAIL: db_init\n"); return 1; }
     int total = 0, failed = 0;

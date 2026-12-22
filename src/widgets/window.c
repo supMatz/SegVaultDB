@@ -1,6 +1,7 @@
 #include "../app/i18n.h"
 #include "window_int.h"
 #include "../app/devtools.h"
+#include "../app/sample_db.h"
 
 void refresh_tree(AppWindow* app);
 Cell* grid_cell(AppWindow* app);
@@ -597,7 +598,7 @@ typedef enum {
     CTX_SORT_ASC, CTX_SORT_DESC, CTX_SORT_CLEAR, CTX_FIT_COL, CTX_COPY_ALL, CTX_EXPORT,
     CTX_FILTER_VALUE, CTX_FILTER_ROWS, CTX_FILTER_CLEAR,
     CTX_EDIT_CELL, CTX_SET_NULL, CTX_ADD_ROW, CTX_SAVE_ROW, CTX_DISCARD_ROW, CTX_DELETE_ROW,
-    CTX_FK_PARENT, CTX_FK_CHILDREN, CTX_SAVE_QUERY, CTX_SAVED_LIST, CTX_TBL_CHECK, CTX_TBL_ANALYZE, CTX_TBL_OPTIMIZE,
+    CTX_FK_PARENT, CTX_FK_CHILDREN, CTX_SAVE_QUERY, CTX_SAVED_LIST, CTX_SAVED_EXPORT, CTX_SAVED_IMPORT, CTX_TBL_CHECK, CTX_TBL_ANALYZE, CTX_TBL_OPTIMIZE,
     // editor
     CTX_CUT, CTX_COPY, CTX_PASTE, CTX_SELECT_ALL, CTX_RUN, CTX_RUN_STMT, CTX_FORMAT, CTX_COMMENT,
     // File
@@ -620,6 +621,7 @@ typedef enum {
     CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
     // Settings / Help
     CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_UPDATE, CTX_ABOUT,
+    CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL,     // nello stesso ordine di sample_db_sql()
     // barra dei menu del pannello server: un comando del pannello per ogni ServerCmd
     CTX_SV_BASE, CTX_SV_LAST = CTX_SV_BASE + SC_COUNT - 1,
     CTX_SV_SQL_EDITOR, CTX_SV_DL_PHP, CTX_SV_DL_COMPOSER, CTX_SV_DL_NODE, CTX_SV_DL_GIT, CTX_SV_DL_VSCODE,
@@ -710,6 +712,8 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_TBL_ANALYZE]   = { "Analyze table",             NULL },
     [CTX_TBL_OPTIMIZE]  = { "Optimize table",            NULL },
     [CTX_SAVED_LIST]    = { "Saved queries",             NULL },
+    [CTX_SAVED_EXPORT]  = { "Export saved queries\xe2\x80\xa6", NULL },
+    [CTX_SAVED_IMPORT]  = { "Import saved queries\xe2\x80\xa6", NULL },
     [CTX_FK_CHILDREN]   = { "Show rows that reference this", NULL },
     [CTX_SET_NULL]      = { "Set to NULL",               NULL },
     [CTX_ADD_ROW]       = { "Add row",                   NULL },
@@ -742,6 +746,9 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_DOCS]          = { "Online documentation",      NULL },
     [CTX_UPDATE]        = { "Update SegVault",           NULL },
     [CTX_ABOUT]         = { "About SegVault",            NULL },
+    [CTX_SAMPLE_UNI]    = { "Sample database: university", NULL },
+    [CTX_SAMPLE_SHOP]   = { "Sample database: online shop", NULL },
+    [CTX_SAMPLE_RENTAL] = { "Sample database: film rental", NULL },
     [CTX_SV_BASE + SC_TOGGLE]      = { "Start server",              NULL },
     [CTX_SV_BASE + SC_RESTART]     = { "Restart server",            NULL },
     [CTX_SV_BASE + SC_COPY_URL]    = { "Copy address",              NULL },
@@ -801,14 +808,16 @@ static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGG
 static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
                                CTX_SEP, CTX_SNIP_SELECT, CTX_SNIP_JOIN, CTX_SNIP_GROUP, CTX_SNIP_INSERT, CTX_SNIP_UPDATE,
                                CTX_SNIP_DELETE, CTX_SNIP_CREATE, CTX_SEP, CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_SEP,
-                               CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST };
+                               CTX_SEARCH_DB, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
+                               CTX_SAVED_EXPORT, CTX_SAVED_IMPORT };
 static const int M_IMPORT[] = { CTX_IMPORT_CSV, CTX_SEP, CTX_OPEN, CTX_RUN_FILE };
 static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV, CTX_EXPORT_TSV, CTX_EXPORT_JSON, CTX_EXPORT_MD,
                                 CTX_EXPORT_HTML, CTX_EXPORT_SQL, CTX_SEP, CTX_COPY_ALL, CTX_COPY_JSON, CTX_COPY_MD, CTX_COPY_SQL, CTX_SEP,
                                 CTX_DUMP_DB };
 static const int M_SETTINGS[] = { CTX_SETTINGS, CTX_USERS, CTX_SEP, CTX_NEXT_THEME, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER,
                                   CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP, CTX_SETTINGS_RESET };
-static const int M_HELP[] = { CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_SEP, CTX_UPDATE, CTX_ABOUT };
+static const int M_HELP[] = { CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_SEP,
+                               CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL, CTX_SEP, CTX_UPDATE, CTX_ABOUT };
 
 typedef struct { const char* title; const int* items; int n; char key; } MenuDef;
 #define MENU(t, a, k) { t, a, (int)(sizeof(a) / sizeof(a[0])), k }
@@ -908,7 +917,8 @@ static bool ctx_enabled(AppWindow* app, int a) {
         case CTX_CUT: case CTX_COPY: return textbox_has_selection(app->editor);
         case CTX_UNDO: return app->editor->undo_count > 0;
         case CTX_REDO: return app->editor->redo_count > 0;
-        case CTX_RUN: case CTX_RUN_STMT: case CTX_EXPLAIN: case CTX_RUN_FILE: case CTX_IMPORT_CSV: return idle;
+        case CTX_RUN: case CTX_RUN_STMT: case CTX_EXPLAIN: case CTX_RUN_FILE: case CTX_IMPORT_CSV:
+        case CTX_SAMPLE_UNI: case CTX_SAMPLE_SHOP: case CTX_SAMPLE_RENTAL: return idle;
         case CTX_STOP: return !idle;
         case CTX_EDIT_CELL: case CTX_SET_NULL:
             return idle && !app->showing_history && grid_cell(app) != NULL && grid_edit_cell_ok(&app->gedit, tv->selected_col);
@@ -1639,6 +1649,8 @@ static bool ctx_run_grid_editor(AppWindow* app, int a, TableView* tv) {
             break;
         }
         case CTX_SAVED_LIST: saved_show(app); break;
+        case CTX_SAVED_EXPORT: bar_open_file(app, BAR_SAVED_EXPORT); break;
+        case CTX_SAVED_IMPORT: bar_open_file(app, BAR_SAVED_IMPORT); break;
         case CTX_FILTER_VALUE: {
             Cell* c = grid_cell(app);
             const char* name = tv->result->col_names[tv->selected_col];
@@ -1895,6 +1907,15 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
         case CTX_SQL_REFERENCE: app->info_page = 2; app->info_scroll = 0; break;
         case CTX_UPDATE:        update_start(app, true); break;
         case CTX_ABOUT:         app->info_page = 1; app->info_scroll = 0; break;
+        case CTX_SAMPLE_UNI: case CTX_SAMPLE_SHOP: case CTX_SAMPLE_RENTAL: {
+            char* sql = strdup(sample_db_sql(a - CTX_SAMPLE_UNI));   // run_text ne prende la proprietà
+            if (!sql) break;
+            char label[200];
+            snprintf(label, sizeof(label), tr("Run of %s"), tr(CTX_INFO[a].label));
+            g_next_run_import = true;
+            run_text(app, sql, 0, false, label);
+            break;
+        }
         case CTX_DOCS:
             if (platform_open_url(SV_DOCS_URL)) set_status(app, STATUS_INFO, "Documentation opened in the browser", SV_DOCS_URL);
             else {
@@ -2344,6 +2365,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
         "--\n"
         "-- Exercises for Databases 1 and 2 (in Italian) are in the examples/ folder:\n"
         "-- open examples/01_universita.sql with Ctrl+O and run it with F5, then 02 ... 05.\n"
+        "-- Help > Sample database loads a ready-made university, online shop or film rental.\n"
         "\n"
         "CREATE DATABASE demo;\n"
         "USE demo;\n"

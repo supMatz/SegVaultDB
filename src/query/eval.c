@@ -1154,7 +1154,7 @@ static bool eval_mysql_vals(ASTExpr* e, EvalCtx* c, EvalVal* out, EvalVal* a, in
     #define N(i) ev_as_num(&a[i])
     #define I(i) ((long long)ev_as_num(&a[i]))
     MyFuncEval fn = g_my_funcs[e->fmine - 1].eval;     // una funzione per nome (eval_mysql.c, CR-M2)
-    if (fn) return fn(e, c, out, a, na);
+    if (fn) { ev_null(out); return fn(e, c, out, a, na); }   // (chi segnala un errore lascia NULL, non un valore a caso)
     char b[128];
     TextBuf tb = {0};
 

@@ -2,6 +2,14 @@
 
 ## Non rilasciato
 
+- Nuovo: **query salvate da condividere**. Query › *Esporta query salvate…* scrive tutte le query salvate in
+  un file `.sql` (righe `-- @saved nome` prima di ogni query) da mandare a chi si vuole; *Importa query
+  salvate…* le aggiunge alle proprie, e una query con lo stesso nome viene sostituita invece che duplicata.
+- Nuovo: **database di esempio a un clic**. Il menu Aiuto ha tre voci (università, negozio online, noleggio
+  di film) che creano e riempiono il database e mostrano qualche query; i due nuovi script sono
+  `examples/06_negozio.sql` e `examples/07_noleggio.sql` (dati inventati) e vengono provati da `make test`.
+- Corretto: le funzioni che danno errore (per esempio quelle dei vettori) non lasciano più un risultato
+  indefinito; la CI con UBSan lo segnalava.
 - Nuovo: **errori SQL col punto esatto e una spiegazione semplice**. Gli errori di sintassi hanno riga e
   colonna giuste anche nel secondo o terzo statement di uno script (prima la colonna contava solo gli spazi);
   l'editor porta il cursore lì e la barra dei risultati scrive "Riga 3, colonna 21: ...". Sotto il messaggio

@@ -159,7 +159,8 @@ static FilePick g_pick;
 static bool     g_no_file_dialog;          // già provato: nessuna finestra di scelta nel sistema
 
 static bool bar_is_file_mode(BarMode m) {
-    return m == BAR_OPEN || m == BAR_SAVE_AS || m == BAR_EXPORT || m == BAR_IMPORT_CSV || m == BAR_RUN_FILE || m == BAR_DUMP;
+    return m == BAR_OPEN || m == BAR_SAVE_AS || m == BAR_EXPORT || m == BAR_IMPORT_CSV || m == BAR_RUN_FILE || m == BAR_DUMP
+        || m == BAR_SAVED_EXPORT || m == BAR_SAVED_IMPORT;
 }
 
 #ifndef _WIN32                                        // su Windows la finestra è modale (nessun thread)
@@ -194,10 +195,12 @@ void file_pick_start(AppWindow* app) {
     if (p->active) { set_status(app, STATUS_INFO, "A file dialog is already open", ""); return; }
     BarMode m = app->bar_mode;
     p->mode = m;
-    p->kind = (m == BAR_SAVE_AS || m == BAR_EXPORT || m == BAR_DUMP) ? FILE_DIALOG_SAVE : FILE_DIALOG_OPEN;
+    p->kind = (m == BAR_SAVE_AS || m == BAR_EXPORT || m == BAR_DUMP || m == BAR_SAVED_EXPORT) ? FILE_DIALOG_SAVE : FILE_DIALOG_OPEN;
     const char* title = m == BAR_OPEN ? "Open SQL file" : m == BAR_SAVE_AS ? "Save SQL file as"
                       : m == BAR_EXPORT ? "Export results" : m == BAR_IMPORT_CSV ? "Import CSV file"
-                      : m == BAR_RUN_FILE ? "Run / import SQL file (also MySQL dumps)" : "Save database dump";
+                      : m == BAR_RUN_FILE ? "Run / import SQL file (also MySQL dumps)"
+                      : m == BAR_SAVED_EXPORT ? "Export saved queries" : m == BAR_SAVED_IMPORT ? "Import saved queries"
+                      : "Save database dump";
     snprintf(p->title, sizeof(p->title), "%s", title);
     snprintf(p->filter, sizeof(p->filter), "%s",
              m == BAR_IMPORT_CSV ? "CSV files|*.csv;*.tsv;*.txt"

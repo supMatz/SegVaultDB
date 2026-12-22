@@ -41,6 +41,7 @@ WIDGET_SRCS = \
 	src/app/csv_import.c \
 	src/app/sql_text.c \
 	src/app/sql_explain.c \
+	src/app/sample_db.c \
 	src/widgets/button.c \
 	src/widgets/label.c \
 	src/widgets/textbox.c \
@@ -672,6 +673,7 @@ bench-ci: bench_suite segvault-server
 
 # i font sono dentro l'eseguibile (.incbin): si ricompila se cambiano
 src/platform/fonts_embed.o build-win/src/platform/fonts_embed.o: $(wildcard assets/fonts/*.ttf)
+src/app/sample_db.o build-win/src/app/sample_db.o: examples/01_universita.sql examples/06_negozio.sql examples/07_noleggio.sql
 
 # ── eseguibili pronti da scaricare: make dist → dist/ (allegati alla release, non nel repository) ──
 # Linux: l'app desktop e il server usano le librerie del sistema (glibc 2.38+; HTTPS carica OpenSSL

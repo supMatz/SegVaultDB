@@ -155,6 +155,8 @@ QueryResult* ui_exec(const char* sql);
 char* win_sql_literal(const Cell* c);
 void set_status(AppWindow* app, StatusKind kind, const char* text, const char* meta);
 void saved_delete(AppWindow* app, int row);
+bool saved_export(AppWindow* app, const char* path);
+bool saved_import(AppWindow* app, const char* path);
 void row_delete(AppWindow* app);
 bool rect_has(Rect r, int x, int y);
 void on_filter_change(LineEdit* le, void* ud);

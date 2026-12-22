@@ -200,14 +200,14 @@ Q2 (handle al motore invece del singleton), Q3 (albero accessibile vero).
 - [ ] **DI2. Visualizzatore del piano passo per passo** (join, indici, B-tree).
 - [ ] **DI3. Diagramma ER dallo schema**, e da diagramma a `CREATE TABLE`.
 - [x] **DI4. Errori SQL spiegati in italiano semplice**, col punto esatto dell'errore.
-- [ ] **DI5. Database di esempio a un clic** (Sakila, università, e-commerce).
+- [x] **DI5. Database di esempio a un clic** (Sakila, università, e-commerce).
 
 **App desktop**
 - [ ] **AP1. Client verso altri server MySQL/MariaDB** (alla HeidiSQL): invertire il protocollo che c'è già.
 - [ ] **AP2. Diff tra schemi** e generazione delle migrazioni.
 - [ ] **AP3. Query builder visuale** e grafici rapidi sui risultati.
 - [ ] **AP4. Assistente SQL con LLM** (locale o via API): linguaggio naturale → SQL, spiegazioni, consigli sugli indici.
-- [ ] **AP5. Cronologia con preferiti** e snippet condivisibili.
+- [x] **AP5. Cronologia con preferiti** e snippet condivisibili. *(fatto: Query › Esporta/Importa query salvate, stesso nome sostituito)*
 
 **Motore**
 - [x] **MO1. Bulk load più veloce** di SQLite: 300 000 righe con un indice secondario in ~530 ms (SQLite `.import` ~540 ms),

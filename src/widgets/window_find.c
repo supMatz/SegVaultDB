@@ -23,6 +23,8 @@ const char* bar_label(const AppWindow* app) {
         case BAR_RESTORE: return "Restore backup";
         case BAR_SEARCH_DB: return "Search in database";
         case BAR_SAVE_QUERY: return "Save query as";
+        case BAR_SAVED_EXPORT: return "Export saved queries";
+        case BAR_SAVED_IMPORT: return "Import saved queries";
         default:       return NULL;
     }
 }
@@ -130,16 +132,20 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
         if (mode == BAR_RESTORE)                       // P4.4: ripristino a un istante con l'archivio del log
             set_status(app, STATUS_INFO, "To stop at a moment, add  @ YYYY-MM-DD HH:MM:SS  after the folder (WAL archive on before the backup)", "");
         textbox_set_search(app->editor, NULL, false, false);
-    } else if (mode == BAR_IMPORT_CSV || mode == BAR_RUN_FILE || mode == BAR_DUMP) {
+    } else if (mode == BAR_IMPORT_CSV || mode == BAR_RUN_FILE || mode == BAR_DUMP ||
+               mode == BAR_SAVED_EXPORT || mode == BAR_SAVED_IMPORT) {
         char buf[1100];
         const char* db = db_current_database();
         char name[200];
         if (mode == BAR_DUMP) snprintf(name, sizeof(name), "%.100s_dump.sql", db && db[0] ? db : "database");
+        else if (mode == BAR_SAVED_EXPORT) snprintf(name, sizeof(name), "shared_queries.sql");
         else name[0] = '\0';
         join_path(buf, sizeof(buf), app->data_dir[0] ? app->data_dir : ".", name);
         line_edit_set_text(app->bar_input, buf);
         app->bar_input->placeholder = mode == BAR_IMPORT_CSV ? "Path of the .csv file (the table takes the file name)"
                                     : mode == BAR_RUN_FILE   ? "Path of the .sql file to execute"
+                                    : mode == BAR_SAVED_EXPORT ? "Path of the .sql file to write (send it to whoever you want)"
+                                    : mode == BAR_SAVED_IMPORT ? "Path of the saved-queries file (same names are replaced)"
                                                              : "Path of the .sql dump to write";
         textbox_set_search(app->editor, NULL, false, false);
     } else if (mode == BAR_OPEN || mode == BAR_SAVE_AS) {
@@ -163,7 +169,8 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
     line_edit_focus(app->bar_replace_input, false);
     line_edit_focus(app->bar_input, true);
     if (mode == BAR_OPEN || mode == BAR_SAVE_AS || mode == BAR_EXPORT || mode == BAR_IMPORT_CSV ||
-        mode == BAR_RUN_FILE || mode == BAR_DUMP || mode == BAR_BACKUP || mode == BAR_RESTORE) app->bar_input->anchor = -1; // cursore in fondo
+        mode == BAR_RUN_FILE || mode == BAR_DUMP || mode == BAR_BACKUP || mode == BAR_RESTORE ||
+        mode == BAR_SAVED_EXPORT || mode == BAR_SAVED_IMPORT) app->bar_input->anchor = -1; // cursore in fondo
     else line_edit_select_all(app->bar_input);
 }
 
@@ -261,6 +268,15 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
         case BAR_SAVE_QUERY:
             if (saved_add(app, in->text)) bar_close(app); else in->error = true;
             break;
+        case BAR_SAVED_EXPORT: case BAR_SAVED_IMPORT: {
+            char path[1024];
+            expand_path(in->text, path, sizeof(path));
+            size_t pl = strlen(path);
+            if (!pl || path[pl - 1] == '/' || path[pl - 1] == '\\') { in->error = true; return; }
+            bool ok = app->bar_mode == BAR_SAVED_EXPORT ? saved_export(app, path) : saved_import(app, path);
+            if (ok) bar_close(app); else in->error = true;
+            break;
+        }
         case BAR_SEARCH_DB: {
             if (!in->text[0]) { in->error = true; return; }
             if (busy_guard(app)) return;
