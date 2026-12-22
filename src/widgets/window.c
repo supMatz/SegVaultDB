@@ -618,7 +618,7 @@ typedef enum {
     // struttura ed explorer
     CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_TREE_BROWSE, CTX_TREE_USE_DB, CTX_TREE_COPY_NAME, CTX_TREE_SELECT_SQL,
     CTX_TREE_DDL, CTX_TREE_DESIGNER, CTX_PAGE_SQL, CTX_PAGE_DESIGNER,
-    CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
+    CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_GRADE, CTX_SEAL, CTX_TRUNCATE_TABLE, CTX_DROP_TABLE, CTX_DROP_DB, CTX_USERS,
     // Settings / Help
     CTX_SETTINGS, CTX_SETTINGS_RESET, CTX_SHORTCUTS, CTX_SQL_REFERENCE, CTX_DOCS, CTX_UPDATE, CTX_ABOUT,
     CTX_SAMPLE_UNI, CTX_SAMPLE_SHOP, CTX_SAMPLE_RENTAL,     // nello stesso ordine di sample_db_sql()
@@ -734,6 +734,8 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_SEARCH_DB]     = { "Search in database\xe2\x80\xa6", "Ctrl+Shift+G" },
     [CTX_SCHEMA_DIFF]   = { "Compare schema with\xe2\x80\xa6", "" },
     [CTX_DB_OVERVIEW]   = { "Database overview",         NULL },
+    [CTX_GRADE]         = { "Grade exercises",           NULL },
+    [CTX_SEAL]          = { "Copy exercises for students", NULL },
     [CTX_TRUNCATE_TABLE] = { "Empty table\xe2\x80\xa6",   NULL },
     [CTX_DROP_TABLE]    = { "Drop table\xe2\x80\xa6",     NULL },
     [CTX_DROP_DB]       = { "Drop database\xe2\x80\xa6",  NULL },
@@ -810,7 +812,7 @@ static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_STOP, CTX
                                CTX_SEP, CTX_SNIP_SELECT, CTX_SNIP_JOIN, CTX_SNIP_GROUP, CTX_SNIP_INSERT, CTX_SNIP_UPDATE,
                                CTX_SNIP_DELETE, CTX_SNIP_CREATE, CTX_SEP, CTX_NEW_TABLE, CTX_EDIT_STRUCTURE, CTX_SEP,
                                CTX_SEARCH_DB, CTX_SCHEMA_DIFF, CTX_DB_OVERVIEW, CTX_SEP, CTX_SAVE_QUERY, CTX_SAVED_LIST,
-                               CTX_SAVED_EXPORT, CTX_SAVED_IMPORT };
+                               CTX_SAVED_EXPORT, CTX_SAVED_IMPORT, CTX_SEP, CTX_GRADE, CTX_SEAL };
 static const int M_IMPORT[] = { CTX_IMPORT_CSV, CTX_SEP, CTX_OPEN, CTX_RUN_FILE };
 static const int M_EXPORT[] = { CTX_EXPORT_XLSX, CTX_EXPORT_PDF, CTX_EXPORT_CSV, CTX_EXPORT_TSV, CTX_EXPORT_JSON, CTX_EXPORT_MD,
                                 CTX_EXPORT_HTML, CTX_EXPORT_SQL, CTX_SEP, CTX_COPY_ALL, CTX_COPY_JSON, CTX_COPY_MD, CTX_COPY_SQL, CTX_SEP,
@@ -919,7 +921,7 @@ static bool ctx_enabled(AppWindow* app, int a) {
         case CTX_UNDO: return app->editor->undo_count > 0;
         case CTX_REDO: return app->editor->redo_count > 0;
         case CTX_RUN: case CTX_RUN_STMT: case CTX_EXPLAIN: case CTX_RUN_FILE: case CTX_IMPORT_CSV:
-        case CTX_SAMPLE_UNI: case CTX_SAMPLE_SHOP: case CTX_SAMPLE_RENTAL: return idle;
+        case CTX_SAMPLE_UNI: case CTX_SAMPLE_SHOP: case CTX_SAMPLE_RENTAL: case CTX_GRADE: case CTX_SEAL: return idle;
         case CTX_STOP: return !idle;
         case CTX_EDIT_CELL: case CTX_SET_NULL:
             return idle && !app->showing_history && grid_cell(app) != NULL && grid_edit_cell_ok(&app->gedit, tv->selected_col);
@@ -1825,6 +1827,33 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
             snprintf(msg, sizeof(msg), tr("Overview of %.60s: rows, keys, relationships and space of every table"), d);
             snprintf(meta, sizeof(meta), tr("%d tables"), r && r->num_rows ? r->num_rows - 1 : 0);
             set_status(app, STATUS_OK, msg, meta);
+            break;
+        }
+        case CTX_GRADE: {   // DI1: confronta il risultato di ogni risposta con quello della query attesa
+            char err[400] = "";
+            int ok = 0, tot = 0;
+            QueryResult* r = dbt_grade(textbox_get_text(app->editor), &ok, &tot, err, sizeof(err));
+            if (!r) { set_status(app, STATUS_ERROR, err, ""); break; }
+            // esito e "Grade" tradotti: i valori stanno nel blocco delle celle (db_row_set), il testo del catalogo è statico
+            for (int i = 0; i < r->num_rows; i++) r->rows[i].cells[2].value = (char*)tr(r->rows[i].cells[2].value);
+            if (r->num_rows > 0) r->rows[r->num_rows - 1].cells[1].value = (char*)tr("Grade");   // i titoli degli esercizi restano come scritti
+            set_page(app, PAGE_SQL);
+            show_result(app, r);
+            char msg[160], meta[64];
+            snprintf(msg, sizeof(msg), tr("%d of %d exercises correct"), ok, tot);
+            meta[0] = '\0';
+            if (tot > 0) snprintf(meta, sizeof(meta), tr("grade %d/30"), (ok * 60 + tot) / (2 * tot));
+            set_status(app, ok == tot ? STATUS_OK : STATUS_INFO, msg, meta);
+            break;
+        }
+        case CTX_SEAL: {
+            char err[400] = "";
+            char* text = dbt_seal(textbox_get_text(app->editor), err, sizeof(err));
+            if (!text) { set_status(app, STATUS_ERROR, err, ""); break; }
+            cmd_new_text(app, text);
+            free(text);
+            set_status(app, STATUS_OK, "Copy for students: the expected queries are now -- @hash lines",
+                        "Save it and hand it out; Query > Grade exercises grades their answers");
             break;
         }
         case CTX_TRUNCATE_TABLE: case CTX_DROP_TABLE: {

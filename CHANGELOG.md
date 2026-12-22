@@ -2,6 +2,13 @@
 
 ## Non rilasciato
 
+- Nuovo: **modalità docente**. Menu Query › *Grade exercises* corregge un compito scritto nell'editor
+  (`-- @database`, poi per ogni esercizio `-- @exercise`, `-- @expect` con la query giusta e la risposta):
+  confronta i risultati delle due query (in sola lettura, righe in qualunque ordine salvo `ORDER BY`),
+  dice per ogni esercizio se è giusto, sbagliato e perché, in errore o mancante, e dà il voto in trentesimi.
+  *Copy exercises for students* sostituisce le query attese con la loro impronta (`-- @hash`), così il
+  compito si consegna senza soluzioni. Gli esercizi senza query attesa restano com'erano e non contano.
+  Prove in test_db_tools.
 - Nuovo: **diff tra schemi**. Tasto destro su un database (o menu Query) › *Confronta lo schema con…*,
   poi il nome di un altro database: l'editor riceve lo script di migrazione che porta il secondo uguale al
   primo (tabelle nuove con il loro `CREATE TABLE`, colonne aggiunte e tolte, tipi, `NOT NULL`, `DEFAULT`,

@@ -92,6 +92,69 @@ int main(void) {
     CHECK(r && !strcmp(r->rows[r->num_rows - 1].cells[0].value, "3 tables") && !strcmp(r->rows[r->num_rows - 1].cells[1].value, "6"), "totals");
     db_result_free(r);
 
+    // esercizi (DI1): giusto, sbagliato, ordine, NULL, non-SELECT, mancante; la copia sigillata dà lo stesso voto
+    const char* script =
+        "-- @database s\n"
+        "-- @exercise Clienti di Roma\n"
+        "-- @expect SELECT nome FROM cliente\n"
+        "-- @expect WHERE citta = 'Roma'\n"
+        "select nome from cliente where citta like 'Ro%';\n"
+        "-- @exercise Nomi in ordine\n"
+        "-- @expect SELECT nome FROM cliente ORDER BY nome\n"
+        "SELECT nome FROM cliente ORDER BY nome DESC;\n"
+        "-- @exercise Senza ordine\n"
+        "-- @expect SELECT id, nato FROM cliente\n"
+        "SELECT id, nato FROM cliente ORDER BY id DESC\n"
+        "-- @exercise NULL non e' testo\n"
+        "-- @expect SELECT nato FROM cliente WHERE id = 2\n"
+        "SELECT 'NULL'\n"
+        "-- @exercise Niente modifiche\n"
+        "-- @expect SELECT 1\n"
+        "DELETE FROM cliente\n"
+        "-- @exercise Vuoto\n"
+        "-- @expect SELECT 1\n"
+        "-- qui la risposta\n";
+    int ok = -1, tot = -1;
+    char gerr[400] = "";
+    run("USE information_schema");
+    r = dbt_grade(script, &ok, &tot, gerr, sizeof(gerr));
+    CHECK(r && r->num_rows == 7 && ok == 2 && tot == 6, "grade %d/%d %s", ok, tot, gerr);
+    static const char* const VERD[6] = { "correct", "wrong", "correct", "wrong", "error", "missing" };
+    for (int k = 0; r && k < 6 && k < r->num_rows; k++)
+        CHECK(!strcmp(r->rows[k].cells[2].value, VERD[k]), "exercise %d: %s (%s)", k + 1, r->rows[k].cells[2].value, r->rows[k].cells[3].value);
+    CHECK(r && r->num_rows == 7 && !strcmp(r->rows[6].cells[2].value, "2/6") && !strcmp(r->rows[6].cells[3].value, "10/30"), "grade row");
+    db_result_free(r);
+    QueryResult* cnt = db_execute("SELECT COUNT(*) FROM cliente");
+    CHECK(cnt && cnt->num_rows == 1 && !strcmp(cnt->rows[0].cells[0].value, "3"), "DELETE not run");
+    db_result_free(cnt);
+
+    char* sealed = dbt_seal(script, gerr, sizeof(gerr));
+    CHECK(sealed && !strstr(sealed, "@expect") && strstr(sealed, "-- @hash o ") && strstr(sealed, "select nome from cliente where citta like"),
+          "sealed: %s", sealed ? sealed : gerr);
+    int ok2 = -1, tot2 = -1;
+    r = sealed ? dbt_grade(sealed, &ok2, &tot2, gerr, sizeof(gerr)) : NULL;
+    CHECK(r && ok2 == 2 && tot2 == 6, "sealed grade %d/%d", ok2, tot2);
+    db_result_free(r);
+    char* resealed = sealed ? dbt_seal(sealed, gerr, sizeof(gerr)) : NULL;
+    CHECK(resealed && !strcmp(resealed, sealed), "sealing twice changes nothing");
+    free(resealed);
+    free(sealed);
+
+    gerr[0] = '\0';
+    CHECK(!dbt_grade("SELECT 1", &ok, &tot, gerr, sizeof(gerr)) && strstr(gerr, "@exercise"), "no exercises: %s", gerr);
+    r = dbt_grade("-- @database s\n-- @exercise a\n-- @expect SELECT 1\nSELECT 1\n-- @exercise senza attesa\nSELECT 2\n", &ok, &tot, gerr, sizeof(gerr));
+    CHECK(r && ok == 1 && tot == 1 && r->num_rows == 3 && !strcmp(r->rows[1].cells[2].value, "not graded") && !strcmp(r->rows[2].cells[3].value, "30/30"),
+          "ungraded exercise left out of the grade: %d/%d", ok, tot);
+    db_result_free(r);
+    char* free_ex = dbt_seal("-- @database s\n-- @exercise a\n-- @expect SELECT 1\nSELECT 1\n-- @exercise senza attesa\nSELECT 2\n", gerr, sizeof(gerr));
+    CHECK(free_ex && strstr(free_ex, "-- @hash o 1 1 ") == NULL && strstr(free_ex, "-- @hash u 1 1 ") && strstr(free_ex, "-- @exercise senza attesa\nSELECT 2\n"),
+          "seal keeps an exercise without @expect: %s", free_ex ? free_ex : gerr);
+    free(free_ex);
+    r = dbt_grade("-- @exercise solo\nSELECT 2\n", &ok, &tot, gerr, sizeof(gerr));
+    CHECK(r && ok == 0 && tot == 0 && !strcmp(r->rows[1].cells[3].value, "-"), "nothing graded: %d/%d", ok, tot);
+    db_result_free(r);
+    CHECK(!dbt_seal("-- @exercise x\n-- @expect SELECT * FROM nessuna\n", gerr, sizeof(gerr)) && strstr(gerr, "Exercise 1"), "seal error: %s", gerr);
+
     db_shutdown();
     if (system("rm -rf sv_tools_test")) {}
     if (g_fail) { printf("db tools tests: %d of %d FAILED\n", g_fail, g_tests); return 1; }

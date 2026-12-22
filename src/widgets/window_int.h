@@ -127,6 +127,8 @@ void expand_path(const char* in, char* out, size_t n);
 bool dump_database(AppWindow* app, const char* path);
 void draw_bar(AppWindow* app);
 void cmd_new(AppWindow* app);
+// nuovo script senza file con questo testo (da salvare: non sovrascrive il file aperto)
+void cmd_new_text(AppWindow* app, const char* text);
 const char* base_name(const char* p);
 bool bar_visible(const AppWindow* app);
 void bar_submit(AppWindow* app, bool shift, bool ctrl);

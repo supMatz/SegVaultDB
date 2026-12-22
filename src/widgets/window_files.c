@@ -134,9 +134,14 @@ bool open_from(AppWindow* app, const char* path) {
 }
 
 void cmd_new(AppWindow* app) {
-    editor_load_text(app, "");
-    app->file_path[0] = '\0';
+    cmd_new_text(app, "");
     set_status(app, STATUS_INFO, "New script", "Ctrl+Z restores the previous text");
+}
+
+void cmd_new_text(AppWindow* app, const char* text) {
+    editor_load_text(app, text);
+    app->file_path[0] = '\0';
+    app->modified = text[0] != '\0';
     textbox_focus(app->editor, true);
 }
 

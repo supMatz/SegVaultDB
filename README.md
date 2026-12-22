@@ -410,6 +410,14 @@ Gli stessi comandi si scrivono in SQL: `CREATE USER`, `GRANT`, `REVOKE`, `SHOW G
   `ALTER TABLE` per colonne, tipi, `NOT NULL`, `DEFAULT`, `UNIQUE` e indici, `DROP TABLE` per quelle in più);
   lo script non parte da solo: si legge e si esegue con `F5`. Rinomine, chiavi esterne nuove su tabelle che
   esistono già, viste, trigger e routine non sono confrontate;
+- *Grade exercises* (modalità docente): lo script nell'editor è un compito, con `-- @database scuola` in
+  cima e per ogni esercizio `-- @exercise titolo`, `-- @expect SELECT …` (la query giusta) e sotto la
+  risposta dello studente. La correzione esegue le due query in sola lettura e confronta i risultati
+  (righe in qualunque ordine, salvo un `ORDER BY` nella query attesa): una riga per esercizio con
+  *correct*, *wrong* e il motivo, *error* o *missing*, e il voto in trentesimi. Un esercizio senza `@expect`
+  non entra nel voto. *Copy exercises for students* apre una copia in cui ogni `@expect` diventa
+  `-- @hash …`, l'impronta del risultato atteso: lo studente non vede la soluzione e la correzione funziona
+  lo stesso (va fatta sugli stessi dati);
 - *Database overview*: una riga per tabella con righe, colonne, chiave primaria, indici, chiavi esterne,
   tabelle che la riferiscono e spazio su disco, più i totali (oltre ~1,5 s di conteggi le righe
   delle tabelle restanti vengono dal catalogo, segnate con `~`);

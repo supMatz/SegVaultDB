@@ -207,3 +207,283 @@ QueryResult* dbt_overview(const char* db) {
     db_namelist_free(tables);
     return out;
 }
+
+// ── esercizi (DI1): correzione confrontando i risultati ─────────
+
+// impronta di un risultato: FNV-1a sulle righe; senza ORDER BY le righe sono un multiinsieme (impronte ordinate).
+// shortcut: valori confrontati come testo (2.5 e 2.50 differiscono), da normalizzare i numeri se i docenti lo chiedono
+static unsigned long long fnv(unsigned long long h, const char* s, size_t n) {
+    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+    return h;
+}
+static int cmp_u64(const void* a, const void* b) {
+    unsigned long long x = *(const unsigned long long*)a, y = *(const unsigned long long*)b;
+    return x < y ? -1 : x > y;
+}
+static bool result_digest(const QueryResult* r, bool ordered, unsigned long long* out) {
+    unsigned long long* rh = malloc(sizeof(*rh) * (size_t)(r->num_rows ? r->num_rows : 1));
+    if (!rh) return false;
+    for (int i = 0; i < r->num_rows; i++) {
+        unsigned long long h = 1469598103934665603ULL;
+        for (int c = 0; c < r->num_cols && c < r->rows[i].num_cells; c++) {
+            const Cell* cell = &r->rows[i].cells[c];
+            if (cell->is_null) h = fnv(h, "\1N", 2);
+            else h = fnv(h, cell->value, strlen(cell->value));
+            h = fnv(h, "\0", 1);
+        }
+        rh[i] = h;
+    }
+    if (!ordered) qsort(rh, (size_t)r->num_rows, sizeof(*rh), cmp_u64);
+    unsigned long long h = fnv(1469598103934665603ULL, (const char*)&r->num_cols, sizeof(r->num_cols));
+    for (int i = 0; i < r->num_rows; i++) h = fnv(h, (const char*)&rh[i], sizeof(rh[i]));
+    free(rh);
+    *out = h;
+    return true;
+}
+
+typedef struct {
+    char title[160];
+    char* expect;           // query attesa (malloc) o NULL se sigillata
+    bool sealed, ordered;
+    int rows, cols;
+    unsigned long long hash;
+    char* answer;           // testo dello studente (malloc), "" se manca
+    const char* head;       // inizio della riga "-- @exercise" (per il sigillo)
+} Exercise;
+
+static char* dup_range(const char* a, const char* b) {
+    char* s = malloc((size_t)(b - a) + 1);
+    if (s) { memcpy(s, a, (size_t)(b - a)); s[b - a] = '\0'; }
+    return s;
+}
+static bool append_text(char** s, const char* a, size_t n) {
+    size_t old = *s ? strlen(*s) : 0;
+    char* p = realloc(*s, old + n + 2);
+    if (!p) return false;
+    if (old) p[old++] = ' ';
+    memcpy(p + old, a, n);
+    p[old + n] = '\0';
+    *s = p;
+    return true;
+}
+// "-- @nome resto": puntatore a resto (spazi saltati) se la riga [l, e) è quel marcatore
+static const char* marker(const char* l, const char* e, const char* name) {
+    while (l < e && (*l == ' ' || *l == '\t')) l++;
+    if (e - l < 4 || strncmp(l, "--", 2)) return NULL;
+    l += 2;
+    while (l < e && (*l == ' ' || *l == '\t')) l++;
+    size_t n = strlen(name);
+    if ((size_t)(e - l) < n + 1 || *l != '@' || strncasecmp(l + 1, name, n)) return NULL;
+    l += 1 + n;
+    if (l < e && *l != ' ' && *l != '\t' && *l != '\r') return NULL;
+    while (l < e && (*l == ' ' || *l == '\t')) l++;
+    return l;
+}
+static const char* trim_end(const char* a, const char* e) {
+    while (e > a && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n' || e[-1] == ';')) e--;
+    return e;
+}
+
+static void exercises_free(Exercise* ex, int n) {
+    for (int i = 0; i < n; i++) { free(ex[i].expect); free(ex[i].answer); }
+    free(ex);
+}
+
+// divide lo script; *db = database di "-- @database nome" (o ""). NULL + err se nessun esercizio o manca memoria
+static Exercise* exercises_parse(const char* s, int* out_n, char* db, size_t dbn, char* err, size_t errn) {
+    Exercise* ex = NULL;
+    int n = 0, cap = 0;
+    db[0] = '\0';
+    const char* body = NULL;   // inizio della risposta dell'esercizio corrente
+    for (const char* l = s; *l;) {
+        const char* e = strchr(l, '\n');
+        if (!e) e = l + strlen(l);
+        const char* v;
+        if ((v = marker(l, e, "exercise"))) {
+            if (n) ex[n - 1].answer = body ? dup_range(body, l) : NULL;
+            if (n == cap) {
+                Exercise* p = realloc(ex, sizeof(*ex) * (size_t)(cap = cap ? cap * 2 : 8));
+                if (!p) goto oom;
+                ex = p;
+            }
+            memset(&ex[n], 0, sizeof(*ex));
+            snprintf(ex[n].title, sizeof(ex[n].title), "%.*s", (int)(trim_end(v, e) - v), v);
+            ex[n].head = l;
+            n++;
+            body = *e ? e + 1 : e;
+        } else if (n && body == l && (v = marker(l, e, "expect"))) {
+            if (!append_text(&ex[n - 1].expect, v, (size_t)(trim_end(v, e) - v))) goto oom;
+            body = *e ? e + 1 : e;
+        } else if (n && body == l && (v = marker(l, e, "hash"))) {
+            char o = 0;
+            if (sscanf(v, "%c %d %d %llx", &o, &ex[n - 1].rows, &ex[n - 1].cols, &ex[n - 1].hash) == 4) {
+                ex[n - 1].sealed = true;
+                ex[n - 1].ordered = o == 'o';
+            }
+            body = *e ? e + 1 : e;
+        } else if (!n && (v = marker(l, e, "database"))) {
+            snprintf(db, dbn, "%.*s", (int)(trim_end(v, e) - v), v);
+        }
+        l = *e ? e + 1 : e;
+    }
+    if (!n) {
+        snprintf(err, errn, "%s", "No exercises: start each one with a line -- @exercise <title>");
+        return NULL;
+    }
+    ex[n - 1].answer = dup_range(body, body + strlen(body));
+    for (int i = 0; i < n; i++) {
+        if (!ex[i].answer) goto oom;
+        if (!ex[i].ordered && ex[i].expect) ex[i].ordered = ci_contains(ex[i].expect, "ORDER BY");
+    }
+    *out_n = n;
+    return ex;
+oom:
+    if (ex) exercises_free(ex, n);
+    snprintf(err, errn, "%s", "Out of memory");
+    return NULL;
+}
+
+// testo senza spazi, ';' finali e righe di solo commento: "" = nessuna risposta
+static bool has_code(const char* s) {
+    for (const char* l = s; *l;) {
+        const char* e = strchr(l, '\n');
+        if (!e) e = l + strlen(l);
+        const char* p = l;
+        while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == ';')) p++;
+        if (p < e && strncmp(p, "--", 2) && *p != '#') return true;
+        l = *e ? e + 1 : e;
+    }
+    return false;
+}
+
+static bool use_db(const char* db, char* err, size_t errn) {
+    if (!db[0]) return true;
+    char sql[160];
+    snprintf(sql, sizeof(sql), "USE `%.64s`", db);
+    QueryResult* r = dbt_exec(sql);
+    bool ok = r && r->success;
+    if (!ok) snprintf(err, errn, "Database '%.60s' not found", db);
+    db_result_free(r);
+    return ok;
+}
+
+// esegue la query attesa (se c'è) e ne prende righe, colonne e impronta
+static bool expect_digest(Exercise* x, char* err, size_t errn) {
+    if (x->sealed) return true;
+    if (!x->expect) { snprintf(err, errn, "%s", "no -- @expect query"); return false; }
+    QueryResult* r = db_statement_is_read(x->expect) ? dbt_exec(x->expect) : NULL;
+    bool ok = r && r->success && result_digest(r, x->ordered, &x->hash);
+    if (ok) { x->rows = r->num_rows; x->cols = r->num_cols; }
+    else snprintf(err, errn, "the expected query fails: %.300s", r ? r->error : "it is not a SELECT");
+    db_result_free(r);
+    return ok;
+}
+
+QueryResult* dbt_grade(const char* script, int* correct, int* total, char* err, size_t errn) {
+    char db[80];
+    int n = 0;
+    *correct = *total = 0;
+    Exercise* ex = exercises_parse(script, &n, db, sizeof(db), err, errn);
+    if (!ex) return NULL;
+    if (!use_db(db, err, errn)) { exercises_free(ex, n); return NULL; }
+    static const char* const NAMES[4] = { "#", "Exercise", "Result", "Detail" };
+    QueryResult* out = new_result(4, NAMES, NULL);
+    int cap = 0, ok_n = 0, graded = n;   // senza query attesa l'esercizio non conta nel voto
+    for (int i = 0; out && i < n; i++) {
+        Exercise* x = &ex[i];
+        char num[16], detail[400], ans_err[340];
+        const char* verdict = "wrong";
+        snprintf(num, sizeof(num), "%d", i + 1);
+        detail[0] = '\0';
+        char* a = x->answer;
+        a[trim_end(a, a + strlen(a)) - a] = '\0';
+        if (!expect_digest(x, ans_err, sizeof(ans_err))) {
+            verdict = "not graded";
+            graded--;
+            snprintf(detail, sizeof(detail), "%s", ans_err);
+        } else if (!has_code(a)) {
+            verdict = "missing";
+            snprintf(detail, sizeof(detail), "%s", "No query written under the exercise");
+        } else if (!db_statement_is_read(a)) {
+            verdict = "error";
+            snprintf(detail, sizeof(detail), "%s", "Only one SELECT is graded: no changes to the data");
+        } else {
+            QueryResult* r = dbt_exec(a);
+            unsigned long long h = 0;
+            if (!r || !r->success) {
+                verdict = "error";
+                snprintf(detail, sizeof(detail), "%.390s", r ? r->error : "Out of memory");
+            } else if (!result_digest(r, x->ordered, &h)) {
+                verdict = "error";
+                snprintf(detail, sizeof(detail), "%s", "Out of memory");
+            } else if (h == x->hash && r->num_rows == x->rows && r->num_cols == x->cols) {
+                verdict = "correct";
+                ok_n++;
+            } else if (r->num_cols != x->cols) {
+                snprintf(detail, sizeof(detail), "%d columns expected, %d returned", x->cols, r->num_cols);
+            } else if (r->num_rows != x->rows) {
+                snprintf(detail, sizeof(detail), "%d rows expected, %d returned", x->rows, r->num_rows);
+            } else {
+                snprintf(detail, sizeof(detail), "%s", x->ordered ? "Same number of rows, different values or order"
+                                                                  : "Same number of rows, different values");
+            }
+            db_result_free(r);
+        }
+        const char* v[4] = { num, x->title, verdict, detail };
+        if (!add_row(out, &cap, v, NULL)) { db_result_free(out); out = NULL; }
+    }
+    if (out) {
+        char score[32], grade[32];
+        snprintf(score, sizeof(score), "%d/%d", ok_n, graded);
+        if (graded > 0) snprintf(grade, sizeof(grade), "%d/30", (ok_n * 30 * 2 + graded) / (2 * graded));   // arrotondato
+        else snprintf(grade, sizeof(grade), "%s", "-");
+        const char* v[4] = { "", "Grade", score, grade };
+        if (!add_row(out, &cap, v, NULL)) { db_result_free(out); out = NULL; }
+    }
+    if (!out) snprintf(err, errn, "%s", "Out of memory");
+    *correct = ok_n;
+    *total = graded;
+    exercises_free(ex, n);
+    return out;
+}
+
+char* dbt_seal(const char* script, char* err, size_t errn) {
+    char db[80];
+    int n = 0;
+    Exercise* ex = exercises_parse(script, &n, db, sizeof(db), err, errn);
+    if (!ex) return NULL;
+    if (!use_db(db, err, errn)) { exercises_free(ex, n); return NULL; }
+    size_t cap = strlen(script) + (size_t)n * 64 + 1, k = 0;
+    char* out = malloc(cap);
+    const char* p = script;
+    for (int i = 0; out && i < n; i++) {
+        Exercise* x = &ex[i];
+        char e2[340];
+        if (!x->expect && !x->sealed) continue;   // esercizio libero: resta com'è, non entra nel voto
+        if (!expect_digest(x, e2, sizeof(e2))) {
+            snprintf(err, errn, "Exercise %d: %s", i + 1, e2);
+            free(out);
+            out = NULL;
+            break;
+        }
+        // il testo fino all'esercizio, la sua riga, l'impronta al posto di @expect / @hash, poi la risposta
+        const char* e = strchr(x->head, '\n');
+        e = e ? e + 1 : x->head + strlen(x->head);
+        memcpy(out + k, p, (size_t)(e - p));
+        k += (size_t)(e - p);
+        k += (size_t)snprintf(out + k, cap - k, "-- @hash %c %d %d %016llx\n", x->ordered ? 'o' : 'u', x->rows, x->cols, x->hash);
+        p = e;
+        while (*p) {   // salta le righe @expect / @hash già presenti
+            const char* le = strchr(p, '\n');
+            if (!le) le = p + strlen(p);
+            if (!marker(p, le, "expect") && !marker(p, le, "hash")) break;
+            p = *le ? le + 1 : le;
+        }
+    }
+    if (out) {
+        size_t rest = strlen(p);
+        memcpy(out + k, p, rest + 1);
+    } else if (!err[0]) snprintf(err, errn, "%s", "Out of memory");
+    exercises_free(ex, n);
+    return out;
+}

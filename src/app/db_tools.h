@@ -24,4 +24,10 @@ QueryResult* dbt_overview(const char* db);
 // funzione che esegue gli statement (NULL = db_execute): la GUI passa la sua, che non blocca la finestra
 void dbt_set_exec(QueryResult* (*fn)(const char* sql));
 
+// esercizi: righe "-- @exercise titolo", poi "-- @expect SELECT ..." (o "-- @hash" sigillato), poi la risposta.
+// "-- @database nome" prima del primo esercizio fa USE. Griglia #/Exercise/Result/Detail + riga Grade; NULL + err
+QueryResult* dbt_grade(const char* script, int* correct, int* total, char* err, size_t errn);
+// copia per gli studenti: ogni @expect diventa "-- @hash" (impronta del risultato); malloc'd, NULL + err
+char* dbt_seal(const char* script, char* err, size_t errn);
+
 #endif
