@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Accessibilità: l'albero degli oggetti non è più piatto. Righe e celle di alberi e tabelle sono figlie del
+  loro contenitore per i lettori di schermo (AT-SPI su Linux, UI Automation su Windows); menu e dialoghi disegnati
+  sopra restano figli della finestra.
 - Nuovo: **assistente SQL**. Menu Query › *Ask the assistant…*: una domanda a parole diventa SQL scritto
   nell'editor (spiegazione nei commenti), mai eseguito. Usa l'API di Claude (`claude-opus-5-5`, fallback lato
   server attivi) via `curl`; accesso con `ant auth login` o `ANTHROPIC_API_KEY`. Manda schema, istruzione sotto

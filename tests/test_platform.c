@@ -258,8 +258,37 @@ static void test_a11y_set_text(void) {
     g_axf.on = false;
 }
 
+// Q3: le righe disegnate dentro un albero o una tabella ne sono figlie, il resto sta sotto la finestra
+static void test_a11y_tree(void) {
+    g_axf.on = true;
+    platform_a11y_node(NULL, A11Y_BUTTON, "Run", NULL, (Rect){0, 0, 40, 20}, 0);
+    platform_a11y_node(NULL, A11Y_TREE, "Schema", NULL, (Rect){0, 30, 100, 200}, 0);
+    platform_a11y_node(NULL, A11Y_LABEL, "db1", NULL, (Rect){4, 34, 60, 16}, 0);
+    platform_a11y_node(NULL, A11Y_LABEL, "db2", NULL, (Rect){4, 54, 60, 16}, 0);
+    platform_a11y_node(NULL, A11Y_TABLE, "Result", NULL, (Rect){120, 30, 200, 200}, 0);
+    platform_a11y_node(NULL, A11Y_LABEL, "cell", NULL, (Rect){124, 34, 60, 16}, 0);
+    platform_a11y_node(NULL, A11Y_LABEL, "status", NULL, (Rect){0, 240, 300, 16}, 0);
+    ax_swap();
+    int run = ax_obj(0), tree = ax_obj(1), db1 = ax_obj(2), db2 = ax_obj(3), tab = ax_obj(4), cell = ax_obj(5), st = ax_obj(6);
+    CHECK(ax_nchild(0) == 4 && ax_child(0, 0) == run && ax_child(0, 1) == tree && ax_child(0, 2) == tab && ax_child(0, 3) == st,
+          "window children %d", ax_nchild(0));
+    CHECK(ax_nchild(tree) == 2 && ax_child(tree, 1) == db2 && ax_child(tree, 2) == -1, "tree children %d", ax_nchild(tree));
+    CHECK(ax_parent(db2) == tree && ax_index_in_parent(db2) == 1 && ax_parent(cell) == tab && ax_parent(st) == 0
+          && ax_index_in_parent(st) == 3, "parents %d %d %d", ax_parent(db2), ax_parent(cell), ax_parent(st));
+    CHECK(ax_nchild(db1) == 0 && ax_nchild(run) == 0 && ax_nchild(tab) == 1 && ax_nchild(9999) == 0, "leaves have no children");
+    platform_a11y_node(NULL, A11Y_TABLE, "Grid", NULL, (Rect){0, 0, 300, 300}, 0);
+    platform_a11y_node(NULL, A11Y_LABEL, "c1", NULL, (Rect){4, 4, 60, 16}, 0);
+    platform_a11y_node(NULL, A11Y_TABLE, NULL, NULL, (Rect){0, 0, 300, 300}, A11Y_END);
+    platform_a11y_node(NULL, A11Y_MENU_ITEM, "Copy", NULL, (Rect){10, 10, 80, 20}, 0);   // menu sopra la griglia
+    ax_swap();
+    CHECK(g_axf.pub.count == 3 && ax_parent(ax_obj(1)) == ax_obj(0) && ax_parent(ax_obj(2)) == 0,
+          "after A11Y_END the menu is a window child (%d nodes)", g_axf.pub.count);
+    g_axf.on = false;
+}
+
 int main(void) {
     test_folder_dialog();
+    test_a11y_tree();
     test_a11y_ids();
     test_a11y_set_text();
     Display* probe = XOpenDisplay(NULL);

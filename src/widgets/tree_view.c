@@ -132,7 +132,7 @@ static int draw_node(TreeView* tv, PlatformWindow* win, TreeNode* node, int dept
     return row;
 }
 
-static void tree_view_draw(Widget* self, PlatformWindow* win) {
+static void tree_view_draw_body(Widget* self, PlatformWindow* win) {
     TreeView* tv = (TreeView*)self;
     Rect b = self->bounds;
 
@@ -156,6 +156,12 @@ static void tree_view_draw(Widget* self, PlatformWindow* win) {
     platform_set_clip(win, b);
     draw_node(tv, win, tv->root, 0, 0, tv->scroll_y);
     platform_reset_clip(win);
+}
+
+// le righe e le celle disegnate fin qui sono figlie del nodo A11Y_TREE; quello che viene dopo (menu, dialoghi) no
+static void tree_view_draw(Widget* self, PlatformWindow* win) {
+    tree_view_draw_body(self, win);
+    platform_a11y_node(win, A11Y_TREE, NULL, NULL, self->bounds, A11Y_END);
 }
 
 // ── eventi ───────────────────────────────────────────────────────

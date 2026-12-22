@@ -195,11 +195,11 @@ static bool ax_prop(DBusMessageIter* it, int obj, const char* iface, const char*
         if (!strcmp(prop, "Name")) { VAR("s"); ax_puts(&v, ax_name(obj)); END(); return true; }
         if (!strcmp(prop, "Description") || !strcmp(prop, "Locale") || !strcmp(prop, "AccessibleId")
             || !strcmp(prop, "HelpText")) { VAR("s"); ax_puts(&v, !strcmp(prop, "Locale") ? "it_IT.UTF-8" : ""); END(); return true; }
-        if (!strcmp(prop, "ChildCount")) { i = obj < 0 ? 1 : obj == 0 ? g_axf.pub.count : 0; VAR("i"); ax_put(&v, 'i', &i); END(); return true; }
+        if (!strcmp(prop, "ChildCount")) { i = obj < 0 ? 1 : ax_nchild(obj); VAR("i"); ax_put(&v, 'i', &i); END(); return true; }
         if (!strcmp(prop, "Parent")) {
             VAR("(so)");
             if (obj < 0) ax_ref(&v, g_ax.reg_bus, g_ax.reg_path);
-            else ax_ref_obj(&v, obj == 0 ? -1 : 0);
+            else ax_ref_obj(&v, obj == 0 ? -1 : ax_parent(obj));
             END(); return true;
         }
     } else if (!strcmp(iface, "org.a11y.atspi.Application") && obj < 0) {
@@ -281,19 +281,21 @@ static DBusMessage* ax_call(PlatformWindow* win, DBusMessage* m, int obj, const 
             return r;
         }
     } else if (!strcmp(iface, "org.a11y.atspi.Accessible")) {
-        int nchild = obj < 0 ? 1 : obj == 0 ? g_axf.pub.count : 0;
+        int nchild = obj < 0 ? 1 : ax_nchild(obj);
         if (!strcmp(mem, "GetChildAtIndex") && ax_arg_i(m, 0, &i0)) {
-            if (i0 >= 0 && i0 < nchild) ax_ref_obj(&it, obj < 0 ? 0 : ax_obj(i0));
+            if (i0 >= 0 && i0 < nchild) ax_ref_obj(&it, obj < 0 ? 0 : ax_child(obj, i0));
             else ax_ref(&it, g_ax.bus, "/org/a11y/atspi/null");
             return r;
         }
         if (!strcmp(mem, "GetChildren")) {
             p_dbus_message_iter_open_container(&it, 'a', "(so)", &a);
-            for (int k = 0; k < nchild; k++) ax_ref_obj(&a, obj < 0 ? 0 : ax_obj(k));
+            if (obj < 0) ax_ref_obj(&a, 0);
+            else for (int k = 0, pk = ax_pkey(obj); pk != -2 && k < g_axf.pub.count; k++)
+                if (g_axf.pub.n[k].parent == pk) ax_ref_obj(&a, ax_obj(k));
             p_dbus_message_iter_close_container(&it, &a);
             return r;
         }
-        if (!strcmp(mem, "GetIndexInParent")) { i0 = obj <= 0 ? 0 : ax_index(obj); ax_put(&it, 'i', &i0); return r; }
+        if (!strcmp(mem, "GetIndexInParent")) { i0 = obj <= 0 ? 0 : ax_index_in_parent(obj); ax_put(&it, 'i', &i0); return r; }
         if (!strcmp(mem, "GetRole")) { uint32_t u = ax_role(obj); ax_put(&it, 'u', &u); return r; }
         if (!strcmp(mem, "GetRoleName") || !strcmp(mem, "GetLocalizedRoleName")) { ax_puts(&it, ax_role_name(ax_role(obj))); return r; }
         if (!strcmp(mem, "GetState")) { ax_state(&it, obj); return r; }

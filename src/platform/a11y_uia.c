@@ -160,11 +160,14 @@ static HRESULT STDMETHODCALLTYPE f_navigate(IRawElementProviderFragment* t, enum
     AxProv* p = AXP(t, f);
     *ret = NULL;
     if (ax_stale(p)) return UIA_E_ELEMENTNOTAVAILABLE;
-    int k = ax_index(p->idx), count = g_axf.pub.count, to = -1;
-    if (p->idx == 0) { if (count && d == NavigateDirection_FirstChild) to = ax_obj(0); else if (count && d == NavigateDirection_LastChild) to = ax_obj(count - 1); }
-    else if (d == NavigateDirection_Parent) to = 0;
-    else if (d == NavigateDirection_NextSibling && k + 1 < count) to = ax_obj(k + 1);
-    else if (d == NavigateDirection_PreviousSibling && k > 0) to = ax_obj(k - 1);
+    int to = -1, n = ax_nchild(p->idx), par = p->idx ? ax_parent(p->idx) : -1;
+    if (d == NavigateDirection_FirstChild && n) to = ax_child(p->idx, 0);
+    else if (d == NavigateDirection_LastChild && n) to = ax_child(p->idx, n - 1);
+    else if (d == NavigateDirection_Parent && p->idx) to = par;
+    else if ((d == NavigateDirection_NextSibling || d == NavigateDirection_PreviousSibling) && p->idx) {
+        int i = ax_index_in_parent(p->idx) + (d == NavigateDirection_NextSibling ? 1 : -1);
+        to = i >= 0 ? ax_child(par, i) : -1;
+    }
     if (to >= 0) *ret = ax_frag(to);
     return S_OK;
 }

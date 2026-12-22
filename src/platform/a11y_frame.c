@@ -6,7 +6,11 @@
 // finché il nodo c'è ancora (stesso ruolo e nome, nello stesso ordine): un riferimento tenuto dal lettore non
 // passa a un altro nodo quando ne compare uno prima.
 
-typedef struct { A11yRole role; int flags; Rect r; uint32_t name, text; int id; } A11yNode;   // name/text: offset in chars
+#include <limits.h>
+
+// name/text: offset in chars; parent: posizione del contenitore (albero o tabella) che lo contiene, -1 la finestra;
+// end: per un contenitore, la posizione del primo nodo dopo la sua chiusura (A11Y_END)
+typedef struct { A11yRole role; int flags; Rect r; uint32_t name, text; int id, parent, end; } A11yNode;
 typedef struct { A11yNode* n; int count, cap; char* chars; uint32_t used, chars_cap; } A11yFrame;
 
 static struct {
@@ -54,12 +58,18 @@ static void ax_add(A11yRole role, const char* name, int name_len, const char* te
     }
     // shortcut: testo di un editor limitato a 64 KB per fotogramma, copiato a ogni disegno
     int tl = text ? (int)strnlen(text, 65536) : 0;
-    f->n[f->count++] = (A11yNode){ role, flags, r, ax_chars(f, name, name_len), text ? ax_chars(f, text, tl) : UINT32_MAX, 0 };
+    f->n[f->count++] = (A11yNode){ role, flags, r, ax_chars(f, name, name_len), text ? ax_chars(f, text, tl) : UINT32_MAX, 0, -1, INT_MAX };
 }
 
 void platform_a11y_node(PlatformWindow* win, A11yRole role, const char* name, const char* text, Rect r, int flags) {
     (void)win;
     if (!g_axf.on) return;
+    if (flags & A11Y_END) {                                  // chiude l'ultimo contenitore di quel ruolo ancora aperto
+        A11yFrame* f = &g_axf.build;
+        for (int k = g_axf.open ? f->count - 1 : -1; k >= 0; k--)
+            if (f->n[k].role == role && f->n[k].end == INT_MAX) { f->n[k].end = f->count; break; }
+        return;
+    }
     ax_add(role, name, -1, text, r, flags);
 }
 
@@ -104,6 +114,61 @@ static void ax_ids(A11yFrame* nf, const A11yFrame* of) {
             }
         if (!n->id) { if (++g_axf.next_id <= 0) g_axf.next_id = 1; n->id = g_axf.next_id; }
     }
+}
+
+// gerarchia (Q3): un nodo disegnato dopo un albero o una tabella, prima della sua chiusura e col centro nel suo
+// riquadro ne è figlio (un menu o un dialogo disegnato sopra dopo la chiusura no)
+static bool ax_container(A11yRole r) { return r == A11Y_TREE || r == A11Y_TABLE; }
+
+static void ax_parents(A11yFrame* f) {
+    int cur = -1;
+    for (int k = 0; k < f->count; k++) {
+        A11yNode* n = &f->n[k];
+        int cx = n->r.x + n->r.w / 2, cy = n->r.y + n->r.h / 2;
+        while (cur >= 0) {
+            Rect o = f->n[cur].r;
+            if (k < f->n[cur].end && cx >= o.x && cx < o.x + o.w && cy >= o.y && cy < o.y + o.h) break;
+            cur = f->n[cur].parent;
+        }
+        n->parent = cur;
+        if (ax_container(n->role)) cur = k;
+    }
+}
+
+// posizione nel fotogramma servito dei figli di obj (0 la finestra): -1 per la finestra, -2 se obj non ha figli
+static int ax_pkey(int obj) {
+    if (obj == 0) return -1;
+    int k = ax_index(obj);
+    return k >= 0 && ax_container(g_axf.pub.n[k].role) ? k : -2;
+}
+
+static int ax_nchild(int obj) {
+    int p = ax_pkey(obj), c = 0;
+    if (p == -2) return 0;
+    for (int k = 0; k < g_axf.pub.count; k++) c += g_axf.pub.n[k].parent == p;
+    return c;
+}
+
+// id del figlio i di obj (-1 se non c'è)
+static int ax_child(int obj, int i) {
+    int p = ax_pkey(obj);
+    if (p == -2 || i < 0) return -1;
+    for (int k = 0; k < g_axf.pub.count; k++) if (g_axf.pub.n[k].parent == p && i-- == 0) return ax_obj(k);
+    return -1;
+}
+
+// id del genitore di obj (0 la finestra)
+static int ax_parent(int obj) {
+    int k = ax_index(obj);
+    return k < 0 || g_axf.pub.n[k].parent < 0 ? 0 : ax_obj(g_axf.pub.n[k].parent);
+}
+
+// posizione di obj fra i figli del suo genitore (-1 se non c'è più)
+static int ax_index_in_parent(int obj) {
+    int k = ax_index(obj), c = 0;
+    if (k < 0) return -1;
+    for (int j = 0; j < k; j++) c += g_axf.pub.n[j].parent == g_axf.pub.n[k].parent;
+    return c;
 }
 
 // il lettore preme un nodo: un clic sintetico al suo centro, servito da platform_poll_event
@@ -156,6 +221,7 @@ static bool ax_swap(void) {
     A11yFrame t = g_axf.pub; g_axf.pub = g_axf.build; g_axf.build = t;
     g_axf.open = false;
     ax_ids(&g_axf.pub, &g_axf.build);
+    ax_parents(&g_axf.pub);
     int focus = -1;
     for (int k = 0; k < g_axf.pub.count; k++) if (g_axf.pub.n[k].flags & A11Y_FOCUSED) focus = g_axf.pub.n[k].id;
     if (focus == g_axf.focus) return false;

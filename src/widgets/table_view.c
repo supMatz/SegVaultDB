@@ -239,7 +239,7 @@ static void draw_message(TableView* tv, PlatformWindow* win) {
     }
 }
 
-static void table_view_draw(Widget* self, PlatformWindow* win) {
+static void table_view_draw_body(Widget* self, PlatformWindow* win) {
     TableView* tv = (TableView*)self;
     Rect b = self->bounds; // bordi
     tv->win = win;
@@ -379,6 +379,12 @@ static void table_view_draw(Widget* self, PlatformWindow* win) {
 
     platform_fill_rect(win, (Rect){b.x, b.y + hh - 1, b.w, 1}, TH_BORDER_STRONG);
     platform_fill_rect(win, (Rect){b.x + tv->rownum_w - 1, b.y, 1, b.h}, TH_BORDER);
+}
+
+// le righe e le celle disegnate fin qui sono figlie del nodo A11Y_TABLE; quello che viene dopo (menu, dialoghi) no
+static void table_view_draw(Widget* self, PlatformWindow* win) {
+    table_view_draw_body(self, win);
+    platform_a11y_node(win, A11Y_TABLE, NULL, NULL, self->bounds, A11Y_END);
 }
 
 // ── eventi ───────────────────────────────────────────────────────

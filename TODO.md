@@ -149,7 +149,7 @@ oltre la soglia è un bug.
 - [~] **Q1. Audit riga per riga** (ex P3.9): `parser.c` ed `executor.c` si rileggono quando si toccano.
 - [ ] **Q2. Motore come singleton** (ex CR-M5): lo stato è in una struttura, ma l'API non passa ancora un handle.
       Non serve più a P1 (chiusa senza): utile solo per più motori nello stesso processo, bassa priorità.
-- [ ] **Q3. Rifiniture di U2/U7**: l'albero accessibile è piatto. *Durante il `wait` degli script UI il ponte risponde
+- [x] **Q3. Rifiniture di U2/U7**: l'albero accessibile ora è gerarchico (2026-12-22: righe e celle sono figlie di albero/tabella in AT-SPI e UIA, `A11Y_END` chiude il contenitore; test in `test_platform`). *Durante il `wait` degli script UI il ponte risponde
       e le azioni del lettore arrivano all'app (2026-12-21, `make test-a11y` aspetta 60 s); il ciclo modale di
       `ui_wait_for` lo serviva già con `platform_poll_event`. I nomi dei pulsanti a icona ora sono tradotti (2026-12-19): `i18n_lint.py` controlla anche
       `icon_names`. Gli oggetti accessibili hanno un id che resta lo stesso tra un fotogramma e l'altro (2026-12-21,
