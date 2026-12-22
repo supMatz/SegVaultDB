@@ -58,14 +58,26 @@ static void stream_parts(SelectPlan* p) {
     p->jparts = 1;
     p->jpass = 0;
     g_join_passes = 1;
-    int kc, os, oc;
-    // shortcut: solo due sorgenti; con tre o più le righe mai unite dei passi successivi andrebbero divise anche loro
-    if (p->nsrc != 2 || p->src[1].is_view || p->probe_col[0] >= 0 || p->range_col[0] >= 0 || p->probe_col[1] >= 0 ||
-        p->range_col[1] >= 0 || !find_hash_cond(&p->jcond[1], 1, p->src, &kc, &os, &oc) || os != 0) return;
+    if (p->probe_col[0] >= 0 || p->range_col[0] >= 0) return;
+    // con tre o più tabelle si divide la più grande fra quelle unite per chiave alla sorgente 0; le altre si leggono
+    // intere a ogni passata, quindi niente RIGHT / FULL su di loro (le righe mai unite uscirebbero a ogni passata)
+    int js = -1, kc, os, oc;
+    for (int s = 1; s < p->nsrc; s++) {
+        if (p->src[s].is_view || p->probe_col[s] >= 0 || p->range_col[s] >= 0 ||
+            !find_hash_cond(&p->jcond[s], s, p->src, &kc, &os, &oc) || os != 0) continue;
+        if (js < 0 || p->src[s].ts->num_pages > p->src[js].ts->num_pages) js = s;
+    }
+    if (js < 0) return;
+    for (int s = 1; s < p->nsrc; s++) {
+        int jt = plan_join_type(p, s);
+        if (s != js && (jt == JOIN_RIGHT || jt == JOIN_FULL)) return;
+    }
+    find_hash_cond(&p->jcond[js], js, p->src, &kc, &os, &oc);
     size_t budget = g_join_budget ? g_join_budget : index_mem_limit();
-    uint64_t parts = ((uint64_t)p->src[1].ts->num_pages * SV_PAGE_SIZE + budget - 1) / budget;
+    uint64_t parts = ((uint64_t)p->src[js].ts->num_pages * SV_PAGE_SIZE + budget - 1) / budget;
     if (parts < 2) return;
     p->jparts = g_join_passes = parts > 64 ? 64 : (int)parts;
+    p->jsrc = js;
     p->jkc[0] = oc;
     p->jkc[1] = kc;
 }
@@ -77,7 +89,7 @@ static bool stream_advance(SelectPlan* p) {
     if (!S->bmore) {
         if (p->jpass + 1 >= p->jparts) return false;
         p->jpass++;
-        src_drop(&p->src[1]);
+        src_drop(&p->src[p->jsrc]);
         join_stream_free(p);
         src_drop(S);
         p->loaded = false;

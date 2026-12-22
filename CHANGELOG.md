@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Memoria: il join a passate per partizione (P6) vale anche con tre o più tabelle. Si divide per chiave la tabella più
+  grande unita alla prima; le altre si leggono una volta sola. Non si usa se un'altra tabella è in `RIGHT` o `FULL JOIN`.
+  Prima le passate valevano solo con due tabelle, e con tre si caricava tutto il lato hash.
 - Memoria: `STDDEV`/`VARIANCE` e le varianti `_POP`/`_SAMP`, `BIT_AND`/`BIT_OR`/`BIT_XOR` e `BOOL_AND`/`BOOL_OR`/`EVERY`,
   `JSON_ARRAYAGG` e `JSON_OBJECTAGG`
   si calcolano riga per riga anche nel `GROUP BY` su un join a blocchi (P10) e nell'aggregazione in streaming di una

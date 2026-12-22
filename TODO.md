@@ -95,7 +95,9 @@ oltre la soglia è un bug.
       dall'ultimo, con HAVING, ORDER BY e LIMIT. 1,5 M × 1,5 M, 997 gruppi: picco da +481 a +305 MB, quanto il join
       in streaming (il lato hash). *2026-12-22:* anche `SELECT DISTINCT` su un join di due tabelle va a blocchi (le firme delle righe uscite restano
       fra un blocco e l'altro). Anche STD/VAR, BIT_*, BOOL_* e JSON_*AGG passano per il pozzo.
-      Restano i join di tre o più tabelle e le funzioni finestra (test in `test_durability`, 13c).
+      Anche i join di tre o più tabelle: a blocchi (con GROUP BY e DISTINCT) e a passate di P6, che dividono la
+      tabella più grande unita per chiave alla prima (non se un'altra è RIGHT / FULL).
+      Restano le funzioni finestra (test in `test_durability`, 13b e 13c).
 
 ## 4. Memoria
 

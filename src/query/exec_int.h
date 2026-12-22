@@ -858,7 +858,7 @@ struct SelectPlan {
     bool      stream_next;                // P1.14: blocco successivo di uno streaming: si rilegge solo la sorgente 0
     struct JPipe* jstream;                // P1.14: join a blocchi, tabelle hash delle sorgenti 1.. tenute fra i blocchi
     int       jparts, jpass;              // P6: join a passate (jparts > 1): si leggono solo le righe con hash della chiave % jparts == jpass
-    int       jkc[2];                     // P6: colonna della chiave del join nelle sorgenti 0 e 1
+    int       jkc[2], jsrc;               // P6: colonna della chiave del join nelle sorgenti 0 e jsrc (la sorgente divisa)
     struct JoinAgg* jagg;                 // P10: GROUP BY su un join a blocchi, gruppi tenuti fra i blocchi e le passate
     StrMap    jdist;                      // P10: SELECT DISTINCT su un join a blocchi, firme delle righe già uscite
     // scansione per intervallo con l'indice: colonna >, >=, <, <=, BETWEEN costanti

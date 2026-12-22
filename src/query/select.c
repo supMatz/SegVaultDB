@@ -429,9 +429,9 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
     if (fast == 0) { p->st_scanned[s]++; return 0; }       // scartata senza decodificarla
     if (!tuple_view(view, data, len, S->ts, *sbuf, *scap)) return 0;
     p->st_scanned[s]++;
-    if (p->jparts > 1 && s < 2) {                          // P6: solo la partizione di questa passata (NULL nella prima)
+    if (p->jparts > 1 && (s == 0 || s == p->jsrc)) {      // P6: solo la partizione di questa passata (NULL nella prima)
         uint64_t h;
-        int c = p->jkc[s];
+        int c = p->jkc[s ? 1 : 0];
         if (col_hash(view, c, S->ts->columns[c].type, &h, false) ? (int)((h >> 32) % (uint64_t)p->jparts) != p->jpass : p->jpass != 0)
             return 0;
     }
@@ -1157,6 +1157,7 @@ static bool plan_load(SelectPlan* p) {
         Source* S = &p->src[s];
         ExprVec* f = &p->pre_static[s];
         if (s > 0 && p->stream_next) continue;                 // streaming: le altre sorgenti sono già pronte
+        if (s > 0 && p->jpass > 0 && s != p->jsrc) continue;   // P6, passata dopo la prima: si rilegge solo la divisa
         if (S->loaded) {                                       // vista / WITH / derivata: filtro sulle righe
             if (f->n) {
                 int w = 0;

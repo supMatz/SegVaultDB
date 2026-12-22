@@ -2382,6 +2382,9 @@ int main(void) {
             "SELECT s.id, t.name FROM s LEFT JOIN t ON s.a = t.k ORDER BY t.name DESC, s.id",
             "SELECT s.id, t.k FROM s FULL JOIN t ON s.a = t.k ORDER BY t.k, s.id",
             "SELECT t.name, s.id FROM t JOIN s ON s.a = t.k",
+            "SELECT s.id, t.name, u.tag FROM s JOIN t ON s.a = t.k LEFT JOIN u ON u.name = t.name",
+            "SELECT s.id, u.tag, t.k FROM s CROSS JOIN u JOIN t ON t.k = s.a WHERE u.tag = 'odd'",
+            "SELECT s.id, t.k, u.tag FROM s LEFT JOIN u ON u.name = 'one' FULL JOIN t ON s.a = t.k",
         };
         for (size_t qi = 0; qi < sizeof(js) / sizeof(js[0]); qi++) {
             QueryResult* mr = db_execute(js[qi]);
@@ -2397,7 +2400,9 @@ int main(void) {
             free(want.buf); free(got.buf);
         }
         // ── 13b. P6: join a passate per partizione (limite di memoria minuscolo): stesse righe del join normale, anche con
-        //        chiavi NULL e le righe mai unite di LEFT / RIGHT / FULL; il join con tre tabelle resta in una passata ──
+        //        chiavi NULL e le righe mai unite di LEFT / RIGHT / FULL; con tre tabelle si divide quella unita per chiave
+        //        alla prima, ma non se un'altra è RIGHT / FULL (le sue righe mai unite uscirebbero a ogni passata); col CROSS
+        //        JOIN il planner mette prima u filtrata e la chiave di s si lega a t, non alla prima: una passata sola ──
         executor_set_join_budget(1);
         for (size_t qi = 0; qi < sizeof(js) / sizeof(js[0]); qi++) {
             QueryResult* mr = db_execute(js[qi]);
@@ -2407,7 +2412,8 @@ int main(void) {
             QueryResult* sr = db_execute_stream(js[qi], &sk);
             int passes = executor_join_passes();
             rt_sort(&want); rt_sort(&got);
-            bool two = strstr(js[qi], " u ") == NULL && strstr(js[qi], "<") == NULL;
+            bool two = strstr(js[qi], "<") == NULL && strstr(js[qi], "RIGHT JOIN u") == NULL &&
+                       strstr(js[qi], "CROSS JOIN u") == NULL;
             bool same = mr && mr->success && mr->num_rows > 0 && sr && sr->success && sr->streamed &&
                         sr->streamed_rows == mr->num_rows && want.len == got.len &&
                         memcmp(want.buf, got.buf, want.len) == 0 && (passes > 1) == two;
@@ -2431,6 +2437,9 @@ int main(void) {
             "SELECT t.name, ROUND(STDDEV(s.id), 6), BIT_OR(s.id), BIT_AND(s.id), BIT_XOR(s.a), BOOL_AND(s.id > 0), ROUND(VAR_SAMP(s.a), 6) FROM s JOIN t ON s.a = t.k GROUP BY t.name",
             "SELECT t.k, ROUND(VARIANCE(DISTINCT s.a), 6), BIT_XOR(DISTINCT s.id % 4), BOOL_OR(s.b IS NULL) FROM s LEFT JOIN t ON s.a = t.k GROUP BY t.k",
             "SELECT t.name, JSON_LENGTH(JSON_ARRAYAGG(s.b)), JSON_LENGTH(JSON_OBJECTAGG(s.id, s.a)) FROM s JOIN t ON s.a = t.k GROUP BY t.name",
+            // P10: tre tabelle (si divide t, unita per chiave alla prima; u si legge intera a ogni passata)
+            "SELECT u.tag, COUNT(*), SUM(s.id), MAX(t.k) FROM s JOIN t ON s.a = t.k LEFT JOIN u ON u.name = t.name GROUP BY u.tag",
+            "SELECT DISTINCT u.tag, s.a % 4 FROM s JOIN t ON s.a = t.k JOIN u ON u.name = t.name",
         };
         for (int bud = 0; bud < 2; bud++) {
             executor_set_join_budget(bud);
