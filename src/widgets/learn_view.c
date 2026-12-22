@@ -221,10 +221,10 @@ static void button(LearnView* v, Rect r, const char* label, bool primary) {
                           primary ? TH_ON_ACCENT : TH_TEXT, TH_FONT_UI, fs);
 }
 
-// segno dell'esito: spunta, croce o cerchio vuoto (da fare)
+// segno dell'esito: spunta, croce o cerchio vuoto (da fare, non corretta o dati diversi)
 static void mark(PlatformWindow* win, int cx, int cy, int verdict) {
     if (verdict == DBT_CORRECT) ui_icon_check(win, cx, cy, 16, TH_SUCCESS);
-    else if (verdict >= 0 && verdict != DBT_NOT_GRADED) ui_icon_cross(win, cx, cy, 16, TH_ERROR);
+    else if (verdict >= 0 && verdict != DBT_NOT_GRADED && verdict != DBT_DATA_DIFF) ui_icon_cross(win, cx, cy, 16, TH_ERROR);
     else { ui_circle(win, cx, cy, 6, TH_BORDER); ui_circle(win, cx, cy, 5, TH_SURFACE); }
 }
 
@@ -419,12 +419,13 @@ void learn_view_check(LearnView* v) {
     } else if (!v->expected) {
         table_view_set_message(v->exp_tv, TABLE_MSG_ERROR, tr("No expected result"), d);
     }
-    v->msg_kind = r == DBT_CORRECT ? 1 : r == DBT_MISSING || r == DBT_NOT_GRADED ? 3 : 2;
+    v->msg_kind = r == DBT_CORRECT ? 1 : r == DBT_MISSING || r == DBT_NOT_GRADED || r == DBT_DATA_DIFF ? 3 : 2;
     switch (r) {
         case DBT_CORRECT: snprintf(v->msg, sizeof(v->msg), "%s", tr("Correct: your result matches the expected one.")); break;
         case DBT_WRONG:   snprintf(v->msg, sizeof(v->msg), tr("Wrong: %s"), d); break;
         case DBT_ERROR:   snprintf(v->msg, sizeof(v->msg), tr("Your query failed: %s"), d); break;
-        case DBT_MISSING: snprintf(v->msg, sizeof(v->msg), "%s", d); break;
+        case DBT_MISSING:
+        case DBT_DATA_DIFF: snprintf(v->msg, sizeof(v->msg), "%s", d); break;   // IM4: non è sbagliata, i dati non sono quelli del compito
         default:          snprintf(v->msg, sizeof(v->msg), tr("Not graded: %s"), d); break;
     }
     if (r != DBT_CORRECT && v->tries[v->sel] >= 2 && x->hint && *x->hint) {

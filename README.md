@@ -436,7 +436,9 @@ Designer restano sul motore locale.
   su `INSERT`, `UPDATE`, `DELETE` o DDL ha uno o più `-- @expect` con le istruzioni giuste e un
   `-- @check SELECT …` che legge lo stato finale: ogni tentativo (e l'atteso) gira su una copia del database
   che poi si butta, quindi i dati veri non cambiano. Nella risposta non sono ammessi altri database, la
-  creazione di database o utenti, `GRANT` e `SET` di variabili di sistema;
+  creazione di database o utenti, `GRANT` e `SET` di variabili di sistema. Un compito sigillato tiene
+  anche l'impronta di ogni tabella: se i dati non sono più quelli del compito, una risposta sbagliata ha
+  l'esito *dati diversi* (nel voto non è corretta) invece di *sbagliata*;
 - *Explain step by step*: con il cursore su una `SELECT`, mostra il suo piano in ordine di esecuzione, una
   riga per passo (lettura della tabella, uso di un indice o del B+tree, filtro, join con tabella hash,
   ordinamento, …) con una frase semplice su cosa succede, le righe stimate e quelle contate davvero

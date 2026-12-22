@@ -294,6 +294,10 @@ int main(void) {
         CHECK(a && dbt_progress_load(pf, a, vb, 2) == 2 && vb[1] == DBT_WRONG, "progress restored");
         CHECK(a && dbt_progress_load(pf, a, vb, 2) == 0, "progress keeps results already there");
         CHECK(a && dbt_progress_load("sv_tools_test/none.txt", a, vb, 2) == 0, "no progress file");
+        va[1] = DBT_DATA_DIFF;
+        vb[0] = vb[1] = -1;
+        CHECK(a && dbt_progress_save(pf, a, va, 2) && dbt_progress_load(pf, a, vb, 2) == 2 && vb[1] == DBT_DATA_DIFF,
+              "different data saved too (%d)", vb[1]);
         if (a) snprintf(a[1].title, sizeof(a[1].title), "Tre");
         CHECK(a && b && dbt_course_key(a, 2) != dbt_course_key(b, 2), "course key follows titles");
         dbt_exercises_free(a, n1);
@@ -453,6 +457,49 @@ int main(void) {
         dbt_exercises_free(ex, n);
         free(sl);
         CHECK(!has_db("_svlearn_tmp") && leftover_temp() == 0, "nothing left behind");
+    }
+
+    // IM4: il sigillo tiene l'impronta dei dati di partenza, con dati cambiati l'esito è "dati diversi"
+    {
+        const char* s3 = "-- @database s\n-- @exercise nomi\n-- @expect SELECT nome FROM cliente ORDER BY id\n"
+                         "SELECT nome FROM cliente WHERE id = 1\n";
+        char* sl = dbt_seal(s3, gerr, sizeof(gerr));
+        const char* d0 = sl ? strstr(sl, "-- @data ") : NULL;
+        CHECK(d0 && d0 < strstr(sl, "-- @exercise") && strstr(sl, " cliente\n") && strstr(sl, " ordine\n") && strstr(sl, " vuota\n"),
+              "seal writes the data fingerprint: %s", sl ? sl : gerr);
+        char* again = sl ? dbt_seal(sl, gerr, sizeof(gerr)) : NULL;
+        CHECK(again && !strcmp(again, sl), "resealing keeps one fingerprint: %s", again ? again : gerr);
+        free(again);
+        char db[80], det[400];
+        int n = 0;
+        DbtExercise* ex = sl ? dbt_exercises_parse(sl, &n, db, sizeof(db), gerr, sizeof(gerr)) : NULL;
+        CHECK(ex && n == 1 && ex[0].sealed && ex[0].data && strstr(ex[0].data, " cliente\n"), "fingerprint parsed");
+        const char* bad = "SELECT nome FROM cliente WHERE id = 1";
+        DbtVerdict v = ex ? dbt_check_one(&ex[0], db, bad, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_WRONG, "same data, wrong answer: %s %s", dbt_verdict_name(v), det);
+        run("CREATE TABLE extra (x INT)");
+        v = ex ? dbt_check_one(&ex[0], db, bad, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_WRONG, "a new table changes nothing: %s %s", dbt_verdict_name(v), det);
+        run("DROP TABLE extra");
+        run("INSERT INTO vuota VALUES (7)");
+        v = ex ? dbt_check_one(&ex[0], db, bad, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_DATA_DIFF && strstr(det, "table vuota"), "changed data: %s %s", dbt_verdict_name(v), det);
+        v = ex ? dbt_check_one(&ex[0], db, "SELECT nome FROM cliente ORDER BY id", NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_CORRECT, "right answer on changed data: %s %s", dbt_verdict_name(v), det);
+        int ok3 = -1, tot3 = -1;
+        QueryResult* g = dbt_grade(sl, &ok3, &tot3, gerr, sizeof(gerr));
+        CHECK(g && ok3 == 0 && tot3 == 1 && !strcmp(g->rows[0].cells[2].value, "different data"),
+              "different data counts as not correct: %d/%d", ok3, tot3);
+        db_result_free(g);
+        run("DELETE FROM vuota");
+        v = ex ? dbt_check_one(&ex[0], db, bad, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_WRONG, "data back as they were: %s %s", dbt_verdict_name(v), det);
+        run("DROP TABLE vuota");
+        v = ex ? dbt_check_one(&ex[0], db, bad, NULL, NULL, det, sizeof(det)) : DBT_ERROR;
+        CHECK(v == DBT_DATA_DIFF && strstr(det, "table vuota"), "dropped table: %s %s", dbt_verdict_name(v), det);
+        run("CREATE TABLE vuota (x INT)");
+        dbt_exercises_free(ex, n);
+        free(sl);
     }
 
     db_shutdown();

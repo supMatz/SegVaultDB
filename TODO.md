@@ -175,7 +175,7 @@ sugli stessi dati. Non c'è avanzamento salvato, e gli esempi in `examples/` non
       tentativo sbagliato.
 - [x] **IM3. Esercizi su INSERT, UPDATE, DELETE e DDL.** Ogni tentativo gira su una copia del database che poi si
       butta, e si corregge con una query sullo stato finale (`-- @check SELECT …`).
-- [ ] **IM4. Compiti sigillati più robusti.** Il sigillo salva anche un'impronta dei dati di partenza: se i dati
+- [x] **IM4. Compiti sigillati più robusti.** Il sigillo salva anche un'impronta dei dati di partenza: se i dati
       dello studente sono diversi, l'esito dice "dati diversi da quelli del compito" e non "sbagliato".
 - [ ] **IM5. Primo corso.** Si portano i 36 esercizi di `examples/02_query_bd1.sql` ai marcatori, poi quelli su
       vincoli (`03_vincoli.sql`) e transazioni (`05_bd2_transazioni_trigger.sql`). Il formato resta lo script di

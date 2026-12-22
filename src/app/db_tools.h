@@ -42,12 +42,15 @@ typedef struct {
     size_t ans_off, ans_len; // la risposta nello script, senza gli spazi e gli a capo finali
     char* hint;              // "-- @hint" (malloc) o NULL: la pagina Learn lo mostra dopo il secondo errore
     char* check;             // "-- @check SELECT" (malloc) o NULL: con questo expect e risposta cambiano i dati di una copia (IM3)
+    char* data;              // "-- @data" del sigillo, "<impronta> <tabella>\n" per tabella (malloc) o NULL (IM4)
 } DbtExercise;
 // NULL + err se lo script non ha esercizi; *db = database di "-- @database" (o "")
 DbtExercise* dbt_exercises_parse(const char* script, int* n, char* db, size_t dbn, char* err, size_t errn);
 void dbt_exercises_free(DbtExercise* ex, int n);
 bool dbt_use(const char* db, char* err, size_t errn);   // USE db ("" = resta dov'è); false + err
-typedef enum { DBT_CORRECT, DBT_WRONG, DBT_MISSING, DBT_ERROR, DBT_NOT_GRADED } DbtVerdict;
+// solo aggiunte in fondo: il file dell'avanzamento salva i numeri. DATA_DIFF = sbagliata ma su dati diversi da quelli
+// del sigillo, quindi non si può dire (IM4)
+typedef enum { DBT_CORRECT, DBT_WRONG, DBT_MISSING, DBT_ERROR, DBT_NOT_GRADED, DBT_DATA_DIFF } DbtVerdict;
 const char* dbt_verdict_name(DbtVerdict v);   // "correct", "wrong", ... in inglese, da tradurre
 // corregge answer (non quella dello script) dopo USE db; *mine / *expected (se non NULL) = i due risultati,
 // NULL se mancano (l'atteso manca se l'esercizio è sigillato): da liberare con db_result_free

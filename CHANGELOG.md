@@ -2,6 +2,12 @@
 
 ## Non rilasciato
 
+- Compiti sigillati più robusti (IM4): il sigillo scrive prima del primo esercizio una riga
+  `-- @data <impronta> <tabella>` per ogni tabella del database (tutte: un elenco parziale suggerirebbe la
+  soluzione; risigillare le rimpiazza). Se la risposta è sbagliata e una tabella è cambiata o manca (una
+  tabella in più non conta), l'esito è "dati diversi" con il nome della tabella, neutro nella pagina
+  Learn; nel voto non è corretto, così cambiare i dati non alza il voto. Con la risposta giusta o un
+  errore i dati non si rileggono.
 - Esercizi su INSERT, UPDATE, DELETE e DDL (IM3): `-- @check SELECT …` sotto gli `-- @expect` (anche più
   righe, una istruzione per riga) corregge sullo stato finale. L'atteso e la risposta girano ciascuno su
   una copia del database (`_svlearn_tmp`, scritta in una cartella temporanea privata) che poi si butta: i

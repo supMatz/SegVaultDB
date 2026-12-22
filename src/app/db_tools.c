@@ -336,11 +336,11 @@ static char* dup_range(const char* a, const char* b) {
     if (s) { memcpy(s, a, (size_t)(b - a)); s[b - a] = '\0'; }
     return s;
 }
-static bool append_text(char** s, const char* a, size_t n) {
+static bool append_text(char** s, const char* a, size_t n, char sep) {
     size_t old = *s ? strlen(*s) : 0;
     char* p = realloc(*s, old + n + 2);
     if (!p) return false;
-    if (old) p[old++] = ' ';
+    if (old) p[old++] = sep;
     memcpy(p + old, a, n);
     p[old + n] = '\0';
     *s = p;
@@ -372,7 +372,7 @@ static void answer_span(DbtExercise* x, const char* s, const char* a, const char
 
 void dbt_exercises_free(DbtExercise* ex, int n) {
     if (!ex) return;
-    for (int i = 0; i < n; i++) { free(ex[i].expect); free(ex[i].answer); free(ex[i].hint); free(ex[i].check); }
+    for (int i = 0; i < n; i++) { free(ex[i].expect); free(ex[i].answer); free(ex[i].hint); free(ex[i].check); free(ex[i].data); }
     free(ex);
 }
 
@@ -382,6 +382,7 @@ DbtExercise* dbt_exercises_parse(const char* s, int* out_n, char* db, size_t dbn
     int n = 0, cap = 0;
     db[0] = '\0';
     const char* body = NULL;   // inizio della risposta dell'esercizio corrente
+    char* data = NULL;         // le righe "-- @data" prima del primo esercizio, una per riga (IM4)
     for (const char* l = s; *l;) {
         const char* e = strchr(l, '\n');
         if (!e) e = l + strlen(l);
@@ -402,13 +403,13 @@ DbtExercise* dbt_exercises_parse(const char* s, int* out_n, char* db, size_t dbn
             // il ';' resta: con @check l'atteso può essere più istruzioni su più righe; quello finale va via sotto
             const char* t = e;
             while (t > v && (t[-1] == ' ' || t[-1] == '\t' || t[-1] == '\r')) t--;
-            if (!append_text(&ex[n - 1].expect, v, (size_t)(t - v))) goto oom;
+            if (!append_text(&ex[n - 1].expect, v, (size_t)(t - v), ' ')) goto oom;
             body = *e ? e + 1 : e;
         } else if (n && body == l && (v = marker(l, e, "check"))) {
-            if (!append_text(&ex[n - 1].check, v, (size_t)(trim_end(v, e) - v))) goto oom;
+            if (!append_text(&ex[n - 1].check, v, (size_t)(trim_end(v, e) - v), ' ')) goto oom;
             body = *e ? e + 1 : e;
         } else if (n && body == l && (v = marker(l, e, "hint"))) {
-            if (!append_text(&ex[n - 1].hint, v, (size_t)(trim_end(v, e) - v))) goto oom;
+            if (!append_text(&ex[n - 1].hint, v, (size_t)(trim_end(v, e) - v), ' ')) goto oom;
             body = *e ? e + 1 : e;
         } else if (n && body == l && (v = marker(l, e, "hash"))) {
             char o = 0;
@@ -419,24 +420,29 @@ DbtExercise* dbt_exercises_parse(const char* s, int* out_n, char* db, size_t dbn
             body = *e ? e + 1 : e;
         } else if (!n && (v = marker(l, e, "database"))) {
             snprintf(db, dbn, "%.*s", (int)(trim_end(v, e) - v), v);
+        } else if (!n && (v = marker(l, e, "data"))) {
+            if (!append_text(&data, v, (size_t)(trim_end(v, e) - v), '\n')) goto oom;
         }
         l = *e ? e + 1 : e;
     }
     if (!n) {
+        free(data);
         snprintf(err, errn, "%s", "No exercises: start each one with a line -- @exercise <title>");
         return NULL;
     }
     ex[n - 1].answer = dup_range(body, body + strlen(body));
     answer_span(&ex[n - 1], s, body, body + strlen(body));
     for (int i = 0; i < n; i++) {
-        if (!ex[i].answer) goto oom;
+        if (!ex[i].answer || (data && !(ex[i].data = strdup(data)))) goto oom;
         if (ex[i].expect) ex[i].expect[trim_end(ex[i].expect, ex[i].expect + strlen(ex[i].expect)) - ex[i].expect] = '\0';
         const char* q = ex[i].check ? ex[i].check : ex[i].expect;   // l'ordine conta se lo chiede la query che legge
         if (!ex[i].ordered && q) ex[i].ordered = ci_contains(q, "ORDER BY");
     }
+    free(data);
     *out_n = n;
     return ex;
 oom:
+    free(data);
     if (ex) dbt_exercises_free(ex, n);
     snprintf(err, errn, "%s", "Out of memory");
     return NULL;
@@ -639,7 +645,7 @@ static bool expect_digest(DbtExercise* x, QueryResult** keep, char* err, size_t 
 }
 
 const char* dbt_verdict_name(DbtVerdict v) {
-    static const char* const N[] = { "correct", "wrong", "missing", "error", "not graded" };
+    static const char* const N[] = { "correct", "wrong", "missing", "error", "not graded", "different data" };
     return (unsigned)v < sizeof(N) / sizeof(*N) ? N[v] : "?";
 }
 
@@ -672,7 +678,7 @@ int dbt_progress_load(const char* path, const DbtExercise* ex, signed char* verd
     while (fgets(line, sizeof(line), f)) {
         int v, at = 0;
         unsigned long long k;
-        if (sscanf(line, "%d %llx %n", &v, &k, &at) != 2 || !at || v < DBT_CORRECT || v > DBT_NOT_GRADED) continue;
+        if (sscanf(line, "%d %llx %n", &v, &k, &at) != 2 || !at || v < DBT_CORRECT || v > DBT_DATA_DIFF) continue;
         line[strcspn(line, "\r\n")] = '\0';
         for (int i = 0; i < n; i++)   // vale solo se la risposta è ancora quella corretta allora
             if (verdict[i] < 0 && !strcmp(ex[i].title, line + at) && answer_key(&ex[i]) == k) { verdict[i] = (signed char)v; got++; break; }
@@ -734,6 +740,58 @@ static void explain_wrong(const DbtExercise* x, const QueryResult* want, const Q
     else say(d, n, "%s", x->ordered ? tr("Same number of rows, different values or order") : tr("Same number of rows, different values"));
 }
 
+// ── impronta dei dati di partenza (IM4) ─────────────────────────
+
+// righe della tabella come multiinsieme, come le impronte dei risultati
+static bool table_digest(const char* table, unsigned long long* h) {
+    char q[400];
+    snprintf(q, sizeof(q), "SELECT * FROM `%.300s`", table);
+    QueryResult* r = dbt_exec(q);
+    bool ok = r && r->success && result_digest(r, false, h);
+    db_result_free(r);
+    return ok;
+}
+// "<impronta> <tabella>\n" per ogni tabella del database corrente (malloc, "" senza tabelle), NULL se manca memoria.
+// Tutte e non solo quelle che legge l'atteso: l'elenco svelerebbe la soluzione
+static char* data_digest(void) {
+    const char* cur = db_current_database();
+    char db[256], line[400];
+    snprintf(db, sizeof(db), "%s", cur ? cur : "");
+    char* out = calloc(1, 1);
+    NameList* t = db[0] && out ? db_list_tables(db) : NULL;
+    size_t len = 0;
+    for (int i = 0; out && t && i < t->count; i++) {
+        unsigned long long h;
+        if (!table_digest(t->names[i], &h)) continue;   // non leggibile ora: non la si controlla dopo
+        int k = snprintf(line, sizeof(line), "%016llx %s\n", h, t->names[i]);
+        if (k <= 0 || (size_t)k >= sizeof(line)) continue;   // nome più lungo di quelli che MySQL ammette
+        char* p = realloc(out, len + (size_t)k + 1);
+        if (!p) { free(out); out = NULL; break; }
+        memcpy(p + len, line, (size_t)k + 1);
+        len += (size_t)k;
+        out = p;
+    }
+    db_namelist_free(t);
+    return out;
+}
+// la prima tabella del sigillo che manca o ha altre righe, in t; false se i dati sono quelli del compito.
+// shortcut: rilegge tutte le tabelle a ogni risposta sbagliata, va bene per i database dei corsi; per tabelle grandi
+// un'impronta tenuta dal motore
+static bool data_differs(const char* data, char* t, size_t tn) {
+    for (const char* l = data; *l;) {
+        const char* e = strchr(l, '\n');
+        if (!e) e = l + strlen(l);
+        unsigned long long want = 0, got = 0;
+        int at = 0;
+        if (sscanf(l, "%llx %n", &want, &at) == 1 && at && l + at < e) {
+            snprintf(t, tn, "%.*s", (int)(e - l - at), l + at);
+            if (!table_digest(t, &got) || got != want) return true;
+        }
+        l = *e ? e + 1 : e;
+    }
+    return false;
+}
+
 DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
                          QueryResult** mine, QueryResult** expected, char* detail, size_t detn) {
     if (mine) *mine = NULL;
@@ -769,6 +827,9 @@ DbtVerdict dbt_check_one(DbtExercise* x, const char* db, const char* answer,
             snprintf(detail, detn, "%s", tr("Out of memory"));
         } else if (h == x->hash && r->num_rows == x->rows && r->num_cols == x->cols) {
             v = DBT_CORRECT;
+        } else if (x->sealed && x->data && data_differs(x->data, e, sizeof(e))) {   // IM4: e = la tabella
+            v = DBT_DATA_DIFF;
+            snprintf(detail, detn, tr("the data differ from the assignment's (table %.80s): the answer cannot be checked"), e);
         } else {
             explain_wrong(x, want, r, detail, detn);
         }
@@ -821,9 +882,21 @@ char* dbt_seal(const char* script, char* err, size_t errn) {
     DbtExercise* ex = dbt_exercises_parse(script, &n, db, sizeof(db), err, errn);
     if (!ex) return NULL;
     if (!dbt_use(db, err, errn)) { dbt_exercises_free(ex, n); return NULL; }
-    size_t cap = strlen(script) + (size_t)n * 64 + 1, k = 0;
-    char* out = malloc(cap);
+    char* data = data_digest();
+    // ogni riga di data ha almeno 19 caratteri, "-- @data " ne aggiunge 9
+    size_t cap = strlen(script) + (size_t)n * 64 + (data ? 2 * strlen(data) : 0) + 1, k = 0;
+    char* out = data ? malloc(cap) : NULL;
     const char* p = script;
+    // IM4: prima del primo esercizio l'impronta di ogni tabella, al posto di quella di un sigillo precedente
+    while (out && p < ex[0].head) {
+        const char* le = strchr(p, '\n');
+        const char* next = le ? le + 1 : p + strlen(p);
+        if (!marker(p, le ? le : next, "data")) { memcpy(out + k, p, (size_t)(next - p)); k += (size_t)(next - p); }
+        p = next;
+    }
+    for (const char* d = data, *de; out && (de = strchr(d, '\n')); d = de + 1)
+        k += (size_t)snprintf(out + k, cap - k, "-- @data %.*s\n", (int)(de - d), d);
+    free(data);
     for (int i = 0; out && i < n; i++) {
         DbtExercise* x = &ex[i];
         char e2[340];
