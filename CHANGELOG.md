@@ -15,6 +15,7 @@
 - Eseguibili Linux più piccoli (O1): senza tabelle di unwind, che il codice non usa; GUI da 4,33 a 4,08 MiB, segvault-server da 2,49 a 2,31 MiB.
 - Chat: la larghezza scelta trascinando il bordo resta dopo il riavvio (`side_right` in settings.ini).
 - Test: il markdown della chat (`chat_md`) ha un file e un test propri (`test_chat_md`): altezza misurata uguale a quella disegnata, codice lungo a capo senza spezzare i caratteri UTF-8, titoli, elenchi, blocchi non chiusi.
+- Transazioni annullate più veloci (B7): BEGIN, COMMIT e ROLLBACK scritti da soli si analizzano una volta sola, e il diario degli indici e i lock di riga non chiedono memoria a ogni riga; BEGIN, INSERT di 10 righe e ROLLBACK circa +8 %.
 - ROLLBACK: il conteggio delle righe dopo l'annullamento cerca ogni tabella nel catalogo una volta sola, non a ogni riga (rollback circa +2%).
 - SELECT su intervalli più veloci (B8): in una SELECT semplice su una sola tabella i testi delle colonne non si copiano una seconda volta; range_scan da circa 7,1–7,9 a 8,1 milioni di righe/s.
 - Prima ricerca dopo l'avvio più veloce (B6): all'apertura entra in cache la radice di ogni indice su disco (al massimo 64); cold_lookup da circa 90,6 K a 95–99 K ricerche/s (SQLite 89–95 K), cold_start invariato.

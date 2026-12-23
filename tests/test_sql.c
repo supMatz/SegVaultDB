@@ -3425,6 +3425,38 @@ int main(void) {
         db_result_free(r);
     }
 
+    {   // B7: ROLLBACK disfa l'indice in memoria con chiavi corte (nella voce del diario) e lunghe (a parte), intorno a 22
+        // caratteri; BEGIN, COMMIT e ROLLBACK, analizzati una volta sola, si ripetono in ogni grafia
+        char q[400], k[64];
+        t("CREATE TABLE ijk (id INT PRIMARY KEY, k VARCHAR(80) UNIQUE)", "OK:0");
+        t("INSERT INTO ijk VALUES (1, 'base')", "OK:1");
+        t("SELECT id FROM ijk WHERE k = 'base'", "1");                          // (indice costruito)
+        static const char* const tx[][2] = { { "BEGIN", "ROLLBACK" }, { "begin", "rollback" }, { "Begin", "RollBack" } };
+        static const int len[] = { 1, 21, 22, 23, 24, 60 };
+        for (int i = 0; i < 18; i++) {
+            int l = len[i / 3];
+            memset(k, 'a' + i, (size_t)l);
+            k[l] = '\0';
+            t(tx[i % 3][0], "OK:0");
+            snprintf(q, sizeof(q), "INSERT INTO ijk VALUES (2, '%s')", k); t(q, "OK:1");
+            t("SAVEPOINT s", "OK:0");
+            snprintf(q, sizeof(q), "UPDATE ijk SET k = '%s-' WHERE id = 2", k); t(q, "OK:1");
+            t("DELETE FROM ijk WHERE k = 'base'", "OK:1");
+            t("ROLLBACK TO s", "OK:0");
+            snprintf(q, sizeof(q), "SELECT id FROM ijk WHERE k = '%s'", k); t(q, "2");
+            t("SELECT id FROM ijk WHERE k = 'base'", "1");
+            t(tx[i % 3][1], "OK:0");
+            t(q, "");
+            t("SELECT COUNT(*) FROM ijk", "1");
+            t("BEGIN", "OK:0");                                                  // stessa chiave: libera, e confermata
+            snprintf(q, sizeof(q), "INSERT INTO ijk VALUES (%d, '%s')", 100 + i, k); t(q, "OK:1");
+            t(i & 1 ? "COMMIT" : "commit", "OK:0");
+            t("ROLLBACK", "OK:0");
+            snprintf(q, sizeof(q), "DELETE FROM ijk WHERE k = '%s'", k); t(q, "OK:1");
+        }
+        t("DROP TABLE ijk", "OK:0");
+    }
+
     events_test();
     db_shutdown();
     crash_recovery_test();

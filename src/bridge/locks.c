@@ -132,7 +132,8 @@ static bool hix_grow(void) {
     return true;
 }
 
-// toglie g_e[idx] (senza titolari, h già liberato): l'ultima voce prende il suo posto
+// toglie g_e[idx] (senza titolari): l'ultima voce prende il suo posto. Il vettore h resta nel posto rimasto libero, per
+// la prossima voce: una malloc in meno per ogni lock di riga
 static void entry_remove(int idx) {
     uint32_t m = g_hcap - 1, k = hix_slot_of(idx);
     g_hix[k] = 0;
@@ -143,7 +144,11 @@ static void entry_remove(int idx) {
     int last = g_ne - 1;
     if (idx != last) {
         g_hix[hix_slot_of(last)] = idx + 1;
+        LkHolder* h = g_e[idx].h;
+        int caph = g_e[idx].caph;
         g_e[idx] = g_e[last];
+        g_e[last].h = h;
+        g_e[last].caph = caph;
     }
     g_ne--;
 }
@@ -163,12 +168,13 @@ static LkEntry* find(int db, const char* table, bool create) {
         int nc = g_cape ? g_cape * 2 : 64;
         LkEntry* ne = sv_realloc(g_e, sizeof(LkEntry) * (size_t)nc);
         if (!ne) return NULL;
+        memset(ne + g_cape, 0, sizeof(LkEntry) * (size_t)(nc - g_cape));
         g_e = ne;
         g_cape = nc;
     }
     int idx = g_ne++;
     LkEntry* e = &g_e[idx];
-    memset(e, 0, sizeof(*e));
+    e->nh = 0;                               // (h e caph: quelli lasciati da entry_remove, o zero)
     e->db = db;
     e->hv = hv;
     sv_strlcpy(e->table, sizeof(e->table), table);
@@ -458,7 +464,7 @@ int lk_named_release_all(const void* owner) {
 void lk_reset(void) {
     mx_lock();
     g_nnl = 0;
-    for (int i = 0; i < g_ne; i++) free(g_e[i].h);
+    for (int i = 0; i < g_cape; i++) { free(g_e[i].h); g_e[i].h = NULL; g_e[i].caph = 0; }
     g_ne = 0;
     if (g_hix) memset(g_hix, 0, sizeof(int) * g_hcap);
     atomic_store(&g_nwriters, 0);
@@ -482,7 +488,7 @@ void lk_release_all(const void* owner) {
             }
             else j++;
         }
-        if (e->nh == 0) { free(e->h); entry_remove(i); }
+        if (e->nh == 0) entry_remove(i);
         else i++;
     }
     if (wait_of(owner)) { drop_wait(owner); changed = true; }
@@ -502,7 +508,7 @@ void lk_release(const void* owner, const LkReq* req, int n) {
                 changed = true;
                 break;
             }
-        if (e && e->nh == 0) { free(e->h); entry_remove((int)(e - g_e)); }
+        if (e && e->nh == 0) entry_remove((int)(e - g_e));
     }
     if (changed) { g_seq++; cv_broadcast(); }
     mx_unlock();
@@ -532,7 +538,7 @@ void lk_release_reads(const void* owner, const LkReq* req, int n, const uint8_t*
                 if ((e->h[j].mode & LK_S) && !(e->h[j].mode & LK_X)) { e->h[j].mode = prior[i]; changed = true; }
                 break;
             }
-        if (e && e->nh == 0) { free(e->h); entry_remove((int)(e - g_e)); }
+        if (e && e->nh == 0) entry_remove((int)(e - g_e));
     }
     if (changed) { g_seq++; cv_broadcast(); }
     mx_unlock();

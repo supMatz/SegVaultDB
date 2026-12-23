@@ -733,7 +733,8 @@ MemIndex* mi_get(ExecCtx* ctx, const char* db, TableSchema* ts, int ci) {
 // dentro una transazione va nel diario con la sequenza della modifica di db_api; l'annullamento fa il contrario
 // delle voci più recenti del punto a cui si torna. Un indice costruito dopo quel punto (contiene righe annullate
 // senza diario) viene scartato come prima; senza memoria per il diario la transazione torna al vecchio modo.
-typedef struct { uint64_t tx, seq; MemIndex* ix; char* key; RID rid; bool add; } IjEnt;
+// Una chiave corta (quasi tutte) sta nella voce, senza una malloc per riga; big solo per quelle più lunghe
+typedef struct { uint64_t tx, seq; MemIndex* ix; char* big; RID rid; bool add; char small[23]; } IjEnt;
 static IjEnt*   g_ij;
 static int      g_nij, g_capij;
 static uint64_t (*g_ij_tx)(void);        // transazione corrente (0 = nessuna)
@@ -766,10 +767,17 @@ static void ij_note_key(MemIndex* ix, const char* key, RID rid, bool add) {
         g_ij = g;
         g_capij = nc;
     }
-    char* kc = sv_try_malloc(strlen(key) + 1);
-    if (!kc) { ij_mark_lost(tx); return; }
-    strcpy(kc, key);
-    g_ij[g_nij++] = (IjEnt){ tx, g_ij_seq ? g_ij_seq() : 0, ix, kc, rid, add };
+    IjEnt* e = &g_ij[g_nij];
+    size_t kl = strlen(key) + 1;
+    e->big = NULL;
+    if (kl > sizeof(e->small) && !(e->big = sv_try_malloc(kl))) { ij_mark_lost(tx); return; }
+    memcpy(e->big ? e->big : e->small, key, kl);
+    e->tx = tx;
+    e->seq = g_ij_seq ? g_ij_seq() : 0;
+    e->ix = ix;
+    e->rid = rid;
+    e->add = add;
+    g_nij++;
 }
 
 static void ij_note(MemIndex* ix, const TableSchema* ts, const Tuple* t, RID rid, bool add) {
@@ -786,8 +794,9 @@ static void ij_forget_index(const MemIndex* ix) {
 void executor_index_journal_drop(uint64_t tx, uint64_t after) {
     int k = 0;
     for (int i = 0; i < g_nij; i++) {
-        if (g_ij[i].tx == tx && g_ij[i].seq > after) { free(g_ij[i].key); continue; }
-        g_ij[k++] = g_ij[i];
+        if (g_ij[i].tx == tx && g_ij[i].seq > after) { free(g_ij[i].big); continue; }
+        if (k != i) g_ij[k] = g_ij[i];
+        k++;
     }
     g_nij = k;
     if (after == 0) {
@@ -814,14 +823,15 @@ void executor_index_undo(BufferPool* bp, const char* db, const char* table, uint
         IjEnt* e = &g_ij[i];
         if (e->tx != tx || e->seq <= after || !e->ix) continue;
         MemIndex* ix = e->ix;
+        const char* key = e->big ? e->big : e->small;
         if (strcasecmp(ix->db, db) || strcasecmp(ix->table, table)) continue;
         if (e->add) {                                  // chiave aggiunta: via il suo RID
-            SMSlot* s = sm_slot(&ix->map, e->key, false);
+            SMSlot* s = sm_slot(&ix->map, key, false);
             if (!s || s->val < 0) continue;
             RidList* l = &ix->lists[s->val];
             for (int k = 0; k < l->n; k++)
                 if (l->r[k].page_id == e->rid.page_id && l->r[k].slot_id == e->rid.slot_id) { rl_remove_at(l, k); ix->nrids--; break; }
-        } else if ((ix->base_root && !mi_fault_in(ix, e->key)) || !mi_add_key(ix, e->key, e->rid)) {
+        } else if ((ix->base_root && !mi_fault_in(ix, key)) || !mi_add_key(ix, key, e->rid)) {
             executor_invalidate_table(bp, db, table, root_page_id);    // (memoria / albero illeggibile)
             return;
         }

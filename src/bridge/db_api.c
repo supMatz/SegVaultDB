@@ -890,10 +890,40 @@ QueryResult* exec_tracked(ASTNode* st) {
 }
 
 static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseResult* parsed, double t_start);
+// B7: BEGIN, COMMIT e ROLLBACK scritti così e basta (come li mandano i driver) si analizzano una volta sola: token e
+// albero restano qui, in sola lettura, e lo statement passa per gli stessi controlli degli altri
+static struct { const char* sql; TokenList* tk; ParseResult* pr; } g_txc[] = { { "BEGIN", NULL, NULL }, { "COMMIT", NULL, NULL }, { "ROLLBACK", NULL, NULL } };
+
+static bool tx_cached(const char* sql, TokenList** tk, ParseResult** pr) {
+    for (size_t i = 0; i < sizeof(g_txc) / sizeof(g_txc[0]); i++) {
+        if (strcasecmp(sql, g_txc[i].sql)) continue;
+        if (!g_txc[i].pr) {                                // (motore in esclusiva)
+            TokenList* t = lexer_tokenize(g_txc[i].sql);
+            ParseResult* p = t ? parser_parse(t) : NULL;
+            if (!p || !p->success) { if (p) parse_result_free(p); if (t) lexer_free(t); return false; }
+            g_txc[i].tk = t;
+            g_txc[i].pr = p;
+        }
+        *tk = g_txc[i].tk;
+        *pr = g_txc[i].pr;
+        return true;
+    }
+    return false;
+}
+
+static void parsed_free(ParseResult* pr, TokenList* tk) {
+    for (size_t i = 0; tk && i < sizeof(g_txc) / sizeof(g_txc[0]); i++) if (tk == g_txc[i].tk) return;
+    if (pr) parse_result_free(pr);
+    if (tk) lexer_free(tk);
+}
+
 static QueryResult* db_execute_impl(const char* sql) {
     if (!g_db.initialized) return result_error("DB non inizializzato");
     if (!sql || !sql[0])   return result_error("Query vuota");
     double t_start = get_time_ms();
+    TokenList* tk;
+    ParseResult* pr;
+    if (tx_cached(sql, &tk, &pr)) return db_execute_parsed(sql, tk, pr, t_start);
     return db_execute_parsed(sql, lexer_tokenize(sql), NULL, t_start);
 }
 
@@ -922,18 +952,16 @@ static bool parse_outside(const char* sql, TokenList** tk, ParseResult** pr) {
 
 static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseResult* parsed, double t_start) {
     if (!g_db.initialized) {
-        if (parsed) parse_result_free(parsed);
-        if (tokens) lexer_free(tokens);
+        parsed_free(parsed, tokens);
         return result_error("DB non inizializzato");
     }
     // Pipeline: tokenize → parse → execute
     QueryResult* prep = tokens ? prepared_statement(tokens, db_execute_impl) : NULL;
-    if (prep) { if (parsed) parse_result_free(parsed); lexer_free(tokens); prep->exec_time_ms = get_time_ms() - t_start; return prep; }
+    if (prep) { parsed_free(parsed, tokens); prep->exec_time_ms = get_time_ms() - t_start; return prep; }
     void* admin = NULL;               // CREATE USER, GRANT, SHOW GRANTS, ...: gestiti da auth.c
     if (tokens && tokens->count && maybe_account_stmt(tokens)) stmt_gate();   // (prudente: prima di auth.c)
     if (tokens && auth_statement(tokens, g_session_user, cur_db_name(), &admin)) {
-        if (parsed) parse_result_free(parsed);
-        lexer_free(tokens);
+        parsed_free(parsed, tokens);
         QueryResult* r = admin ? (QueryResult*)admin : result_error("Out of memory");
         r->exec_time_ms = get_time_ms() - t_start;
         return r;
@@ -943,8 +971,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
     if (!parsed->success) {
         QueryResult* r = result_error(parsed->error);
         if (r) { r->error_line = parsed->error_line; r->error_col = parsed->error_col; }
-        parse_result_free(parsed);
-        lexer_free(tokens);
+        parsed_free(parsed, tokens);
         return r;
     }
 
@@ -980,8 +1007,7 @@ static QueryResult* db_execute_parsed(const char* sql, TokenList* tokens, ParseR
     // ROLLBACK: i record della transazione annullata e le compensazioni non devono sopravvivere a un crash (dopo un
     // crash la transazione è annullata comunque, e una pagina non va su disco prima dei suoi record)
     bool rolled_back = parsed && parsed->count == 1 && parsed->statements[0] && parsed->statements[0]->type == NODE_ROLLBACK;
-    parse_result_free(parsed);
-    lexer_free(tokens);
+    parsed_free(parsed, tokens);
     // a fine statement il log è nel file (sopravvive a un crash del processo). Dentro una transazione aperta no: i
     // suoi record non servono dopo un crash (non è confermata) e la regola del WAL vale già prima di scrivere le
     // pagine (wal_before_page_write); COMMIT lo scrive (una write per statement in meno)

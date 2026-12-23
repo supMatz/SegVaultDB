@@ -293,6 +293,7 @@ static void commits(Eng* e, int id) {
 
 static void rollbacks(Eng* e, int id) {
     int n = scaled(500);
+    e->exec(e, "CREATE TABLE IF NOT EXISTS c (id INT PRIMARY KEY, v INT)");     // --only rollbacks: senza commits()
     double t0 = now_ms();
     for (int k = 0; k < n; k++) {
         e->exec(e, "BEGIN");
