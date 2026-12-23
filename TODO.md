@@ -26,15 +26,14 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 ## 1. Prestazioni contro SQLite (`make bench`, rapporto SegVault/SQLite, > 1 = più veloce)
 
-Misura del 2026-12-23. Sopra 1: point_lookup 1,24×, preparata 1,20×, join 2,79×, aggregati 3,44×, update 2,05×, commit
-1,13–5,52×, readers_1 1,34×, readers_4 1,62×, writers_4 13,9×. Sotto 1: **bulk_load 0,71×, rollback 0,76×, range_scan
-0,85×**, cold_lookup 0,96×, cold_start 0,97×, readers_16 0,98×. Obiettivo: i primi tre ≥ 1,0× senza peggiorare gli altri.
+Misura del 2026-12-23, dopo C2. Sopra 1: point_lookup 1,36×, preparata 1,39×, range_scan 1,83×, join 2,77×, aggregati
+3,46×, update 1,98×, commit 1,10–5,49×, readers_1 1,54×, readers_4 1,90×, readers_16 1,12×, writers_4 14,2×, cold_lookup
+1,05×. Sotto 1: **bulk_load 0,73×, rollback 0,75×**, cold_start 0,98×. Obiettivo: i primi due sopra le soglie di C3 e C4
+senza peggiorare gli altri.
 
 Per confrontare due versioni si alternano i due binari (vecchio, nuovo, vecchio, nuovo…) e si guardano le mediane e se
 gli intervalli si sovrappongono: due misure prese in momenti diversi non bastano, la macchina varia di oltre il 5 %.
 
-- [ ] **C2. range_scan ≥ 1,0×**: nella SELECT di sole colonne su una tabella (senza ORDER BY, DISTINCT, GROUP BY) la
-      riga letta va scritta direttamente nel risultato, senza Tuple nell'arena né ORows.
 - [ ] **C3. bulk_load ≥ 0,85×**: `tuple_key` ancora ricalcolata dal controllo di unicità (`executor.c`), poi lexer
       (~10 %) e `bpt_apply`, `mi_lookup`, `sm_slot` (~8 % ciascuno).
 - [ ] **C4. rollback ≥ 0,9×**: malloc delle Tuple in `exec_insert`, malloc dei record in `wal_undo_tx_cache`,
@@ -61,7 +60,7 @@ gli intervalli si sovrappongono: due misure prese in momenti diversi non bastano
 ## 4. Come riprendere da un altro PC
 
 `git pull`, poi `make -j8 test` e `make full` (la GUI). Tutto il lavoro è su `main`; la voce da cui ripartire è la prima
-aperta qui sopra. Per C1–C4 servono sqlite3 di sviluppo e una macchina scarica.
+aperta qui sopra. Per C3–C4 servono sqlite3 di sviluppo e una macchina scarica.
 
 ## 5. Bloccate o rimandate
 

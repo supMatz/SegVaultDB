@@ -241,6 +241,8 @@ static inline int ev_truth(const EvalVal* v) {
 
 static inline void ev_from_value(EvalVal* out, const Value* v, DataType type);
 
+static inline bool is_num_storage(DataType t) { return t == SV_TYPE_INT || t == SV_TYPE_BIGINT || t == SV_TYPE_FLOAT || t == SV_TYPE_BOOL; }
+
 // valore di una colonna con le sue opzioni: BIGINT UNSIGNED oltre 2^63 (bit negativi) è il suo valore esatto
 static inline void ev_from_col(EvalVal* out, const Value* v, const Column* col) {
     if (col->type == SV_TYPE_BIGINT && (col->flags & COLF_UNSIGNED) && !v->is_null && v->bigint_val < 0) {
@@ -419,6 +421,7 @@ typedef struct {
     void*     fview;            // ExprVec*: filtri di lettura da usare al posto di pre_static (NULL = quelli)
     const void* fast;           // FastPreds* (select.c) durante una scansione completa: filtri sui byte della riga
     void*     topg;             // TopGate* (select.c) durante una scansione con ORDER BY ... LIMIT senza indice (P1.14)
+    struct DirectOut* direct;   // C2: le righe lette vanno nel risultato, non in rows (select_stream.c)
 } Source;
 
 static inline void src_need(Source* S, int c) { if (S && c >= 0 && c < SV_MAX_COLUMNS && S->needc[c] < 255) S->needc[c]++; }
@@ -954,6 +957,10 @@ bool probe_text_ci(const EvalVal* v, DataType col, char* buf, size_t n, bool ci)
 bool query_exec(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res);
 QueryResult* rows_result_ex(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth, ORows* rows, bool one_block);
 bool query_exec_all(SelectPlan* p, EvalCtx* outer, ORows* res);                         // a blocchi se si può (P1.14)
+struct DirectOut* direct_try(SelectPlan* p);                   // C2: NULL = la query passa dalla strada normale
+int direct_row(struct DirectOut* d, const Tuple* view);        // come view_push: -1 senza memoria, 1 scritta
+bool direct_attach(struct DirectOut* d, QueryResult* r);       // righe al posto di quelle (vuote) di r
+void direct_free(struct DirectOut* d);
 QueryResult* stream_select_try(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int depth);   // NULL = non in streaming
 QueryResult* run_select(ExecCtx* ctx, ASTNode* n, int depth, bool explain);
 void source_free(Source* s);

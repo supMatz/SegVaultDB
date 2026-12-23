@@ -372,6 +372,9 @@ static void rr_test(void) {
           sok(b, "INSERT INTO t VALUES (5000, 7, 'nuova')") &&
           sok(b, "UPDATE t SET s = REPEAT('x', 250) WHERE id BETWEEN 300 AND 320") &&
           sok(b, "BEGIN") && sok(b, "UPDATE u SET w = 5 WHERE id <= 50") && sok(b, "COMMIT"), "writers do not wait for the RR reader");
+    CHECK(sn(a, "SELECT v FROM t WHERE id = 50 AND v > 0") == 10 && sn(b, "SELECT v FROM t WHERE id BETWEEN 50 AND 50") == 11 &&
+          sn(a, "SELECT v FROM t WHERE id BETWEEN 50 AND 50") == 10 && sn(a, "SELECT v FROM t WHERE id BETWEEN 200 AND 200") == 10,
+          "RR: plain column reads keep the view too");
     CHECK(sn(a, "SELECT SUM(v) FROM t") == 30000 && sn(a, "SELECT COUNT(*) FROM t") == 3000, "RR: same sum and count: %lld %lld",
           sn(a, "SELECT SUM(v) FROM t"), sn(a, "SELECT COUNT(*) FROM t"));
     CHECK(sn(a, "SELECT COUNT(*) FROM t WHERE id = 5000") == 0 && sn(a, "SELECT v FROM t WHERE id = 205") == 10 &&

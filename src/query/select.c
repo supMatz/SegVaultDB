@@ -13,9 +13,6 @@ bool is_text_type(DataType t) {
     return t == SV_TYPE_VARCHAR || t == SV_TYPE_CHAR || t == SV_TYPE_TEXT || t == SV_TYPE_DATE || t == SV_TYPE_DATETIME;
 }
 // tipi conservati come numeri nella tupla (gli altri sono testo)
-static bool is_num_storage(DataType t) { return t == SV_TYPE_INT || t == SV_TYPE_BIGINT || t == SV_TYPE_FLOAT || t == SV_TYPE_BOOL; }
-
-
 // chiave per l'hash join: interi -> numero, testo -> testo; false per NULL
 static bool join_key(const Tuple* t, int col, DataType type, char* buf, size_t n, bool ci) {
     if (!t || col >= t->num_values || t->values[col].is_null) return false;
@@ -453,6 +450,7 @@ static int view_push(SelectPlan* p, int s, EvalCtx* ec, Tuple** cur, int* cap, T
         cur[s] = NULL;
         if (g <= 0) return g;
     }
+    if (S->direct) return direct_row(S->direct, view);     // C2: sole colonne, la riga va nel risultato
     Tuple* t = arena_alloc(&S->arena, sizeof(Tuple));
     Value* vals = t ? arena_alloc(&S->arena, sizeof(Value) * (size_t)view->num_values) : NULL;
     if (!vals) return -1;
@@ -2979,15 +2977,15 @@ QueryResult* run_select_ex(ExecCtx* ctx, ASTNode* n, int depth, bool explain, bo
     }
     ORows rows = {0};
     rows.sref = p->nsrc == 1 && !p->src[0].is_view && !p->compound && !p->next_arm && !p->grouped && !p->correlated && !p->nwins;   // (righe vive fino a plan_free)
+    struct DirectOut* d = rows.sref ? (p->src[0].direct = direct_try(p)) : NULL;
     if (!query_exec(p, ctx->trig_eval, 0, &rows)) {
         sv_strlcpy(err, sizeof(err), p->err[0] ? p->err : "Query failed");
-        orows_free(&rows);
-        plan_free(p);
+        orows_free(&rows); direct_free(d); plan_free(p);
         return result_error_msg(err);
     }
     QueryResult* r = rows_result(ctx, p, n, depth, &rows);
-    orows_free(&rows);
-    plan_free(p);
+    if (r && d && !direct_attach(d, r)) { db_result_free(r); r = NULL; }
+    orows_free(&rows); direct_free(d); plan_free(p);
     if (!r) return result_error_msg("Out of memory");
     return r;
 }

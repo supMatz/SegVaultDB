@@ -236,3 +236,102 @@ QueryResult* stream_select_try(ExecCtx* ctx, SelectPlan* p, ASTNode* n, int dept
     if (plan_streamable(p, true)) return stream_select(ctx, p, n, sink, true);
     return NULL;
 }
+
+// ── C2: SELECT di sole colonne di una tabella ──
+// Senza ORDER BY, DISTINCT, gruppi, LIMIT né altre fasi dopo la lettura, view_push scrive la riga che passa i filtri
+// subito nelle celle del risultato: niente Tuple nell'arena né ORows. Stessi testi e tipi di rows_result_ex.
+// Le righe di una versione confermata (P1.18, source_push) seguono la strada normale: plan_load usa l'una o l'altra
+struct DirectOut {
+    int           nout, n;
+    size_t        capc, tlen, tcap;       // celle disponibili; testi scritti e spazio per i testi
+    Cell*         cells;                  // value: posizione in text fino a direct_attach
+    char*         text;
+    const Column* cols;
+    int           col[];                  // colonna della tabella di ogni colonna del risultato
+};
+
+struct DirectOut* direct_try(SelectPlan* p) {
+    const ASTNode* n = p->n;
+    if (p->src[0].lateral || n->select_stmt.num_joins || n->select_stmt.num_order || n->select_stmt.distinct || n->select_stmt.having ||
+        n->select_stmt.has_limit || n->select_stmt.calc_found || p->resid.n || p->pre_dyn[0].n || p->batch > 0 || p->nout < 1) return NULL;
+    for (int j = 0; j < p->nout; j++) {
+        const ASTExpr* e = p->out[j].e;
+        if (!e || e->type != EXPR_COLUMN || e->bound <= 0 || e->outer || e->rt_const || p->out[j].src_type < 0) return NULL;
+    }
+    struct DirectOut* d = sv_calloc(1, sizeof(*d) + sizeof(int) * (size_t)p->nout);
+    if (!d) return NULL;
+    d->nout = p->nout;
+    d->cols = p->src[0].ts->columns;
+    for (int j = 0; j < p->nout; j++) d->col[j] = BOUND_COL(p->out[j].e->bound);
+    return d;
+}
+
+int direct_row(struct DirectOut* d, const Tuple* view) {
+    size_t at = (size_t)d->n * (size_t)d->nout;
+    if (at + (size_t)d->nout > d->capc) {
+        size_t nc = d->capc ? d->capc * 2 : (size_t)d->nout * 16;
+        Cell* nb = sv_realloc(d->cells, sizeof(Cell) * nc);
+        if (!nb) return -1;
+        d->cells = nb;
+        d->capc = nc;
+    }
+    for (int j = 0; j < d->nout; j++) {
+        const Column* col = &d->cols[d->col[j]];
+        const Value* v = &view->values[d->col[j]];
+        EvalVal ev;
+        char num[24];
+        const char* s;
+        size_t l = 0;                                      // lunghezza con lo zero finale, 0 = da misurare
+        if (v->is_null) { s = "NULL"; l = sizeof("NULL"); }
+        else if (int_signed_order(col)) {                  // il caso più comune: cifre scritte qui
+            long long x = col->type == SV_TYPE_INT ? (long long)v->int_val : (long long)v->bigint_val;
+            unsigned long long u = x < 0 ? 0ULL - (unsigned long long)x : (unsigned long long)x;
+            int k = (int)sizeof(num) - 1;
+            num[k] = '\0';
+            do { num[--k] = (char)('0' + u % 10); u /= 10; } while (u);
+            if (x < 0) num[--k] = '-';
+            s = num + k;
+            l = sizeof(num) - (size_t)k;
+        }
+        else if (is_num_storage(col->type)) { ev_from_col(&ev, v, col); s = ev_s(&ev); }
+        else s = v->str_val ? v->str_val : "";
+        if (!l) l = strlen(s) + 1;
+        if (d->tlen + l > d->tcap) {
+            size_t nc = d->tcap ? d->tcap * 2 : 1024;
+            while (nc < d->tlen + l) nc *= 2;
+            char* nb = sv_realloc(d->text, nc);
+            if (!nb) return -1;
+            d->text = nb;
+            d->tcap = nc;
+        }
+        memcpy(d->text + d->tlen, s, l);
+        Cell* c = &d->cells[at + (size_t)j];
+        c->value = (char*)(uintptr_t)d->tlen;
+        c->type = v->is_null ? CELL_TYPE_NULL : cell_type_of(col->type);
+        c->is_null = v->is_null;
+        d->tlen += l;
+    }
+    d->n++;
+    return 1;
+}
+
+bool direct_attach(struct DirectOut* d, QueryResult* r) {
+    if (!d->n) return true;
+    if (!db_result_own_rows(r)) return false;
+    Row* rows = sv_malloc(sizeof(Row) * (size_t)d->n);
+    if (!rows) return false;
+    for (size_t i = 0; i < (size_t)d->n * (size_t)d->nout; i++) d->cells[i].value = d->text + (uintptr_t)d->cells[i].value;
+    for (int i = 0; i < d->n; i++) { rows[i].cells = d->cells + (size_t)i * (size_t)d->nout; rows[i].num_cells = d->nout; }
+    free(r->rows);
+    r->rows = rows;
+    r->num_rows = d->n;
+    r->block_cells = d->cells;
+    r->block_text = d->text;
+    d->cells = NULL;
+    d->text = NULL;
+    return true;
+}
+
+void direct_free(struct DirectOut* d) {
+    if (d) { free(d->cells); free(d->text); free(d); }
+}

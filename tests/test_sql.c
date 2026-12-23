@@ -3457,6 +3457,44 @@ int main(void) {
         t("DROP TABLE ijk", "OK:0");
     }
 
+    {   // C2: SELECT di sole colonne scritta direttamente nel risultato: ogni riga vale quanto quella di ORDER BY (strada normale)
+        t("CREATE TABLE dr (id INT PRIMARY KEY, b BIGINT, bu BIGINT UNSIGNED, f FLOAT, d DECIMAL(12,3), o BOOL, s VARCHAR(20), x TEXT, dt DATE)", "OK:0");
+        t("INSERT INTO dr VALUES (-2147483648, -9223372036854775808, 18446744073709551615, 0.1, -12.5, TRUE, '', REPEAT('z', 20000), '2024-02-29'), "
+          "(2147483647, 9223372036854775807, 9223372036854775808, -1e30, 0, FALSE, 'NULL', 'a', NULL), "
+          "(0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)", "OK:3");
+        const char* cols[] = { "id", "b", "bu", "f", "d", "o", "s", "x", "dt", "id, b, bu, f, d, o, s, x, dt", "*", "s, id, s AS due" };
+        const char* conds[] = { "", " WHERE id >= 0", " WHERE id BETWEEN -5 AND 5", " WHERE s IS NULL", " WHERE id = 7", " WHERE LENGTH(x) > 5" };
+        for (int i = 0; i < 12; i++) for (int j = 0; j < 6; j++) {
+            char q[200], o[230];
+            snprintf(q, sizeof(q), "SELECT %s FROM dr%s", cols[i], conds[j]);
+            snprintf(o, sizeof(o), "%s ORDER BY dr.id", q);
+            QueryResult* a = db_execute(q);
+            QueryResult* b = db_execute(o);
+            bool same = a && b && a->success && b->success && a->num_rows == b->num_rows && a->num_cols == b->num_cols;
+            for (int r = 0; same && r < a->num_rows; r++) for (int c = 0; same && c < a->num_cols; c++) {
+                bool hit = false;                              // (senza ORDER BY l'ordine delle righe è libero)
+                for (int k = 0; !hit && k < b->num_rows; k++) {
+                    hit = true;
+                    for (int z = 0; hit && z < a->num_cols; z++) {
+                        const Cell* u = &a->rows[r].cells[z];
+                        const Cell* w = &b->rows[k].cells[z];
+                        hit = u->type == w->type && u->is_null == w->is_null && strcmp(u->value, w->value) == 0;
+                    }
+                }
+                same = hit;
+            }
+            tests++;
+            if (!same) { failed++; printf("FAIL direct rows: %s\n", q); }
+            db_result_free(a);
+            db_result_free(b);
+        }
+        t("SELECT id, b, bu, f, d, o, s FROM dr WHERE id < 0", "-2147483648|-9223372036854775808|18446744073709551615|0.1|-12.500|1|");
+        t("SELECT id FROM dr WHERE id = 7", "");
+        t("SELECT s FROM dr WHERE id >= 0 LIMIT 1", "NULL");
+        t("SELECT id FROM dr WHERE 1 / 0 IS NULL AND id = 0", "0");
+        t("DROP TABLE dr", "OK:0");
+    }
+
     events_test();
     db_shutdown();
     crash_recovery_test();
