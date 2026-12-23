@@ -400,7 +400,7 @@ typedef enum {
     // Edit
     CTX_UNDO, CTX_REDO, CTX_FIND, CTX_REPLACE, CTX_GOTO, CTX_DUP_LINE, CTX_DEL_LINE, CTX_UPPER, CTX_LOWER,
     // View
-    CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS,
+    CTX_TOGGLE_SIDEBAR, CTX_RESET_LAYOUT, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS,
     CTX_ZOOM_IN, CTX_ZOOM_OUT, CTX_ZOOM_RESET, CTX_NEXT_THEME, CTX_REFRESH_TREE, CTX_HISTORY,
     // Query
     CTX_STOP, CTX_EXPLAIN, CTX_EXPLAIN_STEPS, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
@@ -466,6 +466,7 @@ static const CtxInfo CTX_INFO[CTX_ACTION_COUNT] = {
     [CTX_UPPER]         = { "UPPERCASE",                 "Ctrl+Shift+U" },
     [CTX_LOWER]         = { "lowercase",                 "Ctrl+U" },
     [CTX_TOGGLE_SIDEBAR]  = { "Explorer sidebar",        "Ctrl+B" },
+    [CTX_RESET_LAYOUT]    = { "Reset layout",            "" },
     [CTX_TOGGLE_FOOTER]   = { "Status bar",              NULL },
     [CTX_TOGGLE_LINENUMS] = { "Line numbers",            NULL },
     [CTX_TOGGLE_ROWNUMS]  = { "Row numbers in results",  NULL },
@@ -606,7 +607,7 @@ static const int M_FILE[] = { CTX_NEW, CTX_OPEN, CTX_SAVE, CTX_SAVE_AS, CTX_SEP,
 static const int M_EDIT[] = { CTX_UNDO, CTX_REDO, CTX_SEP, CTX_CUT, CTX_COPY, CTX_PASTE, CTX_SELECT_ALL, CTX_SEP,
                               CTX_FIND, CTX_REPLACE, CTX_GOTO, CTX_SEP, CTX_DUP_LINE, CTX_DEL_LINE, CTX_COMMENT,
                               CTX_UPPER, CTX_LOWER, CTX_SEP, CTX_FORMAT };
-static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_SEP,
+static const int M_VIEW[] = { CTX_PAGE_SQL, CTX_PAGE_DESIGNER, CTX_SEP, CTX_TOGGLE_SIDEBAR, CTX_TOGGLE_FOOTER, CTX_TOGGLE_LINENUMS, CTX_TOGGLE_ROWNUMS, CTX_RESET_LAYOUT, CTX_SEP,
                               CTX_ZOOM_IN, CTX_ZOOM_OUT, CTX_ZOOM_RESET, CTX_SEP, CTX_NEXT_THEME, CTX_SEP,
                               CTX_HISTORY, CTX_REFRESH_TREE };
 static const int M_QUERY[] = { CTX_RUN, CTX_RUN_STMT, CTX_EXPLAIN, CTX_EXPLAIN_STEPS, CTX_STOP, CTX_SEP, CTX_BEGIN, CTX_COMMIT, CTX_ROLLBACK,
@@ -1792,6 +1793,7 @@ static bool ctx_run_view_settings(AppWindow* app, int a, TableView* tv) {
         case CTX_COPY_SQL:    copy_results_as(app, EXPORT_SQL); break;
 
         // vista
+        case CTX_RESET_LAYOUT:    dock_reset(app); break;
         case CTX_TOGGLE_SIDEBAR:  g_settings.show_sidebar = !g_settings.show_sidebar; apply_settings(app); settings_store(app); break;
         case CTX_TOGGLE_FOOTER:   g_settings.show_footer  = !g_settings.show_footer;  apply_settings(app); settings_store(app); break;
         case CTX_TOGGLE_LINENUMS: g_settings.line_numbers = !g_settings.line_numbers; apply_settings(app); settings_store(app); break;
@@ -2217,7 +2219,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
     if (win) { s_ui_app = app; dbt_set_exec(ui_exec); }
     app->server = server_panel_create(win);
     app->start.hover = -1;
-    app->dock_drag = app->dock_hover = -1;
+    app->dock_drag = app->dock_hover = app->dock_drag_panel = app->dock_drop = -1;
     app->win_w  = width;
     app->win_h  = height;
     app->splitter_y    = TOP_H + (int)((height - TOP_H - FOOTER_H) * 0.52f);
@@ -2504,6 +2506,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         if (app->info_scroll < 0) app->info_scroll = 0;
         return;
     }
+    if (app->dock_dragging && dock_event(app, evt)) return;   // prima dei menu: il pannello si trascina anche sopra la barra
     if (menubar_handle_event(app, evt)) return;
 
     // visualizzatore di cella (modale) e menu contestuale

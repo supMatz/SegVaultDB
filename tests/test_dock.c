@@ -116,6 +116,22 @@ static void test_tabs_order(void)
     CHECK(dock_tabs(open, side_of, DOCK_TOP, out) == 0, "top 0");
 }
 
+static void test_zones(void)
+{
+    Rect a = {0, 37, 1200, 723}, z[DOCK_SIDES];
+    CHECK(dock_zone_at(a, 10, 400, z) == DOCK_LEFT, "left");
+    CHECK(dock_zone_at(a, 1190, 400, z) == DOCK_RIGHT, "right");
+    CHECK(dock_zone_at(a, 600, 45, z) == DOCK_TOP, "top");
+    CHECK(dock_zone_at(a, 600, 755, z) == DOCK_BOTTOM, "bottom");
+    CHECK(dock_zone_at(a, 600, 400, z) == -1, "center");
+    CHECK(dock_zone_at(a, 600, 10, z) == -1, "above the area");
+    CHECK(dock_zone_at(a, 5, 40, z) == DOCK_LEFT && dock_zone_at(a, 1195, 757, z) == DOCK_RIGHT, "corners");
+    for (int i = 0; i < DOCK_SIDES; i++) {
+        CHECK(inside(z[i], a), "zone %d inside", i);
+        for (int j = i + 1; j < DOCK_SIDES; j++) CHECK(!overlap(z[i], z[j]), "zones %d %d apart", i, j);
+    }
+}
+
 int main(void)
 {
     test_defaults();
@@ -124,5 +140,6 @@ int main(void)
     test_narrow_window();
     test_huge_sizes_clamped();
     test_tabs_order();
+    test_zones();
     return test_summary("dock");
 }

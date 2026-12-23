@@ -1036,6 +1036,7 @@
 { "Address", "Indirizzo" },
 { "API key", "Chiave API" },
 { "Layout", "Disposizione" },
+{ "Reset layout", "Reimposta disposizione" },
 { "Explorer side", "Lato di Explorer" },
 { "Side where the Explorer panel sits", "Lato in cui sta il pannello Explorer" },
 { "Assistant side", "Lato dell'assistente" },

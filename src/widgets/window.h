@@ -210,6 +210,10 @@ typedef struct {
     int          dock_active[DOCK_SIDES]; // pannello in primo piano su ogni lato con due linguette
     int          dock_drag;         // lato il cui bordo interno si sta trascinando, -1 nessuno
     int          dock_hover;        // lato il cui bordo interno è sotto il mouse, -1 nessuno
+    int          dock_drag_panel;   // pannello premuto dall'intestazione o dalla linguetta, -1 nessuno
+    Point        dock_drag_from;
+    bool         dock_dragging;     // superata la soglia: si vedono le zone
+    int          dock_drop;         // lato sotto il mouse durante il trascinamento, -1 nessuno
     int          compact;           // 0 = toolbar completa, 1 = senza scorciatoie, 2 = solo icone, 3 = minima
 
     // -- tooltip --

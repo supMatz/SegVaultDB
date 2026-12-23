@@ -10,10 +10,10 @@ static void panels(const AppWindow* app, bool open[DOCK_PANELS], int side_of[DOC
     side_of[DOCK_PANEL_CHAT]     = g_settings.chat_side;
 }
 
-void dock_layout(AppWindow* app) {
-    bool open[DOCK_PANELS]; int side_of[DOCK_PANELS];
-    panels(app, open, side_of);
-    DockIn in = { .area = {0, TOP_H, app->win_w, app->win_h - TOP_H - app->footer_h} };
+static Rect dock_area(const AppWindow* app) { return (Rect){0, TOP_H, app->win_w, app->win_h - TOP_H - app->footer_h}; }
+
+static void compute(const AppWindow* app, const bool open[DOCK_PANELS], const int side_of[DOCK_PANELS], DockOut* out) {
+    DockIn in = { .area = dock_area(app) };
     for (int s = 0; s < DOCK_SIDES; s++) {
         int tabs[DOCK_PANELS], n = dock_tabs(open, side_of, s, tabs);
         in.used[s] = n > 0; in.size[s] = g_settings.side_size[s]; in.min[s] = 120;
@@ -21,11 +21,20 @@ void dock_layout(AppWindow* app) {
             int m = tabs[i] == DOCK_PANEL_CHAT ? 280 : SIDEBAR_MIN_W;
             if (s <= DOCK_RIGHT && m > in.min[s]) in.min[s] = m;
         }
+    }
+    dock_compute(&in, out);
+}
+
+void dock_layout(AppWindow* app) {
+    bool open[DOCK_PANELS]; int side_of[DOCK_PANELS];
+    panels(app, open, side_of);
+    for (int s = 0; s < DOCK_SIDES; s++) {
+        int tabs[DOCK_PANELS], n = dock_tabs(open, side_of, s, tabs);
         if (n && app->dock_active[s] != tabs[0] && (n < 2 || app->dock_active[s] != tabs[1]))
             app->dock_active[s] = tabs[0];
     }
     DockOut out;
-    dock_compute(&in, &out);
+    compute(app, open, side_of, &out);
     memcpy(app->dock_rect, out.side, sizeof out.side);
     app->center = out.center;
 }
@@ -99,13 +108,86 @@ static void dock_resize(AppWindow* app, int s, int mx, int my) {
     g_settings.side_size[s] = s <= DOCK_RIGHT ? app->dock_rect[s].w : app->dock_rect[s].h;   // si salva la misura che si vede
 }
 
+static void dock_save(AppWindow* app) {
+    layout_widgets(app);
+    if (app->settings_path[0]) settings_save(app->settings_path);
+}
+
+void dock_reset(AppWindow* app) {
+    g_settings.explorer_side = DOCK_LEFT;
+    g_settings.chat_side     = DOCK_RIGHT;
+    memcpy(g_settings.side_size, (int[DOCK_SIDES]){264, 400, 200, 200}, sizeof g_settings.side_size);   // come in settings.c
+    dock_save(app);
+}
+
+// le quattro zone e, sotto il mouse, lo spazio che il pannello occuperà
+void dock_draw_drag(AppWindow* app) {
+    if (!app->dock_dragging) return;
+    Rect z[DOCK_SIDES];
+    dock_zone_at(dock_area(app), 0, 0, z);
+    for (int s = 0; s < DOCK_SIDES; s++)
+        platform_draw_rect(app->win, z[s], TH_BORDER_STRONG, 1);
+    if (app->dock_drop >= 0) {
+        bool open[DOCK_PANELS]; int side_of[DOCK_PANELS]; DockOut out;
+        panels(app, open, side_of);
+        side_of[app->dock_drag_panel] = app->dock_drop;
+        compute(app, open, side_of, &out);
+        platform_fill_rect(app->win, out.side[app->dock_drop], TH_ACCENT_SOFT);
+        platform_draw_rect(app->win, out.side[app->dock_drop], TH_ACCENT, 2);
+    }
+}
+
+static int header_at(const AppWindow* app, int x, int y) {
+    Rect r;
+    if (chat_header_hit(app, x, y)) return DOCK_PANEL_CHAT;
+    if (dock_panel_rect(app, DOCK_PANEL_EXPLORER, &r) && rect_has((Rect){r.x, r.y, r.w, SIDEBAR_HEADER_H}, x, y) &&
+        !widget_contains_point((Widget*)app->btn_refresh, x, y)) return DOCK_PANEL_EXPLORER;
+    return -1;
+}
+
+static void drag_arm(AppWindow* app, int panel, int x, int y) {
+    app->dock_drag_panel = panel;
+    app->dock_drag_from  = (Point){x, y};
+}
+
+static void drag_end(AppWindow* app) {
+    app->dock_drag_panel = app->dock_drop = -1;
+    app->dock_dragging = false;
+    platform_set_cursor(app->win, CURSOR_ARROW);
+}
+
+// un pannello premuto: true se l'evento appartiene al trascinamento
+static bool drag_event(AppWindow* app, sEvent* evt) {
+    int dx = evt->mouse_x - app->dock_drag_from.x, dy = evt->mouse_y - app->dock_drag_from.y;
+    if (evt->type == EVT_MOUSE_MOVE) {
+        if (dx * dx + dy * dy >= DOCK_DRAG_THRESHOLD * DOCK_DRAG_THRESHOLD) app->dock_dragging = true;
+        if (!app->dock_dragging) return true;
+        Rect z[DOCK_SIDES];
+        app->dock_drop = dock_zone_at(dock_area(app), evt->mouse_x, evt->mouse_y, z);
+        platform_set_cursor(app->win, CURSOR_HAND);
+        return true;
+    }
+    bool dragging = app->dock_dragging;
+    if (evt->type == EVT_MOUSE_UP) {
+        int p = app->dock_drag_panel, s = app->dock_drop;
+        drag_end(app);
+        if (dragging && s >= 0) {
+            if (p == DOCK_PANEL_CHAT) g_settings.chat_side = s; else g_settings.explorer_side = s;
+            app->dock_active[s] = p;
+            dock_save(app);
+        }
+    } else if (dragging && evt->type == EVT_KEY_DOWN && evt->key == KEY_ESCAPE) drag_end(app);
+    return dragging;
+}
+
 bool dock_event(AppWindow* app, sEvent* evt) {
     int mx = evt->mouse_x, my = evt->mouse_y;
+    if (app->dock_drag_panel >= 0) return drag_event(app, evt);
     if (app->dock_drag >= 0) {
         int s = app->dock_drag;
         if (evt->type == EVT_MOUSE_UP) {
             app->dock_drag = -1;
-            if (app->settings_path[0]) settings_save(app->settings_path);
+            dock_save(app);
             return true;
         }
         if (evt->type != EVT_MOUSE_MOVE) return false;
@@ -128,9 +210,13 @@ bool dock_event(AppWindow* app, sEvent* evt) {
         for (int i = 0; i < n; i++) {
             if (!rect_has(t[i], mx, my)) continue;
             if (evt->type == EVT_MOUSE_MOVE) { platform_set_cursor(app->win, CURSOR_HAND); return true; }
-            if (evt->mouse_button == SV_MOUSE_LEFT) { app->dock_active[s] = tabs[i]; layout_widgets(app); }
+            if (evt->mouse_button == SV_MOUSE_LEFT) { app->dock_active[s] = tabs[i]; layout_widgets(app); drag_arm(app, tabs[i], mx, my); }
             return true;
         }
+    }
+    if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT) {
+        int p = header_at(app, mx, my);
+        if (p >= 0) drag_arm(app, p, mx, my);   // la pressione prosegue: resta anche un clic normale
     }
     return false;
 }

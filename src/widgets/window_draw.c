@@ -685,6 +685,7 @@ void app_window_draw(AppWindow* app) {
     draw_menubar(app);
     draw_footer(app);
     if (app->page == PAGE_SQL) textbox_draw_overlay(app->editor, win, (Rect){0, 0, app->win_w, app->win_h});
+    dock_draw_drag(app);
     draw_theme_menu(app);
     draw_ctx_menu(app);
     draw_tooltip(app);

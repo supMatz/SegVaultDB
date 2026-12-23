@@ -212,6 +212,12 @@ static void chat_insert(AppWindow* app, int i) {   // l'SQL va nell'editor da ri
     set_status(app, STATUS_OK, "Assistant's answer inserted into the editor: review it, then run it", "");
 }
 
+bool chat_header_hit(const AppWindow* app, int x, int y) {
+    const ChatPanel* c = app->chat;
+    return dock_panel_shown(app, DOCK_PANEL_CHAT) && rect_has((Rect){ c->r.x, c->r.y, c->r.w, CHAT_HEAD }, x, y) &&
+           !rect_has(c->btn_close, x, y) && !rect_has(c->btn_clear, x, y);
+}
+
 bool chat_event(AppWindow* app, sEvent* evt) {
     if (!dock_panel_shown(app, DOCK_PANEL_CHAT)) return false;
     ChatPanel* c = app->chat;

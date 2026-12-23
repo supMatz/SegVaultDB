@@ -52,3 +52,14 @@ int dock_tabs(const bool open[DOCK_PANELS], const int side_of[DOCK_PANELS], int 
         if (open[p] && side_of[p] == side) out[n++] = p;
     return n;
 }
+
+int dock_zone_at(Rect a, int x, int y, Rect z[DOCK_SIDES])
+{
+    z[DOCK_LEFT]   = (Rect){a.x, a.y, DOCK_ZONE, a.h};
+    z[DOCK_RIGHT]  = (Rect){a.x + a.w - DOCK_ZONE, a.y, DOCK_ZONE, a.h};
+    z[DOCK_TOP]    = (Rect){a.x + DOCK_ZONE, a.y, a.w - 2 * DOCK_ZONE, DOCK_ZONE};
+    z[DOCK_BOTTOM] = (Rect){a.x + DOCK_ZONE, a.y + a.h - DOCK_ZONE, a.w - 2 * DOCK_ZONE, DOCK_ZONE};
+    for (int s = 0; s < DOCK_SIDES; s++)
+        if (x >= z[s].x && x < z[s].x + z[s].w && y >= z[s].y && y < z[s].y + z[s].h) return s;
+    return -1;
+}

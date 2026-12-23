@@ -203,7 +203,9 @@ bool chat_event(AppWindow* app, sEvent* evt);
 bool chat_tick(AppWindow* app, uint64_t now_ms);
 void draw_chat(AppWindow* app);
 // window_dock.c: pannelli sui lati, linguette, bordi trascinabili
-void dock_layout(AppWindow* app); void dock_draw_tabs(AppWindow* app); bool dock_event(AppWindow* app, sEvent* evt);
+void dock_layout(AppWindow* app); void dock_draw_drag(AppWindow* app); void dock_reset(AppWindow* app);
+bool chat_header_hit(const AppWindow* app, int x, int y);   // riga del titolo, pulsanti esclusi
+ void dock_draw_tabs(AppWindow* app); bool dock_event(AppWindow* app, sEvent* evt);
 bool dock_panel_rect(const AppWindow* app, int panel, Rect* r); bool dock_panel_shown(const AppWindow* app, int panel);
 bool draft_save(AppWindow* app);
 void draft_discard(AppWindow* app);
