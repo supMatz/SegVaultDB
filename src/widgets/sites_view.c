@@ -158,21 +158,7 @@ static void button(SitesView* v, Rect r, const char* label, int kind) {
 // testo su più righe nella larghezza w: a capo sulle parole, o dove capita se una parola (un percorso) non ci sta;
 // ritorna l'altezza usata
 static int text_wrap(PlatformWindow* win, const char* t, int x, int y, int w, Color c, int size) {
-    t = tr(t);
-    int lh = platform_text_height(win, size, FONT_UI) + 3, used = 0;
-    while (*t) {
-        int n = 0, last_space = -1;
-        while (t[n] && t[n] != '\n') {
-            if (t[n] == ' ') last_space = n;
-            if (n > 0 && platform_measure_text_ex(win, t, n + 1, size, FONT_UI) > w) { if (last_space > 0) n = last_space; break; }
-            n++;
-        }
-        platform_draw_text_ex(win, t, n, (Point){x, y + used}, c, size, FONT_UI);
-        used += lh;
-        t += n;
-        while (*t == ' ' || *t == '\n') t++;
-    }
-    return used;
+    return ui_text_wrap(win, tr(t), x, y, w, c, size);
 }
 
 static int text_w(SitesView* v, const char* t, int size, FontStyle fs) { return platform_measure_text_ex(v->win, t, -1, size, fs); }
@@ -590,9 +576,10 @@ static void draw_steps(SitesView* v, Rect P) {           // indicatore 1-2-3
         char d[4];
         snprintf(d, sizeof(d), "%d", i + 1);
         text_center(v->win, (Rect){x, y, 20, 20}, d, on || past ? TH_ON_ACCENT : TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
-        platform_draw_text_ex(v->win, S[i], -1, (Point){x + 26, ui_text_y(v->win, (Rect){0, y, 0, 20}, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI)},
+        const char* name = tr(S[i]);
+        platform_draw_text_ex(v->win, name, -1, (Point){x + 26, ui_text_y(v->win, (Rect){0, y, 0, 20}, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI)},
                               on ? TH_TEXT : TH_TEXT_DIM, TH_FONT_SMALL + 1, on ? FONT_UI_BOLD : FONT_UI);
-        x += 26 + text_w(v, S[i], TH_FONT_SMALL + 1, FONT_UI_BOLD) + 28;
+        x += 26 + text_w(v, name, TH_FONT_SMALL + 1, FONT_UI_BOLD) + 28;
     }
 }
 
@@ -666,23 +653,33 @@ static void tpl_icon(PlatformWindow* w, int t, float cx, float cy, float s, Colo
 }
 
 static void draw_step1(SitesView* v, Rect P) {
-    int tw = (P.w - 48 - 2 * 14) / 3, th = 96, y0 = P.y + 100;
+    // due colonne, testo a destra dell'icona; le cinque righe si dividono l'altezza che resta sopra Back / Next
+    int tw = (P.w - 48 - 14) / 2, y0 = P.y + 100, room = (P.h - 100 - 92 - 4 * 8) / 5, size = TH_FONT_SMALL + 1;
+    int title_h = platform_text_height(v->win, TH_FONT_UI + 1, FONT_UI_BOLD) + 3, text_h = platform_text_height(v->win, size, FONT_UI), full_h[NTPL];
+    const char* text[NTPL];
     for (int i = 0; i < NTPL; i++) {
-        Rect r = { P.x + 24 + (i % 3) * (tw + 14), y0 + (i / 3) * (th + 10), tw, th };
+        text[i] = tr(tpl_enabled(v, i) ? TPL_TEXT[i] : tpl_node(i) ? "Needs Node.js: click to open nodejs.org" : "Needs Composer: click to open getcomposer.org");
+        full_h[i] = ui_text_wrap(v->win, text[i], 0, 0, tw - 70, (Color){0}, size);   // trasparente: misura soltanto
+        if (title_h + full_h[i] + 8 <= room) text_h = SV_MAX(text_h, full_h[i]);
+    }
+    int th = SV_MIN(title_h + text_h + 20, room), top = (th - title_h - text_h) / 2;
+    for (int i = 0; i < NTPL; i++) {
+        Rect r = { P.x + 24 + (i % 2) * (tw + 14), y0 + (i / 2) * (th + 8), tw, th };
         v->tpl_rect[i] = r;
         bool en = tpl_enabled(v, i), on = v->tpl == i, hov = in_rect(r, v->mx, v->my);
         // senza Composer la scheda resta spenta, ma un clic apre la pagina per scaricarlo
         ui_round_box(v->win, r, on ? TH_ACCENT_SOFT : hov ? TH_HOVER : TH_EDITOR_BG, on ? TH_ACCENT : !en && hov ? TH_WARNING : TH_BORDER, 10);
-        Rect ic = { r.x + 14, r.y + 12, 30, 30 };
+        Rect ic = { r.x + 12, r.y + (th - 30) / 2, 30, 30 };
+        int x = r.x + 54, y = r.y + top;
+        Color c = en ? TH_TEXT_DIM : TH_WARNING;
         platform_fill_rect_rounded(v->win, ic, on ? ui_alpha(TH_ACCENT, 60) : TH_SURFACE_2, 8);
         tpl_icon(v->win, i, ic.x + 15.f, ic.y + 15.f, 16, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT_MUTED);
-        platform_draw_text_ex(v->win, TPL_TITLE[i], -1, (Point){r.x + 54, r.y + 18}, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT,
-                              TH_FONT_UI + 1, FONT_UI_BOLD);
+        platform_draw_text_ex(v->win, tr(TPL_TITLE[i]), -1, (Point){x, y}, !en ? TH_TEXT_FAINT : on ? TH_ACCENT_TEXT : TH_TEXT, TH_FONT_UI + 1, FONT_UI_BOLD);
         if (i >= TPL_WORDPRESS)                            // scaricati dalla rete: lo si dice subito
-            platform_draw_text_ex(v->win, tr("download"), -1, (Point){r.x + r.w - 16 - text_w(v, tr("download"), TH_FONT_SMALL, FONT_UI), r.y + 19},
-                                  TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
-        text_wrap(v->win, en ? TPL_TEXT[i] : tpl_node(i) ? "Needs Node.js: click to open nodejs.org" : "Needs Composer: click to open getcomposer.org", r.x + 16, r.y + 46, r.w - 32,
-                  en ? TH_TEXT_DIM : TH_WARNING, TH_FONT_SMALL + 1);
+            platform_draw_text_ex(v->win, tr("download"), -1, (Point){r.x + r.w - 16 - text_w(v, tr("download"), TH_FONT_SMALL, FONT_UI), y + 1}, TH_TEXT_FAINT, TH_FONT_SMALL, FONT_UI);
+        // finestra bassa: la descrizione che non ci sta resta su una riga, tagliata con "…"
+        if (full_h[i] > text_h) ui_text_clipped(v->win, text[i], x, y + title_h, tw - 70, c, size, FONT_UI);
+        else ui_text_wrap(v->win, text[i], x, y + title_h, tw - 70, c, size);
     }
 }
 
@@ -788,7 +785,7 @@ static void draw_step3(SitesView* v, Rect P) {
     platform_fill_rect(v->win, (Rect){x, y, w, 1}, TH_BORDER);
     y += 14;
     char s1[300], s2[1200];
-    snprintf(s1, sizeof(s1), "%s  \xc2\xb7  http://%.63s.localhost:%d/", TPL_TITLE[v->tpl], v->le_name->text, v->port);
+    snprintf(s1, sizeof(s1), "%s  \xc2\xb7  http://%.63s.localhost:%d/", tr(TPL_TITLE[v->tpl]), v->le_name->text, v->port);
     if (v->tpl == TPL_DEVSERVER) snprintf(s2, sizeof(s2), tr("Forwards to http://127.0.0.1:%s%s%s"), v->le_port->text, v->le_cmd->text[0] ? tr(", runs ") : "", v->le_cmd->text);
     else if (tpl_node(v->tpl)) snprintf(s2, sizeof(s2), tr("Creates %s/%s, runs npm run dev on port %s"), v->le_web->text, v->le_name->text, v->le_port->text);
     else if (v->tpl == TPL_EXISTING) snprintf(s2, sizeof(s2), tr("Serves %s"), v->le_folder->text);

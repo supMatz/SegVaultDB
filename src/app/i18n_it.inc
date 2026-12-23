@@ -611,6 +611,8 @@
 { "Database and user %s with a random password, written to %s as DATABASE_URL (and DB_HOST, DB_PORT...).", "Database e utente %s con una password casuale, scritti in %s come DATABASE_URL (e DB_HOST, DB_PORT...)." },
 { "Runs npx and npm install: needs internet, takes a few minutes.", "Esegue npx e npm install: serve internet, richiede qualche minuto." },
 { "Creates %s/%s, runs npm run dev on port %s", "Crea %s/%s, esegue npm run dev sulla porta %s" },
+{ "composer create-project laravel/laravel, with its database", "composer create-project laravel/laravel, con il database" },
+{ "composer create-project drupal/recommended-project, with its database", "composer create-project drupal/recommended-project, con il database" },
 { "npx create-next-app, kept running by SegVault, with its database", "npx create-next-app, tenuto acceso da SegVault, con il suo database" },
 { "npx sv create (minimal, TypeScript), kept running, with its database", "npx sv create (minimale, TypeScript), tenuto acceso, con il suo database" },
 { "Needs Node.js: click to open nodejs.org", "Serve Node.js: clic per aprire nodejs.org" },

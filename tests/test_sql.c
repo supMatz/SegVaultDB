@@ -2483,7 +2483,7 @@ int main(void) {
             }
             if (round == 0) {                     // scritture: l'indice segue inserimenti, modifiche e cancellazioni
                 const char* w[] = { "UPDATE %s SET b = 'omega omega database' WHERE id < 40", "DELETE FROM %s WHERE id BETWEEN 100 AND 160",
-                                    "INSERT INTO %s VALUES (2000, 'nuovo', 'gamma delta CITTÀ')", "UPDATE %s SET a = 'alphabetic' WHERE id % 9 = 0",
+                                    "INSERT INTO %s VALUES (2000, 'nuovo', 'gamma delta CITTÀ')", "UPDATE %s SET a = 'alphabetic' WHERE id %% 9 = 0",
                                     "UPDATE %s SET b = NULL WHERE id = 200" };
                 for (int k = 0; k < 5; k++) {
                     snprintf(q, sizeof(q), w[k], "ftx"); db_result_free(db_execute(q));

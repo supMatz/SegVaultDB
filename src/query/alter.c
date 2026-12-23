@@ -103,7 +103,7 @@ static const char* rewrite_rows(ExecCtx* ctx, TableSchema* ts, TableSchema* ns, 
     // l'ALTER riusciva e lasciava doppioni nella chiave primaria (AUD-1)
     KeyChecks* kc = conv >= 0 && !fail ? keychecks_new(ns, conv) : NULL;
     if (conv >= 0 && !fail && !kc) fail = "Out of memory";
-    MiRebuild* rb = mr && !fail ? mi_rebuild_begin(ctx, db, ts, ns, map) : NULL;
+    MiRebuild* rb = mr && db && !fail ? mi_rebuild_begin(ctx, db, ts, ns, map) : NULL;   // gli indici si cercano per nome del database
     if (db) { g_copy_db = db; g_copy_table = ts->name; }
     for (uint32_t r = 0; !fail && (t = heap_scan_next(scan, &rid)) != NULL; r++) {
         if (r && !(r & 4095) && g_yield_hook && !ctx->trig_depth) g_yield_hook();   // (righe nuove fuori dal catalogo) (P7)

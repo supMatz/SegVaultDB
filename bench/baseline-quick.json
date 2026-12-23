@@ -1,154 +1,162 @@
 {
-  "segvault": "1.8.1",
-  "sqlite": "3.54.1",
+  "segvault": "2.2.0",
+  "sqlite": "3.55.0",
   "scale": 0.25,
   "cpus": 16,
+  "note": "main after 2.2.0 with C1-C4 (2026-12-23), best value of three runs of make bench-baseline on the development PC",
   "scenarios": [
     {
       "name": "bulk_load",
       "unit": "rows/s",
       "what": "INSERT in blocks of 500 rows, one transaction",
-      "segvault": 746164.9,
-      "sqlite": 1507931.0
+      "segvault": 964786.2,
+      "sqlite": 1489830.3
     },
     {
       "name": "point_lookup",
       "unit": "queries/s",
       "what": "SELECT by primary key, SQL text each time",
-      "segvault": 282210.4,
-      "sqlite": 243451.4
+      "segvault": 304022.9,
+      "sqlite": 241059.7
     },
     {
       "name": "point_lookup_prepared",
       "unit": "queries/s",
       "what": "the same, prepared once (bound integer)",
-      "segvault": 471410.9,
-      "sqlite": 441117.8
+      "segvault": 518151.5,
+      "sqlite": 443443.3
     },
     {
       "name": "range_scan",
       "unit": "rows/s",
       "what": "1000-row ranges on the primary key",
-      "segvault": 8395956.0,
-      "sqlite": 10336605.4
+      "segvault": 18132471.5,
+      "sqlite": 10384058.6
     },
     {
       "name": "join_group",
       "unit": "queries/s",
       "what": "JOIN of both tables + filter + GROUP BY",
-      "segvault": 186.3,
-      "sqlite": 99.0
+      "segvault": 205.4,
+      "sqlite": 99.9
     },
     {
       "name": "scan_aggregate",
       "unit": "queries/s",
       "what": "full scan + GROUP BY",
-      "segvault": 305.5,
-      "sqlite": 149.1
+      "segvault": 408.4,
+      "sqlite": 150.5
     },
     {
       "name": "update_heavy",
       "unit": "updates/s",
       "what": "UPDATE by primary key, 100 per transaction",
-      "segvault": 70849.5,
-      "sqlite": 61178.1
+      "segvault": 75341.1,
+      "sqlite": 61219.9
     },
     {
       "name": "commit_full",
       "unit": "commits/s",
       "what": "single-row INSERT in autocommit, synchronous = FULL",
-      "segvault": 1194.1,
-      "sqlite": 1065.9
+      "segvault": 1187.6,
+      "sqlite": 1092.4
     },
     {
       "name": "commit_normal",
       "unit": "commits/s",
       "what": "single-row INSERT in autocommit, synchronous = NORMAL",
-      "segvault": 167713.5,
-      "sqlite": 32465.5
+      "segvault": 172332.1,
+      "sqlite": 32931.7
     },
     {
       "name": "commit_off",
       "unit": "commits/s",
       "what": "single-row INSERT in autocommit, synchronous = OFF",
-      "segvault": 174971.6,
-      "sqlite": 42639.0
+      "segvault": 185056.7,
+      "sqlite": 45123.4
     },
     {
       "name": "commit_full_8",
       "unit": "commits/s",
       "what": "8 sessions, single-row INSERT in autocommit each, synchronous = FULL",
-      "segvault": 4797.0,
-      "sqlite": 1027.0
+      "segvault": 4771.0,
+      "sqlite": 1045.0
     },
     {
       "name": "commit_full_8_shared",
       "unit": "commits/s",
       "what": "8 sessions, single-row INSERT in autocommit into one table, synchronous = FULL",
-      "segvault": 4619.0,
-      "sqlite": 1054.0
+      "segvault": 4820.0,
+      "sqlite": 1053.0
     },
     {
       "name": "rollback",
       "unit": "rollbacks/s",
       "what": "BEGIN; INSERT 10 rows; ROLLBACK on the loaded database",
-      "segvault": 43420.6,
-      "sqlite": 77543.1
+      "segvault": 67587.7,
+      "sqlite": 82133.5
     },
     {
       "name": "readers_1",
       "unit": "ops/s",
       "what": "1 concurrent readers (point SELECT), own connection each",
-      "segvault": 329162.0,
-      "sqlite": 260894.0
+      "segvault": 368880.0,
+      "sqlite": 263100.0
     },
     {
       "name": "readers_4",
       "unit": "ops/s",
       "what": "4 concurrent readers (point SELECT), own connection each",
-      "segvault": 1253996.0,
-      "sqlite": 553610.0
+      "segvault": 1393646.0,
+      "sqlite": 562004.0
     },
     {
       "name": "readers_16",
       "unit": "ops/s",
       "what": "16 concurrent readers (point SELECT), own connection each",
-      "segvault": 2669384.0,
-      "sqlite": 2683848.0
+      "segvault": 2976254.0,
+      "sqlite": 2754454.0
     },
     {
       "name": "writers_1",
       "unit": "ops/s",
       "what": "1 concurrent writers (point UPDATE, autocommit), own connection each",
-      "segvault": 109250.0,
-      "sqlite": 39692.0
+      "segvault": 136788.0,
+      "sqlite": 39102.0
     },
     {
       "name": "writers_4",
       "unit": "ops/s",
       "what": "4 concurrent writers (point UPDATE, autocommit), own connection each",
-      "segvault": 99872.0,
-      "sqlite": 22268.0
+      "segvault": 284944.0,
+      "sqlite": 18604.0
+    },
+    {
+      "name": "writers_4_tables",
+      "unit": "ops/s",
+      "what": "4 concurrent writers (point UPDATE, autocommit), own connection each, one table each",
+      "segvault": 433622.0,
+      "sqlite": 24518.0
     },
     {
       "name": "cold_start",
       "unit": "starts/s",
       "what": "close and reopen the loaded database, first query",
-      "segvault": 4698.8,
-      "sqlite": 3350.4
+      "segvault": 4225.1,
+      "sqlite": 3288.2
     },
     {
       "name": "cold_lookup",
       "unit": "lookups/s",
       "what": "first primary-key lookup after reopening the database",
-      "segvault": 84961.8,
-      "sqlite": 98833.8
+      "segvault": 111573.0,
+      "sqlite": 101077.6
     },
     {
       "name": "pdo_point_lookup",
       "unit": "queries/s",
       "what": "PHP PDO over the MySQL protocol, prepared point lookups",
-      "segvault": 36082.4
+      "segvault": 36010.5
     }
   ]
 }

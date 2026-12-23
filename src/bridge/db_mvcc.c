@@ -432,7 +432,7 @@ static size_t  g_pgcap, g_pgn;
 static size_t pg_hash(uint32_t pid, size_t cap) { return (size_t)((pid * 0x9E3779B1u) >> 7) & (cap - 1); }
 static bool pg_add(uint32_t pid, uint64_t tx);
 static bool pg_grow(void) {
-    size_t nc = g_pgcap ? g_pgcap * 2 : 1024;
+    size_t nc = g_pgcap ? g_pgcap * 2 : 64;
     PgUse* old = g_pg;
     size_t oc = g_pgcap;
     PgUse* nv = sv_try_malloc(sizeof(PgUse) * nc);
@@ -479,7 +479,9 @@ static void pg_note(const TxChange* c) {
     if (!ok) g_pg_lost = true;
 }
 static void pg_rebuild(void) {
-    if (g_pgcap) memset(g_pg, 0, sizeof(PgUse) * g_pgcap);
+    // cresciuta con una transazione grande: via, altrimenti ogni fine di transazione la azzererebbe tutta
+    if (g_nchg == 0 && g_pgcap > 64) { free(g_pg); g_pg = NULL; g_pgcap = 0; }
+    else if (g_pgn) memset(g_pg, 0, sizeof(PgUse) * g_pgcap);
     g_pgn = 0;
     g_pg_lost = false;
     for (int i = 0; i < g_nchg; i++) if (!g_chg[i].ended) pg_note(&g_chg[i]);

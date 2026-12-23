@@ -1709,6 +1709,29 @@ int main(void) {
               "all of A's rows back, B's kept: %lld rows, %lld bytes (want %lld)", num("SELECT COUNT(*) FROM a.rp"), num("SELECT SUM(LENGTH(s)) FROM a.rp"), want);
         CHECK(num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'") == 60 - 20, "A's rows have their old text: %lld", num("SELECT COUNT(*) FROM a.rp WHERE s LIKE 'a%'"));
 
+        // la stessa protezione con più pagine di quante ne tenga all'inizio la tabella delle pagine (32), e di nuovo dopo
+        // la fine di quella transazione, che libera la tabella cresciuta
+        ok("CREATE TABLE rw (id INT PRIMARY KEY, s VARCHAR(400))");
+        ok("BEGIN");
+        for (int i = 1; i <= 900; i++) { char q[96]; snprintf(q, sizeof q, "INSERT INTO a.rw VALUES (%d, REPEAT('a', 390))", i); ok(q); }
+        CHECK(ok("COMMIT") && num("SELECT COUNT(*) FROM a.rw") == 900, "900 wide rows");
+        for (int round = 1; round <= 2; round++) {
+            bool aok = db_session_enter(ra) && ok("BEGIN");
+            for (int i = 1; i <= 900; i += 9) { char q[96]; snprintf(q, sizeof q, "DELETE FROM rw WHERE id = %d", i); aok = ok(q) && aok; }
+            CHECK(aok, "round %d: A deletes one row in every page", round);
+            db_session_leave(ra);
+            bok = db_session_enter(rb) && ok("BEGIN");
+            for (int i = 0; i < 150; i++) { char q[96]; snprintf(q, sizeof q, "INSERT INTO rw VALUES (%d, REPEAT('b', 390))", round * 1000 + i); bok = ok(q) && bok; }
+            CHECK(bok && ok("COMMIT"), "round %d: B inserts rows as wide as A's", round);
+            db_session_leave(rb);
+            CHECK(sok(ra, "ROLLBACK"), "round %d: A rolls back", round);
+            CHECK(num("SELECT COUNT(*) FROM a.rw WHERE s = REPEAT('a', 390)") == 900 && num("SELECT SUM(id) FROM a.rw WHERE id <= 900") == 405450 &&
+                  num("SELECT COUNT(*) FROM a.rw WHERE s = REPEAT('b', 390)") == 150 * round,
+                  "round %d: all of A's rows back, B's kept: %lld and %lld", round, num("SELECT COUNT(*) FROM a.rw WHERE id <= 900"),
+                  num("SELECT COUNT(*) FROM a.rw WHERE id > 900"));
+        }
+        ok("DROP TABLE a.rw");
+
         // SELECT ... FOR UPDATE per chiave primaria: lock della riga (prima S sulla tabella: due carrelli su prodotti diversi
         // convertivano S -> X all'UPDATE e uno finiva in deadlock)
         {

@@ -2,6 +2,9 @@
 
 ## Non rilasciato
 
+- Nuovo sito: le descrizioni dei tipi di sito restano dentro le schede (prima l'ultima riga usciva dal bordo), ora su due colonne; nelle finestre basse le schede non coprono più Indietro e Avanti. In italiano sono tradotti anche i titoli dei tipi, i nomi dei passi e le descrizioni di Laravel e Drupal.
+- `make bench` (C6): il riferimento è rifatto sul codice attuale, era quello della 1.8.1.
+- Transazioni annullate più veloci (C4): dopo una transazione grande la tabella delle pagine con modifiche aperte si libera invece di essere azzerata per intero a ogni fine di transazione, e i record di annullamento piccoli non chiedono memoria; BEGIN, INSERT di 10 righe e ROLLBACK circa +10 %, da 0,82× a 0,93× SQLite.
 - INSERT di molte righe ancora più veloce (C3, seconda parte): ogni riga è un blocco di memoria solo invece di due e i valori letterali saltano i passaggi che servono solo alle espressioni; bulk_load circa +5 %, 0,86× SQLite.
 - INSERT di molte righe più veloce (C3, prima parte): il lexer copia ogni parola una volta sola, le chiavi intere crescenti oltre il massimo dell'indice non si cercano una per una tra i duplicati, i nomi si confrontano dalla prima lettera; bulk_load circa +12 % (da 0,73× a 0,81× SQLite).
 - SELECT su intervalli più veloci (C2): in una SELECT di sole colonne su una tabella le righe lette vanno direttamente nel risultato; 1000 righe per chiave da circa 121 a 53 µs (1.8.1: 117 µs), range_scan 1,83× SQLite (era 0,85×).

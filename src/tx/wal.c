@@ -745,14 +745,15 @@ static Page* undo_page(Undo* u, uint32_t id) {
 
 static void undo_clr(Undo* u, uint32_t page, uint16_t slot, int64_t comp, uint8_t action, const uint8_t* img, uint32_t len) {
     if (u->rc != SV_OK) return;
-    uint8_t* b = sv_try_malloc(9 + (size_t)len);
+    uint8_t small[256];
+    uint8_t* b = 9 + (size_t)len <= sizeof(small) ? small : sv_try_malloc(9 + (size_t)len);
     if (!b) { undo_fail(u, SV_ERR, "out of memory while undoing", page); return; }
     memcpy(b, &comp, 8);
     b[8] = action;
     if (len) memcpy(b + 9, img, len);
     if (wal_write(u->wal, LOG_CLR, u->tx, page, (SVRID){ page, slot }, b, 9 + len, NULL, 0) != SV_OK)
         undo_fail(u, SV_IO_ERROR, "cannot write the transaction log", page);
-    free(b);
+    if (b != small) free(b);
 }
 
 // la pagina in memoria porta l'LSN del CLR che la cambia (log v2); con la cache: modificata e rilasciata
