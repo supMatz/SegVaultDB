@@ -953,7 +953,7 @@ void draw_menubar(AppWindow* app) {
                     lx = r.x + 23;
                 }
                 platform_a11y_node(win, A11Y_TAB, lbl[i], NULL, r, on ? A11Y_SELECTED : 0);
-                platform_draw_text_ex(win, lbl[i], -1, (Point){lx, ui_text_y(win, r, fs, FONT_UI_BOLD)},
+                platform_draw_text_ex(win, lbl[i], -1, (Point){lx, ui_text_y(win, r, fs, FONT_UI_BOLD) + 1},     // +1: maiuscole centrate nella pillola
                                       on ? TH_ACCENT_TEXT : TH_TEXT_MUTED, fs, FONT_UI_BOLD);
                 app->mode_tabs[i] = r;
                 tx += w[i];
