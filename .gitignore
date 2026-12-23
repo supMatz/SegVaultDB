@@ -115,3 +115,15 @@ libnetguard.so
 tests/compat/node_modules/
 xmapped
 build-cov/
+
+# binari di prova e cartelle di lavoro lasciati dalle esecuzioni locali
+/test_binlog_rows
+/test_devtools
+/test_dock
+/test_engine_state
+/test_i18n
+/test_migrate
+/fuzz-db/
+/fuzz-mig/
+# cartella dati creata per errore da "segvault --version": contiene segreti
+/--version/
