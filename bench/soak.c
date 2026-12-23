@@ -151,14 +151,18 @@ static long dir_kb(const char* d, int depth) {
 }
 
 // ── lavoratori ──
-typedef struct { int id, kind; uint64_t rng; My m; long acked, inflight; } Worker;
+typedef struct { int id, kind; uint64_t rng; My m; long acked, inflight; atomic_bool login; } Worker;
 static Worker g_w[MAXT];
+static My* g_idle_m;                                      // le connessioni del filo quasi fermo
 
 static bool w_connect(Worker* w) {
     for (;;) {
         if (atomic_load(&g_stop)) return false;
         if (atomic_load(&g_pause)) return false;
-        if (connect_login(&w->m, g_port, "soak")) return true;
+        atomic_store(&w->login, true);
+        bool ok = connect_login(&w->m, g_port, "soak");
+        atomic_store(&w->login, false);
+        if (ok) return true;
         my_close(&w->m);
         usleep(50000);
     }
@@ -260,11 +264,32 @@ static void* worker_main(void* arg) {
     return NULL;
 }
 
+static bool wait_parked(int ms) {
+    for (; ms > 0 && atomic_load(&g_parked) < g_nworkers + 1; ms -= 10) usleep(10000);
+    return atomic_load(&g_parked) >= g_nworkers + 1;
+}
+static void unstick(const char* who, int fd, bool login) {
+    struct tcp_info ti = { 0 };
+    socklen_t n = sizeof(ti);
+    if (fd < 0 || getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &n) != 0) return;
+    fprintf(stderr, "stuck client: %s, %s, TCP state %d, nothing received for %u ms\n", who, login ? "logging in" : "in a query",
+            ti.tcpi_state, ti.tcpi_last_data_recv);
+    shutdown(fd, SHUT_RDWR);
+}
+// solo a server morto: chi aspetta ancora una risposta non l'avrà mai (in CI 3 client su 15 sono rimasti così)
+static void park_dead(void) {
+    if (wait_parked(5000)) return;
+    for (int i = 0; i < g_nworkers; i++) unstick(KNAME[g_w[i].kind], g_w[i].m.fd, atomic_load(&g_w[i].login));
+    for (int i = 0; i < g_idle && g_idle_m; i++) unstick("idle", g_idle_m[i].fd, false);
+    if (!wait_parked(30000)) fprintf(stderr, "warning: only %d of %d workers parked\n", atomic_load(&g_parked), g_nworkers + 1);
+}
+
 // connessioni quasi ferme: una SELECT 1 ogni tanto su ognuna, a turno (pool di PHP, IDE, worker in attesa)
 static void* idle_main(void* arg) {
     (void)arg;
     My* m = calloc((size_t)(g_idle ? g_idle : 1), sizeof(My));
     for (int i = 0; i < g_idle; i++) m[i].fd = -1;
+    g_idle_m = m;
     int i = 0;
     while (!atomic_load(&g_stop)) {
         if (atomic_load(&g_pause)) {
@@ -461,9 +486,7 @@ int main(int argc, char** argv) {
         if (g_kmax > 0 && now >= next_kill) {
             server_kill();                                   // SIGKILL in mezzo al carico
             atomic_store(&g_pause, 1);
-            int want = g_nworkers + 1;
-            for (int i = 0; i < 3000 && atomic_load(&g_parked) < want; i++) usleep(10000);
-            if (atomic_load(&g_parked) < want) fprintf(stderr, "warning: only %d of %d workers parked\n", atomic_load(&g_parked), want);
+            park_dead();
             if (!server_start(&took)) { anomaly("restart %d: the server did not come back", restarts + 1); fatal = true; break; }
             restarts++;
             sum_recovery += took;
@@ -476,9 +499,10 @@ int main(int argc, char** argv) {
     }
     // fine: un ultimo SIGKILL e un ultimo controllo, poi chiusura
     atomic_store(&g_pause, 1);
-    for (int i = 0; i < 3000 && atomic_load(&g_parked) < g_nworkers + 1; i++) usleep(10000);
     if (!fatal) {
+        if (!wait_parked(60000)) anomaly("the live server left %d clients without an answer for 60 s", g_nworkers + 1 - atomic_load(&g_parked));
         server_kill();
+        park_dead();
         if (server_start(&took)) { restarts++; verify(restarts); sample((now_ms() - start) / 1000, restarts); server_kill(); }
         else anomaly("final restart failed");
     }

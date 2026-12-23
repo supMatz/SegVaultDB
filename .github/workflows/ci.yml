@@ -127,6 +127,13 @@ jobs:
           mkdir -p soak
           ./bench_soak ./segvault-server soak/data --minutes 10 --rows 200000 --idle 40 --mix 4,4,4,1,1 \
             --kill-min 20 --kill-max 60 --csv soak/samples.csv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() || cancelled()
+        with:
+          name: soak-logs
+          path: |
+            soak/data.server.log
+            soak/samples.csv
 
   windows-native:
     runs-on: windows-latest
