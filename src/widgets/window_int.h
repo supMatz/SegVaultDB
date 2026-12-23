@@ -97,6 +97,7 @@ void draw_confirm(AppWindow* app);
 int db_pill_text_w(AppWindow* app);
 void settings_store(AppWindow* app);
 void settings_open_panel(AppWindow* app);
+#define SETTINGS_SECT_ASSISTANT 7          // posizione di "Assistant" in SETTINGS_SECTIONS
 void settings_handle_event(AppWindow* app, sEvent* evt);
 bool saved_add(AppWindow* app, const char* name_in);
 void refresh_widget_colors(AppWindow* app);

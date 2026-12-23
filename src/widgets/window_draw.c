@@ -403,25 +403,21 @@ static void draw_toolbar(AppWindow* app) {
 
 static void draw_sidebar(AppWindow* app) {
     PlatformWindow* win = app->win;
-    if (app->side_w <= 0) return;
-    Rect hdr = {0, TOP_H, app->side_w - 1, SIDEBAR_HEADER_H};
+    Rect r;
+    if (!dock_panel_rect(app, DOCK_PANEL_EXPLORER, &r)) return;
+    Rect hdr = {r.x, r.y, r.w, SIDEBAR_HEADER_H};
     platform_fill_rect(win, hdr, TH_SURFACE);
     platform_draw_text_ex(win, tr("EXPLORER"), -1,
-                          (Point){18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)},
+                          (Point){r.x + 18, ui_text_y(win, hdr, TH_FONT_SMALL, FONT_UI_BOLD)},
                           TH_TEXT_DIM, TH_FONT_SMALL, FONT_UI_BOLD);
     widget_draw((Widget*)app->btn_refresh, win);
     widget_draw((Widget*)app->tree, win);
     widget_draw((Widget*)app->tree_scroll, win);
-
-    // bordo destro della sidebar (evidenziato quando si può trascinare)
-    bool active = app->sidebar_drag || app->sidebar_hover;
-    platform_fill_rect(win, (Rect){app->side_w - (active ? 2 : 1), TOP_H, active ? 2 : 1,
-                                   app->win_h - TOP_H - app->footer_h}, active ? TH_ACCENT : TH_BORDER);
 }
 
 static void draw_splitter_and_status(AppWindow* app) {
     PlatformWindow* win = app->win;
-    int cx = app->side_w, cw = app->win_w - app->side_w;
+    int cx = app->center.x, cw = app->center.w;
     int sy = app->splitter_y;
 
     // splitter con "maniglia"
@@ -540,7 +536,7 @@ static void draw_result_tabs(AppWindow* app) {
     for (int i = 0; i < MAX_RESULT_TABS; i++) app->tab_rects[i] = (Rect){0, 0, 0, 0};
     if (app->num_tabs <= 1) return;
     PlatformWindow* win = app->win;
-    int cx = app->side_w, cw = app->win_w - app->side_w;
+    int cx = app->center.x, cw = app->center.w;
     int y = app->splitter_y + SPLITTER_H + STATUSBAR_H;
     platform_fill_rect(win, (Rect){cx, y, cw, RESULT_TABS_H}, TH_SURFACE);
     platform_fill_rect(win, (Rect){cx, y + RESULT_TABS_H - 1, cw, 1}, TH_BORDER);
@@ -660,7 +656,7 @@ void app_window_draw(AppWindow* app) {
 
     if (app->page == PAGE_DESIGNER) {
         if (!app->job) schema_view_sync(app->schema);
-        schema_view_draw(app->schema, (Rect){app->side_w, TOP_H, app->win_w - app->side_w, app->win_h - TOP_H - app->footer_h});
+        schema_view_draw(app->schema, app->center);
     } else if (app->page == PAGE_LEARN) {
         learn_page_draw(app);
     } else {
@@ -684,6 +680,7 @@ void app_window_draw(AppWindow* app) {
     }
     draw_sidebar(app);
     draw_chat(app);
+    dock_draw_tabs(app);
     draw_toolbar(app);
     draw_menubar(app);
     draw_footer(app);
@@ -705,11 +702,12 @@ void app_window_draw(AppWindow* app) {
 void app_window_resize(AppWindow* app, int new_w, int new_h) {
     if (!app || new_w <= 0 || new_h <= 0) return;
     // mantieni la proporzione dello splitter
-    float ratio = (float)(app->splitter_y - TOP_H) / (float)SV_MAX(1, app->win_h - TOP_H - app->footer_h);
+    float ratio = (float)(app->splitter_y - app->center.y) / (float)SV_MAX(1, app->center.h);
     app->win_w = new_w;
     app->win_h = new_h;
 
-    app->splitter_y = TOP_H + (int)(ratio * (new_h - TOP_H - app->footer_h));
+    dock_layout(app);
+    app->splitter_y = app->center.y + (int)(ratio * (float)app->center.h);
     layout_widgets(app);
 }
 

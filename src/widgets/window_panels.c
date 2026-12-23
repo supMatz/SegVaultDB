@@ -7,8 +7,11 @@ SCOPO: pannelli della finestra: impostazioni, About, SQL supportato, scorciatoie
 
 // ── Settings ─────────────────────────────────────────────────────
 
-static const char* const SETTINGS_SECTIONS[] = { "Appearance", "Editor", "Results", "Execution", "Export", "Server", "Assistant" };
-#define SETTINGS_NSECT 7
+static const char* const SETTINGS_SECTIONS[] = { "Appearance", "Layout", "Editor", "Results", "Execution", "Export", "Server", "Assistant" };
+#define SETTINGS_NSECT 8
+#if SETTINGS_SECT_ASSISTANT != SETTINGS_NSECT - 1
+#error "SETTINGS_SECT_ASSISTANT non segue SETTINGS_SECTIONS"
+#endif
 #define SET_ROW_H 54
 
 // indici (in settings_get) delle voci della sezione

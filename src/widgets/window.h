@@ -37,7 +37,6 @@ SCOPO: Layout principale dell'applicazione SegVault.
 #define TOOLBAR_H         52   // Altezza toolbar in pixel
 #define TOP_H             (MENUBAR_H + TOOLBAR_H)   // dove inizia il contenuto
 #define SIDEBAR_MIN_W    170   // la sidebar si restringe fino a qui nelle finestre strette
-#define CENTER_MIN_W     420   // larghezza minima garantita all'area editor/risultati
 #define SIDEBAR_HEADER_H  38   // Intestazione "EXPLORER"
 #define STATUSBAR_H       38   // Intestazione dei risultati (stato ultima query)
 #define FOOTER_H          26   // Barra di stato in basso
@@ -206,12 +205,11 @@ typedef struct {
     uint64_t        job_last_status;
 
     // -- layout adattivo --
-    int          side_w;            // larghezza effettiva (ridotta se la finestra è stretta)
-    bool         sidebar_drag, sidebar_hover;
     Rect         center;            // area centrale (editor, risultati), calcolata da dock_layout
     Rect         dock_rect[DOCK_SIDES];
     int          dock_active[DOCK_SIDES]; // pannello in primo piano su ogni lato con due linguette
     int          dock_drag;         // lato il cui bordo interno si sta trascinando, -1 nessuno
+    int          dock_hover;        // lato il cui bordo interno è sotto il mouse, -1 nessuno
     int          compact;           // 0 = toolbar completa, 1 = senza scorciatoie, 2 = solo icone, 3 = minima
 
     // -- tooltip --

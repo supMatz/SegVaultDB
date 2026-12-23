@@ -40,11 +40,11 @@ void layout_bar(AppWindow* app) {
     app->bar_input->base.visible = app->bar_replace_input->base.visible = false;
     if (!bar_visible(app)) { app->bar_rect = (Rect){0, 0, 0, 0}; return; }
 
-    int center_w = app->win_w - app->side_w;
-    int bw = SV_MIN(560, center_w - 40);
+    Rect ce = app->center;
+    int bw = SV_MIN(560, ce.w - 40);
     bool two_rows = app->bar_mode == BAR_FIND && app->bar_replace;
     int bh = (two_rows ? 2 : 1) * BAR_ROW_H + 12 + (two_rows ? 4 : 0);
-    Rect r = {app->win_w - SCROLLBAR_W - 14 - bw, TOP_H + 8, bw, bh};
+    Rect r = {ce.x + ce.w - SCROLLBAR_W - 14 - bw, ce.y + 8, bw, bh};
     app->bar_rect = r;
 
     int y1 = r.y + 6, y2 = y1 + BAR_ROW_H + 4;
@@ -133,7 +133,7 @@ void bar_open(AppWindow* app, BarMode mode, bool replace) {
     } else if (mode == BAR_ASSIST && g_settings.assist_provider == AP_NONE) {
         app->bar_mode = BAR_NONE;                        // AS1: nessun modello prestabilito, prima si collega
         settings_open_panel(app);
-        app->settings_section = 6;
+        app->settings_section = SETTINGS_SECT_ASSISTANT;
         set_status(app, STATUS_ERROR, "Connect a model first: Settings > Assistant", "");
         return;
     } else if (mode == BAR_SETTING_TEXT) {
@@ -338,7 +338,7 @@ void bar_submit(AppWindow* app, bool shift, bool ctrl) {
             settings_store(app);
             bar_close(app);
             settings_open_panel(app);
-            app->settings_section = 6;
+            app->settings_section = SETTINGS_SECT_ASSISTANT;
             break;
         }
         case BAR_REMOTE: {

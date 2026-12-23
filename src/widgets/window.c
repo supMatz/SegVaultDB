@@ -2057,7 +2057,7 @@ void layout_toolbar(AppWindow* app) {
         apply_toolbar_level(app, level);
         // a sinistra c'è il logo; all'ultimo livello senza la versione, e la barra parte subito dopo il nome
         int x = level >= 4 ? 52 + platform_measure_text_ex(app->win, SV_NAME, -1, 16, FONT_UI_BOLD) + 20
-                           : SV_MAX(app->side_w, 200) + 14;
+                           : SV_MAX(app->dock_rect[DOCK_LEFT].w, 200) + 14;
         // selettore di pagina: SQL / Designer (Learn dal menu)
         for (int p = 0; p < PAGE_TABS; p++) {
             const char* lbl = page_label(p, level);
@@ -2140,13 +2140,13 @@ void draw_tooltip(AppWindow* app) {
 // ricalcola la posizione e dimensione di tutti i widget in base alle dimensioni correnti della finestra
 void layout_widgets(AppWindow* app) {
     int W = app->win_w;
-    int H = app->win_h;
 
     // sidebar: larghezza scelta dall'utente, ridotta se la finestra è stretta
-    app->side_w = g_settings.show_sidebar
-                ? SV_CLAMP(g_settings.side_size[DOCK_LEFT], SIDEBAR_MIN_W, SV_MAX(SIDEBAR_MIN_W, W - CENTER_MIN_W)) : 0;
     app->footer_h = g_settings.show_footer ? FOOTER_H : 0;
-    app->tree->base.visible = app->tree_scroll->base.visible = app->btn_refresh->base.visible = app->side_w > 0;
+    dock_layout(app);
+    Rect c = app->center, ex = {0};
+    app->tree->base.visible = app->tree_scroll->base.visible = app->btn_refresh->base.visible =
+        dock_panel_rect(app, DOCK_PANEL_EXPLORER, &ex);
 
     // toolbar
     int bh = 32, by = MENUBAR_H + (TOOLBAR_H - bh) / 2;
@@ -2154,39 +2154,40 @@ void layout_widgets(AppWindow* app) {
     app->lbl_db_name->base.bounds = (Rect){W - 210, by, 196, bh};
 
     // sidebar
-    int side_top = TOP_H + SIDEBAR_HEADER_H;
-    int side_h   = H - side_top - app->footer_h;
-    app->tree->base.bounds        = (Rect){0, side_top, app->side_w - 1, side_h};
-    app->tree_scroll->base.bounds = (Rect){app->side_w - 1 - SCROLLBAR_W, side_top, SCROLLBAR_W, side_h};
-    app->btn_refresh->base.bounds = (Rect){app->side_w - 38, TOP_H + 5, 28, 28};
+    int side_top = ex.y + SIDEBAR_HEADER_H;
+    int side_h   = SV_MAX(ex.h - SIDEBAR_HEADER_H, 0);
+    app->tree->base.bounds        = (Rect){ex.x, side_top, ex.w, side_h};
+    app->tree_scroll->base.bounds = (Rect){ex.x + ex.w - SCROLLBAR_W, side_top, SCROLLBAR_W, side_h};
+    app->btn_refresh->base.bounds = (Rect){ex.x + ex.w - 38, ex.y + 5, 28, 28};
 
     // area centrale: divisa dallo splitter
-    int min_y = TOP_H + 90;
-    int max_y = H - app->footer_h - STATUSBAR_H - SPLITTER_H - 90;
+    int right = c.x + c.w, bottom = c.y + c.h;
+    int min_y = c.y + 90;
+    int max_y = bottom - STATUSBAR_H - SPLITTER_H - 90;
     if (max_y < min_y) max_y = min_y;
     app->splitter_y = SV_CLAMP(app->splitter_y, min_y, max_y);
 
-    int center_x  = app->side_w;
-    int center_w  = W - app->side_w;
-    int editor_h  = app->splitter_y - TOP_H;
+    int center_x  = c.x;
+    int center_w  = c.w;
+    int editor_h  = app->splitter_y - c.y;
     int status_y  = app->splitter_y + SPLITTER_H;
     int results_y = status_y + STATUSBAR_H + (app->num_tabs > 1 ? RESULT_TABS_H : 0);
-    int results_h = H - app->footer_h - results_y;
+    int results_h = SV_MAX(bottom - results_y, 0);
 
-    app->editor->base.bounds        = (Rect){center_x, TOP_H, center_w, editor_h};
-    app->editor_scroll->base.bounds = (Rect){W - SCROLLBAR_W, TOP_H, SCROLLBAR_W, editor_h};
-    app->editor_scroll_h->base.bounds = (Rect){center_x, TOP_H + editor_h - SCROLLBAR_W, center_w - SCROLLBAR_W, SCROLLBAR_W};
+    app->editor->base.bounds        = (Rect){center_x, c.y, center_w, editor_h};
+    app->editor_scroll->base.bounds = (Rect){right - SCROLLBAR_W, c.y, SCROLLBAR_W, editor_h};
+    app->editor_scroll_h->base.bounds = (Rect){center_x, c.y + editor_h - SCROLLBAR_W, center_w - SCROLLBAR_W, SCROLLBAR_W};
 
     app->lbl_status->base.bounds = (Rect){center_x + 112, status_y, center_w - 112 - 260, STATUSBAR_H};
     int hw = button_preferred_width(app->btn_history, app->win);
-    app->btn_history->base.bounds = (Rect){W - 12 - hw, status_y + (STATUSBAR_H - 26) / 2, hw, 26};
+    app->btn_history->base.bounds = (Rect){right - 12 - hw, status_y + (STATUSBAR_H - 26) / 2, hw, 26};
     int fw = SV_CLAMP(center_w / 4, 150, 230);
-    app->filter_input->base.bounds = (Rect){W - 12 - hw - 10 - fw, status_y + (STATUSBAR_H - 26) / 2, fw, 26};
+    app->filter_input->base.bounds = (Rect){right - 12 - hw - 10 - fw, status_y + (STATUSBAR_H - 26) / 2, fw, 26};
 
     app->results->base.bounds          = (Rect){center_x, results_y, center_w, results_h};
-    app->results_scroll_v->base.bounds = (Rect){W - SCROLLBAR_W, results_y + TABLE_VIEW_HEADER_H,
+    app->results_scroll_v->base.bounds = (Rect){right - SCROLLBAR_W, results_y + TABLE_VIEW_HEADER_H,
                                                 SCROLLBAR_W, results_h - TABLE_VIEW_HEADER_H - SCROLLBAR_W};
-    app->results_scroll_h->base.bounds = (Rect){center_x + app->results->rownum_w, H - app->footer_h - SCROLLBAR_W,
+    app->results_scroll_h->base.bounds = (Rect){center_x + app->results->rownum_w, bottom - SCROLLBAR_W,
                                                 center_w - app->results->rownum_w - SCROLLBAR_W, SCROLLBAR_W};
     layout_bar(app);
 }
@@ -2216,6 +2217,7 @@ AppWindow* app_window_create(PlatformWindow* win, int width, int height) {
     if (win) { s_ui_app = app; dbt_set_exec(ui_exec); }
     app->server = server_panel_create(win);
     app->start.hover = -1;
+    app->dock_drag = app->dock_hover = -1;
     app->win_w  = width;
     app->win_h  = height;
     app->splitter_y    = TOP_H + (int)((height - TOP_H - FOOTER_H) * 0.52f);
@@ -2393,8 +2395,6 @@ static void update_cursor_shape(AppWindow* app, int mx, int my) {
             (app->bar_replace_input->base.visible && widget_contains_point((Widget*)app->bar_replace_input, mx, my)))
             k = CURSOR_IBEAM;
         for (int i = 0; i < BAR_BTN_COUNT; i++) if (rect_has(app->bar_btn[i], mx, my)) k = CURSOR_HAND;
-    } else if (app->sidebar_drag || app->sidebar_hover) {
-        k = CURSOR_RESIZE_H;
     } else if (app->splitter_drag || app->splitter_hover) {
         k = CURSOR_RESIZE_V;
     } else if (table_view_hit_resize(app->results, mx, my)) {
@@ -2418,11 +2418,11 @@ static void update_cursor_shape(AppWindow* app, int mx, int my) {
 // pagina Designer: il diagramma riceve mouse e tastiera della parte centrale; sidebar, toolbar e
 // scorciatoie generali restano attive. true = evento consumato.
 static bool designer_page_event(AppWindow* app, sEvent* evt) {
-    Rect center = { app->side_w + 4, TOP_H, app->win_w - app->side_w - 4, app->win_h - TOP_H - app->footer_h };
+    Rect center = app->center;
     bool mouse = evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_WHEEL;
     if (evt->type == EVT_MOUSE_UP) { schema_action(app, schema_view_event(app->schema, evt)); return false; }
-    if (mouse && !app->sidebar_drag && rect_has(center, evt->mouse_x, evt->mouse_y)) {
-        if (evt->type == EVT_MOUSE_MOVE) { app->mouse_x = evt->mouse_x; app->mouse_y = evt->mouse_y; app->sidebar_hover = false; }
+    if (mouse && app->dock_drag < 0 && rect_has(center, evt->mouse_x, evt->mouse_y)) {
+        if (evt->type == EVT_MOUSE_MOVE) { app->mouse_x = evt->mouse_x; app->mouse_y = evt->mouse_y; }
         if (evt->type == EVT_MOUSE_DOWN && app->job && evt->mouse_button != SV_MOUSE_MIDDLE) { busy_guard(app); return true; }
         schema_action(app, schema_view_event(app->schema, evt));
         return true;
@@ -2522,6 +2522,7 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         app->tip_visible = false;
         app->tip_since = platform_time_ms() + 100000;
     }
+    if (dock_event(app, evt)) return;
     if (chat_event(app, evt)) return;
     if (theme_handle_event(app, evt)) {
         if (evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN)
@@ -2651,34 +2652,13 @@ void app_window_handle_event(AppWindow* app, sEvent* evt) {
         }
     }
 
-    // -- bordo della sidebar (trascinabile) --
-    if (evt->type == EVT_MOUSE_MOVE) {
-        app->sidebar_hover = app->side_w > 0 && abs(evt->mouse_x - app->side_w) <= 3 &&
-                             evt->mouse_y > TOP_H && evt->mouse_y < app->win_h - app->footer_h;
-        if (app->sidebar_drag) {
-            g_settings.side_size[DOCK_LEFT] = SV_CLAMP(evt->mouse_x, SIDEBAR_MIN_W, SV_MAX(SIDEBAR_MIN_W, app->win_w - CENTER_MIN_W));
-            layout_widgets(app);
-            platform_set_cursor(app->win, CURSOR_RESIZE_H);
-            return;
-        }
-    }
-    if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT && app->sidebar_hover) {
-        app->sidebar_drag = true;
-        return;
-    }
-    if (evt->type == EVT_MOUSE_UP && app->sidebar_drag) {
-        app->sidebar_drag = false;
-        if (app->settings_path[0]) settings_save(app->settings_path);
-        return;
-    }
-
     // -- splitter --
-    int center_x = app->side_w;
     if (evt->type == EVT_MOUSE_MOVE) {
         app->mouse_x = evt->mouse_x;
         app->mouse_y = evt->mouse_y;
         int sy = app->splitter_y;
-        app->splitter_hover = app->page == PAGE_SQL && evt->mouse_x >= center_x &&
+        app->splitter_hover = app->page == PAGE_SQL && evt->mouse_x >= app->center.x &&
+                              evt->mouse_x < app->center.x + app->center.w &&
                               evt->mouse_y >= sy - 2 && evt->mouse_y <= sy + SPLITTER_H + 2;
     }
     if (evt->type == EVT_MOUSE_DOWN && evt->mouse_button == SV_MOUSE_LEFT && app->splitter_hover) {
@@ -2910,6 +2890,7 @@ void app_window_set_mode(AppWindow* app, AppMode mode) {
     } else {
         app->mode = mode;
     }
+    layout_widgets(app);                      // la chat occupa spazio solo nell'editor
     platform_set_cursor(app->win, CURSOR_ARROW);
 }
 

@@ -23,7 +23,6 @@ struct ChatPanel {
     bool      has_sql[CHAT_TURNS];
     int       h[CHAT_TURNS];       // altezza del testo a capo, per la larghezza hw
     int       hw, n, scroll, content_h;
-    bool      drag;
     LineEdit* input;
     struct ChatJob* job;           // risposta in arrivo: l'app resta usabile, Invia e Clear aspettano
     PlatformThread* th;
@@ -56,7 +55,7 @@ bool chat_visible(const AppWindow* app) {
 static bool chat_need_model(AppWindow* app) {
     if (g_settings.assist_provider != AP_NONE) return false;
     settings_open_panel(app);
-    app->settings_section = 6;
+    app->settings_section = SETTINGS_SECT_ASSISTANT;
     set_status(app, STATUS_ERROR, "Connect a model first: Settings > Assistant", "");
     return true;
 }
@@ -70,14 +69,17 @@ void chat_toggle(AppWindow* app) {
     }
     ChatPanel* c = app->chat;
     if (!c->open && chat_need_model(app)) return;
-    c->open = !c->open;
+    // dietro una linguetta: prima passa davanti, il secondo comando la chiude
+    c->open = !c->open || (chat_visible(app) && !dock_panel_shown(app, DOCK_PANEL_CHAT));
+    if (c->open) app->dock_active[g_settings.chat_side] = DOCK_PANEL_CHAT;
+    layout_widgets(app);
     line_edit_focus(c->input, c->open);
 }
 
 static void chat_send(AppWindow* app);
 
 void chat_ask(AppWindow* app, const char* question) {
-    if (!app->chat || !app->chat->open) chat_toggle(app);
+    if (!app->chat || !app->chat->open || (chat_visible(app) && !dock_panel_shown(app, DOCK_PANEL_CHAT))) chat_toggle(app);
     ChatPanel* c = app->chat;
     if (!c || !c->open || c->job) return;        // senza modello si apre la configurazione; con una risposta in corso si aspetta
     line_edit_set_text(c->input, question);
@@ -211,12 +213,11 @@ static void chat_insert(AppWindow* app, int i) {   // l'SQL va nell'editor da ri
 }
 
 bool chat_event(AppWindow* app, sEvent* evt) {
-    if (!chat_visible(app)) return false;
+    if (!dock_panel_shown(app, DOCK_PANEL_CHAT)) return false;
     ChatPanel* c = app->chat;
     bool inside = rect_has(c->r, evt->mouse_x, evt->mouse_y);
     switch (evt->type) {
         case EVT_MOUSE_DOWN:
-            if (abs(evt->mouse_x - c->r.x) <= 4 && evt->mouse_y >= c->r.y && evt->mouse_y < c->r.y + c->r.h) { c->drag = true; return true; }
             if (!inside) { line_edit_focus(c->input, false); return false; }
             if (rect_has(c->btn_close, evt->mouse_x, evt->mouse_y)) { chat_toggle(app); return true; }
             if (rect_has(c->btn_clear, evt->mouse_x, evt->mouse_y)) { if (!c->job) chat_clear(c); return true; }
@@ -226,13 +227,6 @@ bool chat_event(AppWindow* app, sEvent* evt) {
             widget_handle_event((Widget*)c->input, evt);
             return true;
         case EVT_MOUSE_UP: case EVT_MOUSE_MOVE:
-            if (c->drag) {
-                if (evt->type == EVT_MOUSE_UP) { c->drag = false; if (app->settings_path[0]) settings_save(app->settings_path); }
-                else g_settings.side_size[DOCK_RIGHT] = SV_CLAMP(app->win_w - evt->mouse_x, 120, 4000);
-                platform_set_cursor(app->win, CURSOR_RESIZE_H);
-                return true;
-            }
-            if (evt->type == EVT_MOUSE_MOVE && abs(evt->mouse_x - c->r.x) <= 4 && inside) { platform_set_cursor(app->win, CURSOR_RESIZE_H); return true; }
             if (line_edit_focused(c->input)) widget_handle_event((Widget*)c->input, evt);
             return inside;
         case EVT_MOUSE_WHEEL:
@@ -264,10 +258,8 @@ bool chat_tick(AppWindow* app, uint64_t now_ms) {
 
 static void chat_layout(AppWindow* app) {
     ChatPanel* c = app->chat;
-    int mx = app->win_w * 70 / 100, w = g_settings.side_size[DOCK_RIGHT];
-    if (w > mx) w = mx;
-    if (w < 280) w = 280 < app->win_w / 2 ? 280 : app->win_w / 2;
-    c->r = (Rect){ app->win_w - w, TOP_H, w, app->win_h - TOP_H - app->footer_h };
+    dock_panel_rect(app, DOCK_PANEL_CHAT, &c->r);
+    int w = c->r.w;
     c->btn_close = (Rect){ c->r.x + w - 32, c->r.y + 7, 24, 24 };
     c->btn_clear = (Rect){ c->btn_close.x - 70, c->r.y + 7, 64, 24 };
     c->list = (Rect){ c->r.x + 1, c->r.y + CHAT_HEAD, w - 1, c->r.h - CHAT_HEAD - CHAT_FOOT };
@@ -275,12 +267,11 @@ static void chat_layout(AppWindow* app) {
 }
 
 void draw_chat(AppWindow* app) {
-    if (!chat_visible(app)) return;
+    if (!dock_panel_shown(app, DOCK_PANEL_CHAT)) return;
     ChatPanel* c = app->chat;
     PlatformWindow* win = app->win;
     chat_layout(app);
     platform_fill_rect(win, c->r, TH_SURFACE_2);
-    platform_fill_rect(win, (Rect){ c->r.x, c->r.y, 1, c->r.h }, TH_BORDER_STRONG);
     platform_draw_text_ex(win, tr("Assistant chat"), -1, (Point){ c->r.x + 12, ui_text_y(win, (Rect){ 0, c->r.y, 0, CHAT_HEAD }, TH_FONT_UI, FONT_UI_BOLD) },
                           TH_TEXT, TH_FONT_UI, FONT_UI_BOLD);
     draw_bar_button(app, c->btn_clear, "Clear", false);

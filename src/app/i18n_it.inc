@@ -844,6 +844,7 @@
 { "Theme: %s", "Tema: %s" },
 { "Ctrl+Shift+T next theme", "Ctrl+Maiusc+T tema successivo" },
 { "EXPLORER", "ESPLORA" },
+    { "Explorer", "Esplora" },
 { "RESULTS", "RISULTATI" },
 { "Result %d \xc2\xb7 %d row%s", "Risultato %d \xc2\xb7 righe: %d%.0s" },
 { " (%d selected)", " (%d selezionati)" },

@@ -5,7 +5,7 @@
 #include <string.h>
 
 static Rect learn_rect(AppWindow* app) {
-    return (Rect){ app->side_w + 4, TOP_H, app->win_w - app->side_w - 4, app->win_h - TOP_H - app->footer_h };
+    return app->center;
 }
 
 void learn_page_sync(AppWindow* app) {
@@ -42,8 +42,8 @@ static void learn_action(AppWindow* app, LearnAction a) {
 bool learn_page_event(AppWindow* app, sEvent* evt) {
     bool mouse = evt->type == EVT_MOUSE_MOVE || evt->type == EVT_MOUSE_DOWN || evt->type == EVT_MOUSE_WHEEL;
     if (evt->type == EVT_MOUSE_UP) { learn_action(app, learn_view_event(app->learn, evt)); return false; }
-    if (mouse && !app->sidebar_drag && rect_has(learn_rect(app), evt->mouse_x, evt->mouse_y)) {
-        if (evt->type == EVT_MOUSE_MOVE) { app->mouse_x = evt->mouse_x; app->mouse_y = evt->mouse_y; app->sidebar_hover = false; }
+    if (mouse && app->dock_drag < 0 && rect_has(learn_rect(app), evt->mouse_x, evt->mouse_y)) {
+        if (evt->type == EVT_MOUSE_MOVE) { app->mouse_x = evt->mouse_x; app->mouse_y = evt->mouse_y; }
         if (evt->type == EVT_MOUSE_DOWN && app->job && evt->mouse_button != SV_MOUSE_MIDDLE) { busy_guard(app); return true; }
         learn_action(app, learn_view_event(app->learn, evt));
         return true;

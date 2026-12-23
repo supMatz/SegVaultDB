@@ -4,6 +4,7 @@ SCOPO: comandi alla GUI da un file, per svilupparla e provarla senza guardare lo
        compare, viene letto, cancellato ed eseguito una riga alla volta; alla fine si scrive CARTELLA/done con il
        numero del gruppo eseguito ("ok N" o l'errore). Comandi:
          shot FILE.png          la finestra com'è ora (dopo un ridisegno)
+         down X Y | up X Y      (con "move" in mezzo: un trascinamento)
          move X Y | click X Y [right|ctrl] | wheel X Y DELTA
          key NOME [ctrl] [shift]  (enter escape tab backspace delete up down left right home end f1..f5 pageup
                                    pagedown, o una lettera con ctrl: key a ctrl)
@@ -64,7 +65,8 @@ static bool run_line(AppWindow* app, PlatformWindow* win, char* line, bool* quit
     sEvent e;
     memset(&e, 0, sizeof(e));
     if (!strcmp(cmd, "shot") && n >= 2) return shot(app, win, a, err, en);
-    if ((!strcmp(cmd, "move") || !strcmp(cmd, "click") || !strcmp(cmd, "wheel")) && n >= 3) {
+    if ((!strcmp(cmd, "move") || !strcmp(cmd, "click") || !strcmp(cmd, "wheel") ||
+         !strcmp(cmd, "down") || !strcmp(cmd, "up")) && n >= 3) {
         e.mouse_x = atoi(a); e.mouse_y = atoi(b);
         e.type = EVT_MOUSE_MOVE;
         send(app, e);
@@ -74,6 +76,10 @@ static bool run_line(AppWindow* app, PlatformWindow* win, char* line, bool* quit
             if (n >= 4 && !strcmp(c, "ctrl")) e.modifiers |= SV_MOD_CTRL;
             e.type = EVT_MOUSE_DOWN; send(app, e);
             e.type = EVT_MOUSE_UP; send(app, e);
+        }
+        if (!strcmp(cmd, "down") || !strcmp(cmd, "up")) {   // trascinamento: down, move…, up
+            e.mouse_button = SV_MOUSE_LEFT;
+            e.type = !strcmp(cmd, "down") ? EVT_MOUSE_DOWN : EVT_MOUSE_UP; send(app, e);
         }
         return true;
     }
