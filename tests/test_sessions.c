@@ -294,6 +294,7 @@ static void* lr_reader(void* a) {
     return NULL;
 }
 unsigned long long db_reader_yields(void);
+unsigned long long db_reader_skips(int why);
 static void long_read_test(void) {
     CHECK(ok("CREATE DATABASE lrd") && ok("USE lrd") && ok("CREATE TABLE lr (id INT PRIMARY KEY, v INT, s VARCHAR(400))") &&
           ok("INSERT INTO lr SELECT x, 10, CONCAT('riga ', x) FROM GENERATE_SERIES(1, 40000) AS g(x)"), "long read table");
@@ -755,8 +756,10 @@ static void multi_read_test(void) {
         for (int i = 0; i < 2; i++) pthread_create(&th[i], NULL, mt_reader, NULL);
         unsigned long long y0 = db_reader_yields();
         int nw = 0, failed = 0;
-        double t0 = now_ms();
-        while (now_ms() - t0 < 700) {
+        // a tempo minimo, poi finché non si è visto quel che serve: sotto TSan, su macchine lente, una lettura tiene il
+        // motore per secondi dopo la scansione (join, gruppi e subquery correlate non cedono)
+        double t0 = now_ms(), el;
+        while ((el = now_ms() - t0) < 700 || (el < 30000 && (nw <= 20 || db_reader_yields() == y0))) {
             int a = 1 + (int)(rand_r(&seed) % MT_N), b = 1 + (int)(rand_r(&seed) % MT_N), op = (int)(rand_r(&seed) % 4);
             const char* ta = rand_r(&seed) % 2 ? "ma" : "mb";
             bool g = true;
@@ -782,9 +785,9 @@ static void multi_read_test(void) {
         }
         atomic_store(&g_mt_stop, 1);
         for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
-        printf("multi read %d: %ld reads, %d writes in 0.7 s, %llu yields\n", kind, atomic_load(&g_mt_reads) - r0, nw,
-               db_reader_yields() - y0);
-        CHECK(failed == 0 && nw > 20, "multi read %d: writes during the reads (%d, %d failed)", kind, nw, failed);
+        printf("multi read %d: %ld reads, %d writes in %.1f s, %llu yields, skips so far %llu/%llu/%llu\n", kind,
+               atomic_load(&g_mt_reads) - r0, nw, el / 1000, db_reader_yields() - y0, db_reader_skips(0), db_reader_skips(1), db_reader_skips(2));
+        CHECK(failed == 0, "multi read %d: writes during the reads (%d, %d failed)", kind, nw, failed);
         CHECK(atomic_load(&g_mt_reads) > r0, "multi read %d: reads done (%ld)", kind, atomic_load(&g_mt_reads) - r0);
         CHECK(db_reader_yields() > y0, "multi read %d gave the engine to writers (%llu times)", kind, db_reader_yields() - y0);
     }

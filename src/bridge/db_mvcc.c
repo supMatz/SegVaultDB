@@ -1158,12 +1158,13 @@ const HeapSnapshot* rv_resolve(uint32_t root) {
 // versioni confermate condivise diventano private (quelle condivise si liberano a fine transazione dello scrittore),
 // il risolutore si attiva. Una vista già attiva (lettura dentro una transazione) ha già S: col motore in lettura dal
 // suo inizio nessuno ha scritto
+static bool ry_skip(int why) { atomic_fetch_add_explicit(&g_reader_skips[why], 1, memory_order_relaxed); return false; }
 static bool ry_first(bool registered) {
-    if (atomic_load(&g_stmt_waiting) || !sv_rw_tryrd(&g_stmt_rw)) return false;   // uno statement non sicuro aspetta
+    if (atomic_load(&g_stmt_waiting) || !sv_rw_tryrd(&g_stmt_rw)) return ry_skip(0);   // uno statement non sicuro aspetta
     g_ry.stmt_rd = true;
     if (!g_ry.view) { g_ry.S = g_chg_seq; g_ry.losses = g_chg_losses; }
     if (!registered && !g_ry.reg) {
-        if (!rv_register(g_ry.S)) { g_ry.on = false; return false; }
+        if (!rv_register(g_ry.S)) { g_ry.on = false; return ry_skip(1); }
         g_ry.reg = true;
     }
     g_ry.yielded = true;
@@ -1173,7 +1174,7 @@ static bool ry_first(bool registered) {
         int dbi = -1;
         TableSchema* ts = NULL;
         SnapInc* si = rv_table_of(g_snaps[k].root, &dbi, &ts) ? rv_build(dbi, ts) : NULL;
-        if (!si) { g_ry.on = false; return false; }      // (si legge senza cedere; la vista resta registrata fino alla fine)
+        if (!si) { g_ry.on = false; return ry_skip(2); }   // (si legge senza cedere; la vista resta registrata fino alla fine)
         rv_set(k, si);
     }
     heap_snapshot_set(g_snaps, g_nsnaps);

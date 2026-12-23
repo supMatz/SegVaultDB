@@ -340,6 +340,7 @@ extern int      g_rv_n;
 extern SvRwLock g_rv_lock;
 extern _Thread_local DbRowSink* g_row_sink;        // db_execute_stream in corso su questo thread;
 extern atomic_ullong g_reader_yields;     // cessioni delle letture (diagnostica, test);
+extern atomic_ullong g_reader_skips[3];   // prime cessioni mancate: statement non sicuro in attesa, vista non registrata, versione non costruita;
 extern atomic_int g_read_running;
 extern atomic_int g_rd_waiting;           // lettori fermi davanti al lock del motore;
 extern int g_open_tx;                     // transazioni aperte, di tutte le sessioni (con il lock del motore);

@@ -29,6 +29,7 @@ atomic_int g_ry_live;              // letture in corso che possono cedere
 atomic_int g_wr_waiting;           // scrittori fermi sul lock del motore (le letture lunghe cedono)
 _Thread_local bool g_ro_wait_stmt;   // lettura parallela rifiutata per uno statement senza transazione (readonly_exec)
 atomic_ullong g_reader_yields;     // cessioni delle letture (diagnostica, test)
+atomic_ullong g_reader_skips[3];   // prime cessioni mancate: statement non sicuro in attesa, vista non registrata, versione non costruita
 atomic_uint g_ry_poison;           // uno statement non sicuro è passato senza aspettarle: falliscono
 atomic_int g_stmt_waiting;         // uno statement non sicuro aspetta g_stmt_rw: nessuna lettura nuova lo prende
 _Thread_local bool g_holds_stmt;   // questo thread ha g_stmt_rw in esclusiva (fino all'uscita dal motore)
@@ -198,6 +199,7 @@ static void engine_yield(void) {
 }
 unsigned long long db_writer_yields(void) { return atomic_load(&g_writer_yields); }
 unsigned long long db_reader_yields(void) { return atomic_load(&g_reader_yields); }
+unsigned long long db_reader_skips(int why) { return atomic_load(&g_reader_skips[why]); }
 
 // lo statement di questo thread non è sicuro per le letture sospese: le aspetta, fuori dal motore (g_writer_mx resta
 // preso: nessun altro scrittore entra; le letture vedono lo stato di prima, niente è ancora cambiato). Solo al primo
