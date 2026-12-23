@@ -13,7 +13,7 @@
 - Barra degli strumenti: con la finestra stretta (sotto i 915 px circa) il selettore del tema e la pillola del database coprivano gli ultimi pulsanti («Fmt» e rollback); ora alla larghezza minima la barra parte subito dopo il nome e il badge della versione si nasconde.
 - Chat: più spazio sotto «Invio per mandare», che prima toccava quasi il bordo in fondo.
 - Eseguibili Linux più piccoli (O1): senza tabelle di unwind, che il codice non usa; GUI da 4,33 a 4,08 MiB, segvault-server da 2,49 a 2,31 MiB.
-- Chat: la larghezza scelta trascinando il bordo resta dopo il riavvio (`chat_width` in settings.ini, anche nelle Impostazioni → Assistente).
+- Chat: la larghezza scelta trascinando il bordo resta dopo il riavvio (`side_right` in settings.ini).
 - Test: il markdown della chat (`chat_md`) ha un file e un test propri (`test_chat_md`): altezza misurata uguale a quella disegnata, codice lungo a capo senza spezzare i caratteri UTF-8, titoli, elenchi, blocchi non chiusi.
 - ROLLBACK: il conteggio delle righe dopo l'annullamento cerca ogni tabella nel catalogo una volta sola, non a ogni riga (rollback circa +2%).
 - SELECT su intervalli più veloci (B8): in una SELECT semplice su una sola tabella i testi delle colonne non si copiano una seconda volta; range_scan da circa 7,1–7,9 a 8,1 milioni di righe/s.
@@ -23,6 +23,7 @@
 - Caricamenti in blocco un po' più veloci (B2): i valori di un INSERT non azzerano più circa 700 byte di nomi inutilizzati per ogni valore (le stringhe di ASTExpr sono in fondo alla struttura); bulk_load da circa 845 a 860 mila righe/s.
 - Test: `multi read` non dipende più dai tempi della macchina (T6); le prime cessioni mancate delle letture si contano per motivo (`db_reader_skips`).
 - `bench/footprint.py` misura la memoria della GUI con la chat aperta (17,4 MB); la CI fallisce sopra 20 MB (`--max-chat-rss-mb`, O2).
+- Test: la chat dell'assistente si prova a schermo leggendo i pixel (`make test-chat`, T2); in CI un job a parte fa 10 minuti di carico misto con SIGKILL (T5).
 
 ## 2.2.0 — 2026-12-22
 

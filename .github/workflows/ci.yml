@@ -65,6 +65,9 @@ jobs:
       - name: Closing during a long statement hides the window at once (B3)
         run: make test-close
 
+      - name: Assistant chat on screen, against a local fake model (T2)
+        run: make test-chat
+
       - name: A screen reader sees and presses SegVault's buttons and tabs (U2, AT-SPI)
         run: make test-a11y
 
@@ -110,6 +113,20 @@ jobs:
         run: |
           make test_h2 CFLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined"
           ./test_h2
+
+  soak:
+    # T5: un job a parte, in parallelo: 10 minuti di carico misto con SIGKILL ogni 20-60 s non allungano gli altri
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the server and the load generator
+        run: make -j"$(nproc)" server bench_soak
+      - name: Ten minutes of mixed load with SIGKILL, no acknowledged write lost
+        run: |
+          mkdir -p soak
+          ./bench_soak ./segvault-server soak/data --minutes 10 --rows 200000 --idle 40 --mix 4,4,4,1,1 \
+            --kill-min 20 --kill-max 60 --csv soak/samples.csv
 
   windows-native:
     runs-on: windows-latest

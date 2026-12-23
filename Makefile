@@ -161,7 +161,7 @@ ENGINE_SRCS = \
 FULL_SRCS = src/main.c $(PLATFORM_SRC) $(WIDGET_SRCS) $(NET_SRCS) $(ENGINE_SRCS)
 FULL_OBJS = $(FULL_SRCS:.c=.o)
 
-.PHONY: all full clean check-sizes coverage coverage-baseline test test-asan test-tsan test-offline test-close test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed test-vscode dist packages
+.PHONY: all full clean check-sizes coverage coverage-baseline test test-asan test-tsan test-offline test-close test-chat test-a11y test-win test-uia fuzz windows bench bench-readme bench-baseline bench-check bench-ci server lib so test-embed test-vscode dist packages
 
 all: full server
 
@@ -394,6 +394,10 @@ test-offline: test_server test_web test_mail test_redis test_tls test_h2 test_ph
 # B3: chiudere durante uno statement lungo toglie subito la finestra dallo schermo
 test-close: full tests/xmapped.c
 	sh tests/check_close.sh
+
+# T2: la chat a schermo con un finto modello locale: bolla, puntini, blocco SQL, bordo trascinato
+test-chat: full
+	python3 -I tests/check_chat.py
 
 # U2: un lettore di schermo (AT-SPI) vede e preme bottoni e schede
 test-a11y: full
