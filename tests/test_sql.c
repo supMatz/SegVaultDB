@@ -3495,6 +3495,69 @@ int main(void) {
         t("DROP TABLE dr", "OK:0");
     }
 
+    // C3: il controllo dei doppioni saltato per le chiavi crescenti oltre il massimo non deve lasciarne passare nessuno
+    {
+        #define DUP "ERR:Duplicate entry"
+        t("CREATE TABLE bk (id INT PRIMARY KEY, u BIGINT UNSIGNED UNIQUE, a INT, b INT, UNIQUE (a, b))", "OK:0");
+        t("INSERT INTO bk VALUES (1, 1, 1, 1), (1, 2, 1, 2)", DUP);                       // indice vuoto, vicini
+        t("INSERT INTO bk VALUES (1, 1, 1, 1), (2, 2, 1, 2), (1, 3, 1, 3)", DUP);         // non vicini
+        t("INSERT INTO bk VALUES (3, 1, 1, 1), (2, 2, 1, 2), (3, 3, 1, 3)", DUP);         // non crescenti
+        t("INSERT INTO bk VALUES (-5, 1, 1, 1), (-3, 2, 1, 2), (0, 3, 1, 3)", "OK:3");
+        t("INSERT INTO bk VALUES (-3, 9, 9, 9)", DUP);
+        t("INSERT INTO bk VALUES (-4, 9, 9, 9), (0, 10, 9, 10)", DUP);
+        t("INSERT INTO bk VALUES (0, 9, 9, 9), (1, 10, 9, 10)", DUP);                     // il primo è il massimo
+        t("INSERT INTO bk VALUES (10, 3, 9, 9)", DUP);                                    // solo la seconda chiave
+        t("INSERT INTO bk VALUES (10, 9, 1, 2)", DUP);                                    // solo la chiave composta
+        t("INSERT INTO bk VALUES (10, 9, 9, 9), (11, 10, 9, 9)", DUP);
+        t("INSERT INTO bk VALUES (NULL, 9, 9, 9)", "ERR:");
+        t("INSERT INTO bk VALUES (10, NULL, 2, 1), (11, NULL, 2, 2), (12, 4, 2, 3)", "OK:3");   // UNIQUE con NULL
+        t("INSERT INTO bk VALUES (13, 4, 3, 1)", DUP);
+        t("INSERT INTO bk VALUES (13, 18446744073709551614, 3, 1), (14, 18446744073709551615, 3, 2)", "OK:2");
+        t("INSERT INTO bk VALUES (15, 18446744073709551614, 3, 3)", DUP);
+        t("INSERT INTO bk VALUES (15, 18446744073709551615, 3, 3)", DUP);
+        t("DELETE FROM bk WHERE id = 14", "OK:1");
+        t("INSERT INTO bk VALUES (14, 20, 3, 2), (15, 21, 3, 3)", "OK:2");                // richiave dopo DELETE
+        t("INSERT INTO bk VALUES (15, 30, 4, 1), (16, 31, 4, 2)", DUP);
+        t("BEGIN", "OK:0");
+        t("DELETE FROM bk WHERE id = 15", "OK:1");
+        t("INSERT INTO bk VALUES (16, 30, 4, 1), (17, 31, 4, 2)", "OK:2");
+        t("ROLLBACK", "OK:0");
+        t("INSERT INTO bk VALUES (15, 30, 4, 1)", DUP);                                   // tornata col ROLLBACK
+        t("INSERT INTO bk VALUES (16, 30, 4, 1), (17, 31, 4, 2)", "OK:2");
+        t("UPDATE bk SET id = 100 WHERE id = 17", "OK:1");
+        t("INSERT INTO bk VALUES (99, 40, 5, 1), (100, 41, 5, 2)", DUP);
+        t("CHECKPOINT", "OK:0");
+        char use[128];
+        snprintf(use, sizeof(use), "USE %s", db_current_database() ? db_current_database() : "shop");
+        db_shutdown();                                                                    // indice pigro dal disco
+        if (!db_init("sv_sql_test")) { printf("FAIL: reopen (C3)\n"); return 1; }
+        t(use, "OK:0");
+        t("INSERT INTO bk VALUES (100, 40, 5, 1), (101, 41, 5, 2)", DUP);
+        t("INSERT INTO bk VALUES (-5, 40, 5, 1)", DUP);
+        t("INSERT INTO bk VALUES (101, 40, 5, 1), (102, 41, 5, 2)", "OK:2");
+        t("SELECT COUNT(*), COUNT(DISTINCT id), MAX(id) FROM bk", "13|13|102");
+        t("DROP TABLE bk", "OK:0");
+        #undef DUP
+    }
+    // C3: lunghezza dei token già nota al lexer
+    t("CREATE TABLE `lx` (`a` INT, `c` TEXT)", "OK:0");
+    t("INSERT INTO `lx` (`a`, `c`) VALUES (TRUE, ''), (FALSE, 'a\\'b''c'), (0b11111, \"q\")", "OK:3");
+    t("SELECT `q``r`, c, true, FALSE FROM (SELECT a AS `q``r`, c FROM `lx`) d ORDER BY `q``r`", "0|a'b'c|1|0;1||1|0;31|q|1|0");
+    {
+        char q[1400], z[601];
+        memset(z, 'z', 600); z[600] = '\0';
+        for (int n = 510; n <= 513; n++) {                       // attorno ai 512 byte del buffer
+            char w[8];
+            snprintf(q, sizeof(q), "SELECT LENGTH('%.*s')", n, z);
+            snprintf(w, sizeof(w), "%d", n);
+            t(q, w);
+        }
+    }
+    t("SELECT true_x, falsey FROM (SELECT 7 AS true_x, 8 AS falsey) d", "7|8");               // iniziano come TRUE/FALSE
+    t("SELECT 'a\nb' x y", "ERR:Expected FROM near 'y' at line 2");  // righe dentro il letterale
+    t("SELECT 'a''", "ERR:Unterminated string literal");
+    t("DROP TABLE `lx`", "OK:0");
+
     events_test();
     db_shutdown();
     crash_recovery_test();

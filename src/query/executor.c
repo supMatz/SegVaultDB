@@ -1797,6 +1797,25 @@ static void dup_record(const TableSchema* ts, const Tuple* row, const int* cols,
     }
 }
 
+// chiave di una sola colonna intera, senza NULL, in ordine crescente e tutta oltre il massimo dell'indice (il carico
+// tipico): nessun doppione possibile, niente ricerca riga per riga (C3). max_int non scende mai: è sempre un limite
+static bool keys_all_new(const MemIndex* ix, const TableSchema* ts, Tuple** rows, int nrows) {
+    if (ix->ncols != 1 || (!ix->has_max && (ix->base_root || ix->nlists))) return false;
+    int ci = ix->cols[0];
+    DataType ty = ts->columns[ci].type;
+    if (ty != SV_TYPE_INT && ty != SV_TYPE_BIGINT) return false;
+    bool has = ix->has_max;
+    int64_t last = ix->max_int;
+    for (int r = 0; r < nrows; r++) {
+        if (ci >= rows[r]->num_values || rows[r]->values[ci].is_null) return false;
+        int64_t x = ty == SV_TYPE_INT ? rows[r]->values[ci].int_val : rows[r]->values[ci].bigint_val;
+        if (has && x <= last) return false;
+        last = x;
+        has = true;
+    }
+    return true;
+}
+
 const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple** rows, int nrows, char* msg, size_t mn) {
     Checks ck;
     if (checks_prepare(&ck, ts, msg, mn)) return msg;
@@ -1811,6 +1830,7 @@ const char* validate_inserts(ExecCtx* ctx, Database* db, TableSchema* ts, Tuple*
     for (int k = 0; k < nk && !fail; k++) {
         MemIndex* ix = mi_get_cols(ctx, db->name, ts, keys[k].cols, keys[k].n);
         if (!ix) return "Out of memory (key index)";
+        if (keys_all_new(ix, ts, rows, nrows)) continue;
         // chiavi del lotto nell'arena e mappa già grande quanto il lotto: prima una strdup per riga e 5 crescite (R5)
         StrMap batch = { .borrowed = true };
         Arena bk = {0};

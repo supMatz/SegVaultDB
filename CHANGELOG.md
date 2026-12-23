@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- INSERT di molte righe più veloce (C3, prima parte): il lexer copia ogni parola una volta sola, le chiavi intere crescenti oltre il massimo dell'indice non si cercano una per una tra i duplicati, i nomi si confrontano dalla prima lettera; bulk_load circa +12 % (da 0,73× a 0,81× SQLite).
 - SELECT su intervalli più veloci (C2): in una SELECT di sole colonne su una tabella le righe lette vanno direttamente nel risultato; 1000 righe per chiave da circa 121 a 53 µs (1.8.1: 117 µs), range_scan 1,83× SQLite (era 0,85×).
 - Ricerca preparata più veloce (C1): i nomi si confrontano prima sulla prima lettera e l'orologio di ogni SELECT si legge solo per EXPLAIN ANALYZE; una ricerca per chiave da circa 2170 a 1980 ns, sotto la 1.8.1 (2050 ns).
 - Pannelli: Explorer e l'assistente si spostano trascinandone l'intestazione (o la linguetta) su uno dei quattro lati; durante il trascinamento si vedono le zone e lo spazio che il pannello occuperà, Esc annulla. Due pannelli sullo stesso lato diventano linguette, ogni lato si ridimensiona dal suo bordo interno. Le stesse scelte stanno in Impostazioni → Layout; View → Reset layout rimette tutto com'era.

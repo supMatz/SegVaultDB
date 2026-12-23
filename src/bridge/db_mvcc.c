@@ -335,7 +335,7 @@ int       g_ctab_last = -1;
 
 // id della tabella; create: aggiunto se manca. -1 = non c'è (o memoria esaurita)
 int ctab_id(const char* db, const char* table, bool create) {
-    if (g_ctab_last >= 0 && g_ctab_last < g_nctab && !strcasecmp(g_ctab[g_ctab_last].table, table) && !strcasecmp(g_ctab[g_ctab_last].db, db))
+    if (g_ctab_last >= 0 && g_ctab_last < g_nctab && name_eq(g_ctab[g_ctab_last].table, table) && name_eq(g_ctab[g_ctab_last].db, db))
         return g_ctab_last;
     for (int i = 0; i < g_nctab; i++)
         if (!strcasecmp(g_ctab[i].table, table) && !strcasecmp(g_ctab[i].db, db)) return create ? (g_ctab_last = i) : i;   // (cercare

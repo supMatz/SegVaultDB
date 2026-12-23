@@ -24,7 +24,7 @@ typedef struct {
     char      text[512];
     int       line;
     int       col;
-    const char* ext;      // testo lungo fuori dal buffer (letterali stringa oltre 511 byte), o NULL
+    const char* ext;      // testo fuori dal buffer (nel sorgente, o letterali con escape oltre 511 byte), o NULL
     size_t      ext_len;
 } LexTok;
 
@@ -36,12 +36,18 @@ typedef struct {
 static void make_token_into(LexTok* t, Lexer* lx, TokenType type) {
     t->type = type; t->line = lx->line; t->col = lx->col;
     t->ext = NULL;
-    t->text[0] = '\0';
     int len = (int)(lx->pos - lx->start);
-    if (len > 0 && len < 512) {
-        memcpy(t->text, lx->start, (size_t)len);
-        t->text[len] = '\0';
-    }
+    if (len < 0 || len >= (int)sizeof(t->text)) len = 0;
+    memcpy(t->text, lx->start, (size_t)len);
+    t->text[len] = '\0';
+}
+
+// come make_token_into ma senza copia: il testo resta nel sorgente e add_token lo porta nel pool
+static void make_token_ref(LexTok* t, Lexer* lx, TokenType type) {
+    t->type = type; t->line = lx->line; t->col = lx->col;
+    t->ext = lx->start;
+    t->ext_len = (size_t)(lx->pos - lx->start);
+    if (t->ext_len >= sizeof(t->text)) t->ext_len = 0;   // (stesso limite di make_token_into)
 }
 
 // durante la scansione text contiene l'offset nel pool (il pool può spostarsi): i puntatori
@@ -64,7 +70,8 @@ static int add_token(TokenList* list, const LexTok* t, Lexer* lx) {
         list->pool = np;
         list->pcap = nc;
     }
-    memcpy(list->pool + list->plen, src, l);
+    memcpy(list->pool + list->plen, src, l - 1);
+    list->pool[list->plen + l - 1] = '\0';
     Token* d = &list->tokens[list->count++];
     d->type = t->type;
     d->line = t->line;
@@ -231,6 +238,16 @@ TokenList* lexer_tokenize(const char* sql) {
             size_t n = 0;
             bool overflow = false, oom = false;
             lx.pos++;
+            // caso comune, niente da tradurre: una copia sola, dal sorgente al pool
+            const char* sp = lx.pos;
+            while (*sp && *sp != quote && *sp != '\\' && *sp != '\n') sp++;
+            if (*sp == quote && sp[1] != quote && sp - lx.pos < LEX_MAX_STRING) {
+                tok.ext = lx.pos; tok.ext_len = (size_t)(sp - lx.pos);
+                lx.pos = lx.start = sp + 1;
+                add_token(list, &tok, &lx);
+                tok.ext = NULL;
+                continue;
+            }
             #define SPUT(chr) do { \
                 if (n + 2 > scap) { \
                     if (n + 2 > LEX_MAX_STRING) { overflow = true; break; } \
@@ -382,7 +399,7 @@ TokenList* lexer_tokenize(const char* sql) {
                 lx.pos += 2;
                 while (isdigit((unsigned char)*lx.pos)) lx.pos++;
             }
-            make_token_into(&tok, &lx, is_float ? TOK_FLOAT : TOK_INTEGER);
+            make_token_ref(&tok, &lx, is_float ? TOK_FLOAT : TOK_INTEGER);
             add_token(list, &tok, &lx);
             continue;
         }
@@ -420,10 +437,11 @@ TokenList* lexer_tokenize(const char* sql) {
         if (isalpha((unsigned char)*lx.pos) || *lx.pos == '_') {
             while (isalnum((unsigned char)*lx.pos) || *lx.pos == '_') lx.pos++;
             TokenType tt = keyword_or_id(lx.start, (int)(lx.pos - lx.start));
-            make_token_into(&tok, &lx, tt);
-            if (tt == TOK_IDENTIFIER && (!strcasecmp(tok.text, "TRUE") || !strcasecmp(tok.text, "FALSE"))) {
-                bool on = (tok.text[0] | 0x20) == 't';   // letterali booleani = 1 / 0
-                tok.type = TOK_INTEGER;
+            make_token_ref(&tok, &lx, tt);
+            if (tt == TOK_IDENTIFIER && ((tok.ext_len == 4 && !strncasecmp(tok.ext, "TRUE", 4)) ||
+                                         (tok.ext_len == 5 && !strncasecmp(tok.ext, "FALSE", 5)))) {
+                bool on = tok.ext_len == 4;              // letterali booleani = 1 / 0
+                tok.type = TOK_INTEGER; tok.ext = NULL;
                 snprintf(tok.text, sizeof(tok.text), "%d", on ? 1 : 0);
             }
             add_token(list, &tok, &lx);
@@ -461,17 +479,17 @@ TokenList* lexer_tokenize(const char* sql) {
         }
         if (tt != TOK_ERROR) {
             lx.pos += advance;
-            make_token_into(&tok, &lx, tt);
+            make_token_ref(&tok, &lx, tt);
             add_token(list, &tok, &lx);
             continue;
         }
 
         lx.pos++;
-        make_token_into(&tok, &lx, TOK_ERROR);
+        make_token_ref(&tok, &lx, TOK_ERROR);
         add_token(list, &tok, &lx);
     }
 
-    make_token_into(&tok, &lx, TOK_EOF);
+    make_token_ref(&tok, &lx, TOK_EOF);
     add_token(list, &tok, &lx);
     for (int i = 0; i < list->count; i++)
         list->tokens[i].text = list->pool + (uintptr_t)list->tokens[i].text;

@@ -28,14 +28,15 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 Misura del 2026-12-23, dopo C2. Sopra 1: point_lookup 1,36×, preparata 1,39×, range_scan 1,83×, join 2,77×, aggregati
 3,46×, update 1,98×, commit 1,10–5,49×, readers_1 1,54×, readers_4 1,90×, readers_16 1,12×, writers_4 14,2×, cold_lookup
-1,05×. Sotto 1: **bulk_load 0,73×, rollback 0,75×**, cold_start 0,98×. Obiettivo: i primi due sopra le soglie di C3 e C4
+1,05×. Sotto 1: **bulk_load 0,81×, rollback 0,84×**, cold_start 0,98×. Obiettivo: i primi due sopra le soglie di C3 e C4
 senza peggiorare gli altri.
 
 Per confrontare due versioni si alternano i due binari (vecchio, nuovo, vecchio, nuovo…) e si guardano le mediane e se
 gli intervalli si sovrappongono: due misure prese in momenti diversi non bastano, la macchina varia di oltre il 5 %.
 
-- [ ] **C3. bulk_load ≥ 0,85×**: `tuple_key` ancora ricalcolata dal controllo di unicità (`executor.c`), poi lexer
-      (~10 %) e `bpt_apply`, `mi_lookup`, `sm_slot` (~8 % ciascuno).
+- [ ] **C3. bulk_load ≥ 0,85×**: a 0,81× (23-12) dopo la copia unica nel lexer e il salto della ricerca dei duplicati per
+  chiavi crescenti (`keys_all_new`, `executor.c`). Restano circa 4180 cicli per riga senza un punto dominante: lexer
+  13 %, `exec_insert_in` 7 %, nodi dell'AST 6 % (`new_expr`, `ast_expr_free`), CRC del WAL 4 %, `sm_slot` 3,5 %
 - [ ] **C4. rollback ≥ 0,9×**: malloc delle Tuple in `exec_insert`, malloc dei record in `wal_undo_tx_cache`,
       azzeramento dei nodi (3352 byte a comando).
 - [ ] **C5. Cessione del motore, le parti che mancano**: `qsort` finale, funzioni finestra, ordinamento di una UNION,

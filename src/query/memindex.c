@@ -677,7 +677,7 @@ MiRebuild* mi_rebuild_begin(ExecCtx* ctx, const char* db, const TableSchema* ts,
     if (!mr) return NULL;
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix && mr->n < MI_REBUILD_MAX; ix = ix->next) {
-        if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
+        if (!name_eq(ix->table, ts->name) || !name_eq(ix->db, db)) continue;
         int nc[SV_MAX_KEY_COLS] = {0};
         bool ok = ix->ncols >= 1 && ix->ncols <= SV_MAX_KEY_COLS;
         for (int k = 0; ok && k < ix->ncols; k++) {            // la colonna vecchia nel nuovo schema (tolta: niente)
@@ -845,7 +845,7 @@ void mi_on_insert(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     bool lost = false;
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
-        if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
+        if (!name_eq(ix->table, ts->name) || !name_eq(ix->db, db)) continue;
         char key[KEY_BUF];
         if (!tuple_key(ts, t, ix->cols, ix->ncols, key, sizeof(key))) continue;    // NULL: nella chiave non c'è
         if (!mi_add_keyed(ix, ts, t, key, rid)) lost = true;   // memoria esaurita: meglio ricostruire che usarlo incompleto
@@ -864,7 +864,7 @@ void mi_on_update(const char* db, TableSchema* ts, const Tuple* old, const Tuple
     bool lost = false;
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix && !lost; ix = ix->next) {
-        if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
+        if (!name_eq(ix->table, ts->name) || !name_eq(ix->db, db)) continue;
         if (same_rid) {
             char ko[KEY_BUF], kn[KEY_BUF];
             bool ho = tuple_key(ts, old, ix->cols, ix->ncols, ko, sizeof(ko));
@@ -896,7 +896,7 @@ void mi_on_delete(const char* db, TableSchema* ts, const Tuple* t, RID rid) {
     fti_on_write(db, ts, t, rid, NULL, rid);
     sv_rw_rd(&g_mi_lock);
     for (MemIndex* ix = g_mem_indexes; ix; ix = ix->next) {
-        if (strcasecmp(ix->db, db) || strcasecmp(ix->table, ts->name)) continue;
+        if (!name_eq(ix->table, ts->name) || !name_eq(ix->db, db)) continue;
         mi_remove_tuple(ix, ts, t, rid);
         ij_note(ix, ts, t, rid, false);
     }

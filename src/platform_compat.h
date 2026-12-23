@@ -206,9 +206,9 @@ static inline FILE* sv_fopen_private(const char* path, const char* mode) {
 _Static_assert(sizeof(off_t) == 8, "build with -D_FILE_OFFSET_BITS=64: off_t must be 64-bit");
 #endif
 
-// nomi uguali senza maiuscole: quasi sempre basta il primo carattere, senza chiamare strcasecmp
+// nomi uguali senza maiuscole: quasi sempre basta il primo carattere, o sono scritti allo stesso modo
 static inline bool name_eq(const char* a, const char* b) {
-    return !((a[0] ^ b[0]) & ~0x20) && !strcasecmp(a, b);
+    return !((a[0] ^ b[0]) & ~0x20) && (!strcmp(a, b) || !strcasecmp(a, b));
 }
 
 // lettura / scrittura complete (read e write possono trasferire meno byte del richiesto);

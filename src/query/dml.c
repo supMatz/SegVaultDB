@@ -44,7 +44,7 @@ static void warn_coerced(const Column* c, const char* v, int row, int code) {
 // ── DML: INSERT / UPDATE / DELETE ──
 // nessun utente), dopo i trigger BEFORE: il server esegue l'endpoint con i suoi permessi (P0.2)
 static void definer_force(const ExecCtx* ctx, TableSchema* ts, Tuple* t) {
-    if (strcasecmp(ts->name, AUTH_ENDPOINTS_TABLE)) return;
+    if (!name_eq(ts->name, AUTH_ENDPOINTS_TABLE)) return;
     int ci = catalog_get_col_index(ts, "definer");
     if (ci < 0 || ci >= t->num_values) return;
     column_set_from_text(&t->values[ci], &ts->columns[ci], ctx->user ? ctx->user : "");
