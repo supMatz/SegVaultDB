@@ -30,6 +30,7 @@ SCOPO: Layout principale dell'applicazione SegVault.
 #include "splitter.h"
 #include "../bridge/db_api.h"
 #include "server_view.h"
+#include "dock.h"
 #include "../app/grid_edit.h"
 
 #define MENUBAR_H         30   // barra dei menu (File, Edit, ...) sopra la toolbar
@@ -207,6 +208,10 @@ typedef struct {
     // -- layout adattivo --
     int          side_w;            // larghezza effettiva (ridotta se la finestra è stretta)
     bool         sidebar_drag, sidebar_hover;
+    Rect         center;            // area centrale (editor, risultati), calcolata da dock_layout
+    Rect         dock_rect[DOCK_SIDES];
+    int          dock_active[DOCK_SIDES]; // pannello in primo piano su ogni lato con due linguette
+    int          dock_drag;         // lato il cui bordo interno si sta trascinando, -1 nessuno
     int          compact;           // 0 = toolbar completa, 1 = senza scorciatoie, 2 = solo icone, 3 = minima
 
     // -- tooltip --

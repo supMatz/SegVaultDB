@@ -99,6 +99,23 @@ static void test_huge_sizes_clamped(void)
     CHECK(o.center.h >= DOCK_CENTER_MIN_H, "center h %d", o.center.h);
 }
 
+static void test_tabs_order(void)
+{
+    bool open[DOCK_PANELS] = { true, true };
+    int side_of[DOCK_PANELS] = { DOCK_LEFT, DOCK_LEFT };
+    int out[DOCK_PANELS];
+    CHECK(dock_tabs(open, side_of, DOCK_LEFT, out) == 2, "both left");
+    CHECK(out[0] == DOCK_PANEL_EXPLORER && out[1] == DOCK_PANEL_CHAT, "order");
+    open[DOCK_PANEL_CHAT] = false;
+    CHECK(dock_tabs(open, side_of, DOCK_LEFT, out) == 1, "chat closed");
+    CHECK(out[0] == DOCK_PANEL_EXPLORER, "explorer stays");
+    open[DOCK_PANEL_CHAT] = true;
+    side_of[DOCK_PANEL_CHAT] = DOCK_RIGHT;
+    CHECK(dock_tabs(open, side_of, DOCK_LEFT, out) == 1, "left 1");
+    CHECK(dock_tabs(open, side_of, DOCK_RIGHT, out) == 1 && out[0] == DOCK_PANEL_CHAT, "right 1");
+    CHECK(dock_tabs(open, side_of, DOCK_TOP, out) == 0, "top 0");
+}
+
 int main(void)
 {
     test_defaults();
@@ -106,5 +123,6 @@ int main(void)
     test_top_bottom_span_center();
     test_narrow_window();
     test_huge_sizes_clamped();
+    test_tabs_order();
     return test_summary("dock");
 }

@@ -11,6 +11,9 @@ typedef enum { DOCK_LEFT, DOCK_RIGHT, DOCK_TOP, DOCK_BOTTOM, DOCK_SIDES } DockSi
 #define DOCK_CENTER_MIN_W 420
 #define DOCK_CENTER_MIN_H 160
 #define DOCK_HANDLE 4
+#define DOCK_TAB_H 28
+
+enum { DOCK_PANEL_EXPLORER, DOCK_PANEL_CHAT, DOCK_PANELS };
 
 typedef struct {
     Rect area;
@@ -27,5 +30,8 @@ typedef struct {
 /* Unused sides get a zero-size rect at their edge. A used side is followed
    by a DOCK_HANDLE-wide resize handle toward the center. */
 void dock_compute(const DockIn* in, DockOut* out);
+
+/* Open panels on that side, in the fixed order Explorer, Assistant; returns how many. */
+int dock_tabs(const bool open[DOCK_PANELS], const int side_of[DOCK_PANELS], int side, int out[DOCK_PANELS]);
 
 #endif

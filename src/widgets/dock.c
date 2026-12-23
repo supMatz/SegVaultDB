@@ -44,3 +44,11 @@ void dock_compute(const DockIn* in, DockOut* out) {
     out->side[DOCK_BOTTOM] = (Rect){cx, A.y + A.h - b, cw, b};
     out->center = (Rect){cx, cy, cw, ch};
 }
+
+int dock_tabs(const bool open[DOCK_PANELS], const int side_of[DOCK_PANELS], int side, int out[DOCK_PANELS])
+{
+    int n = 0;
+    for (int p = 0; p < DOCK_PANELS; p++)
+        if (open[p] && side_of[p] == side) out[n++] = p;
+    return n;
+}
