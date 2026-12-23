@@ -242,6 +242,10 @@ int parser_params_end(ASTExpr*** nodes) {
 
 void ast_expr_free(ASTExpr* e) {
     if (!e) return;
+    if (e->slab) {                       // letterale di VALUES: niente figli né parametri
+        if (e->type == EXPR_STRING) free(e->str_val);
+        return;
+    }
     if (e->param && g_preg.on) preg_drop(e);
     if (e->type == EXPR_STRING) free(e->str_val);
     subq_release(e->subq);
@@ -250,7 +254,7 @@ void ast_expr_free(ASTExpr* e) {
     ast_expr_free(e->right);
     for (int i = 0; i < e->nargs; i++) ast_expr_free(e->args[i]);
     free(e->args);
-    if (!e->slab) free(e);
+    free(e);
 }
 
 ASTExpr* ast_expr_clone(const ASTExpr* e) {

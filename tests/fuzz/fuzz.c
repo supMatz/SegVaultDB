@@ -1051,7 +1051,7 @@ int main(int argc, char** argv) {
         memcpy(page_seed, p, 4096);
         page_n = 4096;
         free(row);
-        free(tu->values); free(tu);
+        tuple_free(tu);
         page_free(p);
         Catalog* c = catalog_create();
         catalog_add_db(c, "d");

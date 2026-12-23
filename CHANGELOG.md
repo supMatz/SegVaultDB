@@ -2,6 +2,7 @@
 
 ## Non rilasciato
 
+- INSERT di molte righe ancora più veloce (C3, seconda parte): ogni riga è un blocco di memoria solo invece di due e i valori letterali saltano i passaggi che servono solo alle espressioni; bulk_load circa +5 %, 0,86× SQLite.
 - INSERT di molte righe più veloce (C3, prima parte): il lexer copia ogni parola una volta sola, le chiavi intere crescenti oltre il massimo dell'indice non si cercano una per una tra i duplicati, i nomi si confrontano dalla prima lettera; bulk_load circa +12 % (da 0,73× a 0,81× SQLite).
 - SELECT su intervalli più veloci (C2): in una SELECT di sole colonne su una tabella le righe lette vanno direttamente nel risultato; 1000 righe per chiave da circa 121 a 53 µs (1.8.1: 117 µs), range_scan 1,83× SQLite (era 0,85×).
 - Ricerca preparata più veloce (C1): i nomi si confrontano prima sulla prima lettera e l'orologio di ogni SELECT si legge solo per EXPLAIN ANALYZE; una ricerca per chiave da circa 2170 a 1980 ns, sotto la 1.8.1 (2050 ns).

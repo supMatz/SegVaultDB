@@ -26,18 +26,16 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 
 ## 1. Prestazioni contro SQLite (`make bench`, rapporto SegVault/SQLite, > 1 = più veloce)
 
-Misura del 2026-12-23, dopo C2. Sopra 1: point_lookup 1,36×, preparata 1,39×, range_scan 1,83×, join 2,77×, aggregati
-3,46×, update 1,98×, commit 1,10–5,49×, readers_1 1,54×, readers_4 1,90×, readers_16 1,12×, writers_4 14,2×, cold_lookup
-1,05×. Sotto 1: **bulk_load 0,81×, rollback 0,84×**, cold_start 0,98×. Obiettivo: i primi due sopra le soglie di C3 e C4
-senza peggiorare gli altri.
+Misura del 2026-12-23, dopo C3. Sopra 1: point_lookup 1,39×, preparata 1,40×, range_scan 1,84×, join 2,80×, aggregati
+3,49×, update 2,18×, commit 1,12–5,82×, readers_1 1,63×, readers_4 1,97×, readers_16 1,15×, writers_1 4,85×, writers_4
+14,3×, cold_lookup 1,03×. Sotto 1: bulk_load 0,86× (obiettivo 0,85× raggiunto di misura: attenzione a non perderlo),
+**rollback 0,82×** (0,84× nella misura precedente), cold_start 0,96×. Obiettivo: rollback sopra la soglia di C4 senza
+peggiorare gli altri.
 
 Per confrontare due versioni si alternano i due binari (vecchio, nuovo, vecchio, nuovo…) e si guardano le mediane e se
 gli intervalli si sovrappongono: due misure prese in momenti diversi non bastano, la macchina varia di oltre il 5 %.
 
-- [ ] **C3. bulk_load ≥ 0,85×**: a 0,81× (23-12) dopo la copia unica nel lexer e il salto della ricerca dei duplicati per
-  chiavi crescenti (`keys_all_new`, `executor.c`). Restano circa 4180 cicli per riga senza un punto dominante: lexer
-  13 %, `exec_insert_in` 7 %, nodi dell'AST 6 % (`new_expr`, `ast_expr_free`), CRC del WAL 4 %, `sm_slot` 3,5 %
-- [ ] **C4. rollback ≥ 0,9×**: malloc delle Tuple in `exec_insert`, malloc dei record in `wal_undo_tx_cache`,
+- [ ] **C4. rollback ≥ 0,9×**: malloc dei record in `wal_undo_tx_cache`,
       azzeramento dei nodi (3352 byte a comando).
 - [ ] **C5. Cessione del motore, le parti che mancano**: `qsort` finale, funzioni finestra, ordinamento di una UNION,
       lavoro dentro una pagina di un join che scorre la tabella a blocchi. Prova: lo scrittore più lento, come in T7.
@@ -61,7 +59,7 @@ gli intervalli si sovrappongono: due misure prese in momenti diversi non bastano
 ## 4. Come riprendere da un altro PC
 
 `git pull`, poi `make -j8 test` e `make full` (la GUI). Tutto il lavoro è su `main`; la voce da cui ripartire è la prima
-aperta qui sopra. Per C3–C4 servono sqlite3 di sviluppo e una macchina scarica.
+aperta qui sopra. Per C4 servono sqlite3 di sviluppo e una macchina scarica.
 
 ## 5. Bloccate o rimandate
 

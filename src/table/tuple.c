@@ -5,9 +5,9 @@
 #include "sv_alloc.h"
 
 Tuple* tuple_create(int num_cols) {
-    Tuple* t = SV_ALLOC(Tuple);
+    Tuple* t = sv_calloc(1, sizeof(Tuple) + sizeof(Value) * (size_t)num_cols);   // un blocco solo: i valori stanno in coda
     if (!t) return NULL;
-    t->values     = SV_ALLOC_N(Value, num_cols);
+    t->values     = (Value*)(t + 1);
     t->num_values = num_cols;
     t->rid        = (RID){0, 0};
     return t;
@@ -15,9 +15,8 @@ Tuple* tuple_create(int num_cols) {
 
 void tuple_free(Tuple* t) {
     if (!t) return;
-    for (int i = 0; t->values && i < t->num_values; i++)
+    for (int i = 0; i < t->num_values; i++)
         if (t->values[i].owns_str) free(t->values[i].str_val);
-    free(t->values);
     free(t);
 }
 

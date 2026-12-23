@@ -878,7 +878,7 @@ ASTExpr* parse_primary(ParserState* ps) {
         case TOK_STRING:
             consume(ps);
             e = new_expr(EXPR_STRING);
-            if (e && !(e->str_val = sv_strdup(t.text))) { free(e); e = NULL; parse_fail(ps, "Out of memory", t); }
+            if (e && !(e->str_val = sv_strdup(t.text))) { ast_expr_free(e); e = NULL; parse_fail(ps, "Out of memory", t); }
             return e;
         case TOK_NULL:    consume(ps); return new_expr(EXPR_NULL);
         case TOK_PARAM: {

@@ -194,7 +194,10 @@ static QueryResult* exec_insert_in(ExecCtx* ctx, ASTNode* n, InsScratch* S) {
     b.clause = "VALUES";
     b.x = ctx;
     b.outer = ctx->trig_bind;
-    for (int i = 0; !from_select && i < nrows * ncols; i++) bind_expr(n->insert_stmt.values[i], &b);
+    for (int i = 0; !from_select && i < nrows * ncols; i++) {
+        ASTExpr* e = n->insert_stmt.values[i];
+        if (!e || !e->slab) bind_expr(e, &b);      // i letterali non hanno niente da risolvere
+    }
     if (b.err[0]) return result_error_msg(b.err);
 
     int ai = -1;
