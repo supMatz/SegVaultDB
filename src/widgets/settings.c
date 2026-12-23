@@ -54,7 +54,7 @@ static SettingDef DEFS[] = {
       SET_CHOICE, S(ui_scale), 0, 0, 0, UISCALE, N(UISCALE), NULL, 0, false },
     { "Appearance", "toolbar_style", "Toolbar buttons", "Show text labels or only icons",
       SET_CHOICE, S(toolbar_style), TOOLBAR_AUTO, 0, 0, TOOLBAR, N(TOOLBAR), NULL, 0, false },
-    { "Appearance", "show_sidebar", "Explorer sidebar", "Database tree on the left (Ctrl+B)",
+    { "Appearance", "show_sidebar", "Explorer sidebar", "Panel with the database tree (Ctrl+B)",
       SET_BOOL, S(show_sidebar), 1, 0, 1, ON_OFF, 2, NULL, 0, false },
     { "Appearance", "show_footer", "Status bar", "Bottom bar with database, cursor position and file",
       SET_BOOL, S(show_footer), 1, 0, 1, ON_OFF, 2, NULL, 0, false },
@@ -194,7 +194,7 @@ void settings_step(int i, int dir) {
     const SettingDef* d = settings_get(i);
     if (!d || d->kind == SET_TEXT) return;
     if (d->kind == SET_BOOL) { *d->value = !*d->value; return; }
-    if (d->kind == SET_INT)  { *d->value += dir; clamp(d); return; }
+    if (d->kind == SET_INT)  { *d->value += strcmp(d->section, "Layout") ? dir : dir * 10; clamp(d); return; }   // Layout: pixel
     *d->value = (*d->value + dir + d->nchoices) % d->nchoices;   // le scelte girano
 }
 

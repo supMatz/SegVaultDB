@@ -61,7 +61,7 @@
 { "Toolbar buttons", "Pulsanti della barra" },
 { "Show text labels or only icons", "Mostra le etichette o solo le icone" },
 { "Explorer sidebar", "Barra laterale Esplora" },
-{ "Database tree on the left (Ctrl+B)", "Albero dei database a sinistra (Ctrl+B)" },
+{ "Panel with the database tree (Ctrl+B)", "Pannello con l'albero dei database (Ctrl+B)" },
 { "Status bar", "Barra di stato" },
 { "Bottom bar with database, cursor position and file", "Barra in basso con database, posizione del cursore e file" },
 { "Editor", "Editor" },

@@ -48,6 +48,12 @@ int main(void) {
     CHECK(g_settings.side_size[DOCK_LEFT] == 264 && g_settings.side_size[DOCK_RIGHT] == 400 &&
           g_settings.side_size[DOCK_TOP] == 200 && g_settings.side_size[DOCK_BOTTOM] == 200, "side sizes");
     g_settings.chat_side = DOCK_BOTTOM;
+    for (int i = 0; i < settings_count(); i++) {   // le misure vanno a passi di 10 px, le porte di 1
+        const char* k = settings_get(i)->key;
+        if (!strcmp(k, "side_left") || !strcmp(k, "server_mysql_port")) settings_step(i, 1);
+    }
+    CHECK(g_settings.side_size[DOCK_LEFT] == 274 && g_settings.server_mysql_port == 3307, "int steps %d %d",
+          g_settings.side_size[DOCK_LEFT], g_settings.server_mysql_port);
     g_settings.side_size[DOCK_BOTTOM] = 333;
     CHECK(settings_save("settings.ini") && file_has("settings.ini", "side_bottom=333"), "layout in the ini");
     settings_reset();
