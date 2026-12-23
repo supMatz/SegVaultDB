@@ -714,6 +714,7 @@ int heap_update(HeapFile* hf, RID rid, Tuple* t, TableSchema* schema, RID* out_n
     return heap_insert(hf, t, schema, out_new_rid);
 }
 
+static _Thread_local int t_scans;                   // scansioni aperte da questo thread
 HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema) {
     if (!hf || !schema) return NULL;
     HeapScan* scan = SV_ALLOC(HeapScan);
@@ -724,6 +725,7 @@ HeapScan* heap_scan_open(HeapFile* hf, TableSchema* schema) {
     scan->current_slot = 0;
     scan->done         = false;
     scan->snap         = snap_of(hf->root_page_id);
+    t_scans++;
     return scan;
 }
 
@@ -791,6 +793,11 @@ bool sv_cancel_now(void) {
     if (t_abort || atomic_load(&g_sv_scan_cancel)) return true;
     if (t_cancel && atomic_load(t_cancel)) return true;
     return g_scan_deadline > 0 && sv_get_time_ms() > g_scan_deadline;
+}
+
+bool sv_yield_cancelled(bool may_yield) {
+    if (may_yield && t_page_hook && t_scans == 0) t_page_hook(NULL);
+    return sv_scan_cancelled();
 }
 
 bool sv_scan_cancelled(void) {
@@ -970,6 +977,7 @@ Tuple* heap_scan_next(HeapScan* scan, RID* out_rid) {
 
 void heap_scan_close(HeapScan* scan) {
     if (!scan) return;
+    t_scans--;
     if (scan->yieldable) t_yscans--;
     scan_release(scan);
     free(scan->ovbuf);

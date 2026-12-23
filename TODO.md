@@ -76,7 +76,11 @@ Obiettivo: ognuno ≥ 1,0× senza peggiorare gli altri; ogni voce chiusa con la 
   Fatto: niente tabelle di unwind negli eseguibili Linux (`-fno-asynchronous-unwind-tables -fno-unwind-tables`; il C qui non le usa). GUI strippata da 4 544 896 a 4 274 560 byte (4,08 MiB), segvault-server da 2 611 936 a 2 419 424. I simboli più grossi sono i 4 font (~730 KB): restano.
 - [x] **T6. `multi read` sotto TSan a volte non cede**: nella release 2.2.0 (CI) la lettura 6 (LEFT JOIN in una tabella derivata) ha ceduto una volta in 14 s, 1 scrittura invece di > 20; in locale cede ~23 000 volte. Le uscite silenziose di `ry_first` (`rv_build` fallito, `g_stmt_rw` occupato) non si contano: aggiungere un contatore, capire quale scatta e rendere il test non dipendente dai tempi.
   Fatto (2026-12-23): `db_reader_skips` conta le tre uscite e il test le stampa; in locale scatta solo «statement non sicuro in attesa», e mai durante `multi read`. Su 2 CPU con TSan lo stesso sintomo si riproduce sulle letture 7 e 8: lo scrittore aspetta una lettura che ha finito la scansione e lavora sulle righe caricate (subquery correlate), dove non si cede. Che sia anche la causa della lettura 6 in CI è probabile, non provato: se ricapita, il log ora lo dice. Il test continua (al massimo 30 s) finché ha visto oltre 20 scritture e una cessione.
-- [ ] **T7. Cedere il motore anche dopo la scansione**: join, raggruppamenti, subquery correlate e ordinamento sulle righe già caricate tengono il motore fino alla fine; una lettura lunga in quella fase ferma gli scrittori.
+- [x] **T7. Cedere il motore anche dopo la scansione**: join, raggruppamenti, subquery correlate e ordinamento sulle righe già caricate tengono il motore fino alla fine; una lettura lunga in quella fase ferma gli scrittori.
+  Fatto (2026-12-23): join, gruppi, subquery correlate, DISTINCT, HAVING e chiavi di ordinamento cedono dopo almeno
+  0,5 ms di lavoro; prima lo scrittore aspettava tutta la lettura (204–378 ms), ora la transazione più lenta è 2–3 ms.
+  Anche il tempo massimo ferma la lettura lì. Non cedono ancora: il `qsort` finale, le funzioni finestra,
+  l'ordinamento di una UNION e il lavoro dentro una pagina di un join che scorre la tabella a blocchi.
 - [x] **O2. RSS della GUI con la chat aperta** misurato in `bench/footprint.py`, soglia 20 MB.
   Fatto (2026-12-23): 17,4 MB (chat vuota), 0,6 più della schermata iniziale; `--max-chat-rss-mb 20` in CI.
 

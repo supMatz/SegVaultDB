@@ -757,7 +757,7 @@ static void multi_read_test(void) {
         unsigned long long y0 = db_reader_yields();
         int nw = 0, failed = 0;
         // a tempo minimo, poi finché non si è visto quel che serve: sotto TSan, su macchine lente, una lettura tiene il
-        // motore per secondi dopo la scansione (join, gruppi e subquery correlate non cedono)
+        // motore per secondi dopo la scansione (postscan_yield_test prova quella parte)
         double t0 = now_ms(), el;
         while ((el = now_ms() - t0) < 700 || (el < 30000 && (nw <= 20 || db_reader_yields() == y0))) {
             int a = 1 + (int)(rand_r(&seed) % MT_N), b = 1 + (int)(rand_r(&seed) % MT_N), op = (int)(rand_r(&seed) % 4);
@@ -794,6 +794,59 @@ static void multi_read_test(void) {
     CHECK(atomic_load(&g_mt_bad) == 0 && atomic_load(&g_mt_err) == 0, "multi reads always saw one committed total (%ld of %ld bad, %ld errors)",
           atomic_load(&g_mt_bad), atomic_load(&g_mt_reads), atomic_load(&g_mt_err));
     CHECK(num("SELECT SUM(v) FROM ma") + num("SELECT SUM(v) FROM mb") == 20LL * MT_N && num("SELECT COUNT(*) FROM mb") == MT_N, "final totals");
+}
+
+// T7: dopo la scansione (join, gruppi, subquery correlate, ordinamento) una lettura lunga cede il motore agli
+// scrittori. Tabelle di poche pagine: quasi tutto il tempo è sulle righe già caricate
+enum { PS_N = 2000 };
+static const char* g_ps_sql[] = {   // ognuna vale 20 * PS_N se ha letto un solo totale confermato
+    "SELECT SUM(a.v + b.v) DIV 2000 FROM pa a JOIN pb b ON a.id + b.id > 0",
+    "SELECT SUM(t) DIV 2000 FROM (SELECT a.id % 7 AS g, SUM(a.v + b.v) AS t FROM pa a JOIN pb b ON a.id + b.id > 0 GROUP BY a.id % 7) d",
+    "SELECT SUM(a.v) + SUM((SELECT SUM(b.v) FROM pb b WHERE b.id + a.id > 0)) DIV 2000 FROM pa a",
+    "SELECT (SELECT SUM(v) FROM pa) + (SELECT SUM(v) FROM pb) FROM pa a ORDER BY (SELECT COUNT(*) FROM pb b WHERE b.id + a.id > 0) LIMIT 1",
+    "SELECT MAX(t) FROM (SELECT DISTINCT (SELECT SUM(v) FROM pa) + (SELECT SUM(v) FROM pb) + 0 * (SELECT COUNT(*) FROM pb b WHERE b.id + a.id > 0) AS t FROM pa a) d",
+};
+static atomic_int g_ps_done;
+static char g_ps_out[200];
+static void* ps_reader(void* arg) {
+    bool refused = false;
+    QueryResult* r = db_execute_readonly((const char*)arg, "ps", NULL, 0, &refused);
+    snprintf(g_ps_out, sizeof(g_ps_out), "%.199s", refused ? "refused" : !r ? "no result" : !r->success ? r->error : r->num_rows == 1 && r->rows[0].cells[0].value ? r->rows[0].cells[0].value : "rows");
+    if (r) db_result_free(r);
+    atomic_store(&g_ps_done, 1);
+    return NULL;
+}
+static void postscan_yield_test(void) {
+    CHECK(ok("CREATE DATABASE ps") && ok("USE ps") && ok("CREATE TABLE pa (id INT PRIMARY KEY, v INT)") && ok("CREATE TABLE pb (id INT PRIMARY KEY, v INT)") &&
+          ok("INSERT INTO pa SELECT x, 10 FROM GENERATE_SERIES(1, 2000) AS g(x)") &&
+          ok("INSERT INTO pb SELECT x, 10 FROM GENERATE_SERIES(1, 2000) AS g(x)"), "post-scan tables");
+    for (int k = 0; k < (int)(sizeof(g_ps_sql) / sizeof(g_ps_sql[0])); k++) {
+        atomic_store(&g_ps_done, 0);
+        pthread_t th;
+        double t0 = now_ms(), worst = 0;
+        pthread_create(&th, NULL, ps_reader, (void*)g_ps_sql[k]);
+        int nw = 0, failed = 0;
+        while (!atomic_load(&g_ps_done)) {
+            char q[100], q2[100];
+            snprintf(q, sizeof(q), "UPDATE pa SET v = v - 3 WHERE id = %d", 1 + nw * 7 % PS_N);
+            snprintf(q2, sizeof(q2), "UPDATE pb SET v = v + 3 WHERE id = %d", 1 + nw * 13 % PS_N);
+            double w0 = now_ms();
+            if (!(ok("BEGIN") && ok(q) && ok(q2) && ok("COMMIT"))) { failed++; ok("ROLLBACK"); }
+            if (now_ms() - w0 > worst) worst = now_ms() - w0;
+            nw++;
+        }
+        pthread_join(th, NULL);
+        printf("post-scan %d: %d writes in %.0f ms, slowest %.0f ms, result %s\n", k, nw, now_ms() - t0, worst, g_ps_out);
+        CHECK(failed == 0 && nw >= 20, "post-scan %d: writers went on during the read (%d writes, %d failed)", k, nw, failed);
+        CHECK(!strcmp(g_ps_out, "40000"), "post-scan %d: one committed total (%s)", k, g_ps_out);
+        bool refused = false;                             // e il tempo massimo la ferma anche lì
+        t0 = now_ms();
+        QueryResult* r = db_execute_readonly(g_ps_sql[k], "ps", NULL, 15, &refused);
+        double ms = now_ms() - t0;
+        CHECK(!refused && r && !r->success, "post-scan %d: stopped by a 15 ms limit (%.0f ms, %s)", k, ms, r && r->success ? "completed" : r ? r->error : "no result");
+        printf("post-scan %d: 15 ms limit, stopped after %.0f ms: %s\n", k, ms, r ? r->error : "");
+        db_result_free(r);
+    }
 }
 
 // P1.17 fase 2: letture in parallelo durante uno statement di scrittura lungo (cessioni del motore)
@@ -1903,6 +1956,7 @@ int main(void) {
     index_keep_test();
     long_read_test();
     multi_read_test();
+    postscan_yield_test();
     rr_test();
     txread_test();
     ddl_mdl_test();

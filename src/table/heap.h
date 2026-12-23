@@ -141,6 +141,11 @@ extern _Thread_local bool g_lane_bail;
 void sv_scan_set_deadline(double deadline_ms);
 // la lettura in corso va interrotta? (annullamento globale o scadenza del thread)
 bool sv_scan_cancelled(void);
+// come sopra, ma dopo la scansione: fra due righe già caricate prima cede il motore agli scrittori in attesa. Non cede se il
+// thread ha ancora una scansione aperta.
+// shortcut: un join a blocchi tiene aperta la sua scansione e cede solo fra due pagine; se un blocco arriva a durare
+// secondi, fissare la pagina corrente e cedere anche lì
+bool sv_yield_cancelled(bool may_yield);
 bool sv_cancel_now(void);         // annullamento o scadenza, controllati subito (attese: SLEEP)
 // flag di annullamento della connessione di questo thread (KILL QUERY id): le scansioni lo guardano anche
 void sv_scan_set_cancel(atomic_int* flag);

@@ -276,7 +276,7 @@ const char* lateral_join_step(SelectPlan* p, EvalCtx* ec, Combos* in, Combos* ou
     bool keep_left = jt == JOIN_LEFT;
     char err[300];
     for (int i = 0; i < in->n; i++) {
-        if ((i & 255) == 0 && sv_scan_cancelled()) return "Query cancelled";
+        if (sv_yield_cancelled(p->may_yield)) return "Query cancelled";
         Tuple** base = COMBO(in, i);
         Tuple** rows = NULL;
         int nr = 0;

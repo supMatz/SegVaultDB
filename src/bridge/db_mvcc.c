@@ -1196,15 +1196,20 @@ static bool ry_advance_all(void) {
 }
 void reader_yield(HeapScan* scan) {
     if (!g_ry.on || !atomic_load_explicit(&g_wr_waiting, memory_order_relaxed)) return;
+    // fra due righe (scan NULL) almeno mezzo millisecondo di lavoro prima di ricedere: con scrittori continui cedere a ogni
+    // riga farebbe durare la lettura molte volte tanto
+    static _Thread_local double t_back;
+    if (!scan && sv_get_time_ms() - t_back < 0.5) return;
     if (!g_ry.yielded && !ry_first(g_ry.sess_reg)) return;
     sv_rw_rdunlock(&g_db_rw);
     atomic_fetch_add(&g_rd_waiting, 1);                  // (lo scrittore entra prima: il lock dà la precedenza a loro)
     sv_rw_rd(&g_db_rw);
     atomic_fetch_sub(&g_rd_waiting, 1);
     atomic_fetch_add_explicit(&g_reader_yields, 1, memory_order_relaxed);
+    t_back = sv_get_time_ms();
     g_ry.nnoroot = 0;                                    // (tabelle uguali alla vista: gli scrittori le hanno forse cambiate)
     bool adv = ry_advance_all();
-    scan->snap = adv ? heap_snapshot_of(scan->hf->root_page_id) : NULL;   // (NULL: la tabella è uguale alla vista)
+    if (scan) scan->snap = adv ? heap_snapshot_of(scan->hf->root_page_id) : NULL;   // (NULL: la tabella è uguale alla vista)
     if (!adv || g_ry.failed) {
         g_ry.on = false;
         g_ry.failed = true;

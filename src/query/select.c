@@ -1516,8 +1516,9 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
     }
     const char* fail = NULL;
     DataType ot = hashed && !oe ? ec->src[os].ts->columns[oc].type : SV_TYPE_INT;
+    unsigned tick = 0;
     for (int i = 0; i < in->n && !fail; i++) {
-        if ((i & 1023) == 0 && sv_scan_cancelled()) { fail = "Query cancelled"; break; }
+        if (sv_yield_cancelled(ec->may_yield)) { fail = "Query cancelled"; break; }
         Tuple** base = COMBO(in, i);
         ec->cur = base;
         bool matched = false;
@@ -1535,6 +1536,7 @@ static const char* join_step(EvalCtx* ec, Combos* in, Combos* out, int k, JoinTy
             }
         }
         for (; chain ? r >= 0 : r < nrows; r = chain ? next[r] : r + 1) {
+            if ((++tick & 63) == 0 && sv_yield_cancelled(ec->may_yield)) { fail = "Query cancelled"; break; }
             base[k] = rows[r];
             bool ok = xv_all_true(conds, ec);
             base[k] = NULL;
@@ -1667,7 +1669,7 @@ static void jpipe_feed(JPipe* jp, int k, Tuple** base) {
     }
     for (; jp->rc > 0 && (chain ? r >= 0 : r < S->nrows); r = chain ? S->next[r] : r + 1) {
         // per riga provata, non per chiamata: un passo senza condizioni proprie prova tutte le righe del successivo
-        if ((++jp->tick & 1023) == 0 && sv_scan_cancelled()) { jp->rc = -1; jp->fail = "Query cancelled"; return; }
+        if ((++jp->tick & 63) == 0 && sv_yield_cancelled(jp->ec->may_yield)) { jp->rc = -1; jp->fail = "Query cancelled"; return; }
         base[k] = S->rows[r];
         ec->cur = base;
         bool ok = xv_all_true(S->conds, ec);
@@ -1986,7 +1988,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
     EvalCtx ec;
     memset(&ec, 0, sizeof(ec));
     ec.src = p->src; ec.nsrc = p->nsrc; ec.sel = p->sel; ec.nsel = p->nout;
-    ec.x = p->x; ec.outer = outer;
+    ec.x = p->x; ec.outer = outer; ec.may_yield = p->may_yield;
     ec.gaggs = p->gaggs;                                   // aggregati già calcolati durante la scansione (P1.14)
     int w = p->nsrc ? p->nsrc : 1;
     st.combos.w = w;
@@ -2013,7 +2015,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
             SMSlot* sl = probe_text_ci(&kv, S->ts->columns[p->probe_col[s]].type, key, sizeof(key), pci) ? sm_slot(&p->pmap[s], key, false) : NULL;
             if (!probe_text_ci(&kv, S->ts->columns[p->probe_col[s]].type, key, sizeof(key), pci) && !kv.null) {
                 // tipo non confrontabile per chiave: si provano tutte le righe
-                for (int r = 0; r < S->n; r++) { cur[s] = S->rows[r]; if (xv_all_true(&p->pre_dyn[s], &ec)) st.frows[s][st.fn[s]++] = S->rows[r]; }
+                for (int r = 0; r < S->n && !sv_yield_cancelled(p->may_yield); r++) { cur[s] = S->rows[r]; if (xv_all_true(&p->pre_dyn[s], &ec)) st.frows[s][st.fn[s]++] = S->rows[r]; }
             } else {
                 for (int r = sl ? sl->val : -1; r >= 0; r = p->pnext[s][r]) {
                     cur[s] = S->rows[r];
@@ -2021,7 +2023,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                 }
             }
         } else {
-            for (int r = 0; r < S->n; r++) { cur[s] = S->rows[r]; if (xv_all_true(&p->pre_dyn[s], &ec)) st.frows[s][st.fn[s]++] = S->rows[r]; }
+            for (int r = 0; r < S->n && !sv_yield_cancelled(p->may_yield); r++) { cur[s] = S->rows[r]; if (xv_all_true(&p->pre_dyn[s], &ec)) st.frows[s][st.fn[s]++] = S->rows[r]; }
         }
         cur[s] = NULL;
         ec.cur = NULL;
@@ -2195,7 +2197,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                  (!apply_order || !n->select_stmt.has_limit);
     if (!resid_done && (p->resid.n || quick)) {
         int kept = 0;
-        for (int i = 0; i < st.combos.n; i++) {
+        for (int i = 0; i < st.combos.n && !sv_yield_cancelled(p->may_yield); i++) {
             ec.cur = COMBO(&st.combos, i);
             if (p->resid.n && !xv_all_true(&p->resid, &ec)) continue;
             if (kept != i) memcpy(COMBO(&st.combos, kept), COMBO(&st.combos, i), sizeof(Tuple*) * (size_t)w);
@@ -2224,6 +2226,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         bool ok = group_of && kv;
         if (ok && p->row_having) for (int i = 0; i < st.combos.n; i++) group_of[i] = ngroups++;
         for (int i = 0; ok && !p->row_having && i < st.combos.n; i++) {
+            if (sv_yield_cancelled(p->may_yield)) { ok = false; break; }   // (group_of resta a metà)
             ec.cur = COMBO(&st.combos, i);
             uint64_t h = 0x84222325cbf29ce4ULL;
             for (int g = 0; g < ng; g++) {
@@ -2261,7 +2264,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         st.group_size  = sv_calloc((size_t)ngroups + 1, sizeof(int));
         st.groups_buf  = sv_malloc(sizeof(Tuple**) * (size_t)(st.combos.n ? st.combos.n : 1));
         int* fill = sv_calloc((size_t)ngroups + 1, sizeof(int));
-        if (!ok || !st.group_start || !st.group_size || !st.groups_buf || !fill) { free(group_of); free(fill); AFAIL("Out of memory"); }
+        if (!ok || !st.group_start || !st.group_size || !st.groups_buf || !fill) { free(group_of); free(fill); AFAIL("%s", sv_scan_cancelled() ? "Query cancelled" : "Out of memory"); }
         if (ec.err[0]) { free(group_of); free(fill); AFAIL("%s", ec.err); }
         for (int i = 0; i < st.combos.n; i++) st.group_size[group_of[i]]++;
         for (int g = 1; g < ngroups; g++) st.group_start[g] = st.group_start[g - 1] + st.group_size[g - 1];
@@ -2289,7 +2292,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
     // HAVING
     if (p->grouped && n->select_stmt.having) {
         int kept = 0;
-        for (int i = 0; i < nunits; i++) {
+        for (int i = 0; i < nunits && !sv_yield_cancelled(p->may_yield); i++) {
             SET_UNIT(st.units[i]);
             if (eval_cond(n->select_stmt.having, &ec)) st.units[kept++] = st.units[i];
         }
@@ -2325,7 +2328,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
         int* unit_of = sv_malloc(sizeof(int) * (size_t)(nunits ? nunits : 1));
         if (!unit_of) ok = false;
         for (int i = 0; ok && i < nunits; i++) {
-            if ((i & 1023) == 0 && sv_scan_cancelled()) { ok = false; break; }
+            if (sv_yield_cancelled(p->may_yield)) { ok = false; break; }
             SET_UNIT(st.units[i]);
             OVal* row = orows_add(&all);
             if (!row) { ok = false; break; }
@@ -2369,7 +2372,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                 key_col[k] = j;
             }
         }
-        for (int i = 0; i < nunits; i++) {
+        for (int i = 0; i < nunits && !sv_yield_cancelled(p->may_yield); i++) {
             SET_UNIT(st.units[i]);
             for (int k = 0; k < nkeys; k++) {
                 SortKey* dk = &st.keys[(size_t)i * (size_t)nkeys + (size_t)k];
@@ -2381,6 +2384,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
                 key_set(dk, &v);
             }
         }
+        if (sv_scan_cancelled()) { free(order); orows_free(&all); AFAIL("Query cancelled"); }
         g_sort.keys = st.keys;
         g_sort.nkeys = nkeys;
         g_sort.desc = n->select_stmt.order_desc;
@@ -2424,7 +2428,7 @@ bool arm_exec(SelectPlan* p, EvalCtx* outer, int stop_after, bool apply_order, O
 
     // 5. risultato (testi nell'arena del risultato se è vuoto e le righe si calcolano qui; con DISTINCT passano già fatte)
     if (!distinct && res->nrows == 0 && !res->sarena) res->sarena = true;
-    for (int i = 0; i < count && !ec.err[0]; i++) {
+    for (int i = 0; i < count && !ec.err[0] && !sv_yield_cancelled(p->may_yield); i++) {
         if (i && !(i & 4095) && g_yield_hook && !p->x->trig_depth) g_yield_hook();   // (INSERT … SELECT: niente scritto ancora)
         int k = order[first + i];
         OVal* row = orows_add(res);

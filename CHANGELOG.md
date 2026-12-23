@@ -22,6 +22,7 @@
 - Caricamenti in blocco (B3): la chiave di ogni indice si calcola una volta per riga inserita o aggiornata invece di due; bulk_load circa +1%.
 - Caricamenti in blocco un po' più veloci (B2): i valori di un INSERT non azzerano più circa 700 byte di nomi inutilizzati per ogni valore (le stringhe di ASTExpr sono in fondo alla struttura); bulk_load da circa 845 a 860 mila righe/s.
 - Test: `multi read` non dipende più dai tempi della macchina (T6); le prime cessioni mancate delle letture si contano per motivo (`db_reader_skips`).
+- Letture lunghe (T7): anche dopo la scansione (join, raggruppamenti, subquery correlate, DISTINCT, chiavi di ordinamento) una SELECT lascia passare gli scrittori e si ferma al tempo massimo; prima una lettura di 0,3 s li bloccava per tutta la durata, ora 2–3 ms.
 - `bench/footprint.py` misura la memoria della GUI con la chat aperta (17,4 MB); la CI fallisce sopra 20 MB (`--max-chat-rss-mb`, O2).
 - Test: la chat dell'assistente si prova a schermo leggendo i pixel (`make test-chat`, T2); in CI un job a parte fa 10 minuti di carico misto con SIGKILL (T5).
 - `--install-service`: una ventina di opzioni (`--synchronous`, `--max-connections`, `--cache-size`, `--replica-of`, `--site-proc`, `--share`, la posta, la cache Redis…) facevano prendere il loro valore per la cartella dati; ora il servizio parte con le stesse opzioni e la stessa cartella. Un test confronta l'elenco con le opzioni del server.

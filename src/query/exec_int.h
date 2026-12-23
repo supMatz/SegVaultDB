@@ -439,6 +439,7 @@ typedef struct EvalCtx {
     struct SortKey** win;       // valori delle funzioni finestra (per funzione, per unità)
     int       win_row;          // unità corrente (combinazione o gruppo)
     const struct GroupAggs* gaggs;   // aggregati calcolati durante la scansione (P1.14), per gruppo = win_row
+    bool      may_yield;        // fra una riga e l'altra si può cedere il motore (SelectPlan.may_yield)
 } EvalCtx;
 
 // funzioni di MySQL con argomenti già valutati (eval_mysql.c): tabella nome -> funzione; eval NULL = nella catena di

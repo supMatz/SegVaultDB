@@ -1290,7 +1290,7 @@ static void eval_group_concat(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     AggAcc acc;
     agg_acc_init(&acc, e);
     bool ok = true;
-    for (int k = 0; k < c->ngrp && ok; k++) {
+    for (int k = 0; k < c->ngrp && ok && !sv_yield_cancelled(c->may_yield); k++) {
         c->cur = c->grp[k];
         ok = agg_acc_row(&acc, e, c);
     }
@@ -2392,7 +2392,7 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
         Tuple** saved = c->cur;
         AggAcc acc;
         agg_acc_init(&acc, e);
-        for (int k = 0; k < c->ngrp && !c->err[0]; k++) { c->cur = c->grp[k]; if (!agg_acc_row(&acc, e, c)) break; }
+        for (int k = 0; k < c->ngrp && !c->err[0] && !sv_yield_cancelled(c->may_yield); k++) { c->cur = c->grp[k]; if (!agg_acc_row(&acc, e, c)) break; }
         c->cur = saved;
         if (c->err[0]) ev_null(out);
         else {
@@ -2410,7 +2410,7 @@ static void eval_aggregate(ASTExpr* e, EvalCtx* c, EvalVal* out) {
     agg_acc_init(&acc, e);
     EvalVal v;
     StrMap seen = {0};
-    for (int k = 0; k < c->ngrp; k++) {
+    for (int k = 0; k < c->ngrp && !sv_yield_cancelled(c->may_yield); k++) {
         c->cur = c->grp[k];
         if (e->nargs > 1) {                                      // COUNT(DISTINCT a, b, ...): righe con un NULL escluse
             SvStrBuf kb = {0};
