@@ -206,6 +206,11 @@ static inline FILE* sv_fopen_private(const char* path, const char* mode) {
 _Static_assert(sizeof(off_t) == 8, "build with -D_FILE_OFFSET_BITS=64: off_t must be 64-bit");
 #endif
 
+// nomi uguali senza maiuscole: quasi sempre basta il primo carattere, senza chiamare strcasecmp
+static inline bool name_eq(const char* a, const char* b) {
+    return !((a[0] ^ b[0]) & ~0x20) && !strcasecmp(a, b);
+}
+
 // lettura / scrittura complete (read e write possono trasferire meno byte del richiesto);
 // false su errore o fine file prima di count byte
 static inline bool sv_read_full(int fd, void* buf, size_t count) {

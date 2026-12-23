@@ -38,6 +38,7 @@ typedef struct ExecCtx {
     // sono stati controllati per chi l'ha creata (CREATE VIEW esegue la definizione)
     const char* user;
     int         priv_off;
+    bool        timed;            // EXPLAIN ANALYZE: misurare il tempo di ogni SELECT (st_ms)
 } ExecCtx;
 
 // l'utente ha il permesso priv (AUTH_*) sulla tabella db.table? Altrimenti scrive l'errore in err

@@ -946,9 +946,9 @@ static int find_column(BindCtx* b, const char* qual, const char* col, int* out_s
         Source* src = &b->src[s];
         // con un alias la tabella si chiama solo con l'alias (come in SQL standard): così in
         // una subquery correlata "esame.corso" indica la query esterna se dentro c'è "esame e2"
-        if (qual[0] && strcasecmp(qual, src->name)) continue;
+        if (qual[0] && !name_eq(qual, src->name)) continue;
         for (int c = 0; c < src->ts->num_columns; c++) {
-            if (strcasecmp(src->ts->columns[c].name, col)) continue;
+            if (!name_eq(src->ts->columns[c].name, col)) continue;
             if (found && !qual[0] && b->plan) {
                 // colonna di NATURAL JOIN / USING: le due copie sono la stessa colonna
                 int l = plan_using_left(b->plan, s, c);
@@ -2315,7 +2315,9 @@ static QueryResult* explain_json(QueryResult* t) {
 static QueryResult* exec_explain(ExecCtx* ctx, ASTNode* n) {
     ASTNode* stmt = (ASTNode*)n->explain.stmt;
     if (!stmt || stmt->type != NODE_SELECT) return result_error_msg("EXPLAIN works with SELECT statements");
+    ctx->timed = n->explain.analyze;
     QueryResult* r = run_select_ex(ctx, stmt, 0, true, n->explain.analyze);
+    ctx->timed = false;
     return n->explain.json ? explain_json(r) : r;
 }
 

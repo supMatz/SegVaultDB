@@ -1364,14 +1364,14 @@ bool share_read(const TokenList* tl) {
     for (int i = 0; tl && i + 1 < tl->count; i++) {
         const Token* t = &tl->tokens[i];
         if (t->type == TOK_FOR && tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "SHARE")) return true;
-        if (t->text && !strcasecmp(t->text, "LOCK") && tl->tokens[i + 1].type == TOK_IN) return true;
+        if (tl->tokens[i + 1].type == TOK_IN && t->text && !strcasecmp(t->text, "LOCK")) return true;
     }
     return false;
 }
 
 bool skip_locked_tokens(const TokenList* tl) {
     for (int i = 0; tl && i + 1 < tl->count; i++)
-        if (tl->tokens[i].text && !strcasecmp(tl->tokens[i].text, "SKIP") && tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "LOCKED"))
+        if (tl->tokens[i].text && name_eq(tl->tokens[i].text, "SKIP") && tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "LOCKED"))
             return true;
     return false;
 }
@@ -1381,7 +1381,7 @@ bool locking_read(const TokenList* tl) {
         const Token* t = &tl->tokens[i];
         if (t->type == TOK_FOR && (tl->tokens[i + 1].type == TOK_UPDATE ||
                                    (tl->tokens[i + 1].text && !strcasecmp(tl->tokens[i + 1].text, "SHARE")))) return true;
-        if (t->text && !strcasecmp(t->text, "LOCK") && tl->tokens[i + 1].type == TOK_IN) return true;
+        if (tl->tokens[i + 1].type == TOK_IN && t->text && !strcasecmp(t->text, "LOCK")) return true;
     }
     return false;
 }

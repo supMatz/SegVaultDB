@@ -1379,7 +1379,7 @@ int main(void) {
         if (r && r->success) render(r, got, sizeof(got)); else snprintf(got, sizeof(got), "ERR");
         if (!r || !r->success || r->num_cols != 5 || !strstr(got, "Table scan|s (about 5 rows)|5|5") ||
             !strstr(got, "executed 5 times") || !strstr(got, "lookup by matricola in a hash table built once") ||
-            !strstr(got, "Result|1 rows in")) {
+            !strstr(got, "Result|1 rows in") || strstr(got, "rows in 0.000 ms")) {
             failed++;
             printf("FAIL %d: EXPLAIN ANALYZE\n   got: %s\n", tests, got);
         }

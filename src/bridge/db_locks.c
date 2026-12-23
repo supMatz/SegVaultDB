@@ -59,7 +59,7 @@ static void ls_name(LockSet* ls, int dbi, const char* name, uint8_t mode, int de
     if (dbi < 0 || dbi >= engine_state_default()->catalog->num_databases || depth > 8 || !name[0]) return;
     Database* d = &engine_state_default()->catalog->databases[dbi];
     for (int t = 0; t < d->num_tables; t++) {
-        if (strcasecmp(d->tables[t]->name, name)) continue;
+        if (!name_eq(d->tables[t]->name, name)) continue;
         if (ls_mode(ls, dbi, name) >= mode) return;            // già visto (anche nei cicli di riferimenti)
         ls_add(ls, dbi, name, mode);
         if (mode != LK_X) return;
@@ -75,16 +75,16 @@ static void ls_name(LockSet* ls, int dbi, const char* name, uint8_t mode, int de
         return;
     }
     for (int v = 0; v < d->num_views; v++)
-        if (!strcasecmp(d->views[v].name, name)) { ls_scan_text(ls, dbi, d->views[v].definition, mode, depth + 1); return; }
+        if (name_eq(d->views[v].name, name)) { ls_scan_text(ls, dbi, d->views[v].definition, mode, depth + 1); return; }
     for (int r = 0; r < d->num_routines; r++)
-        if (!strcasecmp(d->routines[r].name, name)) { ls_scan_text(ls, dbi, d->routines[r].body, LK_X, depth + 1); return; }
+        if (name_eq(d->routines[r].name, name)) { ls_scan_text(ls, dbi, d->routines[r].body, LK_X, depth + 1); return; }
     if (name[0] == '\x1e')                                    // P4.1: il corpo di un evento (CALL interna del pianificatore)
         for (int e = 0; e < d->num_events; e++)
             if (!strcasecmp(d->events[e].name, name + 1)) { ls_scan_text(ls, dbi, d->events[e].body, LK_X, depth + 1); return; }
 }
 
 static int db_index_of(const char* name) {
-    for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (!strcasecmp(engine_state_default()->catalog->databases[i].name, name)) return i;
+    for (int i = 0; i < engine_state_default()->catalog->num_databases; i++) if (name_eq(engine_state_default()->catalog->databases[i].name, name)) return i;
     return -1;
 }
 
@@ -841,7 +841,7 @@ void stmt_locks(const ASTNode* st, const TokenList* tl, LockSet* ls, int dbi) {
     ls->nowait = false;
     ls->skip = false;
     for (int i = 1; tl && i < tl->count; i++)                   // ... FOR UPDATE NOWAIT / FOR SHARE NOWAIT
-        if (tl->tokens[i].text && !strcasecmp(tl->tokens[i].text, "NOWAIT") && tl->tokens[i - 1].text &&
+        if (tl->tokens[i].text && name_eq(tl->tokens[i].text, "NOWAIT") && tl->tokens[i - 1].text &&
             (!strcasecmp(tl->tokens[i - 1].text, "UPDATE") || !strcasecmp(tl->tokens[i - 1].text, "SHARE"))) ls->nowait = true;
     int kind = stmt_lock_kind(st);
     if (kind == 2 && call_changes_schema(st, dbi)) kind = 3;

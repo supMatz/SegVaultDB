@@ -570,7 +570,7 @@ MemIndex* mi_get_cols(ExecCtx* ctx, const char* db, TableSchema* ts, const int* 
         sv_rw_rd(&g_mi_lock);
         MemIndex* f = NULL;
         for (MemIndex* ix = g_mem_indexes; ix && !f; ix = ix->next)
-            if (!strcasecmp(ix->col, ts->columns[cols[0]].name) && !strcasecmp(ix->table, ts->name) && !strcasecmp(ix->db, db))
+            if (name_eq(ix->col, ts->columns[cols[0]].name) && !strcasecmp(ix->table, ts->name) && !strcasecmp(ix->db, db))
                 f = ix;
         if (f && f->base_root && tree_is_bad(f->base_root)) f = NULL;   // da rifare: col lock in scrittura
         sv_rw_rdunlock(&g_mi_lock);

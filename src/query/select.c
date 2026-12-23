@@ -2543,6 +2543,7 @@ static double now_ms_exec(void) { return sv_get_time_ms(); }   // portabile (Min
 static bool query_exec_inner(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res);
 
 bool query_exec(SelectPlan* p, EvalCtx* outer, int stop_after, ORows* res) {
+    if (!p->x->timed) return query_exec_inner(p, outer, stop_after, res);
     double t0 = now_ms_exec();
     bool ok = query_exec_inner(p, outer, stop_after, res);
     p->st_ms += now_ms_exec() - t0;

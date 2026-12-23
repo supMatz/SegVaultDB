@@ -33,8 +33,6 @@ Misura del 2026-12-23. Sopra 1: point_lookup 1,24×, preparata 1,20×, join 2,79
 Per confrontare due versioni si alternano i due binari (vecchio, nuovo, vecchio, nuovo…) e si guardano le mediane e se
 gli intervalli si sovrappongono: due misure prese in momenti diversi non bastano, la macchina varia di oltre il 5 %.
 
-- [ ] **C1. Ricerca preparata, −3,8 % dalla 1.8.1** (461 → 444 K/s in 5 giri alternati, intervalli che non si
-      sovrappongono; la ricerca non preparata è pari): trovare il commit con `git bisect` e riprendere la differenza.
 - [ ] **C2. range_scan ≥ 1,0×**: nella SELECT di sole colonne su una tabella (senza ORDER BY, DISTINCT, GROUP BY) la
       riga letta va scritta direttamente nel risultato, senza Tuple nell'arena né ORows.
 - [ ] **C3. bulk_load ≥ 0,85×**: `tuple_key` ancora ricalcolata dal controllo di unicità (`executor.c`), poi lexer
