@@ -24,6 +24,11 @@
 - Test: `multi read` non dipende più dai tempi della macchina (T6); le prime cessioni mancate delle letture si contano per motivo (`db_reader_skips`).
 - `bench/footprint.py` misura la memoria della GUI con la chat aperta (17,4 MB); la CI fallisce sopra 20 MB (`--max-chat-rss-mb`, O2).
 - Test: la chat dell'assistente si prova a schermo leggendo i pixel (`make test-chat`, T2); in CI un job a parte fa 10 minuti di carico misto con SIGKILL (T5).
+- `--install-service`: una ventina di opzioni (`--synchronous`, `--max-connections`, `--cache-size`, `--replica-of`, `--site-proc`, `--share`, la posta, la cache Redis…) facevano prendere il loro valore per la cartella dati; ora il servizio parte con le stesse opzioni e la stessa cartella. Un test confronta l'elenco con le opzioni del server.
+- `--install-service`: il servizio riceve anche le password e i percorsi che il server legge dall'ambiente (`SEGVAULT_ROOT_PASSWORD`, `SEGVAULT_REPLICA_PASSWORD`, `SEGVAULT_MAIL_RELAY_PASSWORD`, i relativi `_FILE`, `SEGVAULT_PHP_DIR`…); un `$` negli argomenti resta com'è; `--import` e `--dump` sono rifiutati, perché si ripeterebbero a ogni accesso.
+- `--install-service` su macOS: il percorso del programma si trova (prima si cercava in `/proc`, che lì non c'è).
+- Editor, formattazione dell'SQL: non rompe più virgolette raddoppiate, commenti `#`, `'utente'@'host'`, `x'41'`, `1e-5`, `->`, `->>`, `::`, `:=`, etichette, `!` e `~`, né `LEFT(`, `RIGHT(` e `VALUES(`.
+- Campi di testo: un incollato più lungo del campo non si taglia più a metà di un carattere accentato.
 
 ## 2.2.0 — 2026-12-22
 

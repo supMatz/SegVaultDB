@@ -67,10 +67,10 @@ static void changed(LineEdit* le) {
 static void replace_sel(LineEdit* le, const char* s, int n) {
     int a, b;
     sel_range(le, &a, &b);
-    // niente a capo in un campo a riga singola
+    // niente a capo in un campo a riga singola; clean tiene un byte oltre lo spazio, per vedere dove tagliare un carattere
     char clean[LINE_EDIT_MAX];
     int m = 0;
-    for (int i = 0; i < n && m < LINE_EDIT_MAX - 1; i++)
+    for (int i = 0; i < n && m < LINE_EDIT_MAX; i++)
         if (s[i] != '\n' && s[i] != '\r') clean[m++] = s[i] == '\t' ? ' ' : s[i];
     int room = LINE_EDIT_MAX - 1 - (le->len - (b - a));
     if (m > room) { m = SV_MAX(0, room); while (m > 0 && is_cont(clean[m])) m--; }

@@ -63,7 +63,9 @@ Obiettivo: ognuno ≥ 1,0× senza peggiorare gli altri; ogni voce chiusa con la 
       che si muovono, blocco SQL, bordo trascinato di 80 px e larghezza salvata; fallisce se i puntini mancano o stanno fermi.
 - [x] **T3. Larghezza della chat salvata** in `settings.ini` e ripresa all'avvio, con un test.
   Fatto: `chat_width` (Assistente, 280–4000, predefinita 400) si salva al rilascio del bordo; `test_settings` ne prova il giro salva/carica.
-- [ ] **T4. Copertura ≥ 87 %**: i file più scoperti di `make coverage` prima, con prove vere e non di facciata.
+- [x] **T4. Copertura ≥ 87 %**: i file più scoperti di `make coverage` prima, con prove vere e non di facciata.
+      Fatto: 88,8 % (54416/61273 righe). `test_sql_text`, `test_line_edit` e `test_service`: le prime prove hanno trovato
+      difetti veri (vedi CHANGELOG): formattatore SQL, incolla che spezzava un carattere, opzioni perse da `--install-service`.
 - [x] **T5. Prove di carico più lunghe in CI** (soak di 10 minuti con SIGKILL) senza superare il tempo del job.
       Fatto: job `soak` a parte nella CI (limite 20 minuti), in parallelo agli altri: carico misto, SIGKILL ogni 20–60 s,
       esce con errore se una scrittura confermata si perde.

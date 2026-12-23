@@ -17,20 +17,28 @@ SCOPO: segvault-server come servizio dell'utente (vedi service.h).
   #include <unistd.h>
   #include <limits.h>
 #endif
+#ifdef __APPLE__
+  #include <mach-o/dyld.h>
+#endif
 
 // opzioni seguite da un percorso (da rendere assoluto: il servizio parte da un'altra cartella)
 static bool path_option(const char* a) {
-    static const char* const P[] = { "--static", "--audit", "--slow-log", "--backup-dir", "--mail-dir", "--cert-dir" };
+    static const char* const P[] = { "--static", "--audit", "--slow-log", "--backup-dir", "--mail-dir", "--cert-dir",
+                                     "--mysql-socket", "--mail-relay-ca" };
     for (size_t i = 0; i < sizeof(P) / sizeof(P[0]); i++) if (!strcmp(a, P[i])) return true;
     return false;
 }
 
-// opzioni seguite da un valore (non un percorso)
+// opzioni seguite da un valore (non un percorso). Una dimenticata qui = il suo valore preso per la cartella dati:
+// tests/test_service.c confronta l'elenco con le opzioni di main.c
 static bool value_option(const char* a) {
     static const char* const V[] = { "-p", "--port", "-b", "--bind", "-d", "--database", "--cors",
                                      "--php-fcgi", "--php-workers", "--api-prefix", "--max-body", "--timeout",
                                      "--mysql-port", "--backup-every", "--backup-keep", "--mail-port", "--https-port", "--site-php",
-                                     "--long-query-time" };
+                                     "--long-query-time", "--max-header-size", "--max-per-address", "--max-connections",
+                                     "--max-http-connections", "--synchronous", "--cache-size", "--index-memory",
+                                     "--replica-of", "--replica-user", "--replica-from", "--site-proc", "--share",
+                                     "--mail-max-mb", "--mail-relay", "--redis-port", "--redis-max-mb" };
     for (size_t i = 0; i < sizeof(V) / sizeof(V[0]); i++) if (!strcmp(a, V[i])) return true;
     return false;
 }
@@ -40,7 +48,7 @@ static void absolute(const char* in, char* out, size_t n) {
     if (!_fullpath(out, in, n)) snprintf(out, n, "%s", in);
 #else
     char tmp[PATH_MAX];
-    if (in[0] == '/') { snprintf(out, n, "%s", in); return; }
+    if (in[0] == '/' || !in[0]) { snprintf(out, n, "%s", in); return; }
     if (realpath(in, tmp)) { snprintf(out, n, "%s", tmp); return; }
     char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd))) snprintf(out, n, "%.2000s/%.2000s", cwd, in);   // non esiste ancora (cartella dati nuova)
@@ -52,6 +60,9 @@ static bool self_path(char* out, size_t n) {
 #ifdef _WIN32
     DWORD k = GetModuleFileNameA(NULL, out, (DWORD)n);
     return k > 0 && k < n;
+#elif defined(__APPLE__)
+    uint32_t k = (uint32_t)n;                            // (niente /proc su macOS)
+    return _NSGetExecutablePath(out, &k) == 0;
 #else
     ssize_t k = readlink("/proc/self/exe", out, n - 1);
     if (k <= 0) return false;
@@ -117,6 +128,24 @@ static void data_dir_of(char** args, int n, char* out, size_t sz) {
     }
 }
 
+#ifndef _WIN32
+// quello che il server legge dall'ambiente: il servizio non eredita l'ambiente di questa shell. NULL = non c'è
+static const struct { const char* name; bool path; } ENVS[] = {
+    { "SEGVAULT_TOKEN", false }, { "SEGVAULT_TOKEN_FILE", true },
+    { "SEGVAULT_ROOT_PASSWORD", false }, { "SEGVAULT_ROOT_PASSWORD_FILE", true },
+    { "SEGVAULT_REPLICA_PASSWORD", false }, { "SEGVAULT_REPLICA_PASSWORD_FILE", true },
+    { "SEGVAULT_MAIL_RELAY_PASSWORD", false }, { "SEGVAULT_PHP_CGI", true }, { "SEGVAULT_PHP_DIR", true }, { "SEGVAULT_CLOUDFLARED", true },
+};
+#define N_ENVS ((int)(sizeof(ENVS) / sizeof(ENVS[0])))
+static const char* env_value(int i, const char* token, char* tmp, size_t n) {
+    const char* v = i == 0 && token[0] ? token : getenv(ENVS[i].name);
+    if (!v || !v[0]) return NULL;
+    if (!ENVS[i].path) return v;
+    absolute(v, tmp, n);
+    return tmp;
+}
+#endif
+
 #if defined(__APPLE__)
 // testo in un file plist (XML): & < > protetti (un percorso con "&" rendeva il plist illeggibile)
 static void xml_put(FILE* f, const char* s) {
@@ -130,24 +159,35 @@ static void xml_put(FILE* f, const char* s) {
 #endif
 
 #if !defined(_WIN32) && !defined(__APPLE__)
-// testo fra virgolette in un'unità systemd: "\" e '"' protetti, '%' raddoppiato
-static void unit_put(FILE* f, const char* s) {
+// testo fra virgolette in un'unità systemd: "\" e '"' protetti, '%' raddoppiato; '$' solo negli argomenti di ExecStart
+// (lì systemd espande le variabili, in Environment= e nel percorso del programma no)
+static void unit_put(FILE* f, const char* s, bool arg) {
     for (; *s; s++) {
         if (*s == '"' || *s == '\\') fputc('\\', f);
-        if (*s == '%') fputc('%', f);
-        fputc(*s, f);
+        if (*s == '%' || (arg && *s == '$')) fputc(*s, f);
+        if (*s == '\n') fputs("\\n", f);
+        else fputc(*s, f);
     }
 }
 #endif
 
 int sv_service_install(int argc, char** argv, char* out, size_t outsz) {
+    for (int i = 0; i < argc; i++)
+        if (!strcmp(argv[i], "--import") || !strcmp(argv[i], "--dump")) {   // (a ogni accesso si ripeterebbe)
+            snprintf(out, outsz, "%s runs once: run it without --install-service\n", argv[i]);
+            return 1;
+        }
     char exe[2048];
     if (!self_path(exe, sizeof(exe))) { snprintf(out, outsz, "cannot find this program's path\n"); return 1; }
     static char buf[32768];
     char* args[256];
     char token[512];
     int n = build_args(argc, argv, buf, sizeof(buf), args, 256, token, sizeof(token));
+#ifdef _WIN32
     if (!token[0]) { const char* et = getenv("SEGVAULT_TOKEN"); if (et) snprintf(token, sizeof(token), "%s", et); }
+#else
+    char sv[4096];
+#endif
     char data[4096];
     data_dir_of(args, n, data, sizeof(data));
     bool has_data = false;
@@ -195,7 +235,12 @@ int sv_service_install(int argc, char** argv, char* out, size_t outsz) {
     fputs("</string>\n", f);
     for (int i = 0; i < n; i++) { fputs("<string>", f); xml_put(f, args[i]); fputs("</string>\n", f); }
     fputs("</array>\n", f);
-    if (token[0]) { fputs("<key>EnvironmentVariables</key><dict><key>SEGVAULT_TOKEN</key><string>", f); xml_put(f, token); fputs("</string></dict>\n", f); }
+    fputs("<key>EnvironmentVariables</key><dict>", f);
+    for (int i = 0; i < N_ENVS; i++) {
+        const char* v = env_value(i, token, sv, sizeof(sv));
+        if (v) { fprintf(f, "<key>%s</key><string>", ENVS[i].name); xml_put(f, v); fputs("</string>", f); }
+    }
+    fputs("</dict>\n", f);
     fputs("<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>", f);
     xml_put(f, abs_data);
     fputs("/segvault-server.log</string>\n</dict></plist>\n", f);
@@ -225,13 +270,16 @@ int sv_service_install(int argc, char** argv, char* out, size_t outsz) {
     // systemd: argomenti tra virgolette, con "\" e "%" protetti
     fprintf(f, "[Unit]\nDescription=SegVault development server (web, PHP, MySQL protocol, mail)\nAfter=network.target\n\n"
                "[Service]\n");
-    if (token[0]) { fputs("Environment=\"", f); unit_put(f, "SEGVAULT_TOKEN="); unit_put(f, token); fputs("\"\n", f); }
+    for (int i = 0; i < N_ENVS; i++) {
+        const char* v = env_value(i, token, sv, sizeof(sv));
+        if (v) { fprintf(f, "Environment=\"%s=", ENVS[i].name); unit_put(f, v, false); fputs("\"\n", f); }
+    }
     fputs("ExecStart=\"", f);
-    unit_put(f, exe);
+    unit_put(f, exe, false);
     fputc('"', f);
     for (int i = 0; i < n; i++) {
         fputs(" \"", f);
-        unit_put(f, args[i]);
+        unit_put(f, args[i], true);
         fputc('"', f);
     }
     fprintf(f, "\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n");
@@ -267,14 +315,16 @@ int sv_service_uninstall(char* out, size_t outsz) {
     snprintf(out, outsz, had ? "Removed: %s\n" : "Not installed (%s)\n", plist);
     return 0;
 #else
-    if (system("systemctl --user disable --now segvault.service >/dev/null 2>&1")) {}
+    const char* dry = getenv("SEGVAULT_SERVICE_DRYRUN");     // (come in sv_service_install)
+    bool touch = !(dry && dry[0] == '1');
+    if (touch && system("systemctl --user disable --now segvault.service >/dev/null 2>&1")) {}
     const char* home = getenv("HOME");
     const char* xdg = getenv("XDG_CONFIG_HOME");
     char unit[2300];
     if (xdg && xdg[0]) snprintf(unit, sizeof(unit), "%s/systemd/user/segvault.service", xdg);
     else snprintf(unit, sizeof(unit), "%s/.config/systemd/user/segvault.service", home ? home : "");
     bool had = remove(unit) == 0;
-    if (system("systemctl --user daemon-reload >/dev/null 2>&1")) {}
+    if (touch && system("systemctl --user daemon-reload >/dev/null 2>&1")) {}
     snprintf(out, outsz, had ? "Removed and stopped: %s\n" : "Not installed (%s)\n", unit);
     return 0;
 #endif

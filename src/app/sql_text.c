@@ -11,10 +11,10 @@ static int skip_quoted_or_comment(const char* s, int len, int i) {
         int j = i + 1;
         while (j < len) {
             if (s[j] == c) {
-                if (c == '\'' && j + 1 < len && s[j + 1] == '\'') { j += 2; continue; } // '' escape
+                if (j + 1 < len && s[j + 1] == c) { j += 2; continue; }    // '' "" ``: apice raddoppiato
                 return j + 1;
             }
-            if (s[j] == '\\' && j + 1 < len) { j += 2; continue; }
+            if (s[j] == '\\' && c != '`' && j + 1 < len) { j += 2; continue; }
             j++;
         }
         return len;
@@ -269,6 +269,30 @@ static bool word_in(const char* w, int n, const char* const* list) {
 
 enum { TK_NONE, TK_WORD, TK_KEYWORD, TK_OPEN, TK_CLOSE, TK_COMMA, TK_OP, TK_DOT, TK_SEMI, TK_VALUE, TK_STAR };
 
+static bool word_char(char c) { return isalnum((unsigned char)c) || c == '_' || c == '$' || (unsigned char)c >= 0x80; }
+
+// fine di un token da copiare com'è (i se non lo è): /*!...*/ eseguibile, @variabile, @@globale.x, :parametro
+static int verbatim_end(const char* s, int len, int i, bool after_word) {
+    int j = i;
+    if (s[i] == '/' && i + 2 < len && s[i + 1] == '*' && s[i + 2] == '!') {
+        for (j = i + 3; j < len; ) {
+            if (s[j] == '*' && j + 1 < len && s[j + 1] == '/') return j + 2;
+            int k = skip_quoted_or_comment(s, len, j);
+            j = k > j ? k : j + 1;
+        }
+        return len;
+    }
+    if (s[i] == ':' && !after_word && i + 1 < len && word_char(s[i + 1])) j = i + 1;
+    else if (s[i] == '@') while (j < len && s[j] == '@') j++;
+    else return i;
+    for (;;) {
+        if (j < len && strchr("'\"`", s[j])) j = skip_quoted_or_comment(s, len, j);
+        else while (j < len && word_char(s[j])) j++;
+        if (s[i] != '@' || j + 1 >= len || s[j] != '.' || !(word_char(s[j + 1]) || s[j + 1] == '`')) return j;
+        j++;
+    }
+}
+
 char* sql_format(const char* s, int len) {
     static const char* const CLAUSES[] = { "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "VALUES",
                                            "SET", "UNION", "INTERSECT", "EXCEPT", "SELECT", NULL };
@@ -296,9 +320,11 @@ char* sql_format(const char* s, int len) {
         if (isspace((unsigned char)c)) { if (c == '\n') src_nl = true; i++; continue; }
 
         // -- commenti --
-        if ((c == '-' && i + 1 < len && s[i + 1] == '-') || (c == '/' && i + 1 < len && s[i + 1] == '*')) {
-            int j = skip_quoted_or_comment(s, len, i);
-            bool line = c == '-';
+        bool quote = c == '\'' || c == '"' || c == '`';
+        int past = quote ? i : skip_quoted_or_comment(s, len, i);
+        if (past > i) {
+            int j = past;
+            bool line = c != '/';
             if (stmt_break && src_nl) { sb_blank_line(&sb); stmt_break = false; }
             else if (src_nl && sb.n && sb_last(&sb) != '\n') sb_newline(&sb, ct_depth >= 0 ? 4 : 0);
             else sb_space(&sb);
@@ -315,10 +341,24 @@ char* sql_format(const char* s, int len) {
         if (stmt_break) { sb_blank_line(&sb); stmt_break = false; }
         src_nl = false;
 
+        bool tight = prev == TK_OPEN || prev == TK_DOT || (prev == TK_OP && sb_last(&sb) != ' ');
+        bool after_word = i > 0 && prev == TK_WORD && word_char(s[i - 1]);     // attaccato alla parola prima
+
+        // -- variabili, parametri, codice /*!...*/ --
+        int verb = verbatim_end(s, len, i, after_word);
+        if (verb > i) {
+            bool host = c == '@' && i > 0 && !isspace((unsigned char)s[i - 1]) && (prev == TK_WORD || prev == TK_VALUE);
+            if (!tight && !host) sb_space(&sb);                                // host: 'utente'@'host'
+            sb_put(&sb, s + i, verb - i);
+            prev = TK_VALUE;
+            i = verb;
+            continue;
+        }
+
         // -- stringhe e identificatori quotati --
-        if (c == '\'' || c == '"' || c == '`') {
+        if (quote) {
             int j = skip_quoted_or_comment(s, len, i);
-            if (prev != TK_OPEN && prev != TK_DOT) sb_space(&sb);
+            if (!tight && !after_word) sb_space(&sb);                          // x'41', b'01', N'z'
             sb_put(&sb, s + i, j - i);
             prev = c == '\'' ? TK_VALUE : TK_WORD;
             i = j;
@@ -328,8 +368,10 @@ char* sql_format(const char* s, int len) {
         // -- numeri --
         if (isdigit((unsigned char)c) || (c == '.' && i + 1 < len && isdigit((unsigned char)s[i + 1]) && prev != TK_WORD)) {
             int j = i;
-            while (j < len && (isalnum((unsigned char)s[j]) || s[j] == '.' || s[j] == '_')) j++;
-            if (prev != TK_OPEN && prev != TK_DOT && !(prev == TK_OP && sb_last(&sb) != ' ')) sb_space(&sb);
+            while (j < len && (isalnum((unsigned char)s[j]) || s[j] == '.' || s[j] == '_' ||
+                               ((s[j] == '-' || s[j] == '+') && j + 1 < len && isdigit((unsigned char)s[j + 1]) &&   // 1e-5
+                                tolower((unsigned char)s[j - 1]) == 'e' && (int)strspn(s + i, "0123456789.") == j - 1 - i))) j++;
+            if (!tight) sb_space(&sb);
             sb_put(&sb, s + i, j - i);
             prev = TK_VALUE;
             i = j;
@@ -337,17 +379,21 @@ char* sql_format(const char* s, int len) {
         }
 
         // -- parole --
-        if (isalpha((unsigned char)c) || c == '_' || (unsigned char)c >= 0x80) {
+        if (word_char(c)) {
             int j = i;
-            while (j < len && (isalnum((unsigned char)s[j]) || s[j] == '_' || (unsigned char)s[j] >= 0x80)) j++;
+            while (j < len && word_char(s[j])) j++;
             const char* w = s + i;
             int n = j - i;
             SqlWordKind k = prev == TK_DOT ? SQL_WORD_IDENT : sql_classify_word(w, n);
             bool kw = k == SQL_WORD_KEYWORD;
+            bool call = false;                 // LEFT(a, 2), a = VALUES(a): funzioni, non clausole
 
             if (kw && depth == 0) {
                 bool after_mod = word_in(prev_kw, (int)strlen(prev_kw), JOIN_MODS) && prev == TK_KEYWORD;
                 bool brk = false;
+                int nx = j;
+                while (nx < len && isspace((unsigned char)s[nx])) nx++;
+                call = nx < len && s[nx] == '(' && (word_in(w, n, JOIN_MODS) || (word_is(w, n, "VALUES") && prev == TK_OP));
                 if (word_in(w, n, CLAUSES)) brk = true;
                 if (word_in(w, n, JOIN_MODS) && !after_mod) brk = true;
                 if (word_is(w, n, "JOIN") && !after_mod) brk = true;
@@ -356,7 +402,7 @@ char* sql_format(const char* s, int len) {
                     if (between && word_is(w, n, "AND")) between = false;
                     else { sb_newline(&sb, 4); brk = false; prev = TK_NONE; }
                 }
-                if (brk) sb_newline(&sb, 0);
+                if (brk && !call) sb_newline(&sb, 0);
 
                 if (word_is(w, n, "WHERE") || word_is(w, n, "HAVING") || word_is(w, n, "ON")) cond_clause = true;
                 else if (word_in(w, n, CLAUSES) || word_is(w, n, "JOIN")) cond_clause = false;
@@ -366,7 +412,7 @@ char* sql_format(const char* s, int len) {
             else if (kw && create_seen && word_is(w, n, "TABLE")) create_table = true;
             else if (kw) create_seen = false;
 
-            if (prev != TK_OPEN && prev != TK_DOT && !(prev == TK_OP && sb_last(&sb) != ' ')) sb_space(&sb);
+            if (!tight) sb_space(&sb);
             if (k == SQL_WORD_IDENT) {
                 sb_put(&sb, w, n);
             } else {
@@ -380,7 +426,7 @@ char* sql_format(const char* s, int len) {
             if (kw) { snprintf(prev_kw, sizeof(prev_kw), "%.*s", SV_MIN_INT(n, 15), w);
                       for (char* p = prev_kw; *p; p++) *p = (char)toupper((unsigned char)*p); }
             obj_name = !kw && prev == TK_KEYWORD && word_in(prev_kw, (int)strlen(prev_kw), OBJ_KW);
-            prev = (kw || k == SQL_WORD_LITERAL) ? TK_KEYWORD : TK_WORD;
+            prev = !call && (kw || k == SQL_WORD_LITERAL) ? TK_KEYWORD : TK_WORD;
             i = j;
             continue;
         }
@@ -389,7 +435,7 @@ char* sql_format(const char* s, int len) {
         switch (c) {
             case '(': {
                 bool call = prev == TK_WORD && !obj_name;
-                if (!call && prev != TK_OPEN && prev != TK_NONE) sb_space(&sb);
+                if (!call && !tight && prev != TK_NONE) sb_space(&sb);
                 sb_put(&sb, "(", 1);
                 depth++;
                 if (create_table && depth == 1 && ct_depth < 0) { ct_depth = 1; sb_newline(&sb, 4); }
@@ -435,11 +481,27 @@ char* sql_format(const char* s, int len) {
                     prev = TK_WORD;
                     break;
                 }
-                int j = i + 1;
+                char c2 = i + 1 < len ? s[i + 1] : ' ';
+                if ((c == '-' && c2 == '>') || (c == ':' && c2 == ':')) {      // a->'$.x', a->>'$.x', a::INT
+                    int m = c == '-' && i + 2 < len && s[i + 2] == '>' ? 3 : 2;
+                    sb_trim_spaces(&sb);
+                    sb_put(&sb, s + i, m);
+                    prev = c == '-' ? TK_DOT : TK_OPEN;                        // dopo :: un tipo, dopo -> un nome
+                    i += m;
+                    continue;
+                }
+                if (c == ':' && c2 != '=') {                                   // etichetta: LOOP
+                    sb_trim_spaces(&sb);
+                    sb_put(&sb, ": ", 2);
+                    prev = TK_NONE;
+                    break;
+                }
+                int j = i + (c == ':' ? 2 : 1);
                 while (j < len && strchr("=<>!|&", s[j]) && strchr("=<>!|&", c)) j++;
                 bool unary = (c == '-' || c == '+') && j == i + 1 &&
                              (prev == TK_NONE || prev == TK_OP || prev == TK_OPEN || prev == TK_COMMA ||
                               prev == TK_KEYWORD || prev == TK_SEMI);
+                if (c == '~' || (c == '!' && j == i + 1)) unary = true;
                 if (prev != TK_OPEN || !unary) sb_space(&sb);
                 sb_put(&sb, s + i, j - i);
                 if (!unary) sb_put(&sb, " ", 1);

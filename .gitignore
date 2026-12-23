@@ -120,6 +120,9 @@ build-cov/
 /test_binlog_rows
 /test_devtools
 /test_dock
+/test_sql_text
+/test_line_edit
+/test_service
 /test_engine_state
 /test_i18n
 /test_migrate

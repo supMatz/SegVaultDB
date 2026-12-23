@@ -228,7 +228,7 @@ SQL_TEST_SRCS = tests/test_sql.c $(ENGINE_SRCS)
 EXAMPLES_TEST_SRCS = tests/test_examples.c src/app/sql_text.c src/app/db_tools.c src/app/i18n.c src/app/sql_dump.c \
 	src/app/sql_import.c src/app/mysql_import.c src/app/gunzip.c src/app/grid_edit.c $(ENGINE_SRCS)
 
-test: test_engine test_btree test_sites test_devtools test_migrate test_i18n test_sql test_mysql test_examples test_server test_web test_mail test_redis test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_schema_view test_learn_view test_chat_md test_dock test_settings test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_binlog_rows test_export test_durability test_h2 test_decimal test_platform test_strbuf segvault-server
+test: test_engine test_btree test_sites test_devtools test_migrate test_i18n test_sql test_mysql test_examples test_server test_web test_mail test_redis test_tls test_php test_textbox test_grid_edit test_table_design test_schema_model test_schema_view test_learn_view test_chat_md test_dock test_sql_text test_line_edit test_service test_settings test_db_tools test_png test_auth test_sessions test_parallel test_mysql_import test_overflow test_backup test_binlog_rows test_export test_durability test_h2 test_decimal test_platform test_strbuf segvault-server
 	./test_btree
 	./test_engine
 	./test_sql
@@ -248,6 +248,9 @@ test: test_engine test_btree test_sites test_devtools test_migrate test_i18n tes
 	./test_learn_view
 	./test_chat_md
 	./test_dock
+	./test_sql_text
+	./test_line_edit
+	./test_service
 	./test_settings
 	./test_db_tools
 	./test_png
@@ -306,6 +309,15 @@ test_schema_view: $(TEST_SVIEW_SRCS) src/widgets/schema_view.c src/widgets/schem
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_schema_view $(TEST_SVIEW_SRCS) libsegvault.a -lm -pthread
 
 # T1: markdown della chat da solo (altezza misurata = disegnata, codice a capo, UTF-8 intero)
+test_sql_text: tests/test_sql_text.c src/app/sql_text.c src/app/sql_text.h libsegvault.a
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_sql_text tests/test_sql_text.c src/app/sql_text.c libsegvault.a -lm -pthread
+
+test_line_edit: tests/test_line_edit.c src/widgets/line_edit.c src/widgets/line_edit.h libsegvault.a
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_line_edit tests/test_line_edit.c src/widgets/line_edit.c src/app/i18n.c src/widgets/widget.c src/widgets/theme.c src/platform/fonts_embed.c libsegvault.a -lm -pthread
+
+test_service: tests/test_service.c src/server/service.c src/server/service.h libsegvault.a
+	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_service tests/test_service.c src/server/service.c libsegvault.a -lm -pthread
+
 test_dock: tests/test_dock.c src/widgets/dock.c src/widgets/dock.h
 	$(CC) $(CFLAGS) -I. $(BASE_INCLUDES) -o test_dock tests/test_dock.c src/widgets/dock.c
 
@@ -646,7 +658,7 @@ build-win/%.o: %.c
 
 clean:
 	$(RM) $(FULL_OBJS) $(FULL_OBJS:.o=.d) $(OUT) test_engine test_engine_asan test_btree test_btree_asan test_sql test_sql_asan bench_sql bench_suite test_decimal test_decimal_asan test_strbuf build-test-decimal.txt test_examples test_examples_asan
-	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_schema_view test_learn_view test_chat_md test_dock test_settings test_db_tools test_db_tools_asan test_sites test_devtools test_migrate test_i18n test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_binlog_rows test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_mysql_tsan test_h2_tsan test_durability_tsan test_binlog_rows_tsan test_win.exe test_platform fuzz_sv libnetguard.so
+	$(RM) segvault-server segvault-server.exe libsegvault.a test_server test_server_asan test_web test_mail test_tls test_mysql test_php test_php_asan test_php_tsan test_textbox test_redis test_redis_asan test_redis_tsan test_grid_edit test_grid_edit_asan test_table_design test_table_design_asan test_schema_model test_schema_model_asan test_schema_view test_learn_view test_chat_md test_dock test_sql_text test_line_edit test_service test_settings test_db_tools test_db_tools_asan test_sites test_devtools test_migrate test_i18n test_png test_png_asan test_auth test_auth_asan test_sessions test_sessions_asan test_parallel test_parallel_asan test_parallel_tsan test_sessions_tsan test_mysql_import test_mysql_import_asan test_overflow test_overflow_asan test_backup test_backup_asan test_binlog_rows test_export test_export_asan test_durability test_durability_asan test_h2 test_h2_asan test_mysql_asan test_web_asan test_mail_asan test_tls_asan test_server_tsan test_web_tsan test_mysql_tsan test_h2_tsan test_durability_tsan test_binlog_rows_tsan test_win.exe test_platform fuzz_sv libnetguard.so
 	$(RM) -r obj build-win build-server build-so build-dist dist build-cov
 	$(RM) libsegvault.so bindings/node/segvault.node
 
