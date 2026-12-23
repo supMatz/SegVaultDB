@@ -22,6 +22,7 @@
 - Caricamenti in blocco (B3): la chiave di ogni indice si calcola una volta per riga inserita o aggiornata invece di due; bulk_load circa +1%.
 - Caricamenti in blocco un po' più veloci (B2): i valori di un INSERT non azzerano più circa 700 byte di nomi inutilizzati per ogni valore (le stringhe di ASTExpr sono in fondo alla struttura); bulk_load da circa 845 a 860 mila righe/s.
 - Test: `multi read` non dipende più dai tempi della macchina (T6); le prime cessioni mancate delle letture si contano per motivo (`db_reader_skips`).
+- `bench/footprint.py` misura la memoria della GUI con la chat aperta (17,4 MB); la CI fallisce sopra 20 MB (`--max-chat-rss-mb`, O2).
 
 ## 2.2.0 — 2026-12-22
 

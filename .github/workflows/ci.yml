@@ -53,6 +53,9 @@ jobs:
       - name: Server memory at rest under 8 MB (M2) and start until /readyz under 500 ms (R3)
         run: python3 -I bench/footprint.py --mariadb /nonexistent --php '' --runs 3 --no-gui --max-rss-mb 8 --max-start-ms 500
 
+      - name: GUI memory with the chat open under 20 MB (O2)
+        run: xvfb-run -a python3 -I bench/footprint.py --mariadb /nonexistent --php '' --runs 1 --max-chat-rss-mb 20
+
       - name: Engine tests under AddressSanitizer + UBSan
         run: make test-asan
 

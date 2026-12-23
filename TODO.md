@@ -19,6 +19,7 @@ SegVault deve restare **piccolo, leggero, veloce e facile**. Un peggioramento ol
 | Avvio del server fino a `/readyz` | 5 ms a freddo, 3 ms a caldo (2026-12-22) | 500 ms (CI) | `bench/footprint.py --max-start-ms` |
 | GUI fino al primo fotogramma | 320 ms a freddo, 220 ms a caldo (2026-12-22) | 1 s | `bench/footprint.py` (con un display) |
 | GUI alla schermata iniziale (RSS) | 17,0 MB (2026-12-22) | 20 MB | `bench/footprint.py` (VmRSS dopo 7 s) |
+| GUI con la chat aperta (RSS) | 17,4 MB (2026-12-23) | 20 MB (CI) | `bench/footprint.py --max-chat-rss-mb` |
 | Ricerca per chiave, 8 conn. | 178 k q/s (2026-12-22; 1,6× MariaDB il 2026-12-18) | ≥ MariaDB | `make bench-wire` |
 | 4 scrittori sulla stessa tabella | 266 k op/s, 2,1× uno (2026-12-22) | ≥ 2× uno | `make bench` (`writers_4`) |
 | Copertura delle righe (suite intera) | 86,9 % (51211/58923 righe, 2026-12-22) | ≥ 86,4 % totale, nessun file giù di 5 punti | `make coverage` (T1) |
@@ -70,7 +71,8 @@ Obiettivo: ognuno ≥ 1,0× senza peggiorare gli altri; ogni voce chiusa con la 
 - [x] **T6. `multi read` sotto TSan a volte non cede**: nella release 2.2.0 (CI) la lettura 6 (LEFT JOIN in una tabella derivata) ha ceduto una volta in 14 s, 1 scrittura invece di > 20; in locale cede ~23 000 volte. Le uscite silenziose di `ry_first` (`rv_build` fallito, `g_stmt_rw` occupato) non si contano: aggiungere un contatore, capire quale scatta e rendere il test non dipendente dai tempi.
   Fatto (2026-12-23): `db_reader_skips` conta le tre uscite e il test le stampa; in locale scatta solo «statement non sicuro in attesa», e mai durante `multi read`. Su 2 CPU con TSan lo stesso sintomo si riproduce sulle letture 7 e 8: lo scrittore aspetta una lettura che ha finito la scansione e lavora sulle righe caricate (subquery correlate), dove non si cede. Che sia anche la causa della lettura 6 in CI è probabile, non provato: se ricapita, il log ora lo dice. Il test continua (al massimo 30 s) finché ha visto oltre 20 scritture e una cessione.
 - [ ] **T7. Cedere il motore anche dopo la scansione**: join, raggruppamenti, subquery correlate e ordinamento sulle righe già caricate tengono il motore fino alla fine; una lettura lunga in quella fase ferma gli scrittori.
-- [ ] **O2. RSS della GUI con la chat aperta** misurato in `bench/footprint.py`, soglia 20 MB.
+- [x] **O2. RSS della GUI con la chat aperta** misurato in `bench/footprint.py`, soglia 20 MB.
+  Fatto (2026-12-23): 17,4 MB (chat vuota), 0,6 più della schermata iniziale; `--max-chat-rss-mb 20` in CI.
 
 ## 4. Bloccate o rimandate
 

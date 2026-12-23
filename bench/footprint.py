@@ -179,11 +179,24 @@ def gui_env(work, **extra):
     return dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"), SEGVAULT_NO_UPDATE_CHECK="1", **extra)
 
 
-def gui_rss(exe, data, work):
-    """RSS della GUI alla schermata iniziale dopo 7 s, senza script: lo screenshot gonfia l'heap (~35 contro ~17 MB)."""
-    proc = subprocess.Popen([exe, data], env=gui_env(work), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def gui_rss(exe, data, work, chat=False):
+    """RSS della GUI dopo 7 s alla schermata iniziale, o nell'editor con la chat aperta (O2).
+    Mai uno screenshot: gonfia l'heap (~35 contro ~17 MB)."""
+    extra = {}
+    if chat:
+        # senza un modello collegato la scorciatoia apre le Impostazioni, non la chat; non si manda nessun messaggio
+        with open(os.path.join(data, "settings.ini"), "w") as f:
+            f.write("assist_provider=Local / OpenAI-compatible\nassist_model=x\n")
+        ctl = extra["SEGVAULT_UI_SCRIPT"] = tempfile.mkdtemp(dir=work)
+        with open(os.path.join(ctl, "cmd"), "w") as f:
+            f.write("mode editor\nkey a ctrl shift\n")
+    proc = subprocess.Popen([exe, data], env=gui_env(work, **extra), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(7.0)
+        if chat:
+            with open(os.path.join(ctl, "done")) as f:
+                if not f.read().startswith("ok"):
+                    raise RuntimeError("GUI script failed")
         return rss_kb(proc.pid) if proc.poll() is None else 0
     finally:
         stop(proc)
@@ -219,12 +232,13 @@ def measure_gui(runs, work):
     exe = os.path.join(ROOT, "segvault")
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) or not os.access(exe, os.X_OK):
         return None
-    res = {"cold_s": [], "warm_s": [], "rss_kb": []}
+    res = {"cold_s": [], "warm_s": [], "rss_kb": [], "chat_rss_kb": []}
     for i in range(runs):
         data = os.path.join(work, f"gui-{i}")
         res["cold_s"].append(gui_start(exe, data, work))
         res["warm_s"].append(gui_start(exe, data, work))
         res["rss_kb"].append(gui_rss(exe, data, work))
+        res["chat_rss_kb"].append(gui_rss(exe, data, work, chat=True))
     return {k: statistics.median(v) for k, v in res.items()}
 
 
@@ -253,6 +267,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--max-rss-mb", type=float, help="exit 1 if the server's RSS at rest is over this (M2, CI budget)")
     ap.add_argument("--max-start-ms", type=float, help="exit 1 if the server's start (cold or warm) until /readyz is over this (R3)")
+    ap.add_argument("--max-chat-rss-mb", type=float, help="exit 1 if the GUI's RSS with the chat open is over this, or cannot be measured (O2)")
     ap.add_argument("--no-gui", action="store_true", help="skip the GUI start measurement")
     a = ap.parse_args()
     os.makedirs(os.path.join(ROOT, "build-bench"), exist_ok=True)
@@ -285,7 +300,7 @@ def main():
         if os.path.exists(f"{a.mariadb}/bin/mariadbd"):
             out["binary_kb"]["mariadbd"] = os.path.getsize(f"{a.mariadb}/bin/mariadbd") // 1024
             out["binary_kb"]["mariadb_install_dir"] = du_kb(a.mariadb)
-        if a.max_rss_mb is not None or a.max_start_ms is not None:
+        if any(m is not None for m in (a.max_rss_mb, a.max_start_ms, a.max_chat_rss_mb)):
             over = False
             if a.max_rss_mb is not None:
                 mb = out["segvault"]["rss_kb"] / 1024
@@ -295,6 +310,10 @@ def main():
                 cold, warm = out["segvault"]["provision_s"] * 1e3, out["segvault"]["start_s"] * 1e3
                 print(f"segvault-server start until /readyz: cold {cold:.1f} ms, warm {warm:.1f} ms (budget {a.max_start_ms:.0f} ms)")
                 over |= max(cold, warm) > a.max_start_ms
+            if a.max_chat_rss_mb is not None:
+                mb = gui["chat_rss_kb"] / 1024 if gui else 0
+                print(f"GUI RSS with the chat open: {mb:.1f} MB (budget {a.max_chat_rss_mb:.1f} MB)" if mb else "GUI not measured: no display or no ./segvault")
+                over |= not 0 < mb <= a.max_chat_rss_mb
             return 1 if over else 0
         if a.json:
             print(json.dumps(out, indent=1))
@@ -310,7 +329,7 @@ def main():
             print(f"{label:34}{sv:>11.1f} {unit}{mv:>16}")
         if gui:
             print(f"\nGUI (./segvault) until the first frame: cold {gui['cold_s'] * 1e3:.0f} ms, warm {gui['warm_s'] * 1e3:.0f} ms, "
-                  f"RSS at rest {gui['rss_kb'] / 1024:.1f} MB")
+                  f"RSS at rest {gui['rss_kb'] / 1024:.1f} MB, editor with the chat open {gui['chat_rss_kb'] / 1024:.1f} MB")
         if "segvault_php" in out:
             p = out["segvault_php"]
             print(f"\nSegVault + PHP ({a.php}, 4 workers): server {p['rss_kb'] / 1024:.1f} MB, php-cgi processes {p['php_rss_kb'] / 1024:.1f} MB")
